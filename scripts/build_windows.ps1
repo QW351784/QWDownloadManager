@@ -44,14 +44,20 @@ if (Test-Path $vswhere) {
   $vs = & $vswhere -latest -products * -property installationPath
   $redistRoot = Join-Path $vs 'VC/Redist/MSVC'
   if (Test-Path $redistRoot) {
-    $ver = Get-ChildItem $redistRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
-    $crt = Get-ChildItem (Join-Path $ver.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' |
-      Sort-Object Name -Descending | Select-Object -First 1
-    if ($crt) {
-      Copy-Item (Join-Path $crt.FullName '*.dll') $Out -Force
-      Write-Host "VC 运行库: $($crt.Name)"
+    # VS2022 是 VC\Redist\MSVC\14.xx\x64\Microsoft.VC143.CRT，
+    # VS2026 换成 VC\Redist\v145 布局，不能假设层级。直接按 x64 的
+    # msvcp140.dll 定位，找到哪个目录就整目录拷哪个。
+    $dll = Get-ChildItem $redistRoot -Recurse -Filter 'msvcp140.dll' -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+    if (-not $dll) {
+      $dll = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter 'msvcp140.dll' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+    }
+    if ($dll) {
+      Copy-Item (Join-Path $dll.DirectoryName '*.dll') $Out -Force
+      Write-Host "VC 运行库: $($dll.DirectoryName)"
     } else {
-      Write-Warning '未找到 VC++ 运行库目录，目标机可能需要安装 VC++ 2015-2022 Redistributable'
+      Write-Warning '未找到 VC++ 运行库，目标机可能需要安装 VC++ 2015-2022 Redistributable'
     }
   }
 }
