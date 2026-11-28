@@ -611,8 +611,23 @@ pub extern "C" fn qw_ensure_elevated(mode: c_int) -> *mut c_char {
     }
     let exe = std::env::current_exe().unwrap_or_default();
     let mode_arg = if mode != 0 { "--uninstall" } else { "--setup" };
+    // 安装向导可能是从自动更新带 --dir=/--asset-time/--silent 起来的，
+    // 提权重开时必须把这些参数原样带过去，否则会丢安装目录和更新基线。
+    let mut args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--elevated")
+        .collect();
+    if !args.iter().any(|a| a == "--setup" || a == "--uninstall") {
+        args.insert(0, mode_arg.to_string());
+    }
+    args.push("--elevated".into());
+    let arg_list = args
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
     let script = format!(
-        "Start-Process -FilePath '{}' -ArgumentList '{mode_arg}','--elevated' -Verb RunAs",
+        "Start-Process -FilePath '{}' -ArgumentList @({arg_list}) -Verb RunAs",
         exe.display().to_string().replace('\'', "''")
     );
     let launched = std::process::Command::new("powershell")
