@@ -38,7 +38,9 @@ Future<void> main() async {
       await windowManager.show();
       await windowManager.focus();
     });
-    await applyMaterial(Ui.material.value, dark: Ui.themeMode.value != ThemeMode.light);
+    final systemDark = WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
+    final dark = Ui.themeMode.value == ThemeMode.dark || (Ui.themeMode.value == ThemeMode.system && systemDark);
+    await applyMaterial(Ui.material.value, dark: dark);
   }
 
   runApp(const QwApp());

@@ -784,4 +784,62 @@ mod tests {
     fn content_range_parse() {
         assert_eq!(parse_total_from_cr("bytes 0-0/12345"), Some(12345));
     }
+
+    #[test]
+    fn end_to_end_range_download() {
+        use std::sync::atomic::AtomicBool;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let body2 = body.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    let range = req.headers().iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let mut start = 0usize; let mut end = body2.len() - 1;
+                    let mut partial = false;
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            let mut it = spec.split('-');
+                            start = it.next().unwrap_or("0").parse().unwrap_or(0);
+                            end = it.next().and_then(|v| v.parse().ok()).unwrap_or(body2.len() - 1);
+                            end = end.min(body2.len() - 1);
+                            partial = true;
+                        }
+                    }
+                    let slice = body2[start..=end].to_vec();
+                    let mut resp = tiny_http::Response::from_data(slice);
+                    if partial {
+                        resp = resp.with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(&b"Content-Range"[..],
+                                format!("bytes {}-{}/{}", start, end, body2.len()).as_bytes()).unwrap());
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("qwget-test-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(&format!("{addr}/file.bin"), dir.to_str().unwrap(), "file.bin", 4, "http");
+        eng.start(id);
+        let mut ok = false;
+        for _ in 0..80 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            if t.status.load(Ordering::Relaxed) == 3 { ok = true; break; }
+            if t.status.load(Ordering::Relaxed) == 4 { break; }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert!(ok, "task did not finish: {:?}", eng.list());
+        let got = std::fs::read(dir.join("file.bin")).unwrap();
+        assert_eq!(got, body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
