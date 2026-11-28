@@ -3,6 +3,16 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class EngineDef {
+  final String letter;
+  final String id;
+  final String name;
+  final String desc;
+  final bool ready;
+  final bool builtin;
+  const EngineDef(this.letter, this.id, this.name, this.desc, {this.ready = false, this.builtin = false});
+}
+
 class AnimDef {
   final String key;
   final String zh;
@@ -40,7 +50,24 @@ class Ui {
   static ValueNotifier<bool> get realtimeBlur => on('blur');
   static ValueNotifier<bool> get refraction => on('refraction');
 
+  /// A 始终是内置引擎且排第一；B-L 是 11 个上游引擎，一个都不省略。
+  static const List<EngineDef> engines = [
+    EngineDef('A', 'builtin', 'QW 内置引擎', 'Rust 多线程 · 动态分段 · 默认', ready: true, builtin: true),
+    EngineDef('B', 'mdm', 'MDM', 'Rust 引擎 · Tauri 界面'),
+    EngineDef('C', 'ghost', 'Ghost Downloader 3', 'HTTP/BT/eD2k/FTP · 逐行移植中'),
+    EngineDef('D', 'gopeed', 'Gopeed', 'Go 引擎 · HTTP/BT/磁力'),
+    EngineDef('E', 'ab', 'AB Download Manager', 'Kotlin 引擎 · 队列/分段'),
+    EngineDef('F', 'fluxdown', 'FluxDown', 'Rust 引擎 · 多协议/流媒体'),
+    EngineDef('G', 'xdm', 'XDM', 'Kotlin/Java · 浏览器接管'),
+    EngineDef('H', 'jdownloader', 'JDownloader 2', 'Java · 网盘/插件体系'),
+    EngineDef('I', 'motrix', 'Motrix', 'Electron 外壳 · aria2 引擎'),
+    EngineDef('J', 'persepolis', 'Persepolis', 'Python 外壳 · aria2 引擎'),
+    EngineDef('K', 'dlman', 'DLMan', 'Rust 核心 · Tauri 界面'),
+    EngineDef('L', 'risuko', 'Risuko', 'Rust 引擎 · BT/eD2k/FTP'),
+  ];
+
   static final material = ValueNotifier<String>('auto');
+  static final engine = ValueNotifier<String>('builtin');
   static final themeMode = ValueNotifier<ThemeMode>(ThemeMode.system);
   static final conns = ValueNotifier<int>(8);
   static final speedLimit = ValueNotifier<int>(0);
@@ -79,6 +106,8 @@ class Ui {
       if (v != null) _map[a.key]!.value = v;
     }
     material.value = p.getString('material') ?? 'auto';
+    engine.value = p.getString('engine') ?? 'builtin';
+    if (!engines.any((e) => e.id == engine.value && e.ready)) engine.value = 'builtin';
     final t = p.getString('theme') ?? 'system';
     themeMode.value = t == 'light' ? ThemeMode.light : (t == 'dark' ? ThemeMode.dark : ThemeMode.system);
     conns.value = p.getInt('conns') ?? 8;
@@ -92,6 +121,7 @@ class Ui {
     final p = await SharedPreferences.getInstance();
     for (final a in anims) { await p.setBool('anim_${a.key}', _map[a.key]!.value); }
     await p.setString('material', material.value);
+    await p.setString('engine', engine.value);
     await p.setString('theme', themeMode.value == ThemeMode.light ? 'light' : (themeMode.value == ThemeMode.dark ? 'dark' : 'system'));
     await p.setInt('conns', conns.value);
     await p.setInt('limit', speedLimit.value);

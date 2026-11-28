@@ -867,6 +867,13 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
 }
 
 #[no_mangle]
+pub extern "C" fn qw_engines() -> *mut c_char {
+    CString::new(engines::catalog_json())
+        .unwrap_or_default()
+        .into_raw()
+}
+
+#[no_mangle]
 pub extern "C" fn qw_version() -> *mut c_char {
     to_c(VERSION.to_string())
 }

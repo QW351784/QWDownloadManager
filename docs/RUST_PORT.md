@@ -21,3 +21,24 @@
 - `native/src/engines/ghost/task.rs` — `TaskStatus`、`TaskError`、`RemoteFile`、`TaskOptions`、`TaskFile`、`TaskStep`、`Task` 的状态优先级/选择/快照/占位路径/`.ghd` 规则。
 
 下一步：`features/http_pack/task.py` 的 `HttpTaskStep`、`matchRange`、subworker 拆分/窃取、`.ghd` 24 字节记录、Range 请求与降级单流。
+
+## 引擎字母目录
+
+A 永远是内置引擎，排第一；B–L 是 11 个上游引擎，顺序固定，不会因为状态变化重排。
+
+| 字母 | id | 引擎 | 当前 |
+|---|---|---|---|
+| A | builtin | QW 内置引擎 | 可用，默认 |
+| B | mdm | MDM | 排队 |
+| C | ghost | Ghost Downloader 3 | 逐行移植中 |
+| D | gopeed | Gopeed | 排队 |
+| E | ab | AB Download Manager | 排队 |
+| F | fluxdown | FluxDown | 排队 |
+| G | xdm | XDM | 排队 |
+| H | jdownloader | JDownloader 2 | 排队 |
+| I | motrix | Motrix | 排队 |
+| J | persepolis | Persepolis | 排队 |
+| K | dlman | DLMan | 排队 |
+| L | risuko | Risuko | 排队 |
+
+UI 中未接入的引擎显示“移植中”，禁用选择，避免选了空实现导致任务失败；对应批次完成后自动启用，字母位置不变。

@@ -99,6 +99,7 @@ class QwBridge {
   _StrD? _clipboard;
   _FreeD? _free;
   _StrD? _version;
+  _StrD? _engines;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -113,6 +114,7 @@ class QwBridge {
     _clipboard = lib.lookupFunction<_StrC, _StrD>('qw_clipboard_text');
     _free = lib.lookupFunction<_FreeC, _FreeD>('qw_free_string');
     _version = lib.lookupFunction<_StrC, _StrD>('qw_version');
+    _engines = lib.lookupFunction<_StrC, _StrD>('qw_engines');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -174,5 +176,7 @@ class QwBridge {
   void remove(int id) { if (open()) _remove!(id); }
   void setLimit(int kbps) { if (open()) _limit!(kbps); }
   String clipboard() => open() ? _take(_clipboard!()) : '';
+  String enginesJson() => _engines == null ? '' : _take(_engines!());
+
   String version() => open() ? _take(_version!()) : '1.0.0';
 }

@@ -318,6 +318,32 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 12),
         _Section(
+          title: '下载引擎',
+          children: [
+            _RowLabel('引擎顺序', 'A 是默认且永远第一；B–L 按固定字母顺序，完成一个启用一个'),
+            Wrap(
+              spacing: 8, runSpacing: 8,
+              children: [
+                for (final e in Ui.engines)
+                  SizedBox(
+                    width: 214,
+                    child: ValueListenableBuilder<String>(
+                      valueListenable: Ui.engine,
+                      builder: (c, v, _) => _EngineChip(
+                        engine: e, selected: v == e.id,
+                        onTap: e.ready ? () { Ui.engine.value = e.id; Ui.save(); setState(() {}); } : null,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text('绿色表示已接入；灰色表示移植中或排队。默认引擎始终是 A，不会因为排序被挤到后面。',
+              style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _Section(
           title: '下载',
           children: [
             _SliderRow(
@@ -524,6 +550,76 @@ class _RowLabel extends StatelessWidget {
           const SizedBox(height: 3),
           Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
         ],
+      ),
+    );
+  }
+}
+
+class _EngineChip extends StatelessWidget {
+  final EngineDef engine;
+  final bool selected;
+  final VoidCallback? onTap;
+  const _EngineChip({required this.engine, required this.selected, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final enabled = onTap != null;
+    final accent = const Color(0xFF4B96FF);
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          color: selected
+              ? accent.withOpacity(dark ? 0.20 : 0.10)
+              : (dark ? Colors.white.withOpacity(0.035) : Colors.black.withOpacity(0.03)),
+          border: Border.all(
+            color: selected ? accent.withOpacity(0.55) : (dark ? Colors.white10 : Colors.black12),
+            width: 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 28, height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: selected ? accent.withOpacity(0.22) : (dark ? Colors.white.withOpacity(0.06) : Colors.black.withOpacity(0.05)),
+              ),
+              child: Text(engine.letter, style: TextStyle(
+                fontSize: 13, fontWeight: FontWeight.w800,
+                color: selected ? accent : (dark ? Colors.white54 : Colors.black45),
+              )),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(engine.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600,
+                      color: enabled ? (dark ? Colors.white : Colors.black87) : (dark ? Colors.white38 : Colors.black38))),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Container(width: 5, height: 5, decoration: BoxDecoration(shape: BoxShape.circle,
+                        color: engine.ready ? const Color(0xFF33C47A) : (dark ? Colors.white24 : Colors.black26))),
+                      const SizedBox(width: 5),
+                      Expanded(child: Text(engine.ready ? '可用' : '移植中', maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 9.5, color: dark ? Colors.white38 : Colors.black38))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (selected)
+              const Icon(Icons.check_circle_rounded, size: 15, color: Color(0xFF4B96FF)),
+          ],
+        ),
       ),
     );
   }
