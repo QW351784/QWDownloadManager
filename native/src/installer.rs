@@ -653,6 +653,11 @@ mod tests {
     fn blocks_parent_and_system_paths() {
         assert!(is_blocked_dir(Path::new(r"C:\Users\Public\..\Windows")));
         assert!(is_blocked_dir(Path::new(r"C:\Windows\Temp\QW")));
-        assert!(!is_blocked_dir(Path::new("/Users/Public/QWDownloadManager")));
+        let normal = if cfg!(windows) {
+            Path::new(r"D:\QWDownloadManager")
+        } else {
+            Path::new("/tmp/QWDownloadManager")
+        };
+        assert!(!is_blocked_dir(normal));
     }
 }
