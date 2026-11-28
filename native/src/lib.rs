@@ -1,0 +1,789 @@
+// QW 多线程下载管理器 —— Rust 核心
+// 设计来源：FluxDown 的运行时切分/工作窃取、Ghost 的带宽自适应思路、
+// MDM 的 32 连接与 IDM 列表兼容、IDM 的队列/断点续传。
+// 仅实现 HTTP/HTTPS/FTP 直链与 yt-dlp 视频任务；BT/eD2k 留在 1.1。
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::raw::{c_char, c_int};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+pub const VERSION: &str = "1.0.0";
+const MIN_STEAL: u64 = 256 * 1024;
+const CHUNK: u64 = 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct Seg {
+    pub start: u64,
+    pub end: u64,
+    pub written: u64,
+    pub owner: u8,
+    pub done: bool,
+}
+
+pub struct Task {
+    pub id: i64,
+    pub url: String,
+    pub dir: String,
+    pub name: String,
+    pub conns: u8,
+    pub kind: String,
+    pub total: AtomicU64,
+    pub done: AtomicU64,
+    pub status: AtomicU8, // 0 queued 1 running 2 paused 3 done 4 error 5 canceled
+    pub speed: AtomicU64,
+    pub error: Mutex<String>,
+    pub segs: Mutex<Vec<Seg>>,
+    pub stop: AtomicBool,
+    pub pause: AtomicBool,
+    pub created: i64,
+    pub handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+pub struct Engine {
+    pub db: Mutex<rusqlite::Connection>,
+    pub dir: String,
+    pub tasks: Mutex<HashMap<i64, Arc<Task>>>,
+    pub limit_kbps: AtomicU64,
+}
+
+static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
+
+pub fn engine() -> Option<Arc<Engine>> {
+    ENGINE.get().cloned()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn status_name(s: u8) -> &'static str {
+    match s {
+        0 => "queued",
+        1 => "running",
+        2 => "paused",
+        3 => "done",
+        4 => "error",
+        5 => "canceled",
+        _ => "unknown",
+    }
+}
+
+impl Engine {
+    pub fn open(db_path: &str, download_dir: &str) -> rusqlite::Result<Arc<Engine>> {
+        let conn = rusqlite::Connection::open(db_path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS tasks(
+               id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, dir TEXT NOT NULL,
+               name TEXT NOT NULL, conns INTEGER NOT NULL, kind TEXT NOT NULL,
+               total INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+               status INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS segments(
+               task INTEGER NOT NULL, idx INTEGER NOT NULL, start INTEGER NOT NULL,
+               end INTEGER NOT NULL, written INTEGER NOT NULL, done INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
+        )?;
+        let eng = Arc::new(Engine {
+            db: Mutex::new(conn),
+            dir: download_dir.to_string(),
+            tasks: Mutex::new(HashMap::new()),
+            limit_kbps: AtomicU64::new(0),
+        });
+        eng.load_all();
+        Ok(eng)
+    }
+
+    fn load_all(self: &Arc<Self>) {
+        let rows: Vec<(i64, String, String, String, i64, String, i64, i64, i64)> = {
+            let db = self.db.lock().unwrap();
+            let mut stmt = db.prepare("SELECT id,url,dir,name,conns,kind,total,created,status FROM tasks").unwrap();
+            let it = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+            }).unwrap();
+            it.filter_map(|x| x.ok()).collect()
+        };
+        for (id, url, dir, name, conns, kind, total, created, status) in rows {
+            let segs = self.load_segs(id);
+            let st = if status == 1 { 2 } else { status as u8 };
+            let t = Arc::new(Task {
+                id, url, dir, name, conns: conns.clamp(1, 32) as u8, kind,
+                total: AtomicU64::new(total as u64),
+                done: AtomicU64::new(segs.iter().map(|s| s.written).sum()),
+                status: AtomicU8::new(st), speed: AtomicU64::new(0),
+                error: Mutex::new(String::new()), segs: Mutex::new(segs),
+                stop: AtomicBool::new(false), pause: AtomicBool::new(false),
+                created, handle: Mutex::new(None),
+            });
+            self.tasks.lock().unwrap().insert(id, t);
+        }
+    }
+
+    fn load_segs(&self, id: i64) -> Vec<Seg> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare("SELECT start,end,written,done FROM segments WHERE task=?1 ORDER BY idx").unwrap();
+        let it = stmt.query_map([id], |r| {
+            Ok(Seg {
+                start: r.get::<_, i64>(0)? as u64,
+                end: r.get::<_, i64>(1)? as u64,
+                written: r.get::<_, i64>(2)? as u64,
+                owner: 0,
+                done: r.get::<_, i64>(3)? != 0,
+            })
+        }).unwrap();
+        it.filter_map(|x| x.ok()).collect()
+    }
+
+    pub fn save(&self, t: &Task) {
+        let segs = t.segs.lock().unwrap().clone();
+        let db = self.db.lock().unwrap();
+        let _ = db.execute(
+            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5 WHERE id=?6",
+            rusqlite::params![t.total.load(Ordering::Relaxed) as i64, t.status.load(Ordering::Relaxed) as i64,
+                t.name, t.dir, t.conns as i64, t.id],
+        );
+        let _ = db.execute("DELETE FROM segments WHERE task=?1", [t.id]);
+        for (idx, s) in segs.iter().enumerate() {
+            let _ = db.execute(
+                "INSERT INTO segments(task,idx,start,end,written,done) VALUES(?1,?2,?3,?4,?5,?6)",
+                rusqlite::params![t.id, idx as i64, s.start as i64, s.end as i64, s.written as i64, s.done as i64],
+            );
+        }
+    }
+
+    pub fn add(&self, url: &str, dir: &str, name: &str, conns: u8, kind: &str) -> i64 {
+        let created = now_ms();
+        let (id, dir2) = {
+            let db = self.db.lock().unwrap();
+            let dir = if dir.trim().is_empty() { self.dir.clone() } else { dir.to_string() };
+            db.execute(
+                "INSERT INTO tasks(url,dir,name,conns,kind,total,created,status) VALUES(?1,?2,?3,?4,?5,0,?6,0)",
+                rusqlite::params![url, dir, name, conns.clamp(1, 32) as i64, kind, created],
+            ).unwrap();
+            (db.last_insert_rowid(), dir)
+        };
+        let t = Arc::new(Task {
+            id, url: url.to_string(), dir: dir2, name: name.to_string(),
+            conns: conns.clamp(1, 32), kind: kind.to_string(),
+            total: AtomicU64::new(0), done: AtomicU64::new(0),
+            status: AtomicU8::new(0), speed: AtomicU64::new(0),
+            error: Mutex::new(String::new()), segs: Mutex::new(Vec::new()),
+            stop: AtomicBool::new(false), pause: AtomicBool::new(false),
+            created, handle: Mutex::new(None),
+        });
+        self.tasks.lock().unwrap().insert(id, t);
+        id
+    }
+
+    pub fn start(self: &Arc<Self>, id: i64) {
+        let t = match self.tasks.lock().unwrap().get(&id).cloned() { Some(t) => t, None => return };
+        if t.status.load(Ordering::Relaxed) == 1 || t.status.load(Ordering::Relaxed) == 3 { return; }
+        t.stop.store(false, Ordering::Relaxed);
+        t.pause.store(false, Ordering::Relaxed);
+        t.status.store(1, Ordering::Relaxed);
+        {
+            let mut segs = t.segs.lock().unwrap();
+            for s in segs.iter_mut() { if !s.done { s.owner = 0; } }
+        }
+        let eng = self.clone();
+        let task = t.clone();
+        let h = thread::spawn(move || { run_task(eng, task); });
+        *t.handle.lock().unwrap() = Some(h);
+    }
+
+    pub fn pause(&self, id: i64) {
+        if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
+            if t.status.load(Ordering::Relaxed) == 1 {
+                t.pause.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn resume(self: &Arc<Self>, id: i64) {
+        if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
+            if t.status.load(Ordering::Relaxed) == 2 || t.status.load(Ordering::Relaxed) == 4 {
+                self.start(id);
+            }
+        }
+    }
+
+    pub fn cancel(&self, id: i64, delete_file: bool) {
+        if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
+            t.stop.store(true, Ordering::Relaxed);
+            t.pause.store(false, Ordering::Relaxed);
+            if delete_file {
+                let p = PathBuf::from(&t.dir).join(&t.name);
+                let _ = std::fs::remove_file(p);
+            }
+            t.status.store(5, Ordering::Relaxed);
+            let _ = self.db.lock().unwrap().execute("DELETE FROM segments WHERE task=?1", [id]);
+            self.save(&t);
+        }
+    }
+
+    pub fn remove(&self, id: i64) {
+        if let Some(t) = self.tasks.lock().unwrap().remove(&id) {
+            t.stop.store(true, Ordering::Relaxed);
+            let _ = self.db.lock().unwrap().execute("DELETE FROM tasks WHERE id=?1", [id]);
+            let _ = self.db.lock().unwrap().execute("DELETE FROM segments WHERE task=?1", [id]);
+        }
+    }
+
+    pub fn list(&self) -> Value {
+        let map = self.tasks.lock().unwrap();
+        let mut arr = Vec::new();
+        let mut ids: Vec<i64> = map.keys().cloned().collect();
+        ids.sort();
+        for id in ids {
+            if let Some(t) = map.get(&id) { arr.push(task_json(t)); }
+        }
+        Value::Array(arr)
+    }
+}
+
+pub fn task_json(t: &Task) -> Value {
+    let total = t.total.load(Ordering::Relaxed);
+    let done = t.done.load(Ordering::Relaxed);
+    let speed = t.speed.load(Ordering::Relaxed);
+    let eta = if speed > 0 && total > done { (total - done) / speed } else { 0 };
+    let segs = t.segs.lock().unwrap();
+    let seg_json: Vec<Value> = segs.iter().map(|s| json!({
+        "start": s.start, "end": s.end, "written": s.written, "done": s.done
+    })).collect();
+    json!({
+        "id": t.id, "url": t.url, "dir": t.dir, "name": t.name, "conns": t.conns,
+        "kind": t.kind, "total": total, "done": done, "speed": speed, "eta": eta,
+        "status": status_name(t.status.load(Ordering::Relaxed)),
+        "statusCode": t.status.load(Ordering::Relaxed),
+        "error": t.error.lock().unwrap().clone(),
+        "created": t.created, "segments": seg_json,
+    })
+}
+
+fn sanitize_name(s: &str) -> String {
+    let s = s.split(['?', '#']).next().unwrap_or(s);
+    let base = s.rsplit('/').next().unwrap_or("download.bin");
+    let base = if base.is_empty() { "download.bin" } else { base };
+    base.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect()
+}
+
+fn parse_total_from_cr(v: &str) -> Option<u64> {
+    // bytes 0-0/12345
+    v.rsplit('/').next()?.trim().parse::<u64>().ok()
+}
+
+fn probe(client: &reqwest::blocking::Client, url: &str) -> Result<(u64, bool), String> {
+    let resp = client.get(url).header("Range", "bytes=0-0").send().map_err(|e| e.to_string())?;
+    let code = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    if code == 206 {
+        let total = headers.get("content-range").and_then(|v| v.to_str().ok()).and_then(parse_total_from_cr).unwrap_or(0);
+        if total > 0 { return Ok((total, true)); }
+    }
+    let total = headers.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    Ok((total, false))
+}
+
+fn build_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(15))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+}
+
+fn init_segments(t: &Task, total: u64, conns: u8) -> Vec<Seg> {
+    let n = conns.clamp(1, 32) as u64;
+    let mut segs = Vec::new();
+    let step = (total + n - 1) / n;
+    let mut pos = 0u64;
+    while pos < total {
+        let end = (pos + step).min(total);
+        segs.push(Seg { start: pos, end, written: 0, owner: 0, done: false });
+        pos = end;
+    }
+    if segs.is_empty() { segs.push(Seg { start: 0, end: total, written: 0, owner: 0, done: false }); }
+    t.total.store(total, Ordering::Relaxed);
+    segs
+}
+
+fn claim(segs: &Mutex<Vec<Seg>>, worker: u8) -> Option<usize> {
+    let mut v = segs.lock().unwrap();
+    for (i, s) in v.iter_mut().enumerate() {
+        if !s.done && s.owner == 0 {
+            s.owner = worker;
+            return Some(i);
+        }
+    }
+    let mut best: Option<(usize, u64)> = None;
+    for (i, s) in v.iter().enumerate() {
+        if s.owner != 0 && !s.done {
+            let rem = s.end.saturating_sub(s.start + s.written);
+            if rem > MIN_STEAL * 2 && best.map(|(_, r)| rem > r).unwrap_or(true) {
+                best = Some((i, rem));
+            }
+        }
+    }
+    if let Some((i, rem)) = best {
+        let mid = v[i].start + v[i].written + rem / 2;
+        let old_end = v[i].end;
+        if mid >= old_end { return None; }
+        v[i].end = mid; // 原 worker 下次读 end 会自动缩短
+        v.push(Seg { start: mid, end: old_end, written: 0, owner: worker, done: false });
+        return Some(v.len() - 1);
+    }
+    None
+}
+
+fn finish_seg(segs: &Mutex<Vec<Seg>>, idx: usize) {
+    if let Some(s) = segs.lock().unwrap().get_mut(idx) { s.done = true; }
+}
+
+fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
+    let client = build_client();
+    let mut resp = match client.get(&t.url).send() {
+        Ok(r) if r.status().is_success() => r,
+        _ => {
+            *t.error.lock().unwrap() = "服务器不支持分段，且单流请求失败".into();
+            t.status.store(4, Ordering::Relaxed);
+            eng.save(&t);
+            return;
+        }
+    };
+    let mut file = match OpenOptions::new().create(true).write(true).open(PathBuf::from(&t.dir).join(&t.name)) {
+        Ok(f) => f,
+        Err(e) => {
+            *t.error.lock().unwrap() = format!("无法创建文件: {e}");
+            t.status.store(4, Ordering::Relaxed);
+            eng.save(&t);
+            return;
+        }
+    };
+    t.total.store(total, Ordering::Relaxed);
+    let mut last = Instant::now();
+    let mut last_bytes = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) { break; }
+        match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if file.write_all(&buf[..n]).is_err() { break; }
+                let _ = file.flush();
+                t.done.fetch_add(n as u64, Ordering::Relaxed);
+                if last.elapsed() >= Duration::from_millis(400) {
+                    let dt = last.elapsed().as_secs_f64().max(0.001);
+                    let d = t.done.load(Ordering::Relaxed).saturating_sub(last_bytes);
+                    t.speed.store((d as f64 / dt) as u64, Ordering::Relaxed);
+                    last = Instant::now();
+                    last_bytes = t.done.load(Ordering::Relaxed);
+                    eng.save(&t);
+                    let limit = eng.limit_kbps.load(Ordering::Relaxed);
+                    if limit > 0 {
+                        let secs = n as f64 / (limit as f64 * 1024.0);
+                        if secs > 0.002 { thread::sleep(Duration::from_secs_f64(secs)); }
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    t.speed.store(0, Ordering::Relaxed);
+    let done = t.done.load(Ordering::Relaxed);
+    if t.stop.load(Ordering::Relaxed) {
+        t.status.store(5, Ordering::Relaxed);
+    } else if t.pause.load(Ordering::Relaxed) {
+        t.status.store(2, Ordering::Relaxed);
+    } else if total > 0 && done >= total {
+        t.status.store(3, Ordering::Relaxed);
+    } else {
+        t.status.store(4, Ordering::Relaxed);
+        if t.error.lock().unwrap().is_empty() { *t.error.lock().unwrap() = "下载中断".into(); }
+    }
+    eng.save(&t);
+}
+
+fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
+    if t.kind == "video" {
+        run_video(eng, t);
+        return;
+    }
+    let client = build_client();
+    let (total, ranges) = if t.total.load(Ordering::Relaxed) == 0 {
+        match probe(&client, &t.url) {
+            Ok(x) => x,
+            Err(e) => {
+                *t.error.lock().unwrap() = e;
+                t.status.store(4, Ordering::Relaxed);
+                eng.save(&t);
+                return;
+            }
+        }
+    } else { (t.total.load(Ordering::Relaxed), true) };
+
+    if total == 0 {
+        *t.error.lock().unwrap() = "服务器未返回文件大小".into();
+        t.status.store(4, Ordering::Relaxed);
+        eng.save(&t);
+        return;
+    }
+    if !ranges {
+        run_stream(eng, t, total);
+        return;
+    }
+    if t.segs.lock().unwrap().is_empty() {
+        let segs = init_segments(&t, total, t.conns);
+        t.total.store(total, Ordering::Relaxed);
+        *t.segs.lock().unwrap() = segs;
+    }
+    let path = PathBuf::from(&t.dir).join(&t.name);
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    if let Err(e) = OpenOptions::new().create(true).read(true).write(true).open(&path) {
+        *t.error.lock().unwrap() = format!("无法创建文件: {e}");
+        t.status.store(4, Ordering::Relaxed);
+        eng.save(&t);
+        return;
+    }
+    let total_conns = if ranges { t.conns.max(1) as usize } else { 1 };
+    let mut handles = Vec::new();
+    for w in 0..total_conns {
+        let eng2 = eng.clone();
+        let t2 = t.clone();
+        handles.push(thread::spawn(move || {
+            let client = build_client();
+            let mut file = match OpenOptions::new().create(true).read(true).write(true).open(PathBuf::from(&t2.dir).join(&t2.name)) {
+                Ok(f) => f, Err(_) => return,
+            };
+            let wid = (w + 1) as u8;
+            loop {
+                if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) { break; }
+                let idx = match claim(&t2.segs, wid) { Some(i) => i, None => break };
+                loop {
+                    if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) { break; }
+                    let (pos, end) = {
+                        let v = t2.segs.lock().unwrap();
+                        match v.get(idx) {
+                            Some(s) if !s.done => (s.start + s.written, s.end),
+                            _ => break,
+                        }
+                    };
+                    if pos >= end { finish_seg(&t2.segs, idx); break; }
+                    let want = (end - pos).min(CHUNK);
+                    let req = client.get(&t2.url).header("Range", format!("bytes={}-{}", pos, pos + want - 1));
+                    if let Ok(mut resp) = req.send() {
+                        if !resp.status().is_success() {
+                            *t2.error.lock().unwrap() = format!("HTTP {}", resp.status());
+                            t2.stop.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        let mut buf = Vec::new();
+                        if resp.read_to_end(&mut buf).is_err() { break; }
+                        if buf.is_empty() { finish_seg(&t2.segs, idx); break; }
+                        if file.seek(SeekFrom::Start(pos)).is_ok() && file.write_all(&buf).is_ok() {
+                            let n = buf.len() as u64;
+                            let mut v = t2.segs.lock().unwrap();
+                            if let Some(s) = v.get_mut(idx) { s.written = (s.written + n).min(s.end - s.start); }
+                            drop(v);
+                            t2.done.fetch_add(n, Ordering::Relaxed);
+                            let _ = file.flush();
+                            let limit = eng2.limit_kbps.load(Ordering::Relaxed);
+                            if limit > 0 {
+                                let per = (limit as f64 * 1024.0) / total_conns as f64;
+                                let secs = n as f64 / per.max(1.0);
+                                if secs > 0.002 { thread::sleep(Duration::from_secs_f64(secs)); }
+                            }
+                        }
+                    } else { break; }
+                }
+            }
+        }));
+    }
+    let mut last = Instant::now();
+    let mut last_done = t.done.load(Ordering::Relaxed);
+    loop {
+        if handles.iter().all(|h| h.is_finished()) { break; }
+        thread::sleep(Duration::from_millis(400));
+        let done = t.done.load(Ordering::Relaxed);
+        let dt = last.elapsed().as_secs_f64().max(0.001);
+        let sp = ((done.saturating_sub(last_done)) as f64 / dt) as u64;
+        t.speed.store(sp, Ordering::Relaxed);
+        last = Instant::now();
+        last_done = done;
+        eng.save(&t);
+    }
+    for h in handles { let _ = h.join(); }
+    t.speed.store(0, Ordering::Relaxed);
+    let done = t.done.load(Ordering::Relaxed);
+    if t.stop.load(Ordering::Relaxed) && t.status.load(Ordering::Relaxed) != 5 {
+        t.status.store(5, Ordering::Relaxed);
+    } else if t.pause.load(Ordering::Relaxed) {
+        t.status.store(2, Ordering::Relaxed);
+    } else if done >= total {
+        t.status.store(3, Ordering::Relaxed);
+        t.total.store(total, Ordering::Relaxed);
+        t.done.store(total, Ordering::Relaxed);
+    } else if !t.error.lock().unwrap().is_empty() {
+        t.status.store(4, Ordering::Relaxed);
+    } else {
+        t.status.store(4, Ordering::Relaxed);
+        if t.error.lock().unwrap().is_empty() { *t.error.lock().unwrap() = "下载中断".into(); }
+    }
+    eng.save(&t);
+}
+
+fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
+    let out = PathBuf::from(&t.dir);
+    let _ = std::fs::create_dir_all(&out);
+    let tmpl = out.join(format!("{}.%(ext)s", t.name)).to_string_lossy().to_string();
+    let mut cmd = std::process::Command::new("yt-dlp");
+    cmd.arg("-o").arg(&tmpl)
+        .arg("--newline").arg("--no-playlist")
+        .arg(&t.url)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            *t.error.lock().unwrap() = "未找到 yt-dlp，请安装后重试".into();
+            t.status.store(4, Ordering::Relaxed);
+            eng.save(&t);
+            return;
+        }
+    };
+    let mut last = Instant::now();
+    if let Some(stdout) = child.stdout.take() {
+        use std::io::{BufRead, BufReader};
+        let r = BufReader::new(stdout);
+        let mut done_prev = 0u64;
+        for line in r.lines().flatten() {
+            if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) { break; }
+            if let Some(p) = line.find("[download]") {
+                let rest = &line[p + 10..];
+                if let Some(pc) = rest.find('%') {
+                    let num = rest[..pc].trim().trim_start_matches(|c: char| !c.is_ascii_digit() && c != '.').trim();
+                    if let Ok(v) = num.parse::<f64>() {
+                        let pct = v.clamp(0.0, 100.0) as u64;
+                        t.total.store(100, Ordering::Relaxed);
+                        t.done.store(pct, Ordering::Relaxed);
+                        let dt = last.elapsed().as_secs_f64().max(0.001);
+                        let d = pct.saturating_sub(done_prev);
+                        t.speed.store((d as f64 / dt) as u64, Ordering::Relaxed);
+                        last = Instant::now(); done_prev = pct;
+                        eng.save(&t);
+                    }
+                }
+            }
+        }
+    }
+    let st = child.wait();
+    if t.stop.load(Ordering::Relaxed) {
+        t.status.store(5, Ordering::Relaxed);
+    } else if st.map(|s| s.success()).unwrap_or(false) {
+        t.status.store(3, Ordering::Relaxed);
+        t.total.store(100, Ordering::Relaxed); t.done.store(100, Ordering::Relaxed);
+    } else {
+        t.status.store(4, Ordering::Relaxed);
+        if t.error.lock().unwrap().is_empty() { *t.error.lock().unwrap() = "yt-dlp 退出异常".into(); }
+    }
+    t.speed.store(0, Ordering::Relaxed);
+    eng.save(&t);
+}
+
+// ---------------- FFI ----------------
+
+fn to_c(s: String) -> *mut c_char {
+    CString::new(s).map(|c| c.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+fn cstr(p: *const c_char) -> String {
+    if p.is_null() { return String::new(); }
+    unsafe { CStr::from_ptr(p).to_string_lossy().to_string() }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -> c_int {
+    if ENGINE.get().is_some() { return 0; }
+    let db = cstr(db_path);
+    let dir = cstr(download_dir);
+    match Engine::open(&db, &dir) {
+        Ok(e) => {
+            let _ = ENGINE.set(e.clone());
+            start_api(e);
+            0
+        }
+        Err(_) => 1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_version() -> *mut c_char { to_c(VERSION.to_string()) }
+
+#[no_mangle]
+pub extern "C" fn qw_free_string(p: *mut c_char) {
+    if !p.is_null() { unsafe { drop(CString::from_raw(p)); } }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_add_task(url: *const c_char, dir: *const c_char, name: *const c_char, conns: c_int, kind: *const c_char) -> *mut c_char {
+    let e = match engine() { Some(e) => e, None => return to_c(json!({"ok":false,"error":"未初始化"}).to_string()) };
+    let u = cstr(url);
+    let d = cstr(dir);
+    let mut n = cstr(name);
+    if n.trim().is_empty() { n = sanitize_name(&u); }
+    let k = { let k = cstr(kind); if k.is_empty() { "http".into() } else { k } };
+    let id = e.add(&u, &d, &n, conns.max(1) as u8, &k);
+    if k == "http" { e.start(id); }
+    to_c(json!({"ok":true,"id":id}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_list_tasks() -> *mut c_char {
+    match engine() { Some(e) => to_c(e.list().to_string()), None => to_c("[]".into()) }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_start_task(id: i64) {
+    if let Some(e) = engine() { e.start(id); }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_pause_task(id: i64) {
+    if let Some(e) = engine() { e.pause(id); }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_resume_task(id: i64) {
+    if let Some(e) = engine() { e.resume(id); }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_cancel_task(id: i64, delete_file: c_int) {
+    if let Some(e) = engine() { e.cancel(id, delete_file != 0); }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_remove_task(id: i64) {
+    if let Some(e) = engine() { e.remove(id); }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_set_speed_limit(kbps: u64) {
+    if let Some(e) = engine() { e.limit_kbps.store(kbps, Ordering::Relaxed); }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_clipboard_text() -> *mut c_char {
+    match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+        Ok(s) => to_c(s), Err(_) => to_c(String::new()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_stats() -> *mut c_char {
+    let e = match engine() { Some(e) => e, None => return to_c("{}".into()) };
+    let list = e.list();
+    let mut speed = 0u64; let mut running = 0; let mut done = 0;
+    if let Value::Array(a) = &list {
+        for t in a {
+            speed += t["speed"].as_u64().unwrap_or(0);
+            if t["status"] == "running" { running += 1; }
+            if t["status"] == "done" { done += 1; }
+        }
+    }
+    to_c(json!({"speed":speed,"running":running,"done":done,"tasks":list}).to_string())
+}
+
+// ---------------- 本地 REST API ----------------
+
+fn start_api(e: Arc<Engine>) {
+    thread::spawn(move || {
+        let server = match tiny_http::Server::http("127.0.0.1:18765") { Ok(s) => s, Err(_) => return };
+        for req in server.incoming_requests() {
+            let url = req.url().to_string();
+            let method = req.method().as_str().to_string();
+            let resp = if url.starts_with("/api/tasks") && method == "GET" {
+                e.list().to_string()
+            } else if url.starts_with("/api/add") {
+                let q = url.split('?').nth(1).unwrap_or("");
+                let mut u = String::new(); let mut d = String::new(); let mut n = String::new(); let mut conns = 8i64; let mut kind = "http".to_string();
+                for kv in q.split('&') {
+                    let mut it = kv.splitn(2, '=');
+                    let k = it.next().unwrap_or(""); let v = it.next().unwrap_or("");
+                    let v = urldecode(v);
+                    match k { "url" => u = v, "dir" => d = v, "name" => n = v, "conns" => conns = v.parse().unwrap_or(8), "kind" => kind = v, _ => {} }
+                }
+                let id = e.add(&u, &d, &n, conns.max(1) as u8, &kind);
+                if kind == "http" { e.start(id); }
+                json!({"ok":true,"id":id}).to_string()
+            } else if url.starts_with("/api/pause") {
+                let id = query_id(&url); e.pause(id); json!({"ok":true}).to_string()
+            } else if url.starts_with("/api/resume") {
+                let id = query_id(&url); e.resume(id); json!({"ok":true}).to_string()
+            } else if url.starts_with("/api/remove") {
+                let id = query_id(&url); e.remove(id); json!({"ok":true}).to_string()
+            } else { json!({"ok":false,"error":"not found"}).to_string() };
+            let _ = req.respond(tiny_http::Response::from_string(resp).with_header(
+                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap()));
+        }
+    });
+}
+
+fn query_id(url: &str) -> i64 {
+    url.split('?').nth(1).unwrap_or("").split('&')
+        .find_map(|kv| kv.strip_prefix("id="))
+        .and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+fn urldecode(s: &str) -> String {
+    let mut out = String::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v as char); i += 3; continue; }
+        }
+        if bytes[i] == b'+' { out.push(' '); } else { out.push(bytes[i] as char); }
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_and_steal() {
+        let mut segs = vec![Seg { start: 0, end: 1024 * 1024, written: 0, owner: 0, done: false }];
+        let m = Mutex::new(segs.clone());
+        let i = claim(&m, 1).unwrap();
+        assert_eq!(i, 0);
+        let j = claim(&m, 2).unwrap();
+        assert_ne!(i, j);
+        segs = m.into_inner().unwrap();
+        assert_eq!(segs.len(), 2);
+        assert!(segs[1].start > 0);
+    }
+
+    #[test]
+    fn name_sanitize() {
+        assert_eq!(sanitize_name("https://a.com/b/c.zip?x=1"), "c.zip");
+        assert_eq!(sanitize_name("https://a.com/"), "download.bin");
+    }
+
+    #[test]
+    fn content_range_parse() {
+        assert_eq!(parse_total_from_cr("bytes 0-0/12345"), Some(12345));
+    }
+}

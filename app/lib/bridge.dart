@@ -1,0 +1,178 @@
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:ffi/ffi.dart';
+
+typedef _InitC = Int32 Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _InitD = int Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _StrC = Pointer<Utf8> Function();
+typedef _StrD = Pointer<Utf8> Function();
+typedef _FreeC = Void Function(Pointer<Utf8>);
+typedef _FreeD = void Function(Pointer<Utf8>);
+typedef _AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>);
+typedef _AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
+typedef _IdC = Void Function(Int64);
+typedef _IdD = void Function(int);
+typedef _CancelC = Void Function(Int64, Int32);
+typedef _CancelD = void Function(int, int);
+typedef _LimitC = Void Function(Uint64);
+typedef _LimitD = void Function(int);
+
+class TaskItem {
+  final int id;
+  final String url;
+  final String dir;
+  final String name;
+  final int conns;
+  final String kind;
+  final int total;
+  final int done;
+  final int speed;
+  final int eta;
+  final String status;
+  final int statusCode;
+  final String error;
+  final List<SegmentItem> segments;
+
+  const TaskItem({
+    required this.id, required this.url, required this.dir, required this.name,
+    required this.conns, required this.kind, required this.total, required this.done,
+    required this.speed, required this.eta, required this.status,
+    required this.statusCode, required this.error, required this.segments,
+  });
+
+  double get progress => total <= 0 ? 0 : (done / total).clamp(0.0, 1.0);
+  bool get running => statusCode == 1;
+  bool get paused => statusCode == 2;
+  bool get doneAll => statusCode == 3;
+
+  factory TaskItem.fromJson(Map<String, dynamic> j) => TaskItem(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        url: j['url'] as String? ?? '',
+        dir: j['dir'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        conns: (j['conns'] as num?)?.toInt() ?? 8,
+        kind: j['kind'] as String? ?? 'http',
+        total: (j['total'] as num?)?.toInt() ?? 0,
+        done: (j['done'] as num?)?.toInt() ?? 0,
+        speed: (j['speed'] as num?)?.toInt() ?? 0,
+        eta: (j['eta'] as num?)?.toInt() ?? 0,
+        status: j['status'] as String? ?? '',
+        statusCode: (j['statusCode'] as num?)?.toInt() ?? 0,
+        error: j['error'] as String? ?? '',
+        segments: ((j['segments'] as List?) ?? [])
+            .map((e) => SegmentItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class SegmentItem {
+  final int start;
+  final int end;
+  final int written;
+  final bool done;
+  const SegmentItem({required this.start, required this.end, required this.written, required this.done});
+  factory SegmentItem.fromJson(Map<String, dynamic> j) => SegmentItem(
+        start: (j['start'] as num?)?.toInt() ?? 0,
+        end: (j['end'] as num?)?.toInt() ?? 0,
+        written: (j['written'] as num?)?.toInt() ?? 0,
+        done: j['done'] as bool? ?? false,
+      );
+}
+
+class QwBridge {
+  QwBridge._();
+  static final QwBridge instance = QwBridge._();
+  DynamicLibrary? _lib;
+  bool ready = false;
+
+  _InitD? _init;
+  _StrD? _list;
+  _AddD? _add;
+  _IdD? _start;
+  _IdD? _pause;
+  _IdD? _resume;
+  _CancelD? _cancel;
+  _IdD? _remove;
+  _LimitD? _limit;
+  _StrD? _clipboard;
+  _FreeD? _free;
+  _StrD? _version;
+
+  void _bind(DynamicLibrary lib) {
+    _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
+    _list = lib.lookupFunction<_StrC, _StrD>('qw_list_tasks');
+    _add = lib.lookupFunction<_AddC, _AddD>('qw_add_task');
+    _start = lib.lookupFunction<_IdC, _IdD>('qw_start_task');
+    _pause = lib.lookupFunction<_IdC, _IdD>('qw_pause_task');
+    _resume = lib.lookupFunction<_IdC, _IdD>('qw_resume_task');
+    _cancel = lib.lookupFunction<_CancelC, _CancelD>('qw_cancel_task');
+    _remove = lib.lookupFunction<_IdC, _IdD>('qw_remove_task');
+    _limit = lib.lookupFunction<_LimitC, _LimitD>('qw_set_speed_limit');
+    _clipboard = lib.lookupFunction<_StrC, _StrD>('qw_clipboard_text');
+    _free = lib.lookupFunction<_FreeC, _FreeD>('qw_free_string');
+    _version = lib.lookupFunction<_StrC, _StrD>('qw_version');
+  }
+
+  String _take(Pointer<Utf8> p) {
+    if (p == nullptr) return '';
+    final s = p.toDartString();
+    try { _free?.call(p); } catch (_) {}
+    return s;
+  }
+
+  bool open() {
+    if (ready) return true;
+    try {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final name = Platform.isWindows ? 'qwget_core.dll' : 'libqwget_core.so';
+      final local = File('$exeDir${Platform.pathSeparator}$name');
+      _lib = local.existsSync() ? DynamicLibrary.open(local.path) : DynamicLibrary.open(name);
+      _bind(_lib!);
+      ready = true;
+      return true;
+    } catch (_) {
+      ready = false;
+      return false;
+    }
+  }
+
+  int init(String dbPath, String downloadDir) {
+    if (!open()) return -1;
+    final a = dbPath.toNativeUtf8();
+    final b = downloadDir.toNativeUtf8();
+    try { return _init!(a, b); } finally { malloc.free(a); malloc.free(b); }
+  }
+
+  List<TaskItem> list() {
+    if (!open()) return [];
+    try {
+      final raw = _take(_list!());
+      final data = jsonDecode(raw);
+      if (data is! List) return [];
+      return data.map((e) => TaskItem.fromJson(e as Map<String, dynamic>)).toList();
+    } catch (_) { return []; }
+  }
+
+  int add({required String url, required String dir, required String name, required int conns, String kind = 'http'}) {
+    if (!open()) return 0;
+    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8(); final k = kind.toNativeUtf8();
+    try {
+      final raw = _take(_add!(u, d, n, conns, k));
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      return (j['id'] as num?)?.toInt() ?? 0;
+    } catch (_) { return 0; } finally {
+      malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k);
+    }
+  }
+
+  void start(int id) { if (open()) _start!(id); }
+  void pause(int id) { if (open()) _pause!(id); }
+  void resume(int id) { if (open()) _resume!(id); }
+  void cancel(int id, bool deleteFile) { if (open()) _cancel!(id, deleteFile ? 1 : 0); }
+  void remove(int id) { if (open()) _remove!(id); }
+  void setLimit(int kbps) { if (open()) _limit!(kbps); }
+  String clipboard() => open() ? _take(_clipboard!()) : '';
+  String version() => open() ? _take(_version!()) : '1.0.0';
+}

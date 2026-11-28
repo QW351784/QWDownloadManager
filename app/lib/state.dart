@@ -1,0 +1,132 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class AnimDef {
+  final String key;
+  final String zh;
+  final bool defaultOn;
+  const AnimDef(this.key, this.zh, {this.defaultOn = true});
+}
+
+class Ui {
+  static const List<AnimDef> anims = [
+    AnimDef('glass', '液态玻璃材质'),
+    AnimDef('blur', '实时模糊', defaultOn: false),
+    AnimDef('refraction', '光影折射'),
+    AnimDef('raytrace', '光追反射'),
+    AnimDef('water', '水纹动画'),
+    AnimDef('sweep', '扫光带'),
+    AnimDef('particles', '粒子特效', defaultOn: false),
+    AnimDef('blobs', '背景光斑漂浮'),
+    AnimDef('dockSpring', 'Dock 弹簧动画'),
+    AnimDef('dockGlass', 'Dock 玻璃效果'),
+    AnimDef('pageTransition', '页面切换动画'),
+    AnimDef('buttonPress', '按钮按压回弹'),
+    AnimDef('cardEntrance', '卡片入场动画'),
+    AnimDef('breathing', '呼吸型动态光效'),
+    AnimDef('glow', '辉光动画'),
+    AnimDef('aurora', '背景动态流光'),
+  ];
+
+  static final Map<String, ValueNotifier<bool>> _map = {
+    for (final a in anims) a.key: ValueNotifier<bool>(a.defaultOn),
+  };
+  static ValueNotifier<bool> on(String key) => _map[key] ?? ValueNotifier<bool>(true);
+  static bool isOn(String key) => _map[key]?.value ?? true;
+  static ValueNotifier<bool> get glass => on('glass');
+  static ValueNotifier<bool> get particles => on('particles');
+  static ValueNotifier<bool> get realtimeBlur => on('blur');
+  static ValueNotifier<bool> get refraction => on('refraction');
+
+  static final material = ValueNotifier<String>('auto');
+  static final themeMode = ValueNotifier<ThemeMode>(ThemeMode.system);
+  static final conns = ValueNotifier<int>(8);
+  static final speedLimit = ValueNotifier<int>(0);
+  static final clipboardWatch = ValueNotifier<bool>(true);
+  static final downloadDir = ValueNotifier<String>('');
+  static final firstRun = ValueNotifier<bool>(true);
+
+  static final ValueNotifier<double> tick = ValueNotifier<double>(0);
+  static final ValueNotifier<double> frameMs = ValueNotifier<double>(0);
+  static final ValueNotifier<int> burstSeq = ValueNotifier<int>(0);
+  static final ValueNotifier<Offset> burstAt = ValueNotifier<Offset>(Offset.zero);
+  static void burst(Offset p) { burstAt.value = p; burstSeq.value++; }
+
+  static const spring = Cubic(0.34, 1.56, 0.64, 1.0);
+  static const soft = Cubic(0.22, 1.0, 0.36, 1.0);
+
+  static Duration dur(String key, int ms) => isOn(key) ? Duration(milliseconds: ms) : Duration.zero;
+  static Curve curve(String key) => isOn(key) ? spring : Curves.linear;
+
+  static const List<String> _perFrameKeys = [
+    'blur', 'refraction', 'raytrace', 'water', 'sweep',
+    'particles', 'blobs', 'breathing', 'glow', 'aurora',
+  ];
+
+  static bool get perFrameActive {
+    for (final k in _perFrameKeys) {
+      if (_map[k]?.value ?? false) return true;
+    }
+    return false;
+  }
+
+  static Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    for (final a in anims) {
+      final v = p.getBool('anim_${a.key}');
+      if (v != null) _map[a.key]!.value = v;
+    }
+    material.value = p.getString('material') ?? 'auto';
+    final t = p.getString('theme') ?? 'system';
+    themeMode.value = t == 'light' ? ThemeMode.light : (t == 'dark' ? ThemeMode.dark : ThemeMode.system);
+    conns.value = p.getInt('conns') ?? 8;
+    speedLimit.value = p.getInt('limit') ?? 0;
+    clipboardWatch.value = p.getBool('clipboard') ?? true;
+    downloadDir.value = p.getString('dir') ?? '';
+    firstRun.value = p.getBool('first_run') ?? true;
+  }
+
+  static Future<void> save() async {
+    final p = await SharedPreferences.getInstance();
+    for (final a in anims) { await p.setBool('anim_${a.key}', _map[a.key]!.value); }
+    await p.setString('material', material.value);
+    await p.setString('theme', themeMode.value == ThemeMode.light ? 'light' : (themeMode.value == ThemeMode.dark ? 'dark' : 'system'));
+    await p.setInt('conns', conns.value);
+    await p.setInt('limit', speedLimit.value);
+    await p.setBool('clipboard', clipboardWatch.value);
+    await p.setString('dir', downloadDir.value);
+    await p.setBool('first_run', firstRun.value);
+  }
+
+  static String formatBytes(num? v) {
+    final n = (v ?? 0).toDouble();
+    if (n < 1024) return '${n.toStringAsFixed(0)} B';
+    if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+    if (n < 1024 * 1024 * 1024) return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
+    return '${(n / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+  }
+
+  static String formatSpeed(num? v) => '${formatBytes(v)}/s';
+
+  static String formatEta(num? s) {
+    final n = (s ?? 0).toInt();
+    if (n <= 0) return '--';
+    if (n < 60) return '${n}s';
+    if (n < 3600) return '${(n / 60).floor()}m ${n % 60}s';
+    return '${(n / 3600).floor()}h ${(n % 3600) ~/ 60}m';
+  }
+}
+
+class WaveHistory {
+  static const int cap = 72;
+  final List<double> _v = List.filled(cap, 0);
+  int _i = 0;
+  void push(double speed) {
+    _v[_i] = speed;
+    _i = (_i + 1) % cap;
+  }
+  List<double> get data => List.generate(cap, (k) => _v[(_i + k) % cap]);
+  double get max => _v.fold<double>(0, math.max);
+}

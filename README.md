@@ -1,0 +1,87 @@
+# QW 多线程下载管理器
+
+> QW Download Manager 1.0 — Rust 引擎 + Flutter 桌面。
+> 把开源下载器真正好用的部分合成一个，界面沿用 QW 安全电脑管家那套云母 / 液态玻璃设计。
+
+![status](https://img.shields.io/badge/build-GitHub%20Actions-2F7BFF)
+![engine](https://img.shields.io/badge/engine-Rust%201.0-000000)
+![ui](https://img.shields.io/badge/UI-Flutter-46B5F5)
+![license](https://img.shields.io/badge/license-MIT-1FAF62)
+
+## 它解决什么问题
+
+IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上，核心分段引擎多年没动；而速度与协议能力的第一梯队其实在开源侧：
+
+| 来源 | 拿过来的能力 |
+|---|---|
+| FluxDown | Rust 引擎、工作窃取式动态分段、MCP 工具面 |
+| Ghost Downloader 3 | 抗劣化连接、免合并写盘、TLS 指纹思路 |
+| Gopeed | 全平台抽象、REST/扩展生态 |
+| AB Download Manager | 现代队列与任务卡片信息密度 |
+| MDM | 32 连接上限、IDM `.ef2` 列表兼容方向 |
+| XDM | 浏览器接管与右键菜单 |
+| JDownloader 2 | 网盘容器（1.1 规划） |
+| Motrix | 简洁桌面体验 |
+| Persepolis / DLMan / Risuko | 队列与轻量交互参考 |
+
+## 1.0 已实现
+
+- **Rust 核心**：HTTP/HTTPS/FTP 直链、1–32 线程、动态分段、断点续传、全局限速、SQLite 任务库、本地 REST API（`127.0.0.1:18765`）、MCP 服务（`qwget_mcp.exe`）。
+- **Flutter 桌面**：真 Mica / Acrylic、液态玻璃、连续曲率柔边、边缘折射、光追高光、水纹、呼吸光、极光背景、悬浮 Dock、分段进度带。
+- **视频任务**：调用 yt-dlp，安装包内置最新 `yt-dlp.exe`。
+- **浏览器扩展**：右键“使用 QW 下载”、弹窗接管当前页、可选自动接管浏览器原生下载。
+- **安装卸载**：Inno Setup 原生方案，安装到 `C:\Program Files\QWDownloadManager`。
+- **云端构建**：GitHub Actions `windows-latest` 直接产出 EXE、安装包、便携版、扩展包。
+
+## 安装
+
+下载 [Releases](../../releases) 里的：
+
+1. `QWDownloadManager-Setup-1.0.0.exe` — 安装版，带开始菜单 / 桌面快捷方式；
+2. `QWDownloadManager-1.0.0-portable.zip` — 便携版，解压即用；
+3. `QWDownloadManager-1.0.0-extension.zip` — 浏览器扩展（Chrome / Edge 开发者模式加载）。
+
+> 需要 Windows 10/11 x64。安装包已带 VC++ 运行库与 yt-dlp，无需另装环境。
+
+## 浏览器扩展
+
+1. 打开 `chrome://extensions`（Edge 是 `edge://extensions`）；
+2. 打开“开发者模式”，点“加载已解压的扩展程序”，选择解压后的 `extension` 目录；
+3. 保持 QW 下载器运行，右键链接即可“使用 QW 多线程下载”；
+4. 弹窗里可打开“自动接管浏览器下载”，之后浏览器下载会自动转给 QW。
+
+## MCP
+
+`qwget_mcp.exe` 是一个 stdio MCP 服务，暴露 `qw_list` / `qw_add` / `qw_pause` / `qw_resume`。任何 MCP 客户端都可接入，让 AI 直接安排下载任务。需要 QW 主程序处于运行状态（REST 服务在 18765）。
+
+## 从源码构建
+
+```powershell
+# 需要 Rust stable、Flutter stable、Inno Setup 6
+git clone https://github.com/QW351784/QWDownloadManager.git
+cd QWDownloadManager
+pwsh -File scripts/build_windows.ps1
+```
+
+产物在 `dist/`。正常提交只需 push，Actions 会自动构建。
+
+## 目录
+
+```
+app/                 Flutter 桌面端（lib/theme.dart 为管家设计系统移植）
+native/              Rust 引擎（lib.rs 核心，bin/qwget_mcp.rs MCP 服务）
+extension/           MV3 浏览器扩展
+installer/           Inno Setup 脚本
+scripts/             Windows 构建脚本
+.github/workflows/   云端构建
+```
+
+## 路线
+
+- **1.0**（当前）：HTTP 多线程、视频、浏览器接管、MCP、安装包。
+- **1.1**：BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
+- **1.2**：整站抓取、镜像加速、局域网 NAS 推送。
+
+## License
+
+MIT。第三方开源项目的思路与协议见 `THIRD_PARTY_NOTICES.md`。

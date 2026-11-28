@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QW 下载</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<div class="glow"></div>
+<header>
+  <div class="logo">↓</div>
+  <div>
+    <h1>QW 下载</h1>
+    <p>多线程 · 断点续传</p>
+  </div>
+  <span id="dot" class="dot"></span>
+</header>
+<main>
+  <label class="cap">链接</label>
+  <textarea id="url" spellcheck="false" placeholder="http(s):// 或 ftp://"></textarea>
+  <div class="row">
+    <div class="field">
+      <label class="cap">文件名</label>
+      <input id="name" placeholder="自动识别">
+    </div>
+    <div class="field small">
+      <label class="cap">线程</label>
+      <select id="conns">
+        <option>4</option><option selected>8</option><option>16</option><option>24</option><option>32</option>
+      </select>
+    </div>
+  </div>
+  <div class="row gap">
+    <label class="check"><input type="checkbox" id="auto"><span>自动接管浏览器下载</span></label>
+    <span id="hint" class="hint">检测中…</span>
+  </div>
+  <button id="go">开始下载</button>
+</main>
+<footer>Rust 引擎 · 32 线程上限 · 由 QW351784 构建</footer>
+<script src="popup.js"></script>
+</body>
+</html>
