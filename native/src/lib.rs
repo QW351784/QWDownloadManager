@@ -489,8 +489,13 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
                         let mut buf = Vec::new();
                         if resp.read_to_end(&mut buf).is_err() { break; }
                         if buf.is_empty() { finish_seg(&t2.segs, idx); break; }
-                        if file.seek(SeekFrom::Start(pos)).is_ok() && file.write_all(&buf).is_ok() {
-                            let n = buf.len() as u64;
+                        // 窃取发生时本段 end 会被中途缩短，只写回仍属于本段的字节，
+                        // 否则会把窃取走的那一段重复计数，进度超过 100%。
+                        let cur_end = { t2.segs.lock().unwrap().get(idx).map(|s| s.end).unwrap_or(end) };
+                        let allow = ((cur_end.saturating_sub(pos)) as usize).min(buf.len());
+                        if allow == 0 { finish_seg(&t2.segs, idx); break; }
+                        if file.seek(SeekFrom::Start(pos)).is_ok() && file.write_all(&buf[..allow]).is_ok() {
+                            let n = allow as u64;
                             let mut v = t2.segs.lock().unwrap();
                             if let Some(s) = v.get_mut(idx) { s.written = (s.written + n).min(s.end - s.start); }
                             drop(v);
@@ -744,17 +749,19 @@ fn query_id(url: &str) -> i64 {
 }
 
 fn urldecode(s: &str) -> String {
-    let mut out = String::new();
+    // 必须按字节解码后再转 UTF-8：扩展传来的中文文件名是 %E4%B8%AD 这种，
+    // 逐字符转 char 会变成乱码（每个字节被当成一个 Latin-1 字符）。
+    let mut out: Vec<u8> = Vec::new();
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v as char); i += 3; continue; }
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
         }
-        if bytes[i] == b'+' { out.push(' '); } else { out.push(bytes[i] as char); }
+        if bytes[i] == b'+' { out.push(b' '); } else { out.push(bytes[i]); }
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).to_string()
 }
 
 #[cfg(test)]
