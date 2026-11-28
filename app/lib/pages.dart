@@ -124,7 +124,7 @@ class _HomePageState extends State<HomePage> {
                       final t = _tasks[i];
                       return Entrance(
                         index: i,
-                        key: ValueKey('task-${t.id}-${t.status}-${t.progress}'),
+                        key: ValueKey('task-${t.id}'),
                         child: TaskCard(
                           name: t.name,
                           url: t.url,
@@ -282,7 +282,12 @@ class _SettingsPageState extends State<SettingsPage> {
                         padding: const EdgeInsets.only(right: 8),
                         child: _Chip(
                           text: t[1] as String, selected: v == t[0],
-                          onTap: () { Ui.themeMode.value = t[0] as ThemeMode; Ui.save(); setState(() {}); },
+                          onTap: () {
+                            Ui.themeMode.value = t[0] as ThemeMode;
+                            applyMaterial(Ui.material.value, dark: (t[0] as ThemeMode) == ThemeMode.dark || ((t[0] as ThemeMode) == ThemeMode.system && Theme.of(context).brightness == Brightness.dark));
+                            Ui.save();
+                            setState(() {});
+                          },
                         ),
                       ),
                     ),
@@ -867,7 +872,7 @@ class _MainShellState extends State<MainShell> with SingleTickerProviderStateMix
   void initState() {
     super.initState();
     _ticker = createTicker((elapsed) {
-      Ui.tick.value = elapsed.inMilliseconds / 1000.0;
+      if (Ui.perFrameActive) Ui.tick.value = elapsed.inMilliseconds / 1000.0;
     })..start();
     _clip = Timer.periodic(const Duration(seconds: 2), (_) => _watchClipboard());
   }

@@ -209,7 +209,7 @@ impl Engine {
 
     pub fn resume(self: &Arc<Self>, id: i64) {
         if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
-            if t.status.load(Ordering::Relaxed) == 2 || t.status.load(Ordering::Relaxed) == 4 {
+            if t.status.load(Ordering::Relaxed) == 0 || t.status.load(Ordering::Relaxed) == 2 || t.status.load(Ordering::Relaxed) == 4 {
                 self.start(id);
             }
         }
@@ -524,16 +524,14 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     for h in handles { let _ = h.join(); }
     t.speed.store(0, Ordering::Relaxed);
     let done = t.done.load(Ordering::Relaxed);
-    if t.stop.load(Ordering::Relaxed) && t.status.load(Ordering::Relaxed) != 5 {
-        t.status.store(5, Ordering::Relaxed);
-    } else if t.pause.load(Ordering::Relaxed) {
+    if t.pause.load(Ordering::Relaxed) {
         t.status.store(2, Ordering::Relaxed);
+    } else if !t.error.lock().unwrap().is_empty() {
+        t.status.store(4, Ordering::Relaxed);
     } else if done >= total {
         t.status.store(3, Ordering::Relaxed);
         t.total.store(total, Ordering::Relaxed);
         t.done.store(total, Ordering::Relaxed);
-    } else if !t.error.lock().unwrap().is_empty() {
-        t.status.store(4, Ordering::Relaxed);
     } else {
         t.status.store(4, Ordering::Relaxed);
         if t.error.lock().unwrap().is_empty() { *t.error.lock().unwrap() = "下载中断".into(); }
@@ -643,7 +641,7 @@ pub extern "C" fn qw_add_task(url: *const c_char, dir: *const c_char, name: *con
     if n.trim().is_empty() { n = sanitize_name(&u); }
     let k = { let k = cstr(kind); if k.is_empty() { "http".into() } else { k } };
     let id = e.add(&u, &d, &n, conns.max(1) as u8, &k);
-    if k == "http" { e.start(id); }
+    e.start(id);
     to_c(json!({"ok":true,"id":id}).to_string())
 }
 
@@ -724,7 +722,7 @@ fn start_api(e: Arc<Engine>) {
                     match k { "url" => u = v, "dir" => d = v, "name" => n = v, "conns" => conns = v.parse().unwrap_or(8), "kind" => kind = v, _ => {} }
                 }
                 let id = e.add(&u, &d, &n, conns.max(1) as u8, &kind);
-                if kind == "http" { e.start(id); }
+                e.start(id);
                 json!({"ok":true,"id":id}).to_string()
             } else if url.starts_with("/api/pause") {
                 let id = query_id(&url); e.pause(id); json!({"ok":true}).to_string()

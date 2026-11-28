@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/legacy.dart';
 
 import 'bridge.dart';
+import 'glass_shader.dart';
 import 'pages.dart';
 import 'state.dart';
 import 'theme.dart';
@@ -14,6 +15,7 @@ import 'window_fx.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Ui.load();
+  if (Platform.isWindows) { await GlassShader.load(); }
 
   final support = await getApplicationSupportDirectory();
   final downloads = await getDownloadsDirectory() ?? support;
