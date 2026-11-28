@@ -44,3 +44,19 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 | M | idm | IDM 兼容层 | 闭源，仅兼容，不可源码移植 |
 
 UI 中未接入的引擎显示“移植中”，禁用选择，避免选了空实现导致任务失败；对应批次完成后自动启用，字母位置不变。
+
+## 界面主体与安装器
+
+- 界面主体沿用 QW 安全电脑管家 1.1 的液态玻璃设计系统：`theme.dart`、`glass_shader.dart`、悬浮 Dock、连续曲率圆角、呼吸光、极光背景、按需 16ms 动画时钟。
+- 借鉴 12/13 款的功能布局：IDM 的分类/队列/浏览器接管，Gopeed/Motrix 的简洁任务卡，AB 的信息密度，JDownloader 的插件能力标签，Ghost 的分段进度带，MDM 的线程数展示；不另起一套视觉。
+- 设置页新增：动画预设（全部关闭/均衡/全部开启）+ 单项开关、开机自启动（HKCU Run，Rust 写入）、引擎能力标签。
+- 安装/卸载改为管家同款链路：Rust SFX `qw_setup.exe` 在末尾追加 payload.zip + trailer，解压到临时目录后拉起 Flutter 安装向导；不再套 Inno。`QWDownloadManager-Setup.exe` / `QWDownloadManager-Uninstall.exe` 是同一份 Flutter 二进制按文件名分流；复制、推荐目录、快捷方式、注册表、卸载清理由 `native/src/installer.rs` 执行。
+
+安装器 Rust 入口：
+
+- `qw_recommend_install_dir` — NVMe > SSD > HDD，同档非系统盘、剩余空间大的优先。
+- `qw_install_precheck` — 检查主程序、Flutter 运行库、核心 DLL、data 目录。
+- `qw_install_run` — 复制、快捷方式、自启动、卸载登记、覆盖升级。
+- `qw_uninstall_run` — 结束占用进程、删目录/配置/快捷方式/注册表，必要时登记下次登录清理。
+- `qw_ensure_elevated` — 安装、卸载都按需 UAC 提权，默认管理员权限。
+- `qw_install_progress` — Flutter 每 120ms 轮询复制进度。

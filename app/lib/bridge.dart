@@ -18,6 +18,12 @@ typedef _CancelC = Void Function(Int64, Int32);
 typedef _CancelD = void Function(int, int);
 typedef _LimitC = Void Function(Uint64);
 typedef _LimitD = void Function(int);
+typedef _AutoSetC = Pointer<Utf8> Function(Int32);
+typedef _AutoSetD = Pointer<Utf8> Function(int);
+typedef _Str1C = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _Str1D = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _Str2C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _Str2D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 
 class TaskItem {
   final int id;
@@ -100,6 +106,16 @@ class QwBridge {
   _FreeD? _free;
   _StrD? _version;
   _StrD? _engines;
+  _StrD? _autostartGet;
+  _AutoSetD? _autostartSet;
+  _StrD? _passwordState;
+  _Str1D? _passwordSet;
+  _Str1D? _passwordVerify;
+  _StrD? _passwordClear;
+  _Str2D? _checkUpdate;
+  _Str2D? _downloadUpdate;
+  _StrD? _autoupdateGet;
+  _AutoSetD? _autoupdateSet;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -115,6 +131,16 @@ class QwBridge {
     _free = lib.lookupFunction<_FreeC, _FreeD>('qw_free_string');
     _version = lib.lookupFunction<_StrC, _StrD>('qw_version');
     _engines = lib.lookupFunction<_StrC, _StrD>('qw_engines');
+    _autostartGet = lib.lookupFunction<_StrC, _StrD>('qw_autostart_get');
+    _autostartSet = lib.lookupFunction<_AutoSetC, _AutoSetD>('qw_autostart_set');
+    _passwordState = lib.lookupFunction<_StrC, _StrD>('qw_password_state');
+    _passwordSet = lib.lookupFunction<_Str1C, _Str1D>('qw_password_set');
+    _passwordVerify = lib.lookupFunction<_Str1C, _Str1D>('qw_password_verify');
+    _passwordClear = lib.lookupFunction<_StrC, _StrD>('qw_password_clear');
+    _checkUpdate = lib.lookupFunction<_Str2C, _Str2D>('qw_check_update');
+    _downloadUpdate = lib.lookupFunction<_Str2C, _Str2D>('qw_download_update');
+    _autoupdateGet = lib.lookupFunction<_StrC, _StrD>('qw_autoupdate_get');
+    _autoupdateSet = lib.lookupFunction<_AutoSetC, _AutoSetD>('qw_autoupdate_set');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -177,6 +203,83 @@ class QwBridge {
   void setLimit(int kbps) { if (open()) _limit!(kbps); }
   String clipboard() => open() ? _take(_clipboard!()) : '';
   String enginesJson() => _engines == null ? '' : _take(_engines!());
+
+  bool autostartGet() {
+    if (!open() || _autostartGet == null) return false;
+    try {
+      final j = jsonDecode(_take(_autostartGet!())) as Map<String, dynamic>;
+      return j['enabled'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool autostartSet(bool on) {
+    if (!open() || _autostartSet == null) return false;
+    try {
+      final j = jsonDecode(_take(_autostartSet!(on ? 1 : 0))) as Map<String, dynamic>;
+      return j['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Map<String, dynamic> _json(Pointer<Utf8> p) {
+    try {
+      final v = jsonDecode(_take(p));
+      if (v is Map<String, dynamic>) return v;
+    } catch (_) {}
+    return {'success': false};
+  }
+
+  Map<String, dynamic> passwordState() => open() && _passwordState != null ? _json(_passwordState!()) : {'success': false};
+  Map<String, dynamic> passwordClear() => open() && _passwordClear != null ? _json(_passwordClear!()) : {'success': false};
+
+  Map<String, dynamic> passwordSet(String pwd) {
+    if (!open() || _passwordSet == null) return {'success': false};
+    final a = pwd.toNativeUtf8();
+    try { return _json(_passwordSet!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> passwordVerify(String pwd) {
+    if (!open() || _passwordVerify == null) return {'success': false};
+    final a = pwd.toNativeUtf8();
+    try { return _json(_passwordVerify!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> checkUpdate(String repo, String current) {
+    if (!open() || _checkUpdate == null) return {'success': false};
+    final a = repo.toNativeUtf8();
+    final b = current.toNativeUtf8();
+    try { return _json(_checkUpdate!(a, b)); } finally { malloc.free(a); malloc.free(b); }
+  }
+
+  Map<String, dynamic> downloadUpdate(String url, String dst) {
+    if (!open() || _downloadUpdate == null) return {'success': false};
+    final a = url.toNativeUtf8();
+    final b = dst.toNativeUtf8();
+    try { return _json(_downloadUpdate!(a, b)); } finally { malloc.free(a); malloc.free(b); }
+  }
+
+  bool autoupdateGet() {
+    if (!open() || _autoupdateGet == null) return true;
+    try {
+      final j = jsonDecode(_take(_autoupdateGet!())) as Map<String, dynamic>;
+      return (j['data'] as Map?)?['enabled'] != false;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  bool autoupdateSet(bool on) {
+    if (!open() || _autoupdateSet == null) return false;
+    try {
+      final j = jsonDecode(_take(_autoupdateSet!(on ? 1 : 0))) as Map<String, dynamic>;
+      return j['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   String version() => open() ? _take(_version!()) : '1.0.0';
 }

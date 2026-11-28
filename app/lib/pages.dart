@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'bridge.dart';
 import 'state.dart';
 import 'theme.dart';
+import 'update_util.dart';
 import 'widgets.dart';
 import 'window_fx.dart';
 
@@ -226,9 +227,17 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  final TextEditingController _pwdCtrl = TextEditingController();
+  bool _pwdOn = false;
+
   @override
   void initState() {
     super.initState();
+    final st = QwBridge.instance.passwordState();
+    if (st['success'] == true && st['data'] is Map) {
+      final d = st['data'] as Map;
+      _pwdOn = d['enabled'] == true || d['has_password'] == true;
+    }
     if (Ui.downloadDir.value.isEmpty) {
       getDownloadsDirectory().then((d) {
         if (d != null) setState(() => Ui.downloadDir.value = d.path);
@@ -239,6 +248,153 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _pickDir() async {
     final d = await getDownloadsDirectory();
     if (d != null) { setState(() => Ui.downloadDir.value = d.path); Ui.save(); }
+  }
+
+  Future<void> _setAutostart(bool v) async {
+    final ok = QwBridge.instance.autostartSet(v);
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('开机自启动写入失败，请检查注册表权限')),
+      );
+      return;
+    }
+    Ui.autostart.value = QwBridge.instance.autostartGet();
+    await Ui.save();
+    if (mounted) setState(() {});
+  }
+
+  void _setAutoUpdate(bool v) {
+    Ui.autoUpdate.value = v;
+    QwBridge.instance.autoupdateSet(v);
+    setState(() {});
+  }
+
+  String _updateMsg = '';
+  Map<String, dynamic>? _updateData;
+  bool _checking = false;
+
+  Future<void> _manualCheck() async {
+    setState(() {
+      _checking = true;
+      _updateMsg = '检查中…';
+    });
+    final cur = QwBridge.instance.version();
+    final r = await UpdateUtil.check(cur);
+    if (!mounted) return;
+    if (r['success'] != true || r['data'] is! Map) {
+      setState(() {
+        _checking = false;
+        _updateMsg = r['message']?.toString() ?? '检查失败';
+      });
+      return;
+    }
+    final d = Map<String, dynamic>.from(r['data'] as Map);
+    final has = await UpdateUtil.shouldUpdate(d, cur);
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _updateData = has ? d : null;
+      _updateMsg = has
+          ? '有新版本 ${d['latest'] ?? ''}，可下载安装'
+          : '已是最新版本 ${d['latest'] ?? cur}';
+    });
+  }
+
+  Future<void> _installUpdate() async {
+    final d = _updateData;
+    if (d == null) return;
+    final url = d['download_url']?.toString() ?? '';
+    if (url.isEmpty) return;
+    setState(() => _updateMsg = '正在下载新版本…');
+    final dst = '${Directory.systemTemp.path}${Platform.pathSeparator}'
+        'QWDownloadManager-update-${DateTime.now().millisecondsSinceEpoch}.exe';
+    final dl = await UpdateUtil.download(url, dst);
+    if (dl['success'] != true || !File(dst).existsSync()) {
+      if (mounted) setState(() => _updateMsg = '下载失败：${dl['message'] ?? ''}');
+      return;
+    }
+    final dir = File(Platform.resolvedExecutable).parent.path;
+    final stamp = d['download_updated_at']?.toString().isNotEmpty == true
+        ? d['download_updated_at'].toString()
+        : (d['published_at']?.toString() ?? '');
+    await Process.start(dst, ['--setup', '--silent', '--dir=$dir', '--asset-time=$stamp'],
+        mode: ProcessStartMode.detached);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    exit(0);
+  }
+
+  @override
+  void dispose() {
+    _pwdCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<String?> _askPwd(String title, String hint) async {
+    _pwdCtrl.clear();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: _pwdCtrl,
+          obscureText: true,
+          autofocus: true,
+          decoration: InputDecoration(hintText: hint, isDense: true),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, _pwdCtrl.text), child: const Text('确定')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _enablePwd() async {
+    final p = await _askPwd('设置卸载密码', '至少 8 位');
+    if (p == null || !mounted) return;
+    final r = QwBridge.instance.passwordSet(p);
+    if (r['success'] == true) {
+      setState(() => _pwdOn = true);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '设置失败')));
+    }
+  }
+
+  Future<void> _changePwd() async {
+    final old = await _askPwd('验证旧密码', '输入当前密码');
+    if (old == null || !mounted) return;
+    final v = QwBridge.instance.passwordVerify(old);
+    if (v['success'] != true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
+      }
+      return;
+    }
+    final np = await _askPwd('设置新密码', '至少 8 位');
+    if (np == null || !mounted) return;
+    final r = QwBridge.instance.passwordSet(np);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '修改失败')));
+    }
+  }
+
+  Future<void> _disablePwd() async {
+    final p = await _askPwd('验证密码后关闭', '输入当前密码');
+    if (p == null || !mounted) return;
+    final v = QwBridge.instance.passwordVerify(p);
+    if (v['success'] != true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
+      }
+      return;
+    }
+    final r = QwBridge.instance.passwordClear();
+    if (r['success'] == true) {
+      setState(() => _pwdOn = false);
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '关闭失败')));
+    }
   }
 
   @override
@@ -252,11 +408,17 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '外观',
           children: [
-            _RowLabel('窗口材质', 'Mica 由 DWM 合成；液态玻璃在应用内实时模糊'),
+            _RowLabel('窗口材质', '管家 1.1 同款五档：智能混搭 / Win11 云母 / Win7 Aero / 液态玻璃 / 纯色'),
             Wrap(
               spacing: 8, runSpacing: 8,
               children: [
-                for (final m in const [['auto', '智能云母'], ['mica', '云母'], ['aero', '亚克力'], ['glass', '液态玻璃'], ['solid', '纯净']])
+                for (final m in const [
+                  ['auto', '智能混搭'],
+                  ['mica', 'Windows 11 云母'],
+                  ['aero', 'Windows 7 Aero'],
+                  ['glass', '液态玻璃'],
+                  ['solid', '纯色'],
+                ])
                   ValueListenableBuilder<String>(
                     valueListenable: Ui.material,
                     builder: (c, v, _) => _Chip(
@@ -271,6 +433,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
               ],
             ),
+            const SizedBox(height: 8),
+            Text('默认智能混搭：按钮和选项是液态玻璃，窗口背景是 Win11 云母。想整窗云母、Win7 Aero 通透感或最省性能的纯色，再手动切。',
+              style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
             const SizedBox(height: 14),
             ValueListenableBuilder<ThemeMode>(
               valueListenable: Ui.themeMode,
@@ -298,9 +463,9 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 12),
         _Section(
-          title: '动画与性能',
+          title: '动画效果',
           children: [
-            _RowLabel('动画开关', '低配机器可全关；关闭后不再挂载对应绘制层，省 GPU'),
+            _RowLabel('动画效果', '想关哪个就关哪个；关闭后对应绘制层不再挂载，省 GPU'),
             Wrap(
               spacing: 8, runSpacing: 8,
               children: [
@@ -320,7 +485,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '下载引擎',
           children: [
-            _RowLabel('引擎顺序', 'A 是默认且永远第一；B–L 按固定字母顺序，完成一个启用一个'),
+            _RowLabel('引擎顺序', 'A 是默认且永远第一；B–M 按固定字母顺序，完成一个启用一个'),
             Wrap(
               spacing: 8, runSpacing: 8,
               children: [
@@ -376,6 +541,58 @@ class _SettingsPageState extends State<SettingsPage> {
                 value: v, onChanged: (x) { Ui.clipboardWatch.value = x; Ui.save(); },
               ),
             ),
+            const SizedBox(height: 6),
+            ValueListenableBuilder<bool>(
+              valueListenable: Ui.autostart,
+              builder: (c, v, _) => _SwitchRow(
+                title: '开机自启动',
+                subtitle: '登录 Windows 后自动启动；写在当前用户 HKCU，不需要管理员',
+                value: v,
+                onChanged: _setAutostart,
+              ),
+            ),
+            const SizedBox(height: 6),
+            ValueListenableBuilder<bool>(
+              valueListenable: Ui.autoUpdate,
+              builder: (c, v, _) => _SwitchRow(
+                title: '自动检查更新',
+                subtitle: '启动时检查 GitHub Release；版本号相同但重新发布也会升级',
+                value: v,
+                onChanged: _setAutoUpdate,
+              ),
+            ),
+            const SizedBox(height: 8),
+            _RowLabel('软件更新', '当前 ${QwBridge.instance.version()} · GitHub QW351784/QWDownloadManager'),
+            Row(children: [
+              Expanded(child: Text(_updateMsg.isEmpty ? '需要时手动检查一次' : _updateMsg,
+                style: TextStyle(fontSize: 11, color: dark ? Colors.white54 : Colors.black45))),
+              if (_updateData != null)
+                TextButton(onPressed: _installUpdate, child: const Text('下载并安装')),
+              TextButton(
+                onPressed: _checking ? null : _manualCheck,
+                child: Text(_checking ? '检查中' : '检查更新'),
+              ),
+            ]),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _Section(
+          title: '安全',
+          children: [
+            _SwitchRow(
+              title: '密码保护',
+              subtitle: '开启后打开软件、卸载、关闭保护都需要验证密码；连续错误 5 次锁定 60 秒',
+              value: _pwdOn,
+              onChanged: (v) => v ? _enablePwd() : _disablePwd(),
+            ),
+            if (_pwdOn) ...[
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(child: Text('已启用。修改密码前会先验证旧密码。',
+                  style: TextStyle(fontSize: 11.5, color: dark ? Colors.white54 : Colors.black45))),
+                TextButton(onPressed: _changePwd, child: const Text('修改密码')),
+              ]),
+            ],
           ],
         ),
         const SizedBox(height: 12),
@@ -607,12 +824,18 @@ class _EngineChip extends StatelessWidget {
                   Row(
                     children: [
                       Container(width: 5, height: 5, decoration: BoxDecoration(shape: BoxShape.circle,
-                        color: engine.ready ? const Color(0xFF33C47A) : (engine.compat ? const Color(0xFFE0A23A) : (dark ? Colors.white24 : Colors.black26))),
+                        color: engine.ready ? const Color(0xFF33C47A) : (engine.compat ? const Color(0xFFE0A23A) : (dark ? Colors.white24 : Colors.black26)))),
                       const SizedBox(width: 5),
                       Expanded(child: Text(engine.ready ? '可用' : (engine.compat ? '仅兼容' : '移植中'), maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 9.5, color: dark ? Colors.white38 : Colors.black38))),
                     ],
                   ),
+                  if (engine.caps.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(engine.caps.join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 8.5, height: 1.2,
+                        color: enabled ? (dark ? Colors.white38 : Colors.black38) : (dark ? Colors.white24 : Colors.black26))),
+                  ],
                 ],
               ),
             ),
@@ -628,7 +851,7 @@ class _EngineChip extends StatelessWidget {
 class _Chip extends StatelessWidget {
   final String text;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   const _Chip({required this.text, required this.selected, required this.onTap});
   @override
   Widget build(BuildContext context) {
@@ -978,6 +1201,108 @@ class _MainShellState extends State<MainShell> with WindowListener {
       try { windowManager.addListener(this); } catch (_) {}
     }
     _clip = Timer.periodic(const Duration(seconds: 2), (_) => _watchClipboard());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _startupPasswordGate());
+  }
+
+  /// 管家同款：密码保护开启后，每次打开主程序先验证身份。
+  Future<void> _startupPasswordGate() async {
+    final st = QwBridge.instance.passwordState();
+    if (st['success'] != true || st['data'] is! Map) return;
+    final enabled = (st['data'] as Map)['enabled'] == true;
+    if (!enabled || !mounted) return;
+    final ctrl = TextEditingController();
+    var err = '';
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('需要验证身份'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('密码保护已开启，请输入密码打开 QW 下载管理器。'),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctrl,
+              obscureText: true,
+              autofocus: true,
+              decoration: InputDecoration(hintText: '输入密码', isDense: true, errorText: err.isEmpty ? null : err),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('退出')),
+            FilledButton(
+              onPressed: () {
+                final r = QwBridge.instance.passwordVerify(ctrl.text);
+                if (r['success'] == true) {
+                  Navigator.pop(ctx, true);
+                } else {
+                  setS(() => err = r['message']?.toString() ?? '密码错误');
+                }
+              },
+              child: const Text('验证'),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (ok != true && mounted) exit(0);
+  }
+
+  bool _allowClose = false;
+
+  @override
+  void onWindowClose() async {
+    if (_allowClose) return;
+    final st = QwBridge.instance.passwordState();
+    final enabled = st['success'] == true &&
+        st['data'] is Map &&
+        (st['data'] as Map)['enabled'] == true;
+    if (enabled && mounted) {
+      final ctrl = TextEditingController();
+      var err = '';
+      final ok = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setS) => AlertDialog(
+            title: const Text('退出需要验证'),
+            content: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('密码保护已开启，输入密码后才能退出。'),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                obscureText: true,
+                autofocus: true,
+                decoration: InputDecoration(hintText: '输入密码', isDense: true, errorText: err.isEmpty ? null : err),
+              ),
+            ]),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              FilledButton(
+                onPressed: () {
+                  final r = QwBridge.instance.passwordVerify(ctrl.text);
+                  if (r['success'] == true) {
+                    Navigator.pop(ctx, true);
+                  } else {
+                    setS(() => err = r['message']?.toString() ?? '密码错误');
+                  }
+                },
+                child: const Text('退出'),
+              ),
+            ],
+          ),
+        ),
+      );
+      ctrl.dispose();
+      if (ok != true) return;
+    }
+    _allowClose = true;
+    try {
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy();
+    } catch (_) {}
+    exit(0);
   }
 
   void _watchClipboard() {
@@ -1013,7 +1338,6 @@ class _MainShellState extends State<MainShell> with WindowListener {
     final need = Ui.perFrameActive && !_animPaused;
     if (need && _tickerTimer == null) {
       _tickerTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
-        if (!Ui.tick.hasListeners) return;
         Ui.tick.value = _clock.elapsedMicroseconds / 1000000.0;
       });
     } else if (!need && _tickerTimer != null) {

@@ -30,7 +30,7 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 - **Flutter 桌面**：真 Mica / Acrylic、液态玻璃、连续曲率柔边、边缘折射、光追高光、水纹、呼吸光、极光背景、悬浮 Dock、分段进度带。
 - **视频任务**：调用 yt-dlp，安装包内置最新 `yt-dlp.exe`。
 - **浏览器扩展**：右键“使用 QW 下载”、弹窗接管当前页、可选自动接管浏览器原生下载。
-- **安装卸载**：Inno Setup 原生方案，安装到 `C:\Program Files\QWDownloadManager`。
+- **安装卸载**：Rust SFX 单文件（不套 Inno）；解压后由 Rust + Flutter 安装向导执行，自动推荐 NVMe/SSD/非系统盘位置，写入开始菜单、桌面快捷方式、开机自启动和卸载登记；安装、卸载默认管理员权限。
 - **云端构建**：GitHub Actions `windows-latest` 直接产出 EXE、安装包、扩展包。
 
 ## 安装
@@ -56,7 +56,7 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 ## 从源码构建
 
 ```powershell
-# 需要 Rust stable、Flutter stable、Inno Setup 6
+# 需要 Rust stable、Flutter stable
 git clone https://github.com/QW351784/QWDownloadManager.git
 cd QWDownloadManager
 pwsh -File scripts/build_windows.ps1
@@ -70,7 +70,7 @@ pwsh -File scripts/build_windows.ps1
 app/                 Flutter 桌面端（lib/theme.dart 为管家设计系统移植）
 native/              Rust 引擎（lib.rs 核心，bin/qwget_mcp.rs MCP 服务）
 extension/           MV3 浏览器扩展
-installer/           Inno Setup 脚本
+installer/           旧 Inno 脚本（已不再参与构建）
 scripts/             Windows 构建脚本
 .github/workflows/   云端构建
 ```

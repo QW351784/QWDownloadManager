@@ -16,7 +16,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+pub mod autostart;
 pub mod engines;
+pub mod installer;
+pub mod security;
+pub mod update;
 
 pub const VERSION: &str = "1.0.0";
 const MIN_STEAL: u64 = 256 * 1024;

@@ -1,5 +1,5 @@
 # QW 多线程下载管理器 — Windows 构建脚本
-# 只在 Windows + Flutter SDK + Rust + Inno Setup 6 的机器上跑；
+# 只在 Windows + Flutter SDK + Rust 的机器上跑；
 # 正常走 GitHub Actions，本地不需要执行。
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +38,14 @@ Write-Host '== 4/6 组装运行时 ==' -ForegroundColor Cyan
 Copy-Item native/target/release/qwget_core.dll $Out -Force
 Copy-Item native/target/release/qwget_mcp.exe $Out -Force
 
+# 安装 / 卸载向导和主程序是同一份 Flutter 二进制，按文件名分流：
+# QWDownloadManager-Setup.exe / QWDownloadManager-Uninstall.exe
+if (-not (Test-Path (Join-Path $Out 'QWDownloadManager.exe'))) {
+  throw '找不到 QWDownloadManager.exe，Flutter 产物名可能没改成功'
+}
+Copy-Item (Join-Path $Out 'QWDownloadManager.exe') (Join-Path $Out 'QWDownloadManager-Setup.exe') -Force
+Copy-Item (Join-Path $Out 'QWDownloadManager.exe') (Join-Path $Out 'QWDownloadManager-Uninstall.exe') -Force
+
 # VC++ 运行库：目标机器不一定装过，随包带上最稳
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (Test-Path $vswhere) {
@@ -69,14 +77,28 @@ try {
   Write-Warning 'yt-dlp 下载失败，视频功能需要用户自行安装 yt-dlp'
 }
 
-Write-Host '== 5/6 安装包 ==' -ForegroundColor Cyan
-$iscc = @(
-  "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-  "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $iscc) { throw '未找到 Inno Setup 6 的 ISCC.exe' }
-& $iscc installer/QWDownloadManager.iss
-if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+Write-Host '== 5/6 单文件安装器（Rust SFX）==' -ForegroundColor Cyan
+# 不再套 Inno Setup：qw_setup.exe 末尾直接追加 payload.zip + 24 字节 trailer，
+# 双击后解压到临时目录，再拉起 QWDownloadManager.exe --setup。
+$dist = Join-Path $Root 'dist'
+New-Item -ItemType Directory -Path $dist -Force | Out-Null
+$payload = Join-Path $Root 'payload.zip'
+if (Test-Path $payload) { Remove-Item $payload -Force }
+Compress-Archive -Path "$Out\*" -DestinationPath $payload -CompressionLevel Optimal -Force
+
+$setupOut = Join-Path $dist 'QWDownloadManager-Setup-1.0.0.exe'
+Copy-Item 'native/target/release/qw_setup.exe' $setupOut -Force
+$payloadBytes = [IO.File]::ReadAllBytes($payload)
+$fs = [IO.File]::Open($setupOut, 'Append', 'Write')
+$off = [uint64]$fs.Length
+$fs.Write($payloadBytes, 0, $payloadBytes.Length)
+$tr = New-Object byte[] 24
+[BitConverter]::GetBytes([uint64]$off).CopyTo($tr, 0)
+[BitConverter]::GetBytes([uint64]$payloadBytes.Length).CopyTo($tr, 8)
+[Text.Encoding]::ASCII.GetBytes('QWPAY1!!').CopyTo($tr, 16)
+$fs.Write($tr, 0, 24)
+$fs.Close()
+Remove-Item $payload -Force
 
 Write-Host '== 6/6 完成 ==' -ForegroundColor Green
 Compress-Archive -Path 'extension/*' -DestinationPath (Join-Path $Root 'dist/QWDownloadManager-1.0.0-extension.zip') -Force

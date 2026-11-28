@@ -8,14 +8,62 @@ import 'package:window_manager/legacy.dart';
 import 'bridge.dart';
 import 'glass_shader.dart';
 import 'pages.dart';
+import 'setup_app.dart';
 import 'state.dart';
 import 'theme.dart';
+import 'update_util.dart';
 import 'window_fx.dart';
 
-Future<void> main() async {
+String _argValue(List<String> args, String prefix) {
+  for (final a in args) {
+    if (a.startsWith(prefix)) return a.substring(prefix.length);
+  }
+  return '';
+}
+
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   await Ui.load();
   if (Platform.isWindows) { await GlassShader.load(); }
+
+  // 同一份二进制按参数 / 文件名分流：安装向导、卸载向导、主程序。
+  if (Platform.isWindows) {
+    final exeName = Platform.resolvedExecutable
+        .split(Platform.pathSeparator)
+        .last
+        .toLowerCase();
+    final setup = args.contains('--setup') || exeName.contains('setup');
+    final uninstall = args.contains('--uninstall') || exeName.contains('uninstall');
+    if (setup || uninstall) {
+      final silent = args.contains('--silent');
+      final dirArg = _argValue(args, '--dir=');
+      await windowManager.ensureInitialized();
+      const opts = WindowOptions(
+        size: Size(900, 620),
+        minimumSize: Size(880, 600),
+        center: true,
+        title: 'QW 多线程下载管理器',
+        backgroundColor: Colors.transparent,
+      );
+      await windowManager.waitUntilReadyToShow(opts, () async {
+        if (silent) {
+          await windowManager.hide();
+        } else {
+          await windowManager.show();
+          await windowManager.focus();
+        }
+      });
+      await windowManager.setResizable(false);
+      await windowManager.setMaximizable(false);
+      runApp(SetupApp(
+        uninstall: uninstall,
+        silent: silent,
+        initialDir: dirArg.isEmpty ? null : dirArg,
+        assetTime: _argValue(args, '--asset-time='),
+      ));
+      return;
+    }
+  }
 
   final support = await getApplicationSupportDirectory();
   final downloads = await getDownloadsDirectory() ?? support;
@@ -23,6 +71,9 @@ Future<void> main() async {
   QwBridge.instance.init('${dbDir.path}/tasks.db', downloads.path);
   if (Ui.downloadDir.value.isEmpty) Ui.downloadDir.value = downloads.path;
   QwBridge.instance.setLimit(Ui.speedLimit.value);
+  // 注册表是唯一事实来源：用户在系统设置里删掉启动项后，这里要跟着回落。
+  Ui.autostart.value = QwBridge.instance.autostartGet();
+  Ui.autoUpdate.value = QwBridge.instance.autoupdateGet();
 
   if (Platform.isWindows) {
     await windowManager.ensureInitialized();
@@ -38,12 +89,47 @@ Future<void> main() async {
       await windowManager.show();
       await windowManager.focus();
     });
+    // 关闭窗口先走 MainShell.onWindowClose，密码保护开启时在这里验一次。
+    await windowManager.setPreventClose(true);
     final systemDark = WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
     final dark = Ui.themeMode.value == ThemeMode.dark || (Ui.themeMode.value == ThemeMode.system && systemDark);
     await applyMaterial(Ui.material.value, dark: dark);
   }
 
   runApp(const QwApp());
+  if (Platform.isWindows && Ui.autoUpdate.value) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => autoUpdateCheck());
+  }
+}
+
+/// 启动后后台检查一次。发现新版本（含同版本重发）就静默下载安装包，
+/// 拉起安装器 `--silent` 覆盖升级，安装器写回发布时间基线。
+Future<void> autoUpdateCheck() async {
+  try {
+    final cur = QwBridge.instance.version();
+    final r = await UpdateUtil.check(cur);
+    if (r['success'] != true || r['data'] is! Map) return;
+    final d = Map<String, dynamic>.from(r['data'] as Map);
+    if (!await UpdateUtil.shouldUpdate(d, cur)) return;
+
+    final url = d['download_url']?.toString() ?? '';
+    if (url.isEmpty) return;
+    final tmp = Directory.systemTemp.createTempSync('qw-update-').path;
+    final dst = '${tmp}${Platform.pathSeparator}QWDownloadManager-Setup.exe';
+    final dl = await UpdateUtil.download(url, dst);
+    if (dl['success'] != true || !File(dst).existsSync()) return;
+
+    final appDir = File(Platform.resolvedExecutable).parent.path;
+    final stamp = d['download_updated_at']?.toString().isNotEmpty == true
+        ? d['download_updated_at'].toString()
+        : (d['published_at']?.toString() ?? '');
+    await Process.start(dst, ['--setup', '--silent', '--dir=$appDir', '--asset-time=$stamp'],
+        mode: ProcessStartMode.detached);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    exit(0);
+  } catch (_) {
+    // 自动更新失败不打扰正常下载，下次启动再试。
+  }
 }
 
 class QwApp extends StatelessWidget {
