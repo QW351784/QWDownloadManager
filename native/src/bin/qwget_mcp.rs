@@ -7,7 +7,10 @@ fn api(path: &str) -> String {
     let url = format!("http://127.0.0.1:18765{path}");
     match reqwest::blocking::Client::new().get(&url).send() {
         Ok(r) => r.text().unwrap_or_else(|_| "{}".into()),
-        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", e.to_string().replace('"', "'")),
+        Err(e) => format!(
+            "{{\"ok\":false,\"error\":\"{}\"}}",
+            e.to_string().replace('"', "'")
+        ),
     }
 }
 
@@ -23,14 +26,20 @@ fn tools() -> serde_json::Value {
 }
 
 fn quote(s: &str) -> String {
-    s.replace('%', "%25").replace('&', "%26").replace('=', "%3D").replace(' ', "%20")
+    s.replace('%', "%25")
+        .replace('&', "%26")
+        .replace('=', "%3D")
+        .replace(' ', "%20")
 }
 
 fn main() {
     let stdin = io::stdin();
     let mut out = io::stdout();
     for line in stdin.lock().lines().flatten() {
-        let v: serde_json::Value = match serde_json::from_str(&line) { Ok(v) => v, Err(_) => continue };
+        let v: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
         let id = v.get("id").cloned().unwrap_or(serde_json::Value::Null);
         let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let result = match method {
@@ -50,18 +59,32 @@ fn main() {
                         let nm = args["name"].as_str().unwrap_or("");
                         let conns = args["conns"].as_i64().unwrap_or(8);
                         let kind = args["kind"].as_str().unwrap_or("http");
-                        api(&format!("/api/add?url={}&dir={}&name={}&conns={}&kind={}",
-                            quote(url), quote(dir), quote(nm), conns, quote(kind)))
+                        api(&format!(
+                            "/api/add?url={}&dir={}&name={}&conns={}&kind={}",
+                            quote(url),
+                            quote(dir),
+                            quote(nm),
+                            conns,
+                            quote(kind)
+                        ))
                     }
-                    "qw_pause" => api(&format!("/api/pause?id={}", args["id"].as_i64().unwrap_or(0))),
-                    "qw_resume" => api(&format!("/api/resume?id={}", args["id"].as_i64().unwrap_or(0))),
+                    "qw_pause" => api(&format!(
+                        "/api/pause?id={}",
+                        args["id"].as_i64().unwrap_or(0)
+                    )),
+                    "qw_resume" => api(&format!(
+                        "/api/resume?id={}",
+                        args["id"].as_i64().unwrap_or(0)
+                    )),
                     _ => "{\"ok\":false}".into(),
                 };
                 serde_json::json!({"content":[{"type":"text","text":text}]})
             }
             _ => serde_json::Value::Null,
         };
-        if result.is_null() { continue; }
+        if result.is_null() {
+            continue;
+        }
         let msg = serde_json::json!({"jsonrpc":"2.0","id":id,"result":result});
         let _ = writeln!(out, "{}", msg);
         let _ = out.flush();

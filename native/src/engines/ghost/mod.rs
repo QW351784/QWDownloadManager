@@ -1,0 +1,12 @@
+//! Ghost Downloader 3 的 Rust 逐行移植。
+//!
+//! 上游：https://github.com/XiaoYouChR/Ghost-Downloader-3
+//! 许可证：GPL-3.0；本模块按 GPL/AGPL 兼容方式移植。
+//! 当前批次：任务模型、状态机、文件名处理；HTTP 分段任务随后接入。
+
+pub mod filesystem;
+pub mod task;
+
+pub use task::{
+    RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep,
+};

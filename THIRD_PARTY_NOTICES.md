@@ -1,6 +1,6 @@
 # 第三方说明
 
-本项目是独立实现，没有复制下列项目的源代码；仅在功能设计与交互上参考：
+本项目包含对下列项目的**源码逐行移植**。移植部分按 AGPL-3.0-or-later 发布，并保留上游版权与许可证；未移植部分仍为独立实现。
 
 - FluxDown（AGPL-3.0）— Rust 引擎、工作窃取分段、MCP 思路
 - Ghost Downloader 3（GPL-3.0）— 抗劣化连接、免合并写盘思路
@@ -20,3 +20,11 @@
 - Inno Setup 简体中文语言文件 ChineseSimplified.isl（维护者 Zhenghan Yang）
 
 界面字体：Noto Sans SC（SIL Open Font License 1.1）。
+
+## 源码移植
+
+- **Ghost Downloader 3** — https://github.com/XiaoYouChR/Ghost-Downloader-3
+  - Copyright © 2023-2026 XiaoYouChR
+  - 许可证：GPL-3.0
+  - 移植文件：`native/src/engines/ghost/filesystem.rs`、`native/src/engines/ghost/task.rs`
+  - 说明：按 GPL-3.0 与 AGPL-3.0 兼容方式并入本项目；修改后的版本仍受 AGPL-3.0 约束。

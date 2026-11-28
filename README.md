@@ -6,7 +6,7 @@
 ![status](https://img.shields.io/badge/build-GitHub%20Actions-2F7BFF)
 ![engine](https://img.shields.io/badge/engine-Rust%201.0-000000)
 ![ui](https://img.shields.io/badge/UI-Flutter-46B5F5)
-![license](https://img.shields.io/badge/license-MIT-1FAF62)
+![license](https://img.shields.io/badge/license-AGPL--3.0-1FAF62)
 
 ## 它解决什么问题
 
@@ -83,4 +83,4 @@ scripts/             Windows 构建脚本
 
 ## License
 
-MIT。第三方开源项目的思路与协议见 `THIRD_PARTY_NOTICES.md`。
+AGPL-3.0。逐行移植的第三方源码与许可证见 `THIRD_PARTY_NOTICES.md`。

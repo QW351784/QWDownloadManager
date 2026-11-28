@@ -16,6 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+pub mod engines;
+
 pub const VERSION: &str = "1.0.0";
 const MIN_STEAL: u64 = 256 * 1024;
 const CHUNK: u64 = 1024 * 1024;
@@ -62,7 +64,10 @@ pub fn engine() -> Option<Arc<Engine>> {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn status_name(s: u8) -> &'static str {
@@ -105,23 +110,46 @@ impl Engine {
     fn load_all(self: &Arc<Self>) {
         let rows: Vec<(i64, String, String, String, i64, String, i64, i64, i64)> = {
             let db = self.db.lock().unwrap();
-            let mut stmt = db.prepare("SELECT id,url,dir,name,conns,kind,total,created,status FROM tasks").unwrap();
-            let it = stmt.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
-            }).unwrap();
+            let mut stmt = db
+                .prepare("SELECT id,url,dir,name,conns,kind,total,created,status FROM tasks")
+                .unwrap();
+            let it = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ))
+                })
+                .unwrap();
             it.filter_map(|x| x.ok()).collect()
         };
         for (id, url, dir, name, conns, kind, total, created, status) in rows {
             let segs = self.load_segs(id);
             let st = if status == 1 { 2 } else { status as u8 };
             let t = Arc::new(Task {
-                id, url, dir, name, conns: conns.clamp(1, 1024) as u16, kind,
+                id,
+                url,
+                dir,
+                name,
+                conns: conns.clamp(1, 1024) as u16,
+                kind,
                 total: AtomicU64::new(total as u64),
                 done: AtomicU64::new(segs.iter().map(|s| s.written).sum()),
-                status: AtomicU8::new(st), speed: AtomicU64::new(0),
-                error: Mutex::new(String::new()), segs: Mutex::new(segs),
-                stop: AtomicBool::new(false), pause: AtomicBool::new(false),
-                created, handle: Mutex::new(None),
+                status: AtomicU8::new(st),
+                speed: AtomicU64::new(0),
+                error: Mutex::new(String::new()),
+                segs: Mutex::new(segs),
+                stop: AtomicBool::new(false),
+                pause: AtomicBool::new(false),
+                created,
+                handle: Mutex::new(None),
             });
             self.tasks.lock().unwrap().insert(id, t);
         }
@@ -129,16 +157,20 @@ impl Engine {
 
     fn load_segs(&self, id: i64) -> Vec<Seg> {
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT start,end,written,done FROM segments WHERE task=?1 ORDER BY idx").unwrap();
-        let it = stmt.query_map([id], |r| {
-            Ok(Seg {
-                start: r.get::<_, i64>(0)? as u64,
-                end: r.get::<_, i64>(1)? as u64,
-                written: r.get::<_, i64>(2)? as u64,
-                owner: 0,
-                done: r.get::<_, i64>(3)? != 0,
+        let mut stmt = db
+            .prepare("SELECT start,end,written,done FROM segments WHERE task=?1 ORDER BY idx")
+            .unwrap();
+        let it = stmt
+            .query_map([id], |r| {
+                Ok(Seg {
+                    start: r.get::<_, i64>(0)? as u64,
+                    end: r.get::<_, i64>(1)? as u64,
+                    written: r.get::<_, i64>(2)? as u64,
+                    owner: 0,
+                    done: r.get::<_, i64>(3)? != 0,
+                })
             })
-        }).unwrap();
+            .unwrap();
         it.filter_map(|x| x.ok()).collect()
     }
 
@@ -147,14 +179,27 @@ impl Engine {
         let db = self.db.lock().unwrap();
         let _ = db.execute(
             "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5 WHERE id=?6",
-            rusqlite::params![t.total.load(Ordering::Relaxed) as i64, t.status.load(Ordering::Relaxed) as i64,
-                t.name, t.dir, t.conns as i64, t.id],
+            rusqlite::params![
+                t.total.load(Ordering::Relaxed) as i64,
+                t.status.load(Ordering::Relaxed) as i64,
+                t.name,
+                t.dir,
+                t.conns as i64,
+                t.id
+            ],
         );
         let _ = db.execute("DELETE FROM segments WHERE task=?1", [t.id]);
         for (idx, s) in segs.iter().enumerate() {
             let _ = db.execute(
                 "INSERT INTO segments(task,idx,start,end,written,done) VALUES(?1,?2,?3,?4,?5,?6)",
-                rusqlite::params![t.id, idx as i64, s.start as i64, s.end as i64, s.written as i64, s.done as i64],
+                rusqlite::params![
+                    t.id,
+                    idx as i64,
+                    s.start as i64,
+                    s.end as i64,
+                    s.written as i64,
+                    s.done as i64
+                ],
             );
         }
     }
@@ -163,7 +208,11 @@ impl Engine {
         let created = now_ms();
         let (id, dir2) = {
             let db = self.db.lock().unwrap();
-            let dir = if dir.trim().is_empty() { self.dir.clone() } else { dir.to_string() };
+            let dir = if dir.trim().is_empty() {
+                self.dir.clone()
+            } else {
+                dir.to_string()
+            };
             db.execute(
                 "INSERT INTO tasks(url,dir,name,conns,kind,total,created,status) VALUES(?1,?2,?3,?4,?5,0,?6,0)",
                 rusqlite::params![url, dir, name, conns.clamp(1, 1024) as i64, kind, created],
@@ -171,31 +220,51 @@ impl Engine {
             (db.last_insert_rowid(), dir)
         };
         let t = Arc::new(Task {
-            id, url: url.to_string(), dir: dir2, name: name.to_string(),
-            conns: conns.clamp(1, 1024), kind: kind.to_string(),
-            total: AtomicU64::new(0), done: AtomicU64::new(0),
-            status: AtomicU8::new(0), speed: AtomicU64::new(0),
-            error: Mutex::new(String::new()), segs: Mutex::new(Vec::new()),
-            stop: AtomicBool::new(false), pause: AtomicBool::new(false),
-            created, handle: Mutex::new(None),
+            id,
+            url: url.to_string(),
+            dir: dir2,
+            name: name.to_string(),
+            conns: conns.clamp(1, 1024),
+            kind: kind.to_string(),
+            total: AtomicU64::new(0),
+            done: AtomicU64::new(0),
+            status: AtomicU8::new(0),
+            speed: AtomicU64::new(0),
+            error: Mutex::new(String::new()),
+            segs: Mutex::new(Vec::new()),
+            stop: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
+            created,
+            handle: Mutex::new(None),
         });
         self.tasks.lock().unwrap().insert(id, t);
         id
     }
 
     pub fn start(self: &Arc<Self>, id: i64) {
-        let t = match self.tasks.lock().unwrap().get(&id).cloned() { Some(t) => t, None => return };
-        if t.status.load(Ordering::Relaxed) == 1 || t.status.load(Ordering::Relaxed) == 3 { return; }
+        let t = match self.tasks.lock().unwrap().get(&id).cloned() {
+            Some(t) => t,
+            None => return,
+        };
+        if t.status.load(Ordering::Relaxed) == 1 || t.status.load(Ordering::Relaxed) == 3 {
+            return;
+        }
         t.stop.store(false, Ordering::Relaxed);
         t.pause.store(false, Ordering::Relaxed);
         t.status.store(1, Ordering::Relaxed);
         {
             let mut segs = t.segs.lock().unwrap();
-            for s in segs.iter_mut() { if !s.done { s.owner = 0; } }
+            for s in segs.iter_mut() {
+                if !s.done {
+                    s.owner = 0;
+                }
+            }
         }
         let eng = self.clone();
         let task = t.clone();
-        let h = thread::spawn(move || { run_task(eng, task); });
+        let h = thread::spawn(move || {
+            run_task(eng, task);
+        });
         *t.handle.lock().unwrap() = Some(h);
     }
 
@@ -209,7 +278,10 @@ impl Engine {
 
     pub fn resume(self: &Arc<Self>, id: i64) {
         if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
-            if t.status.load(Ordering::Relaxed) == 0 || t.status.load(Ordering::Relaxed) == 2 || t.status.load(Ordering::Relaxed) == 4 {
+            if t.status.load(Ordering::Relaxed) == 0
+                || t.status.load(Ordering::Relaxed) == 2
+                || t.status.load(Ordering::Relaxed) == 4
+            {
                 self.start(id);
             }
         }
@@ -224,7 +296,11 @@ impl Engine {
                 let _ = std::fs::remove_file(p);
             }
             t.status.store(5, Ordering::Relaxed);
-            let _ = self.db.lock().unwrap().execute("DELETE FROM segments WHERE task=?1", [id]);
+            let _ = self
+                .db
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM segments WHERE task=?1", [id]);
             self.save(&t);
         }
     }
@@ -232,8 +308,16 @@ impl Engine {
     pub fn remove(&self, id: i64) {
         if let Some(t) = self.tasks.lock().unwrap().remove(&id) {
             t.stop.store(true, Ordering::Relaxed);
-            let _ = self.db.lock().unwrap().execute("DELETE FROM tasks WHERE id=?1", [id]);
-            let _ = self.db.lock().unwrap().execute("DELETE FROM segments WHERE task=?1", [id]);
+            let _ = self
+                .db
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM tasks WHERE id=?1", [id]);
+            let _ = self
+                .db
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM segments WHERE task=?1", [id]);
         }
     }
 
@@ -243,7 +327,9 @@ impl Engine {
         let mut ids: Vec<i64> = map.keys().cloned().collect();
         ids.sort();
         for id in ids {
-            if let Some(t) = map.get(&id) { arr.push(task_json(t)); }
+            if let Some(t) = map.get(&id) {
+                arr.push(task_json(t));
+            }
         }
         Value::Array(arr)
     }
@@ -253,11 +339,20 @@ pub fn task_json(t: &Task) -> Value {
     let total = t.total.load(Ordering::Relaxed);
     let done = t.done.load(Ordering::Relaxed);
     let speed = t.speed.load(Ordering::Relaxed);
-    let eta = if speed > 0 && total > done { (total - done) / speed } else { 0 };
+    let eta = if speed > 0 && total > done {
+        (total - done) / speed
+    } else {
+        0
+    };
     let segs = t.segs.lock().unwrap();
-    let seg_json: Vec<Value> = segs.iter().map(|s| json!({
-        "start": s.start, "end": s.end, "written": s.written, "done": s.done
-    })).collect();
+    let seg_json: Vec<Value> = segs
+        .iter()
+        .map(|s| {
+            json!({
+                "start": s.start, "end": s.end, "written": s.written, "done": s.done
+            })
+        })
+        .collect();
     json!({
         "id": t.id, "url": t.url, "dir": t.dir, "name": t.name, "conns": t.conns,
         "kind": t.kind, "total": total, "done": done, "speed": speed, "eta": eta,
@@ -271,8 +366,14 @@ pub fn task_json(t: &Task) -> Value {
 fn sanitize_name(s: &str) -> String {
     let s = s.split(['?', '#']).next().unwrap_or(s);
     let base = s.rsplit('/').next().unwrap_or("download.bin");
-    let base = if base.is_empty() { "download.bin" } else { base };
-    base.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect()
+    let base = if base.is_empty() {
+        "download.bin"
+    } else {
+        base
+    };
+    base.chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect()
 }
 
 fn parse_total_from_cr(v: &str) -> Option<u64> {
@@ -281,14 +382,28 @@ fn parse_total_from_cr(v: &str) -> Option<u64> {
 }
 
 fn probe(client: &reqwest::blocking::Client, url: &str) -> Result<(u64, bool), String> {
-    let resp = client.get(url).header("Range", "bytes=0-0").send().map_err(|e| e.to_string())?;
+    let resp = client
+        .get(url)
+        .header("Range", "bytes=0-0")
+        .send()
+        .map_err(|e| e.to_string())?;
     let code = resp.status().as_u16();
     let headers = resp.headers().clone();
     if code == 206 {
-        let total = headers.get("content-range").and_then(|v| v.to_str().ok()).and_then(parse_total_from_cr).unwrap_or(0);
-        if total > 0 { return Ok((total, true)); }
+        let total = headers
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_total_from_cr)
+            .unwrap_or(0);
+        if total > 0 {
+            return Ok((total, true));
+        }
     }
-    let total = headers.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let total = headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
     Ok((total, false))
 }
 
@@ -309,10 +424,24 @@ fn init_segments(t: &Task, total: u64, conns: u16) -> Vec<Seg> {
     let mut pos = 0u64;
     while pos < total {
         let end = (pos + step).min(total);
-        segs.push(Seg { start: pos, end, written: 0, owner: 0, done: false });
+        segs.push(Seg {
+            start: pos,
+            end,
+            written: 0,
+            owner: 0,
+            done: false,
+        });
         pos = end;
     }
-    if segs.is_empty() { segs.push(Seg { start: 0, end: total, written: 0, owner: 0, done: false }); }
+    if segs.is_empty() {
+        segs.push(Seg {
+            start: 0,
+            end: total,
+            written: 0,
+            owner: 0,
+            done: false,
+        });
+    }
     t.total.store(total, Ordering::Relaxed);
     segs
 }
@@ -337,16 +466,26 @@ fn claim(segs: &Mutex<Vec<Seg>>, worker: u16) -> Option<usize> {
     if let Some((i, rem)) = best {
         let mid = v[i].start + v[i].written + rem / 2;
         let old_end = v[i].end;
-        if mid >= old_end { return None; }
+        if mid >= old_end {
+            return None;
+        }
         v[i].end = mid; // 原 worker 下次读 end 会自动缩短
-        v.push(Seg { start: mid, end: old_end, written: 0, owner: worker, done: false });
+        v.push(Seg {
+            start: mid,
+            end: old_end,
+            written: 0,
+            owner: worker,
+            done: false,
+        });
         return Some(v.len() - 1);
     }
     None
 }
 
 fn finish_seg(segs: &Mutex<Vec<Seg>>, idx: usize) {
-    if let Some(s) = segs.lock().unwrap().get_mut(idx) { s.done = true; }
+    if let Some(s) = segs.lock().unwrap().get_mut(idx) {
+        s.done = true;
+    }
 }
 
 fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
@@ -360,7 +499,11 @@ fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
             return;
         }
     };
-    let mut file = match OpenOptions::new().create(true).write(true).open(PathBuf::from(&t.dir).join(&t.name)) {
+    let mut file = match OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(PathBuf::from(&t.dir).join(&t.name))
+    {
         Ok(f) => f,
         Err(e) => {
             *t.error.lock().unwrap() = format!("无法创建文件: {e}");
@@ -374,11 +517,15 @@ fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
     let mut last_bytes = 0u64;
     let mut buf = vec![0u8; 256 * 1024];
     loop {
-        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) { break; }
+        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
+            break;
+        }
         match resp.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if file.write_all(&buf[..n]).is_err() { break; }
+                if file.write_all(&buf[..n]).is_err() {
+                    break;
+                }
                 let _ = file.flush();
                 t.done.fetch_add(n as u64, Ordering::Relaxed);
                 if last.elapsed() >= Duration::from_millis(400) {
@@ -391,7 +538,9 @@ fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
                     let limit = eng.limit_kbps.load(Ordering::Relaxed);
                     if limit > 0 {
                         let secs = n as f64 / (limit as f64 * 1024.0);
-                        if secs > 0.002 { thread::sleep(Duration::from_secs_f64(secs)); }
+                        if secs > 0.002 {
+                            thread::sleep(Duration::from_secs_f64(secs));
+                        }
                     }
                 }
             }
@@ -408,7 +557,9 @@ fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
         t.status.store(3, Ordering::Relaxed);
     } else {
         t.status.store(4, Ordering::Relaxed);
-        if t.error.lock().unwrap().is_empty() { *t.error.lock().unwrap() = "下载中断".into(); }
+        if t.error.lock().unwrap().is_empty() {
+            *t.error.lock().unwrap() = "下载中断".into();
+        }
     }
     eng.save(&t);
 }
@@ -429,7 +580,9 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
                 return;
             }
         }
-    } else { (t.total.load(Ordering::Relaxed), true) };
+    } else {
+        (t.total.load(Ordering::Relaxed), true)
+    };
 
     if total == 0 {
         *t.error.lock().unwrap() = "服务器未返回文件大小".into();
@@ -447,8 +600,15 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         *t.segs.lock().unwrap() = segs;
     }
     let path = PathBuf::from(&t.dir).join(&t.name);
-    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
-    if let Err(e) = OpenOptions::new().create(true).read(true).write(true).open(&path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+    {
         *t.error.lock().unwrap() = format!("无法创建文件: {e}");
         t.status.store(4, Ordering::Relaxed);
         eng.save(&t);
@@ -460,64 +620,112 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         let eng2 = eng.clone();
         let t2 = t.clone();
         let client = client.clone();
-        let handle = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-            let mut file = match OpenOptions::new().create(true).read(true).write(true).open(PathBuf::from(&t2.dir).join(&t2.name)) {
-                Ok(f) => f, Err(_) => return,
-            };
-            let wid = (w + 1) as u16;
-            loop {
-                if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) { break; }
-                let idx = match claim(&t2.segs, wid) { Some(i) => i, None => break };
+        let handle = thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut file = match OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .write(true)
+                    .open(PathBuf::from(&t2.dir).join(&t2.name))
+                {
+                    Ok(f) => f,
+                    Err(_) => return,
+                };
+                let wid = (w + 1) as u16;
                 loop {
-                    if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) { break; }
-                    let (pos, end) = {
-                        let v = t2.segs.lock().unwrap();
-                        match v.get(idx) {
-                            Some(s) if !s.done => (s.start + s.written, s.end),
-                            _ => break,
-                        }
+                    if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = match claim(&t2.segs, wid) {
+                        Some(i) => i,
+                        None => break,
                     };
-                    if pos >= end { finish_seg(&t2.segs, idx); break; }
-                    let want = (end - pos).min(CHUNK);
-                    let req = client.get(&t2.url).header("Range", format!("bytes={}-{}", pos, pos + want - 1));
-                    if let Ok(mut resp) = req.send() {
-                        if !resp.status().is_success() {
-                            *t2.error.lock().unwrap() = format!("HTTP {}", resp.status());
-                            t2.stop.store(true, Ordering::Relaxed);
+                    loop {
+                        if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) {
                             break;
                         }
-                        let mut buf = Vec::new();
-                        if resp.read_to_end(&mut buf).is_err() { break; }
-                        if buf.is_empty() { finish_seg(&t2.segs, idx); break; }
-                        // 窃取发生时本段 end 会被中途缩短，只写回仍属于本段的字节，
-                        // 否则会把窃取走的那一段重复计数，进度超过 100%。
-                        let cur_end = { t2.segs.lock().unwrap().get(idx).map(|s| s.end).unwrap_or(end) };
-                        let allow = ((cur_end.saturating_sub(pos)) as usize).min(buf.len());
-                        if allow == 0 { finish_seg(&t2.segs, idx); break; }
-                        if file.seek(SeekFrom::Start(pos)).is_ok() && file.write_all(&buf[..allow]).is_ok() {
-                            let n = allow as u64;
-                            let mut v = t2.segs.lock().unwrap();
-                            if let Some(s) = v.get_mut(idx) { s.written = (s.written + n).min(s.end - s.start); }
-                            drop(v);
-                            t2.done.fetch_add(n, Ordering::Relaxed);
-                            let _ = file.flush();
-                            let limit = eng2.limit_kbps.load(Ordering::Relaxed);
-                            if limit > 0 {
-                                let per = (limit as f64 * 1024.0) / total_conns as f64;
-                                let secs = n as f64 / per.max(1.0);
-                                if secs > 0.002 { thread::sleep(Duration::from_secs_f64(secs)); }
+                        let (pos, end) = {
+                            let v = t2.segs.lock().unwrap();
+                            match v.get(idx) {
+                                Some(s) if !s.done => (s.start + s.written, s.end),
+                                _ => break,
                             }
+                        };
+                        if pos >= end {
+                            finish_seg(&t2.segs, idx);
+                            break;
                         }
-                    } else { break; }
+                        let want = (end - pos).min(CHUNK);
+                        let req = client
+                            .get(&t2.url)
+                            .header("Range", format!("bytes={}-{}", pos, pos + want - 1));
+                        if let Ok(mut resp) = req.send() {
+                            if !resp.status().is_success() {
+                                *t2.error.lock().unwrap() = format!("HTTP {}", resp.status());
+                                t2.stop.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            let mut buf = Vec::new();
+                            if resp.read_to_end(&mut buf).is_err() {
+                                break;
+                            }
+                            if buf.is_empty() {
+                                finish_seg(&t2.segs, idx);
+                                break;
+                            }
+                            // 窃取发生时本段 end 会被中途缩短，只写回仍属于本段的字节，
+                            // 否则会把窃取走的那一段重复计数，进度超过 100%。
+                            let cur_end = {
+                                t2.segs
+                                    .lock()
+                                    .unwrap()
+                                    .get(idx)
+                                    .map(|s| s.end)
+                                    .unwrap_or(end)
+                            };
+                            let allow = ((cur_end.saturating_sub(pos)) as usize).min(buf.len());
+                            if allow == 0 {
+                                finish_seg(&t2.segs, idx);
+                                break;
+                            }
+                            if file.seek(SeekFrom::Start(pos)).is_ok()
+                                && file.write_all(&buf[..allow]).is_ok()
+                            {
+                                let n = allow as u64;
+                                let mut v = t2.segs.lock().unwrap();
+                                if let Some(s) = v.get_mut(idx) {
+                                    s.written = (s.written + n).min(s.end - s.start);
+                                }
+                                drop(v);
+                                t2.done.fetch_add(n, Ordering::Relaxed);
+                                let _ = file.flush();
+                                let limit = eng2.limit_kbps.load(Ordering::Relaxed);
+                                if limit > 0 {
+                                    let per = (limit as f64 * 1024.0) / total_conns as f64;
+                                    let secs = n as f64 / per.max(1.0);
+                                    if secs > 0.002 {
+                                        thread::sleep(Duration::from_secs_f64(secs));
+                                    }
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
                 }
-            }
-        });
-        match handle { Ok(h) => handles.push(h), Err(_) => break }
+            });
+        match handle {
+            Ok(h) => handles.push(h),
+            Err(_) => break,
+        }
     }
     let mut last = Instant::now();
     let mut last_done = t.done.load(Ordering::Relaxed);
     loop {
-        if handles.iter().all(|h| h.is_finished()) { break; }
+        if handles.iter().all(|h| h.is_finished()) {
+            break;
+        }
         thread::sleep(Duration::from_millis(400));
         let done = t.done.load(Ordering::Relaxed);
         let dt = last.elapsed().as_secs_f64().max(0.001);
@@ -527,7 +735,9 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         last_done = done;
         eng.save(&t);
     }
-    for h in handles { let _ = h.join(); }
+    for h in handles {
+        let _ = h.join();
+    }
     t.speed.store(0, Ordering::Relaxed);
     let done = t.done.load(Ordering::Relaxed);
     if t.pause.load(Ordering::Relaxed) {
@@ -540,7 +750,9 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         t.done.store(total, Ordering::Relaxed);
     } else {
         t.status.store(4, Ordering::Relaxed);
-        if t.error.lock().unwrap().is_empty() { *t.error.lock().unwrap() = "下载中断".into(); }
+        if t.error.lock().unwrap().is_empty() {
+            *t.error.lock().unwrap() = "下载中断".into();
+        }
     }
     eng.save(&t);
 }
@@ -548,14 +760,23 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
 fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
     let out = PathBuf::from(&t.dir);
     let _ = std::fs::create_dir_all(&out);
-    let tmpl = out.join(format!("{}.%(ext)s", t.name)).to_string_lossy().to_string();
+    let tmpl = out
+        .join(format!("{}.%(ext)s", t.name))
+        .to_string_lossy()
+        .to_string();
     let mut cmd = std::process::Command::new("yt-dlp");
-    cmd.arg("-o").arg(&tmpl)
-        .arg("--newline").arg("--no-playlist")
+    cmd.arg("-o")
+        .arg(&tmpl)
+        .arg("--newline")
+        .arg("--no-playlist")
         .arg(&t.url)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(_) => {
@@ -571,11 +792,16 @@ fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
         let r = BufReader::new(stdout);
         let mut done_prev = 0u64;
         for line in r.lines().flatten() {
-            if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) { break; }
+            if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
+                break;
+            }
             if let Some(p) = line.find("[download]") {
                 let rest = &line[p + 10..];
                 if let Some(pc) = rest.find('%') {
-                    let num = rest[..pc].trim().trim_start_matches(|c: char| !c.is_ascii_digit() && c != '.').trim();
+                    let num = rest[..pc]
+                        .trim()
+                        .trim_start_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                        .trim();
                     if let Ok(v) = num.parse::<f64>() {
                         let pct = v.clamp(0.0, 100.0) as u64;
                         t.total.store(100, Ordering::Relaxed);
@@ -583,7 +809,8 @@ fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
                         let dt = last.elapsed().as_secs_f64().max(0.001);
                         let d = pct.saturating_sub(done_prev);
                         t.speed.store((d as f64 / dt) as u64, Ordering::Relaxed);
-                        last = Instant::now(); done_prev = pct;
+                        last = Instant::now();
+                        done_prev = pct;
                         eng.save(&t);
                     }
                 }
@@ -595,10 +822,13 @@ fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
         t.status.store(5, Ordering::Relaxed);
     } else if st.map(|s| s.success()).unwrap_or(false) {
         t.status.store(3, Ordering::Relaxed);
-        t.total.store(100, Ordering::Relaxed); t.done.store(100, Ordering::Relaxed);
+        t.total.store(100, Ordering::Relaxed);
+        t.done.store(100, Ordering::Relaxed);
     } else {
         t.status.store(4, Ordering::Relaxed);
-        if t.error.lock().unwrap().is_empty() { *t.error.lock().unwrap() = "yt-dlp 退出异常".into(); }
+        if t.error.lock().unwrap().is_empty() {
+            *t.error.lock().unwrap() = "yt-dlp 退出异常".into();
+        }
     }
     t.speed.store(0, Ordering::Relaxed);
     eng.save(&t);
@@ -607,17 +837,23 @@ fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
 // ---------------- FFI ----------------
 
 fn to_c(s: String) -> *mut c_char {
-    CString::new(s).map(|c| c.into_raw()).unwrap_or(std::ptr::null_mut())
+    CString::new(s)
+        .map(|c| c.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 fn cstr(p: *const c_char) -> String {
-    if p.is_null() { return String::new(); }
+    if p.is_null() {
+        return String::new();
+    }
     unsafe { CStr::from_ptr(p).to_string_lossy().to_string() }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -> c_int {
-    if ENGINE.get().is_some() { return 0; }
+    if ENGINE.get().is_some() {
+        return 0;
+    }
     let db = cstr(db_path);
     let dir = cstr(download_dir);
     match Engine::open(&db, &dir) {
@@ -631,21 +867,45 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
 }
 
 #[no_mangle]
-pub extern "C" fn qw_version() -> *mut c_char { to_c(VERSION.to_string()) }
-
-#[no_mangle]
-pub extern "C" fn qw_free_string(p: *mut c_char) {
-    if !p.is_null() { unsafe { drop(CString::from_raw(p)); } }
+pub extern "C" fn qw_version() -> *mut c_char {
+    to_c(VERSION.to_string())
 }
 
 #[no_mangle]
-pub extern "C" fn qw_add_task(url: *const c_char, dir: *const c_char, name: *const c_char, conns: c_int, kind: *const c_char) -> *mut c_char {
-    let e = match engine() { Some(e) => e, None => return to_c(json!({"ok":false,"error":"未初始化"}).to_string()) };
+pub extern "C" fn qw_free_string(p: *mut c_char) {
+    if !p.is_null() {
+        unsafe {
+            drop(CString::from_raw(p));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_add_task(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    kind: *const c_char,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok":false,"error":"未初始化"}).to_string()),
+    };
     let u = cstr(url);
     let d = cstr(dir);
     let mut n = cstr(name);
-    if n.trim().is_empty() { n = sanitize_name(&u); }
-    let k = { let k = cstr(kind); if k.is_empty() { "http".into() } else { k } };
+    if n.trim().is_empty() {
+        n = sanitize_name(&u);
+    }
+    let k = {
+        let k = cstr(kind);
+        if k.is_empty() {
+            "http".into()
+        } else {
+            k
+        }
+    };
     let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &k);
     e.start(id);
     to_c(json!({"ok":true,"id":id}).to_string())
@@ -653,56 +913,81 @@ pub extern "C" fn qw_add_task(url: *const c_char, dir: *const c_char, name: *con
 
 #[no_mangle]
 pub extern "C" fn qw_list_tasks() -> *mut c_char {
-    match engine() { Some(e) => to_c(e.list().to_string()), None => to_c("[]".into()) }
+    match engine() {
+        Some(e) => to_c(e.list().to_string()),
+        None => to_c("[]".into()),
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_start_task(id: i64) {
-    if let Some(e) = engine() { e.start(id); }
+    if let Some(e) = engine() {
+        e.start(id);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_pause_task(id: i64) {
-    if let Some(e) = engine() { e.pause(id); }
+    if let Some(e) = engine() {
+        e.pause(id);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_resume_task(id: i64) {
-    if let Some(e) = engine() { e.resume(id); }
+    if let Some(e) = engine() {
+        e.resume(id);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_cancel_task(id: i64, delete_file: c_int) {
-    if let Some(e) = engine() { e.cancel(id, delete_file != 0); }
+    if let Some(e) = engine() {
+        e.cancel(id, delete_file != 0);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_remove_task(id: i64) {
-    if let Some(e) = engine() { e.remove(id); }
+    if let Some(e) = engine() {
+        e.remove(id);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_set_speed_limit(kbps: u64) {
-    if let Some(e) = engine() { e.limit_kbps.store(kbps, Ordering::Relaxed); }
+    if let Some(e) = engine() {
+        e.limit_kbps.store(kbps, Ordering::Relaxed);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_clipboard_text() -> *mut c_char {
     match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-        Ok(s) => to_c(s), Err(_) => to_c(String::new()),
+        Ok(s) => to_c(s),
+        Err(_) => to_c(String::new()),
     }
 }
 
 #[no_mangle]
 pub extern "C" fn qw_stats() -> *mut c_char {
-    let e = match engine() { Some(e) => e, None => return to_c("{}".into()) };
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c("{}".into()),
+    };
     let list = e.list();
-    let mut speed = 0u64; let mut running = 0; let mut done = 0;
+    let mut speed = 0u64;
+    let mut running = 0;
+    let mut done = 0;
     if let Value::Array(a) = &list {
         for t in a {
             speed += t["speed"].as_u64().unwrap_or(0);
-            if t["status"] == "running" { running += 1; }
-            if t["status"] == "done" { done += 1; }
+            if t["status"] == "running" {
+                running += 1;
+            }
+            if t["status"] == "done" {
+                done += 1;
+            }
         }
     }
     to_c(json!({"speed":speed,"running":running,"done":done,"tasks":list}).to_string())
@@ -712,7 +997,10 @@ pub extern "C" fn qw_stats() -> *mut c_char {
 
 fn start_api(e: Arc<Engine>) {
     thread::spawn(move || {
-        let server = match tiny_http::Server::http("127.0.0.1:18765") { Ok(s) => s, Err(_) => return };
+        let server = match tiny_http::Server::http("127.0.0.1:18765") {
+            Ok(s) => s,
+            Err(_) => return,
+        };
         for req in server.incoming_requests() {
             let url = req.url().to_string();
             let method = req.method().as_str().to_string();
@@ -720,33 +1008,61 @@ fn start_api(e: Arc<Engine>) {
                 e.list().to_string()
             } else if url.starts_with("/api/add") {
                 let q = url.split('?').nth(1).unwrap_or("");
-                let mut u = String::new(); let mut d = String::new(); let mut n = String::new(); let mut conns = 8i64; let mut kind = "http".to_string();
+                let mut u = String::new();
+                let mut d = String::new();
+                let mut n = String::new();
+                let mut conns = 8i64;
+                let mut kind = "http".to_string();
                 for kv in q.split('&') {
                     let mut it = kv.splitn(2, '=');
-                    let k = it.next().unwrap_or(""); let v = it.next().unwrap_or("");
+                    let k = it.next().unwrap_or("");
+                    let v = it.next().unwrap_or("");
                     let v = urldecode(v);
-                    match k { "url" => u = v, "dir" => d = v, "name" => n = v, "conns" => conns = v.parse().unwrap_or(8), "kind" => kind = v, _ => {} }
+                    match k {
+                        "url" => u = v,
+                        "dir" => d = v,
+                        "name" => n = v,
+                        "conns" => conns = v.parse().unwrap_or(8),
+                        "kind" => kind = v,
+                        _ => {}
+                    }
                 }
                 let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &kind);
                 e.start(id);
                 json!({"ok":true,"id":id}).to_string()
             } else if url.starts_with("/api/pause") {
-                let id = query_id(&url); e.pause(id); json!({"ok":true}).to_string()
+                let id = query_id(&url);
+                e.pause(id);
+                json!({"ok":true}).to_string()
             } else if url.starts_with("/api/resume") {
-                let id = query_id(&url); e.resume(id); json!({"ok":true}).to_string()
+                let id = query_id(&url);
+                e.resume(id);
+                json!({"ok":true}).to_string()
             } else if url.starts_with("/api/remove") {
-                let id = query_id(&url); e.remove(id); json!({"ok":true}).to_string()
-            } else { json!({"ok":false,"error":"not found"}).to_string() };
-            let _ = req.respond(tiny_http::Response::from_string(resp).with_header(
-                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap()));
+                let id = query_id(&url);
+                e.remove(id);
+                json!({"ok":true}).to_string()
+            } else {
+                json!({"ok":false,"error":"not found"}).to_string()
+            };
+            let _ = req.respond(
+                tiny_http::Response::from_string(resp).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+                        .unwrap(),
+                ),
+            );
         }
     });
 }
 
 fn query_id(url: &str) -> i64 {
-    url.split('?').nth(1).unwrap_or("").split('&')
+    url.split('?')
+        .nth(1)
+        .unwrap_or("")
+        .split('&')
         .find_map(|kv| kv.strip_prefix("id="))
-        .and_then(|v| v.parse().ok()).unwrap_or(0)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }
 
 fn urldecode(s: &str) -> String {
@@ -757,9 +1073,17 @@ fn urldecode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
         }
-        if bytes[i] == b'+' { out.push(b' '); } else { out.push(bytes[i]); }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()
@@ -771,7 +1095,13 @@ mod tests {
 
     #[test]
     fn split_and_steal() {
-        let mut segs = vec![Seg { start: 0, end: 1024 * 1024, written: 0, owner: 0, done: false }];
+        let mut segs = vec![Seg {
+            start: 0,
+            end: 1024 * 1024,
+            written: 0,
+            owner: 0,
+            done: false,
+        }];
         let m = Mutex::new(segs.clone());
         let i = claim(&m, 1).unwrap();
         assert_eq!(i, 0);
@@ -805,16 +1135,22 @@ mod tests {
         let th = thread::spawn(move || {
             while !stop2.load(Ordering::Relaxed) {
                 if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
-                    let range = req.headers().iter()
+                    let range = req
+                        .headers()
+                        .iter()
                         .find(|h| h.field.equiv("Range"))
                         .map(|h| h.value.as_str().to_string());
-                    let mut start = 0usize; let mut end = body2.len() - 1;
+                    let mut start = 0usize;
+                    let mut end = body2.len() - 1;
                     let mut partial = false;
                     if let Some(r) = range {
                         if let Some(spec) = r.strip_prefix("bytes=") {
                             let mut it = spec.split('-');
                             start = it.next().unwrap_or("0").parse().unwrap_or(0);
-                            end = it.next().and_then(|v| v.parse().ok()).unwrap_or(body2.len() - 1);
+                            end = it
+                                .next()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(body2.len() - 1);
                             end = end.min(body2.len() - 1);
                             partial = true;
                         }
@@ -823,8 +1159,12 @@ mod tests {
                     let mut resp = tiny_http::Response::from_data(slice);
                     if partial {
                         resp = resp.with_status_code(206).with_header(
-                            tiny_http::Header::from_bytes(&b"Content-Range"[..],
-                                format!("bytes {}-{}/{}", start, end, body2.len()).as_bytes()).unwrap());
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {}-{}/{}", start, end, body2.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
                     }
                     let _ = req.respond(resp);
                 }
@@ -834,14 +1174,25 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let db = dir.join("tasks.db");
         let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
-        let id = eng.add(&format!("{addr}/file.bin"), dir.to_str().unwrap(), "file.bin", 4, "http");
+        let id = eng.add(
+            &format!("{addr}/file.bin"),
+            dir.to_str().unwrap(),
+            "file.bin",
+            4,
+            "http",
+        );
         eng.start(id);
         let mut ok = false;
         for _ in 0..80 {
             thread::sleep(Duration::from_millis(100));
             let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
-            if t.status.load(Ordering::Relaxed) == 3 { ok = true; break; }
-            if t.status.load(Ordering::Relaxed) == 4 { break; }
+            if t.status.load(Ordering::Relaxed) == 3 {
+                ok = true;
+                break;
+            }
+            if t.status.load(Ordering::Relaxed) == 4 {
+                break;
+            }
         }
         stop.store(true, Ordering::Relaxed);
         let _ = th.join();
