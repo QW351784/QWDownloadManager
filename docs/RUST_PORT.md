@@ -6,7 +6,7 @@
 
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
-| 1 | Ghost Downloader 3 | Python | 进行中 | 任务模型、状态机、文件名/断点路径（已完成并通过测试）；HTTP 分段 pack 下一步 |
+| 1 | Ghost Downloader 3 | Python | 进行中 | 任务模型、状态机、文件名/断点路径已完成；HTTP 分段核心（matchRange、subworker、24 字节 .ghd）已完成；下一步网络读循环 |
 | 2 | Gopeed | Go | 排队 | HTTP/BT/磁力核心 |
 | 3 | AB Download Manager | Kotlin | 排队 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 排队 | 下载核心、协议层；JDownloader hoster 插件做兼容接口，不逐行翻 |
@@ -19,8 +19,9 @@
 - `native/src/engines/mod.rs` — 引擎枚举与统一 trait。
 - `native/src/engines/ghost/filesystem.rs` — `toSafeFilename`、`splitStemExt`、`deletePath`、`deletePlaceholder`。
 - `native/src/engines/ghost/task.rs` — `TaskStatus`、`TaskError`、`RemoteFile`、`TaskOptions`、`TaskFile`、`TaskStep`、`Task` 的状态优先级/选择/快照/占位路径/`.ghd` 规则。
+- `native/src/engines/ghost/http.rs` — `matchRange`、`HttpSubworker`、`HttpTaskStep`、初始分片、慢分片再拆分、右侧空分片并入、24 字节 `.ghd` 读写、Range/单流布局。
 
-下一步：`features/http_pack/task.py` 的 `HttpTaskStep`、`matchRange`、subworker 拆分/窃取、`.ghd` 24 字节记录、Range 请求与降级单流。
+下一步：把 `HttpTaskStep` 接上真实网络读循环（reqwest 阻塞版或 tokio 版）、subworker 并发、限速回调、暂停/恢复、Range 失败降级单流。
 
 ## 引擎字母目录
 

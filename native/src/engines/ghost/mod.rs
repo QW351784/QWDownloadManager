@@ -5,8 +5,12 @@
 //! 当前批次：任务模型、状态机、文件名处理；HTTP 分段任务随后接入。
 
 pub mod filesystem;
+pub mod http;
 pub mod task;
 
+pub use http::{
+    match_range, HttpSubworker, HttpTaskStep, PermanentDownloadError, RangeNotSupportedError,
+};
 pub use task::{
     RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep,
 };
