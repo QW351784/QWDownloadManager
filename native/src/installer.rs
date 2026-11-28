@@ -344,7 +344,12 @@ pub extern "C" fn qw_install_run(
     let mut warnings: Vec<String> = Vec::new();
 
     if to.join(EXE_NAME).exists() {
-        let _ = std::process::Command::new("taskkill").args(["/F", "/IM", EXE_NAME]).output();
+        // 安装向导自己也叫 QWDownloadManager.exe（从临时目录启动），
+        // 不能无差别 /IM，否则会把自己杀掉。按 PID 排除当前进程。
+        let pid = std::process::id().to_string();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", EXE_NAME, "/FI", &format!("PID ne {pid}")])
+            .output();
         std::thread::sleep(std::time::Duration::from_millis(500));
         warnings.push("检测到已有安装，已按覆盖升级处理（用户数据保留）".into());
     }
