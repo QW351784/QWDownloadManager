@@ -460,7 +460,7 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         let eng2 = eng.clone();
         let t2 = t.clone();
         let client = client.clone();
-        handles.push(thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        let handle = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
             let mut file = match OpenOptions::new().create(true).read(true).write(true).open(PathBuf::from(&t2.dir).join(&t2.name)) {
                 Ok(f) => f, Err(_) => return,
             };
@@ -511,7 +511,8 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
                     } else { break; }
                 }
             }
-        }).unwrap());
+        });
+        match handle { Ok(h) => handles.push(h), Err(_) => break }
     }
     let mut last = Instant::now();
     let mut last_done = t.done.load(Ordering::Relaxed);
