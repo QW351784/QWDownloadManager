@@ -356,6 +356,112 @@ impl HttpTaskStep {
     }
 }
 
+/// `prepare` 的结果：文件是否已建好、是否续传、初始分片是什么。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedHttpStep {
+    pub output_path: PathBuf,
+    pub is_resuming: bool,
+    pub subworkers: Vec<HttpSubworker>,
+    pub file_size: i64,
+    pub can_use_range_requests: bool,
+}
+
+impl HttpTaskStep {
+    /// 对应 Ghost `run()` 的前半段：读 `.ghd`、决定续传/重新分片、打开并预分配文件。
+    pub fn prepare(&mut self) -> std::io::Result<PreparedHttpStep> {
+        let mut subworkers = if self.can_use_range_requests {
+            self.load_record()
+        } else {
+            Vec::new()
+        };
+        let is_resuming = !subworkers.is_empty();
+        if !is_resuming {
+            self.delete_record();
+            subworkers = self.build_subworkers();
+        }
+        self.subworkers = subworkers;
+
+        let output_path = self.output_path();
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true);
+        if !self.can_use_range_requests {
+            options.truncate(true);
+        }
+        let file = options.open(&output_path)?;
+        if !is_resuming && self.file_size > 0 {
+            // Ghost 预分配失败只记日志、不中断；Rust 这里同样吞掉错误。
+            let _ = file.set_len(self.file_size as u64);
+        }
+        drop(file);
+
+        Ok(PreparedHttpStep {
+            output_path,
+            is_resuming,
+            subworkers: self.subworkers.clone(),
+            file_size: self.file_size,
+            can_use_range_requests: self.can_use_range_requests,
+        })
+    }
+
+    /// 生成与 Ghost 一致的请求头：UA、identity、Range；单流模式不带 Range。
+    pub fn request_headers(&self, subworker: &HttpSubworker) -> HashMap<String, String> {
+        let mut headers = self.headers.clone();
+        if !self.user_agent.is_empty()
+            && !headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case("user-agent"))
+        {
+            headers.insert("user-agent".to_string(), self.user_agent.clone());
+        }
+        headers.insert("accept-encoding".to_string(), "identity".to_string());
+        if self.can_use_range_requests && subworker.end != NOT_SUPPORTED {
+            let position = self.http_byte_offset + subworker.position();
+            if subworker.end == UNKNOWN {
+                headers.insert("range".to_string(), format!("bytes={position}-"));
+            } else {
+                let end = self.http_byte_offset + self.file_size - 1;
+                headers.insert("range".to_string(), format!("bytes={position}-{end}"));
+            }
+        }
+        headers
+    }
+}
+
+/// Ghost 的永久错误状态码；遇到这些不再重试。
+pub fn is_permanent_status(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 404 | 405 | 410 | 451)
+}
+
+/// Cloudflare 的 `cf-mitigated` 头同样按永久错误处理。
+pub fn is_cloudflare_mitigated(headers: &HashMap<String, String>) -> bool {
+    headers
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("cf-mitigated"))
+}
+
+/// 单流模式 200 正常；Range 模式必须是 206。
+pub fn status_error(status: u16, range_mode: bool, cloudflare: bool) -> Option<&'static str> {
+    if is_permanent_status(status) || cloudflare {
+        return Some("permanent");
+    }
+    if range_mode {
+        match status {
+            206 => None,
+            200 => Some("range-not-supported"),
+            _ => Some("unexpected"),
+        }
+    } else if status == 200 {
+        None
+    } else {
+        Some("unexpected")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +543,80 @@ mod tests {
                 .unwrap_or(0),
             0
         );
+    }
+
+    #[test]
+    fn prepare_preallocates_and_builds_initial_subworkers() {
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-prepare-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut step = HttpTaskStep::new(0);
+        step.file_path = dir.join("prepare.bin").to_string_lossy().to_string();
+        step.can_use_range_requests = true;
+        step.file_size = 100;
+        let prepared = step.prepare().unwrap();
+        assert!(!prepared.is_resuming);
+        assert_eq!(prepared.subworkers.len(), 1);
+        assert_eq!(prepared.subworkers[0].end, 99);
+        assert_eq!(fs::metadata(&prepared.output_path).unwrap().len(), 100);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_resumes_from_record_without_truncating() {
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-resume-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut step = HttpTaskStep::new(0);
+        step.file_path = dir.join("resume.bin").to_string_lossy().to_string();
+        step.can_use_range_requests = true;
+        step.file_size = 200;
+        let _ = step.prepare().unwrap();
+        step.subworkers = vec![
+            HttpSubworker {
+                index: 0,
+                start: 0,
+                end: 99,
+                received_bytes: 40,
+            },
+            HttpSubworker {
+                index: 1,
+                start: 100,
+                end: 199,
+                received_bytes: 0,
+            },
+        ];
+        step.save_record().unwrap();
+        let prepared = step.prepare().unwrap();
+        assert!(prepared.is_resuming);
+        assert_eq!(prepared.subworkers.len(), 2);
+        assert_eq!(fs::metadata(&prepared.output_path).unwrap().len(), 200);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_headers_use_range_and_identity() {
+        let mut step = HttpTaskStep::new(0);
+        step.can_use_range_requests = true;
+        step.file_size = 100;
+        step.user_agent = "QW/1.0".into();
+        let headers = step.request_headers(&HttpSubworker::new(0, 0, 99));
+        assert_eq!(headers.get("range").map(String::as_str), Some("bytes=0-99"));
+        assert_eq!(
+            headers.get("accept-encoding").map(String::as_str),
+            Some("identity")
+        );
+        assert_eq!(
+            headers.get("user-agent").map(String::as_str),
+            Some("QW/1.0")
+        );
+    }
+
+    #[test]
+    fn status_classification_matches_ghost() {
+        assert!(is_permanent_status(403));
+        assert!(!is_permanent_status(206));
+        assert_eq!(status_error(200, true, false), Some("range-not-supported"));
+        assert_eq!(status_error(206, true, false), None);
+        assert_eq!(status_error(200, false, false), None);
+        assert_eq!(status_error(500, false, false), Some("unexpected"));
     }
 }
