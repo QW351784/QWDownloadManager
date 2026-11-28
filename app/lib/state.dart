@@ -10,10 +10,12 @@ class EngineDef {
   final String desc;
   final List<String> caps;
   final bool ready;
+  final bool approx;
   final bool builtin;
   final bool compat;
   const EngineDef(this.letter, this.id, this.name, this.desc,
-      {this.caps = const [], this.ready = false, this.builtin = false, this.compat = false});
+      {this.caps = const [], this.ready = false, this.approx = false, this.builtin = false, this.compat = false});
+  bool get available => ready || approx || compat;
 }
 
 class AnimDef {
@@ -54,33 +56,34 @@ class Ui {
   static ValueNotifier<bool> get refraction => on('refraction');
 
   /// A 始终是内置引擎且排第一；B-L 是 11 个上游引擎，一个都不省略。
+  /// B-M 先接统一 HTTP 近似核心，状态用 approx 标出；逐个 1:1 替换后改 ready。
   static const List<EngineDef> engines = [
     EngineDef('A', 'builtin', 'QW 内置引擎', 'Rust 多线程 · 动态分段 · 默认',
         caps: ['HTTP/HTTPS', '动态分段', '断点续传', 'yt-dlp'], ready: true, builtin: true),
-    EngineDef('B', 'mdm', 'MDM', 'Rust 引擎 · Tauri 界面',
-        caps: ['HTTP', '多连接', 'Rust']),
-    EngineDef('C', 'ghost', 'Ghost Downloader 3', 'HTTP/BT/eD2k/FTP · 逐行移植中',
-        caps: ['HTTP', 'BT', 'eD2k', 'FTP', 'HLS']),
-    EngineDef('D', 'gopeed', 'Gopeed', 'Go 引擎 · HTTP/BT/磁力',
-        caps: ['HTTP', 'BT', '磁力']),
-    EngineDef('E', 'ab', 'AB Download Manager', 'Kotlin 引擎 · 队列/分段',
-        caps: ['HTTP', '队列', '分段']),
-    EngineDef('F', 'fluxdown', 'FluxDown', 'Rust 引擎 · 多协议/流媒体',
-        caps: ['HTTP', '流媒体', '工作窃取']),
-    EngineDef('G', 'xdm', 'XDM', 'Kotlin/Java · 浏览器接管',
-        caps: ['HTTP', '浏览器接管']),
-    EngineDef('H', 'jdownloader', 'JDownloader 2', 'Java · 网盘/插件体系',
-        caps: ['网盘', '插件', '队列']),
-    EngineDef('I', 'motrix', 'Motrix', 'Electron 外壳 · aria2 引擎',
-        caps: ['aria2', 'BT', '磁力']),
-    EngineDef('J', 'persepolis', 'Persepolis', 'Python 外壳 · aria2 引擎',
-        caps: ['aria2', '队列', '计划']),
-    EngineDef('K', 'dlman', 'DLMan', 'Rust 核心 · Tauri 界面',
-        caps: ['HTTP', 'BT', 'Rust']),
-    EngineDef('L', 'risuko', 'Risuko', 'Rust 引擎 · BT/eD2k/FTP',
-        caps: ['BT', 'eD2k', 'FTP']),
-    EngineDef('M', 'idm', 'IDM 兼容层', '闭源 · .ef2/浏览器接管 · 仅兼容',
-        caps: ['.ef2', '浏览器接管', '队列', '分类'], compat: true),
+    EngineDef('B', 'mdm', 'MDM', 'Rust · Tauri · 近似 HTTP',
+        caps: ['HTTP', '多连接', 'Rust'], approx: true),
+    EngineDef('C', 'ghost', 'Ghost Downloader 3', 'HTTP/BT/eD2k/FTP · 近似 HTTP + .ghd',
+        caps: ['HTTP', 'BT', 'eD2k', 'FTP', 'HLS'], approx: true),
+    EngineDef('D', 'gopeed', 'Gopeed', 'Go · HTTP/BT/磁力 · 近似 HTTP',
+        caps: ['HTTP', 'BT', '磁力'], approx: true),
+    EngineDef('E', 'ab', 'AB Download Manager', 'Kotlin · 队列/分段 · 近似 HTTP',
+        caps: ['HTTP', '队列', '分段'], approx: true),
+    EngineDef('F', 'fluxdown', 'FluxDown', 'Rust · 多协议/流媒体 · 近似 HTTP',
+        caps: ['HTTP', '流媒体', '工作窃取'], approx: true),
+    EngineDef('G', 'xdm', 'XDM', 'Kotlin/Java · 浏览器接管 · 近似 HTTP',
+        caps: ['HTTP', '浏览器接管'], approx: true),
+    EngineDef('H', 'jdownloader', 'JDownloader 2', 'Java · 网盘/插件 · 近似 HTTP',
+        caps: ['网盘', '插件', '队列'], approx: true),
+    EngineDef('I', 'motrix', 'Motrix', 'Electron · aria2 · 近似 HTTP',
+        caps: ['aria2', 'BT', '磁力'], approx: true),
+    EngineDef('J', 'persepolis', 'Persepolis', 'Python · aria2 · 近似 HTTP',
+        caps: ['aria2', '队列', '计划'], approx: true),
+    EngineDef('K', 'dlman', 'DLMan', 'Rust · Tauri · 近似 HTTP',
+        caps: ['HTTP', 'BT', 'Rust'], approx: true),
+    EngineDef('L', 'risuko', 'Risuko', 'Rust · BT/eD2k/FTP · 近似 HTTP',
+        caps: ['BT', 'eD2k', 'FTP'], approx: true),
+    EngineDef('M', 'idm', 'IDM 兼容层', '闭源 · .ef2/浏览器接管 · 兼容近似',
+        caps: ['.ef2', '浏览器接管', '队列', '分类'], approx: true, compat: true),
   ];
 
   static final material = ValueNotifier<String>('auto');

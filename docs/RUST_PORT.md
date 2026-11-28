@@ -4,13 +4,18 @@
 
 原则：不是“换个语言重写个大概”，而是保留原项目的状态机、边界条件、常量、断点格式和错误语义；每批必须能 `cargo test`，并用上游测试做 parity。Flutter 界面始终是本项目自己的，不从上游搬 UI。
 
+## 阶段 0：近似接入（当前，仅作脚手架）
+
+为了让 13 个入口先能跑起来，B–M 先接统一 HTTP/HTTPS 近似核心：任务记录带 `engine`、各引擎独立 UA 与连接上限、Ghost 额外同步 24 字节 `.ghd` 旁车。`approx` 只表示“能下 HTTP 直链”，**不是 1:1 完成**；最终每个入口都要用上游源码逐行替换，差分测试全绿后才改为 `ready`。
+
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
-| 1 | Ghost Downloader 3 | Python | 进行中 | 任务模型、状态机、文件名/断点路径已完成；HTTP 分段核心（matchRange、subworker、24 字节 .ghd）已完成；下一步网络读循环 |
-| 2 | Gopeed | Go | 排队 | HTTP/BT/磁力核心 |
-| 3 | AB Download Manager | Kotlin | 排队 | 队列、分段、限速 |
-| 4 | XDM / JDownloader 2 | Kotlin/Java | 排队 | 下载核心、协议层；JDownloader hoster 插件做兼容接口，不逐行翻 |
-| 5 | Motrix / Persepolis | JS/Python + aria2 | 排队 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代，不把 aria2 逐行翻 |
+| 1 | Ghost Downloader 3 | Python | 近似可用，逐行中 | 任务模型、状态机、文件名/断点路径、HTTP 分段核心已完成；下一步网络读循环 |
+| 2 | Gopeed | Go | 近似可用，排队 1:1 | HTTP/BT/磁力核心 |
+| 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
+| 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
+| 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
+| 6 | MDM / DLMan / Risuko / FLUXDOWN | Rust | 近似可用，排队 1:1 | 多连接、Tauri、BT/eD2k/FTP、工作窃取 |
 
 > 关于“第 5 个”：如果指执行顺序第 5 批，就是 Motrix + Persepolis；如果指 7 个引擎清单里的第 5 个，就是 JDownloader 2，它在第 4 批，已包含，不会漏。
 
@@ -30,26 +35,26 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 | 字母 | id | 引擎 | 当前 |
 |---|---|---|---|
 | A | builtin | QW 内置引擎 | 可用，默认 |
-| B | mdm | MDM | 排队 |
-| C | ghost | Ghost Downloader 3 | 逐行移植中 |
-| D | gopeed | Gopeed | 排队 |
-| E | ab | AB Download Manager | 排队 |
-| F | fluxdown | FluxDown | 排队 |
-| G | xdm | XDM | 排队 |
-| H | jdownloader | JDownloader 2 | 排队 |
-| I | motrix | Motrix | 排队 |
-| J | persepolis | Persepolis | 排队 |
-| K | dlman | DLMan | 排队 |
-| L | risuko | Risuko | 排队 |
-| M | idm | IDM 兼容层 | 闭源，仅兼容，不可源码移植 |
+| B | mdm | MDM | 近似 HTTP；1:1 排队 |
+| C | ghost | Ghost Downloader 3 | 近似 HTTP + `.ghd`；逐行执行层进行中 |
+| D | gopeed | Gopeed | 近似 HTTP；1:1 排队 |
+| E | ab | AB Download Manager | 近似 HTTP；1:1 排队 |
+| F | fluxdown | FluxDown | 近似 HTTP；1:1 排队 |
+| G | xdm | XDM | 近似 HTTP；1:1 排队 |
+| H | jdownloader | JDownloader 2 | 近似 HTTP；1:1 排队 |
+| I | motrix | Motrix | 近似 HTTP；1:1 排队 |
+| J | persepolis | Persepolis | 近似 HTTP；1:1 排队 |
+| K | dlman | DLMan | 近似 HTTP；1:1 排队 |
+| L | risuko | Risuko | 近似 HTTP；1:1 排队 |
+| M | idm | IDM 兼容层 | 兼容近似；1:1 只做 `.ef2`/浏览器/队列 |
 
-UI 中未接入的引擎显示“移植中”，禁用选择，避免选了空实现导致任务失败；对应批次完成后自动启用，字母位置不变。
+UI 中黄色“近似”表示可下载 HTTP 直链但还没完成 1:1；绿色“可用”只给逐行移植验收通过的引擎。字母位置永远不变。
 
 ## 界面主体与安装器
 
 - 界面主体沿用 QW 安全电脑管家 1.1 的液态玻璃设计系统：`theme.dart`、`glass_shader.dart`、悬浮 Dock、连续曲率圆角、呼吸光、极光背景、按需 16ms 动画时钟。
 - 借鉴 12/13 款的功能布局：IDM 的分类/队列/浏览器接管，Gopeed/Motrix 的简洁任务卡，AB 的信息密度，JDownloader 的插件能力标签，Ghost 的分段进度带，MDM 的线程数展示；不另起一套视觉。
-- 设置页新增：动画预设（全部关闭/均衡/全部开启）+ 单项开关、开机自启动（HKCU Run，Rust 写入）、引擎能力标签。
+- 设置页新增：动画效果逐项开关（不做“预设”）、开机自启动（HKCU Run，Rust 写入）、引擎能力标签、自动更新开关、密码保护。
 - 安装/卸载改为管家同款链路：Rust SFX `qw_setup.exe` 在末尾追加 payload.zip + trailer，解压到临时目录后拉起 Flutter 安装向导；不再套 Inno。`QWDownloadManager-Setup.exe` / `QWDownloadManager-Uninstall.exe` 是同一份 Flutter 二进制按文件名分流；复制、推荐目录、快捷方式、注册表、卸载清理由 `native/src/installer.rs` 执行。
 
 安装器 Rust 入口：

@@ -10,8 +10,8 @@ typedef _StrC = Pointer<Utf8> Function();
 typedef _StrD = Pointer<Utf8> Function();
 typedef _FreeC = Void Function(Pointer<Utf8>);
 typedef _FreeD = void Function(Pointer<Utf8>);
-typedef _AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>);
-typedef _AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
+typedef _AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>);
+typedef _AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>);
 typedef _IdC = Void Function(Int64);
 typedef _IdD = void Function(int);
 typedef _CancelC = Void Function(Int64, Int32);
@@ -32,6 +32,7 @@ class TaskItem {
   final String name;
   final int conns;
   final String kind;
+  final String engine;
   final int total;
   final int done;
   final int speed;
@@ -43,7 +44,7 @@ class TaskItem {
 
   const TaskItem({
     required this.id, required this.url, required this.dir, required this.name,
-    required this.conns, required this.kind, required this.total, required this.done,
+    required this.conns, required this.kind, required this.engine, required this.total, required this.done,
     required this.speed, required this.eta, required this.status,
     required this.statusCode, required this.error, required this.segments,
   });
@@ -60,6 +61,7 @@ class TaskItem {
         name: j['name'] as String? ?? '',
         conns: (j['conns'] as num?)?.toInt() ?? 8,
         kind: j['kind'] as String? ?? 'http',
+        engine: j['engine'] as String? ?? 'builtin',
         total: (j['total'] as num?)?.toInt() ?? 0,
         done: (j['done'] as num?)?.toInt() ?? 0,
         speed: (j['speed'] as num?)?.toInt() ?? 0,
@@ -183,15 +185,15 @@ class QwBridge {
     } catch (_) { return []; }
   }
 
-  int add({required String url, required String dir, required String name, required int conns, String kind = 'http'}) {
+  int add({required String url, required String dir, required String name, required int conns, String kind = 'http', String engine = 'builtin'}) {
     if (!open()) return 0;
-    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8(); final k = kind.toNativeUtf8();
+    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8(); final k = kind.toNativeUtf8(); final e = engine.toNativeUtf8();
     try {
-      final raw = _take(_add!(u, d, n, conns, k));
+      final raw = _take(_add!(u, d, n, conns, k, e));
       final j = jsonDecode(raw) as Map<String, dynamic>;
       return (j['id'] as num?)?.toInt() ?? 0;
     } catch (_) { return 0; } finally {
-      malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k);
+      malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k); malloc.free(e);
     }
   }
 

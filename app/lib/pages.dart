@@ -485,7 +485,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '下载引擎',
           children: [
-            _RowLabel('引擎顺序', 'A 是默认且永远第一；B–M 按固定字母顺序，完成一个启用一个'),
+            _RowLabel('引擎顺序', 'A 默认且永远第一；B–M 已接统一 HTTP 近似核心，后续逐个换成 1:1 移植实现'),
             Wrap(
               spacing: 8, runSpacing: 8,
               children: [
@@ -496,14 +496,14 @@ class _SettingsPageState extends State<SettingsPage> {
                       valueListenable: Ui.engine,
                       builder: (c, v, _) => _EngineChip(
                         engine: e, selected: v == e.id,
-                        onTap: e.ready ? () { Ui.engine.value = e.id; Ui.save(); setState(() {}); } : null,
+                        onTap: e.available ? () { Ui.engine.value = e.id; Ui.save(); setState(() {}); } : null,
                       ),
                     ),
                   ),
               ],
             ),
             const SizedBox(height: 10),
-            Text('绿色表示已接入；灰色表示移植中；橙色表示闭源仅兼容。默认引擎始终是 A，不会因为排序被挤到后面。',
+            Text('绿色表示 1:1 完成；黄色表示已接近似核心、可下载；灰色表示尚未接入。默认引擎始终是 A，不会因为排序被挤到后面。',
               style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
           ],
         ),
@@ -665,8 +665,8 @@ class AboutPage extends StatelessWidget {
                   _Tag(text: 'Flutter 桌面'),
                   _Tag(text: 'Mica / Acrylic'),
                   _Tag(text: 'Impeller'),
-                  _Tag(text: 'Inno Setup'),
-                  _Tag(text: 'MIT License'),
+                  _Tag(text: 'Rust SFX 安装'),
+                  _Tag(text: 'AGPL-3.0'),
                 ],
               ),
             ],
@@ -824,9 +824,9 @@ class _EngineChip extends StatelessWidget {
                   Row(
                     children: [
                       Container(width: 5, height: 5, decoration: BoxDecoration(shape: BoxShape.circle,
-                        color: engine.ready ? const Color(0xFF33C47A) : (engine.compat ? const Color(0xFFE0A23A) : (dark ? Colors.white24 : Colors.black26)))),
+                        color: engine.ready ? const Color(0xFF33C47A) : (engine.approx ? const Color(0xFFE0A23A) : (engine.compat ? const Color(0xFFE0A23A) : (dark ? Colors.white24 : Colors.black26))))),
                       const SizedBox(width: 5),
-                      Expanded(child: Text(engine.ready ? '可用' : (engine.compat ? '仅兼容' : '移植中'), maxLines: 1, overflow: TextOverflow.ellipsis,
+                      Expanded(child: Text(engine.ready ? '可用' : (engine.approx ? (engine.compat ? '兼容近似' : '近似可用') : (engine.compat ? '仅兼容' : '移植中')), maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 9.5, color: dark ? Colors.white38 : Colors.black38))),
                     ],
                   ),
@@ -1041,6 +1041,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       text: Ui.downloadDir.value.isEmpty ? '' : Ui.downloadDir.value);
   int _conns = Ui.conns.value;
   String _kind = 'http';
+  String _engine = Ui.engine.value;
 
   @override
   void dispose() { _url.dispose(); _name.dispose(); _dir.dispose(); super.dispose(); }
@@ -1050,6 +1051,11 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     if (p == null) return '';
     final last = p.pathSegments.isEmpty ? '' : p.pathSegments.last;
     return last.isEmpty ? '' : Uri.decodeComponent(last);
+  }
+
+  String _engineLabel(String id) {
+    final e = Ui.engines.firstWhere((x) => x.id == id, orElse: () => Ui.engines.first);
+    return '${e.letter} · ${e.name}';
   }
 
   Future<void> _submit() async {
@@ -1067,7 +1073,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     var name = _name.text.trim();
     if (name.isEmpty) name = _guessName(url);
     if (name.isEmpty) name = 'download-${DateTime.now().millisecondsSinceEpoch}';
-    QwBridge.instance.add(url: url, dir: dir, name: name, conns: _conns, kind: _kind);
+    QwBridge.instance.add(url: url, dir: dir, name: name, conns: _conns, kind: _kind, engine: _engine);
     if (mounted) Navigator.pop(context, true);
   }
 
@@ -1130,7 +1136,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 const SizedBox(width: 8),
                 _KindChip(text: '视频（yt-dlp）', selected: _kind == 'video', onTap: () => setState(() => _kind = 'video')),
                 const Spacer(),
-                Text('$_conns 线程', style: TextStyle(fontSize: 11, color: dark ? Colors.white60 : Colors.black54)),
+                Text(_engineLabel(_engine), style: TextStyle(fontSize: 11, color: dark ? Colors.white60 : Colors.black54)),
               ]),
               if (_kind == 'http')
                 Slider(value: _conns.toDouble(), min: 1, max: 1024, divisions: 127,

@@ -42,6 +42,8 @@ pub struct Task {
     pub name: String,
     pub conns: u16,
     pub kind: String,
+    /// 执行这套任务的上游引擎 id；A=builtin，B-M 对应目录字母。
+    pub engine: String,
     pub total: AtomicU64,
     pub done: AtomicU64,
     pub status: AtomicU8, // 0 queued 1 running 2 paused 3 done 4 error 5 canceled
@@ -86,6 +88,47 @@ fn status_name(s: u8) -> &'static str {
     }
 }
 
+/// Ghost 近似层：把统一分段表同步成上游 24 字节 `.ghd` 旁车。
+/// 真正逐行实现接入后，这里只保留给 Ghost 模块自己写。
+fn sync_ghost_record(t: &Task, segs: &[Seg], finished: bool) {
+    if t.engine != "ghost" || t.kind == "video" {
+        return;
+    }
+    let path = PathBuf::from(&t.dir).join(&t.name);
+    let mut step = engines::ghost::HttpTaskStep::new(0);
+    step.task_output_path = path;
+    if finished {
+        step.delete_record();
+        return;
+    }
+    let total = t.total.load(Ordering::Relaxed);
+    if total == 0 || segs.is_empty() {
+        return;
+    }
+    step.file_size = total as i64;
+    step.can_use_range_requests = true;
+    step.subworkers = segs
+        .iter()
+        .enumerate()
+        .map(|(index, seg)| engines::ghost::HttpSubworker {
+            index,
+            start: seg.start as i64,
+            end: seg.end.saturating_sub(1) as i64,
+            received_bytes: seg.written as i64,
+        })
+        .collect();
+    let _ = step.save_record();
+}
+
+fn delete_ghost_record(t: &Task) {
+    if t.engine != "ghost" || t.kind == "video" {
+        return;
+    }
+    let mut step = engines::ghost::HttpTaskStep::new(0);
+    step.task_output_path = PathBuf::from(&t.dir).join(&t.name);
+    step.delete_record();
+}
+
 impl Engine {
     pub fn open(db_path: &str, download_dir: &str) -> rusqlite::Result<Arc<Engine>> {
         let conn = rusqlite::Connection::open(db_path)?;
@@ -94,6 +137,7 @@ impl Engine {
              CREATE TABLE IF NOT EXISTS tasks(
                id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, dir TEXT NOT NULL,
                name TEXT NOT NULL, conns INTEGER NOT NULL, kind TEXT NOT NULL,
+               engine TEXT NOT NULL DEFAULT 'builtin',
                total INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
                status INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS segments(
@@ -101,6 +145,21 @@ impl Engine {
                end INTEGER NOT NULL, written INTEGER NOT NULL, done INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
         )?;
+        // 旧库升级：SQLite 的 CREATE TABLE IF NOT EXISTS 不会补新列。
+        let has_engine = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|row| row.ok())
+                .collect();
+            names.iter().any(|name| name == "engine")
+        };
+        if !has_engine {
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN engine TEXT NOT NULL DEFAULT 'builtin'",
+                [],
+            )?;
+        }
         let eng = Arc::new(Engine {
             db: Mutex::new(conn),
             dir: download_dir.to_string(),
@@ -112,10 +171,21 @@ impl Engine {
     }
 
     fn load_all(self: &Arc<Self>) {
-        let rows: Vec<(i64, String, String, String, i64, String, i64, i64, i64)> = {
+        let rows: Vec<(
+            i64,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+        )> = {
             let db = self.db.lock().unwrap();
             let mut stmt = db
-                .prepare("SELECT id,url,dir,name,conns,kind,total,created,status FROM tasks")
+                .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status FROM tasks")
                 .unwrap();
             let it = stmt
                 .query_map([], |r| {
@@ -129,14 +199,16 @@ impl Engine {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
+                        r.get(9)?,
                     ))
                 })
                 .unwrap();
             it.filter_map(|x| x.ok()).collect()
         };
-        for (id, url, dir, name, conns, kind, total, created, status) in rows {
+        for (id, url, dir, name, conns, kind, engine, total, created, status) in rows {
             let segs = self.load_segs(id);
             let st = if status == 1 { 2 } else { status as u8 };
+            let engine = engines::profile_for(&engine).id.to_string();
             let t = Arc::new(Task {
                 id,
                 url,
@@ -144,6 +216,7 @@ impl Engine {
                 name,
                 conns: conns.clamp(1, 1024) as u16,
                 kind,
+                engine,
                 total: AtomicU64::new(total as u64),
                 done: AtomicU64::new(segs.iter().map(|s| s.written).sum()),
                 status: AtomicU8::new(st),
@@ -182,13 +255,14 @@ impl Engine {
         let segs = t.segs.lock().unwrap().clone();
         let db = self.db.lock().unwrap();
         let _ = db.execute(
-            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5 WHERE id=?6",
+            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6 WHERE id=?7",
             rusqlite::params![
                 t.total.load(Ordering::Relaxed) as i64,
                 t.status.load(Ordering::Relaxed) as i64,
                 t.name,
                 t.dir,
                 t.conns as i64,
+                t.engine,
                 t.id
             ],
         );
@@ -206,10 +280,23 @@ impl Engine {
                 ],
             );
         }
+        drop(db);
+        sync_ghost_record(t, &segs, t.status.load(Ordering::Relaxed) == 3);
     }
 
-    pub fn add(&self, url: &str, dir: &str, name: &str, conns: u16, kind: &str) -> i64 {
+    pub fn add(
+        &self,
+        url: &str,
+        dir: &str,
+        name: &str,
+        conns: u16,
+        kind: &str,
+        engine: &str,
+    ) -> i64 {
         let created = now_ms();
+        let profile = engines::profile_for(engine);
+        let conns = conns.clamp(1, 1024).min(profile.max_conns).max(1);
+        let engine = profile.id;
         let (id, dir2) = {
             let db = self.db.lock().unwrap();
             let dir = if dir.trim().is_empty() {
@@ -218,8 +305,8 @@ impl Engine {
                 dir.to_string()
             };
             db.execute(
-                "INSERT INTO tasks(url,dir,name,conns,kind,total,created,status) VALUES(?1,?2,?3,?4,?5,0,?6,0)",
-                rusqlite::params![url, dir, name, conns.clamp(1, 1024) as i64, kind, created],
+                "INSERT INTO tasks(url,dir,name,conns,kind,engine,total,created,status) VALUES(?1,?2,?3,?4,?5,?6,0,?7,0)",
+                rusqlite::params![url, dir, name, conns as i64, kind, engine, created],
             ).unwrap();
             (db.last_insert_rowid(), dir)
         };
@@ -228,8 +315,9 @@ impl Engine {
             url: url.to_string(),
             dir: dir2,
             name: name.to_string(),
-            conns: conns.clamp(1, 1024),
+            conns,
             kind: kind.to_string(),
+            engine: engine.to_string(),
             total: AtomicU64::new(0),
             done: AtomicU64::new(0),
             status: AtomicU8::new(0),
@@ -306,6 +394,7 @@ impl Engine {
                 .unwrap()
                 .execute("DELETE FROM segments WHERE task=?1", [id]);
             self.save(&t);
+            delete_ghost_record(&t);
         }
     }
 
@@ -322,6 +411,7 @@ impl Engine {
                 .lock()
                 .unwrap()
                 .execute("DELETE FROM segments WHERE task=?1", [id]);
+            delete_ghost_record(&t);
         }
     }
 
@@ -359,7 +449,8 @@ pub fn task_json(t: &Task) -> Value {
         .collect();
     json!({
         "id": t.id, "url": t.url, "dir": t.dir, "name": t.name, "conns": t.conns,
-        "kind": t.kind, "total": total, "done": done, "speed": speed, "eta": eta,
+        "kind": t.kind, "engine": t.engine, "total": total, "done": done,
+        "speed": speed, "eta": eta,
         "status": status_name(t.status.load(Ordering::Relaxed)),
         "statusCode": t.status.load(Ordering::Relaxed),
         "error": t.error.lock().unwrap().clone(),
@@ -411,11 +502,17 @@ fn probe(client: &reqwest::blocking::Client, url: &str) -> Result<(u64, bool), S
     Ok((total, false))
 }
 
-fn build_client() -> reqwest::blocking::Client {
+fn build_client(profile: &engines::EngineProfile) -> reqwest::blocking::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT_ENCODING,
+        reqwest::header::HeaderValue::from_static("identity"),
+    );
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
         .connect_timeout(Duration::from_secs(20))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+        .user_agent(profile.user_agent)
+        .default_headers(headers)
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .unwrap_or_else(|_| reqwest::blocking::Client::new())
@@ -493,7 +590,8 @@ fn finish_seg(segs: &Mutex<Vec<Seg>>, idx: usize) {
 }
 
 fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
-    let client = build_client();
+    let profile = engines::profile_for(&t.engine);
+    let client = build_client(profile);
     let mut resp = match client.get(&t.url).send() {
         Ok(r) if r.status().is_success() => r,
         _ => {
@@ -573,7 +671,9 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         run_video(eng, t);
         return;
     }
-    let client = build_client();
+    let profile = engines::profile_for(&t.engine);
+    let client = build_client(profile);
+    let conns = t.conns.min(profile.max_conns).max(1);
     let (total, ranges) = if t.total.load(Ordering::Relaxed) == 0 {
         match probe(&client, &t.url) {
             Ok(x) => x,
@@ -599,7 +699,7 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         return;
     }
     if t.segs.lock().unwrap().is_empty() {
-        let segs = init_segments(&t, total, t.conns);
+        let segs = init_segments(&t, total, conns);
         t.total.store(total, Ordering::Relaxed);
         *t.segs.lock().unwrap() = segs;
     }
@@ -618,7 +718,7 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         eng.save(&t);
         return;
     }
-    let total_conns = if ranges { t.conns.max(1) as usize } else { 1 };
+    let total_conns = if ranges { conns as usize } else { 1 };
     let mut handles = Vec::new();
     for w in 0..total_conns {
         let eng2 = eng.clone();
@@ -898,6 +998,7 @@ pub extern "C" fn qw_add_task(
     name: *const c_char,
     conns: c_int,
     kind: *const c_char,
+    engine_id: *const c_char,
 ) -> *mut c_char {
     let e = match engine() {
         Some(e) => e,
@@ -917,9 +1018,10 @@ pub extern "C" fn qw_add_task(
             k
         }
     };
-    let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &k);
+    let engine = engines::profile_for(&cstr(engine_id)).id.to_string();
+    let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &k, &engine);
     e.start(id);
-    to_c(json!({"ok":true,"id":id}).to_string())
+    to_c(json!({"ok":true,"id":id,"engine":engine}).to_string())
 }
 
 #[no_mangle]
@@ -1024,6 +1126,7 @@ fn start_api(e: Arc<Engine>) {
                 let mut n = String::new();
                 let mut conns = 8i64;
                 let mut kind = "http".to_string();
+                let mut engine = "builtin".to_string();
                 for kv in q.split('&') {
                     let mut it = kv.splitn(2, '=');
                     let k = it.next().unwrap_or("");
@@ -1035,12 +1138,14 @@ fn start_api(e: Arc<Engine>) {
                         "name" => n = v,
                         "conns" => conns = v.parse().unwrap_or(8),
                         "kind" => kind = v,
+                        "engine" => engine = v,
                         _ => {}
                     }
                 }
-                let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &kind);
+                let engine = engines::profile_for(&engine).id.to_string();
+                let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &kind, &engine);
                 e.start(id);
-                json!({"ok":true,"id":id}).to_string()
+                json!({"ok":true,"id":id,"engine":engine}).to_string()
             } else if url.starts_with("/api/pause") {
                 let id = query_id(&url);
                 e.pause(id);
@@ -1135,6 +1240,56 @@ mod tests {
     }
 
     #[test]
+    fn engine_column_migrates_and_clamps_profile() {
+        let dir = std::env::temp_dir().join(format!("qwget-engine-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("old.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tasks(
+                   id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, dir TEXT NOT NULL,
+                   name TEXT NOT NULL, conns INTEGER NOT NULL, kind TEXT NOT NULL,
+                   total INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+                   status INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE segments(
+                   task INTEGER NOT NULL, idx INTEGER NOT NULL, start INTEGER NOT NULL,
+                   end INTEGER NOT NULL, written INTEGER NOT NULL, done INTEGER NOT NULL);
+                 INSERT INTO tasks(url,dir,name,conns,kind,total,created,status)
+                   VALUES('https://example.com/old','/tmp','old.bin',8,'http',0,1,0);",
+            )
+            .unwrap();
+        }
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let old = eng.list();
+        assert_eq!(old[0]["engine"], "builtin");
+
+        let id = eng.add(
+            "https://example.com/ghost",
+            dir.to_str().unwrap(),
+            "ghost.bin",
+            64,
+            "http",
+            "ghost",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(task.engine, "ghost");
+        assert_eq!(task.conns, 32, "Ghost 近似档上限 32，不应原样吃 64");
+
+        let id2 = eng.add(
+            "https://example.com/unknown",
+            dir.to_str().unwrap(),
+            "unknown.bin",
+            8,
+            "http",
+            "no-such-engine",
+        );
+        let task2 = eng.tasks.lock().unwrap().get(&id2).cloned().unwrap();
+        assert_eq!(task2.engine, "builtin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn end_to_end_range_download() {
         use std::sync::atomic::AtomicBool;
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -1191,6 +1346,7 @@ mod tests {
             "file.bin",
             4,
             "http",
+            "builtin",
         );
         eng.start(id);
         let mut ok = false;

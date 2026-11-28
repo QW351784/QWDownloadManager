@@ -19,7 +19,8 @@ fn tools() -> serde_json::Value {
         {"name":"qw_list","description":"列出所有下载任务与进度","inputSchema":{"type":"object","properties":{}}},
         {"name":"qw_add","description":"添加并开始一个下载任务","inputSchema":{"type":"object","properties":{
             "url":{"type":"string"},"dir":{"type":"string"},"name":{"type":"string"},
-            "conns":{"type":"integer"},"kind":{"type":"string","enum":["http","video"]}},"required":["url"]}},
+            "conns":{"type":"integer"},"kind":{"type":"string","enum":["http","video"]},
+            "engine":{"type":"string","description":"A=builtin；B-M 对应目录 id，如 ghost/gopeed/ab/idm"}},"required":["url"]}},
         {"name":"qw_pause","description":"暂停任务","inputSchema":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}},
         {"name":"qw_resume","description":"继续任务","inputSchema":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}}
     ])
@@ -59,13 +60,15 @@ fn main() {
                         let nm = args["name"].as_str().unwrap_or("");
                         let conns = args["conns"].as_i64().unwrap_or(8);
                         let kind = args["kind"].as_str().unwrap_or("http");
+                        let engine = args["engine"].as_str().unwrap_or("builtin");
                         api(&format!(
-                            "/api/add?url={}&dir={}&name={}&conns={}&kind={}",
+                            "/api/add?url={}&dir={}&name={}&conns={}&kind={}&engine={}",
                             quote(url),
                             quote(dir),
                             quote(nm),
                             conns,
-                            quote(kind)
+                            quote(kind),
+                            quote(engine)
                         ))
                     }
                     "qw_pause" => api(&format!(

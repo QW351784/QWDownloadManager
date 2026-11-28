@@ -33,6 +33,10 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 - **安装卸载**：Rust SFX 单文件（不套 Inno）；解压后由 Rust + Flutter 安装向导执行，自动推荐 NVMe/SSD/非系统盘位置，写入开始菜单、桌面快捷方式、开机自启动和卸载登记；安装、卸载默认管理员权限。
 - **云端构建**：GitHub Actions `windows-latest` 直接产出 EXE、安装包、扩展包。
 
+## 引擎接入状态
+
+A 是默认 QW 内置引擎；B–M 目前已接统一 HTTP/HTTPS 近似核心，可在设置页切换，状态显示“近似可用”。近似层只保证直链下载、断点、限速和分段，**不等于 1:1 移植完成**；逐行替换和差分测试进度见 `docs/RUST_PORT.md`。每个入口的字母位置固定，不会因为状态变化重排。
+
 ## 安装
 
 下载 [Releases](../../releases) 里的：
@@ -51,7 +55,7 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 
 ## MCP
 
-`qwget_mcp.exe` 是一个 stdio MCP 服务，暴露 `qw_list` / `qw_add` / `qw_pause` / `qw_resume`。任何 MCP 客户端都可接入，让 AI 直接安排下载任务。需要 QW 主程序处于运行状态（REST 服务在 18765）。
+`qwget_mcp.exe` 是一个 stdio MCP 服务，暴露 `qw_list` / `qw_add` / `qw_pause` / `qw_resume`。`qw_add` 支持 `engine` 参数（`builtin`、`ghost`、`gopeed`、`ab`、`idm` 等），用于指定由哪个入口接任务。任何 MCP 客户端都可接入，让 AI 直接安排下载任务。需要 QW 主程序处于运行状态（REST 服务在 18765）。
 
 ## 从源码构建
 
@@ -77,8 +81,8 @@ scripts/             Windows 构建脚本
 
 ## 路线
 
-- **1.0**（当前）：HTTP 多线程、视频、浏览器接管、MCP、安装包。
-- **1.1**：FTP / BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
+- **1.0**（当前）：HTTP 多线程、视频、浏览器接管、MCP、Rust SFX 安装包；B–M 近似 HTTP 核心可切换。
+- **1.1**：完成 Ghost 1:1 执行层，逐步替换 Gopeed / AB / XDM / FluxDown / MDM 等 HTTP 核心；FTP / BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
 - **1.2**：整站抓取、镜像加速、局域网 NAS 推送。
 
 ## License
