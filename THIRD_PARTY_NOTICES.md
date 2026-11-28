@@ -17,5 +17,6 @@
 - Flutter 及插件：flutter_acrylic、window_manager、shared_preferences、path_provider、ffi
 - yt-dlp（Unlicense）— 安装包内置，用于视频站点解析
 - Inno Setup（修改版自由许可）— 仅用于生成安装包
+- Inno Setup 简体中文语言文件 ChineseSimplified.isl（维护者 Zhenghan Yang）
 
 界面字体：Noto Sans SC（SIL Open Font License 1.1）。

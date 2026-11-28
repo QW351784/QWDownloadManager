@@ -1,7 +1,7 @@
 // QW 多线程下载管理器 —— Rust 核心
 // 设计来源：FluxDown 的运行时切分/工作窃取、Ghost 的带宽自适应思路、
 // MDM 的 32 连接与 IDM 列表兼容、IDM 的队列/断点续传。
-// 仅实现 HTTP/HTTPS/FTP 直链与 yt-dlp 视频任务；BT/eD2k 留在 1.1。
+// 仅实现 HTTP/HTTPS 直链与 yt-dlp 视频任务；FTP/BT/eD2k 留在 1.1。
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};

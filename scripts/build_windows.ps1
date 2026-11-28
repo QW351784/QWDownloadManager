@@ -45,9 +45,13 @@ if (Test-Path $vswhere) {
   $redistRoot = Join-Path $vs 'VC/Redist/MSVC'
   if (Test-Path $redistRoot) {
     $ver = Get-ChildItem $redistRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
-    foreach ($tag in @('Microsoft.VC143.CRT', 'Microsoft.VC142.CRT')) {
-      $crt = Join-Path $ver.FullName "x64/$tag"
-      if (Test-Path $crt) { Copy-Item "$crt/*.dll" $Out -Force; break }
+    $crt = Get-ChildItem (Join-Path $ver.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' |
+      Sort-Object Name -Descending | Select-Object -First 1
+    if ($crt) {
+      Copy-Item (Join-Path $crt.FullName '*.dll') $Out -Force
+      Write-Host "VC 运行库: $($crt.Name)"
+    } else {
+      Write-Warning '未找到 VC++ 运行库目录，目标机可能需要安装 VC++ 2015-2022 Redistributable'
     }
   }
 }

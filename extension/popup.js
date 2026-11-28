@@ -39,8 +39,8 @@ async function init() {
 
 async function submit() {
   const url = $('url').value.trim();
-  if (!/^(http|https|ftp):\/\//.test(url)) {
-    $('hint').textContent = '请输入 http / https / ftp 链接';
+  if (!/^https?:\/\//.test(url)) {
+    $('hint').textContent = '请输入 http / https 链接';
     $('hint').className = 'hint bad';
     return;
   }

@@ -356,7 +356,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '关于引擎',
           children: [
-            Text('Rust 核心  ${QwBridge.instance.version()}  ·  32 线程上限  ·  HTTP/HTTPS/FTP + yt-dlp',
+            Text('Rust 核心  ${QwBridge.instance.version()}  ·  32 线程上限  ·  HTTP/HTTPS + yt-dlp',
               style: TextStyle(fontSize: 11.5, height: 1.6, color: dark ? Colors.white54 : Colors.black45)),
             const SizedBox(height: 6),
             Text('动态分段：初始按连接数均分；某线程提前完成后，从剩余最多的段“窃取”一半，避免长尾。',
@@ -735,8 +735,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
 
   Future<void> _submit() async {
     final url = _url.text.trim();
-    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://') || url.startsWith('ftp://'))) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https/ftp 开头的链接')));
+    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
       return;
     }
     var dir = _dir.text.trim();
@@ -791,7 +791,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close_rounded, size: 17)),
               ]),
               const SizedBox(height: 14),
-              TextField(controller: _url, autofocus: true, decoration: deco('下载链接（http / https / ftp）'),
+              TextField(controller: _url, autofocus: true, decoration: deco('下载链接（http / https）'),
                 style: const TextStyle(fontSize: 12), onChanged: (v) {
                   if (_name.text.isEmpty) {
                     final g = _guessName(v);
@@ -882,7 +882,7 @@ class _MainShellState extends State<MainShell> with SingleTickerProviderStateMix
     if (_index != 0) return;
     final t = QwBridge.instance.clipboard().trim();
     if (t.isEmpty || t == _lastClip) return;
-    if (!(t.startsWith('http://') || t.startsWith('https://') || t.startsWith('ftp://'))) return;
+    if (!(t.startsWith('http://') || t.startsWith('https://'))) return;
     _lastClip = t;
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
