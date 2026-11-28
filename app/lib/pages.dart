@@ -323,7 +323,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _SliderRow(
               label: '默认连接数',
               value: '${Ui.conns.value}',
-              min: 1, max: 32, divisions: 31,
+              min: 1, max: 1024, divisions: 127,
               current: Ui.conns.value.toDouble(),
               onChanged: (v) { Ui.conns.value = v.round(); Ui.save(); setState(() {}); },
             ),
@@ -356,7 +356,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '关于引擎',
           children: [
-            Text('Rust 核心  ${QwBridge.instance.version()}  ·  32 线程上限  ·  HTTP/HTTPS + yt-dlp',
+            Text('Rust 核心  ${QwBridge.instance.version()}  ·  1024 线程上限  ·  HTTP/HTTPS + yt-dlp',
               style: TextStyle(fontSize: 11.5, height: 1.6, color: dark ? Colors.white54 : Colors.black45)),
             const SizedBox(height: 6),
             Text('动态分段：初始按连接数均分；某线程提前完成后，从剩余最多的段“窃取”一半，避免长尾。',
@@ -410,7 +410,7 @@ class AboutPage extends StatelessWidget {
               const SizedBox(height: 16),
               Text(
                 '把开源下载器真正好用的部分合成一个：FluxDown 的 Rust 引擎与工作窃取、Ghost 的抗劣化连接思路、'
-                'MDM 的 32 线程与 IDM 列表兼容、IDM 的浏览器接管与队列。界面沿用 QW 安全电脑管家的设计语言：'
+                'MDM 的多连接与 IDM 列表兼容、IDM 的浏览器接管与队列。界面沿用 QW 安全电脑管家的设计语言：'
                 '云母底、液态玻璃、连续曲率柔边、折射与光追、水纹与呼吸光、悬浮 Dock。',
                 style: TextStyle(fontSize: 11.5, height: 1.75, color: textColor),
               ),
@@ -441,7 +441,7 @@ class AboutPage extends StatelessWidget {
               'Xtreme Download Manager · 浏览器接管',
               'Motrix · 简洁桌面体验',
               'JDownloader 2 · 网盘容器思路',
-              'MDM · 32 连接与 IDM 列表导入',
+              'MDM · 多连接与 IDM 列表导入',
             ])
               Padding(
                 padding: const EdgeInsets.only(bottom: 7),
@@ -814,11 +814,11 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 Text('$_conns 线程', style: TextStyle(fontSize: 11, color: dark ? Colors.white60 : Colors.black54)),
               ]),
               if (_kind == 'http')
-                Slider(value: _conns.toDouble(), min: 1, max: 32, divisions: 31,
+                Slider(value: _conns.toDouble(), min: 1, max: 1024, divisions: 127,
                   onChanged: (v) => setState(() => _conns = v.round())),
               const SizedBox(height: 4),
               Row(children: [
-                Text(_kind == 'video' ? '视频任务由 yt-dlp 处理，支持 B 站/YouTube 等上千站点。' : '连接数越多不一定越快；服务器限流时 8～16 更稳。',
+                Text(_kind == 'video' ? '视频任务由 yt-dlp 处理，支持 B 站/YouTube 等上千站点。' : '8～16 最稳；64 以上属于极限档，只有服务器不限流才有意义，1024 基本一定会被限流或封 IP。',
                   style: TextStyle(fontSize: 10, color: hint)),
                 const Spacer(),
                 LiquidButton(text: '开始下载', icon: Icons.arrow_downward_rounded, onTap: _submit),

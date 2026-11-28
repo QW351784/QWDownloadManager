@@ -60,9 +60,8 @@ jobs:
             QW 多线程下载管理器 1.0
             - Rust 多线程引擎（动态分段 / 工作窃取 / 断点续传）
             - Flutter 桌面界面（Mica / 液态玻璃 / 悬浮 Dock）
-            - 安装包与便携版均含 yt-dlp，视频任务开箱可用
+            - 安装包已含 yt-dlp 与 VC++ 运行库，视频任务开箱可用
           files: |
             dist/QWDownloadManager-Setup-1.0.0.exe
-            dist/QWDownloadManager-1.0.0-portable.zip
             dist/QWDownloadManager-1.0.0-extension.zip
             dist/SHA256SUMS.txt

@@ -18,7 +18,7 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 | Ghost Downloader 3 | 抗劣化连接、免合并写盘、TLS 指纹思路 |
 | Gopeed | 全平台抽象、REST/扩展生态 |
 | AB Download Manager | 现代队列与任务卡片信息密度 |
-| MDM | 32 连接上限、IDM `.ef2` 列表兼容方向 |
+| MDM | 多连接上限、IDM `.ef2` 列表兼容方向 |
 | XDM | 浏览器接管与右键菜单 |
 | JDownloader 2 | 网盘容器（1.1 规划） |
 | Motrix | 简洁桌面体验 |
@@ -26,20 +26,19 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 
 ## 1.0 已实现
 
-- **Rust 核心**：HTTP/HTTPS 直链、1–32 线程、动态分段、断点续传、全局限速、SQLite 任务库、本地 REST API（`127.0.0.1:18765`）、MCP 服务（`qwget_mcp.exe`）。
+- **Rust 核心**：HTTP/HTTPS 直链、1–1024 线程（默认 8）、动态分段、断点续传、全局限速、SQLite 任务库、本地 REST API（`127.0.0.1:18765`）、MCP 服务（`qwget_mcp.exe`）。
 - **Flutter 桌面**：真 Mica / Acrylic、液态玻璃、连续曲率柔边、边缘折射、光追高光、水纹、呼吸光、极光背景、悬浮 Dock、分段进度带。
 - **视频任务**：调用 yt-dlp，安装包内置最新 `yt-dlp.exe`。
 - **浏览器扩展**：右键“使用 QW 下载”、弹窗接管当前页、可选自动接管浏览器原生下载。
 - **安装卸载**：Inno Setup 原生方案，安装到 `C:\Program Files\QWDownloadManager`。
-- **云端构建**：GitHub Actions `windows-latest` 直接产出 EXE、安装包、便携版、扩展包。
+- **云端构建**：GitHub Actions `windows-latest` 直接产出 EXE、安装包、扩展包。
 
 ## 安装
 
 下载 [Releases](../../releases) 里的：
 
 1. `QWDownloadManager-Setup-1.0.0.exe` — 安装版，带开始菜单 / 桌面快捷方式；
-2. `QWDownloadManager-1.0.0-portable.zip` — 便携版，解压即用；
-3. `QWDownloadManager-1.0.0-extension.zip` — 浏览器扩展（Chrome / Edge 开发者模式加载）。
+2. `QWDownloadManager-1.0.0-extension.zip` — 浏览器扩展（Chrome / Edge 开发者模式加载）。
 
 > 需要 Windows 10/11 x64。安装包已带 VC++ 运行库与 yt-dlp，无需另装环境。
 

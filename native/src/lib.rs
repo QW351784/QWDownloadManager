@@ -25,7 +25,7 @@ pub struct Seg {
     pub start: u64,
     pub end: u64,
     pub written: u64,
-    pub owner: u8,
+    pub owner: u16,
     pub done: bool,
 }
 
@@ -34,7 +34,7 @@ pub struct Task {
     pub url: String,
     pub dir: String,
     pub name: String,
-    pub conns: u8,
+    pub conns: u16,
     pub kind: String,
     pub total: AtomicU64,
     pub done: AtomicU64,
@@ -115,7 +115,7 @@ impl Engine {
             let segs = self.load_segs(id);
             let st = if status == 1 { 2 } else { status as u8 };
             let t = Arc::new(Task {
-                id, url, dir, name, conns: conns.clamp(1, 32) as u8, kind,
+                id, url, dir, name, conns: conns.clamp(1, 1024) as u16, kind,
                 total: AtomicU64::new(total as u64),
                 done: AtomicU64::new(segs.iter().map(|s| s.written).sum()),
                 status: AtomicU8::new(st), speed: AtomicU64::new(0),
@@ -159,20 +159,20 @@ impl Engine {
         }
     }
 
-    pub fn add(&self, url: &str, dir: &str, name: &str, conns: u8, kind: &str) -> i64 {
+    pub fn add(&self, url: &str, dir: &str, name: &str, conns: u16, kind: &str) -> i64 {
         let created = now_ms();
         let (id, dir2) = {
             let db = self.db.lock().unwrap();
             let dir = if dir.trim().is_empty() { self.dir.clone() } else { dir.to_string() };
             db.execute(
                 "INSERT INTO tasks(url,dir,name,conns,kind,total,created,status) VALUES(?1,?2,?3,?4,?5,0,?6,0)",
-                rusqlite::params![url, dir, name, conns.clamp(1, 32) as i64, kind, created],
+                rusqlite::params![url, dir, name, conns.clamp(1, 1024) as i64, kind, created],
             ).unwrap();
             (db.last_insert_rowid(), dir)
         };
         let t = Arc::new(Task {
             id, url: url.to_string(), dir: dir2, name: name.to_string(),
-            conns: conns.clamp(1, 32), kind: kind.to_string(),
+            conns: conns.clamp(1, 1024), kind: kind.to_string(),
             total: AtomicU64::new(0), done: AtomicU64::new(0),
             status: AtomicU8::new(0), speed: AtomicU64::new(0),
             error: Mutex::new(String::new()), segs: Mutex::new(Vec::new()),
@@ -302,8 +302,8 @@ fn build_client() -> reqwest::blocking::Client {
         .unwrap_or_else(|_| reqwest::blocking::Client::new())
 }
 
-fn init_segments(t: &Task, total: u64, conns: u8) -> Vec<Seg> {
-    let n = conns.clamp(1, 32) as u64;
+fn init_segments(t: &Task, total: u64, conns: u16) -> Vec<Seg> {
+    let n = conns.clamp(1, 1024) as u64;
     let mut segs = Vec::new();
     let step = (total + n - 1) / n;
     let mut pos = 0u64;
@@ -317,7 +317,7 @@ fn init_segments(t: &Task, total: u64, conns: u8) -> Vec<Seg> {
     segs
 }
 
-fn claim(segs: &Mutex<Vec<Seg>>, worker: u8) -> Option<usize> {
+fn claim(segs: &Mutex<Vec<Seg>>, worker: u16) -> Option<usize> {
     let mut v = segs.lock().unwrap();
     for (i, s) in v.iter_mut().enumerate() {
         if !s.done && s.owner == 0 {
@@ -459,12 +459,12 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     for w in 0..total_conns {
         let eng2 = eng.clone();
         let t2 = t.clone();
-        handles.push(thread::spawn(move || {
-            let client = build_client();
+        let client = client.clone();
+        handles.push(thread::Builder::new().stack_size(256 * 1024).spawn(move || {
             let mut file = match OpenOptions::new().create(true).read(true).write(true).open(PathBuf::from(&t2.dir).join(&t2.name)) {
                 Ok(f) => f, Err(_) => return,
             };
-            let wid = (w + 1) as u8;
+            let wid = (w + 1) as u16;
             loop {
                 if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) { break; }
                 let idx = match claim(&t2.segs, wid) { Some(i) => i, None => break };
@@ -511,7 +511,7 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
                     } else { break; }
                 }
             }
-        }));
+        }).unwrap());
     }
     let mut last = Instant::now();
     let mut last_done = t.done.load(Ordering::Relaxed);
@@ -645,7 +645,7 @@ pub extern "C" fn qw_add_task(url: *const c_char, dir: *const c_char, name: *con
     let mut n = cstr(name);
     if n.trim().is_empty() { n = sanitize_name(&u); }
     let k = { let k = cstr(kind); if k.is_empty() { "http".into() } else { k } };
-    let id = e.add(&u, &d, &n, conns.max(1) as u8, &k);
+    let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &k);
     e.start(id);
     to_c(json!({"ok":true,"id":id}).to_string())
 }
@@ -726,7 +726,7 @@ fn start_api(e: Arc<Engine>) {
                     let v = urldecode(v);
                     match k { "url" => u = v, "dir" => d = v, "name" => n = v, "conns" => conns = v.parse().unwrap_or(8), "kind" => kind = v, _ => {} }
                 }
-                let id = e.add(&u, &d, &n, conns.max(1) as u8, &kind);
+                let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &kind);
                 e.start(id);
                 json!({"ok":true,"id":id}).to_string()
             } else if url.starts_with("/api/pause") {

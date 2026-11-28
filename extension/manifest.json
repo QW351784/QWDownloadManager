@@ -3,7 +3,7 @@
   "name": "QW 多线程下载管理器",
   "short_name": "QW Download",
   "version": "1.0.0",
-  "description": "把浏览器里的下载交给 QW 多线程下载管理器（Rust 引擎，32 线程、断点续传）。",
+  "description": "把浏览器里的下载交给 QW 多线程下载管理器（Rust 引擎，最高 1024 线程、断点续传）。",
   "permissions": ["contextMenus", "downloads", "storage", "notifications"],
   "host_permissions": ["http://127.0.0.1:18765/*"],
   "background": { "service_worker": "background.js" },

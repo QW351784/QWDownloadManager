@@ -79,6 +79,5 @@ if (-not $iscc) { throw '未找到 Inno Setup 6 的 ISCC.exe' }
 if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
 
 Write-Host '== 6/6 完成 ==' -ForegroundColor Green
-Compress-Archive -Path "$Out/*" -DestinationPath (Join-Path $Root 'dist/QWDownloadManager-1.0.0-portable.zip') -Force
 Compress-Archive -Path 'extension/*' -DestinationPath (Join-Path $Root 'dist/QWDownloadManager-1.0.0-extension.zip') -Force
 Get-ChildItem dist | Format-Table Name, Length
