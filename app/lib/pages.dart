@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
+import 'package:flutter/scheduler.dart';
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -82,7 +82,6 @@ class _HomePageState extends State<HomePage> {
     final done = _tasks.where((t) => t.doneAll).length;
     var speed = 0;
     for (final t in _tasks) { speed += t.speed; }
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
       child: Column(
