@@ -10,7 +10,8 @@ class EngineDef {
   final String desc;
   final bool ready;
   final bool builtin;
-  const EngineDef(this.letter, this.id, this.name, this.desc, {this.ready = false, this.builtin = false});
+  final bool compat;
+  const EngineDef(this.letter, this.id, this.name, this.desc, {this.ready = false, this.builtin = false, this.compat = false});
 }
 
 class AnimDef {
@@ -64,6 +65,7 @@ class Ui {
     EngineDef('J', 'persepolis', 'Persepolis', 'Python 外壳 · aria2 引擎'),
     EngineDef('K', 'dlman', 'DLMan', 'Rust 核心 · Tauri 界面'),
     EngineDef('L', 'risuko', 'Risuko', 'Rust 引擎 · BT/eD2k/FTP'),
+    EngineDef('M', 'idm', 'IDM 兼容层', '闭源 · .ef2/浏览器接管 · 仅兼容', compat: true),
   ];
 
   static final material = ValueNotifier<String>('auto');

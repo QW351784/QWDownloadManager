@@ -22,6 +22,7 @@ pub enum EngineKind {
     Dlman,
     FluxDown,
     Risuko,
+    Idm,
 }
 
 impl EngineKind {
@@ -39,6 +40,7 @@ impl EngineKind {
             Self::Dlman => "dlman",
             Self::FluxDown => "fluxdown",
             Self::Risuko => "risuko",
+            Self::Idm => "idm",
         }
     }
 
@@ -56,6 +58,7 @@ impl EngineKind {
             Self::Dlman => "DLMan",
             Self::FluxDown => "FluxDown",
             Self::Risuko => "Risuko",
+            Self::Idm => "IDM 兼容层",
         }
     }
 }
@@ -74,6 +77,7 @@ pub enum EngineStatus {
     Ready,
     Translating,
     Queued,
+    Compat,
 }
 
 impl EngineStatus {
@@ -82,6 +86,7 @@ impl EngineStatus {
             Self::Ready => "ready",
             Self::Translating => "translating",
             Self::Queued => "queued",
+            Self::Compat => "compat",
         }
     }
 }
@@ -185,6 +190,13 @@ pub const CATALOG: &[EngineDef] = &[
         desc: "Rust 引擎 · BT/eD2k/FTP",
         status: EngineStatus::Queued,
     },
+    EngineDef {
+        letter: 'M',
+        kind: EngineKind::Idm,
+        name: "IDM 兼容层",
+        desc: "闭源 · .ef2/浏览器接管 · 仅兼容",
+        status: EngineStatus::Compat,
+    },
 ];
 
 pub fn catalog() -> &'static [EngineDef] {
@@ -229,7 +241,7 @@ mod tests {
         for (index, item) in catalog().iter().enumerate() {
             assert_eq!(item.letter as u8, b'A' + index as u8, "字母必须连续");
         }
-        assert_eq!(catalog().len(), 12);
+        assert_eq!(catalog().len(), 13);
         assert_eq!(default_engine(), EngineKind::Builtin);
     }
 }

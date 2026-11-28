@@ -338,7 +338,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
             const SizedBox(height: 10),
-            Text('绿色表示已接入；灰色表示移植中或排队。默认引擎始终是 A，不会因为排序被挤到后面。',
+            Text('绿色表示已接入；灰色表示移植中；橙色表示闭源仅兼容。默认引擎始终是 A，不会因为排序被挤到后面。',
               style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
           ],
         ),
@@ -607,9 +607,9 @@ class _EngineChip extends StatelessWidget {
                   Row(
                     children: [
                       Container(width: 5, height: 5, decoration: BoxDecoration(shape: BoxShape.circle,
-                        color: engine.ready ? const Color(0xFF33C47A) : (dark ? Colors.white24 : Colors.black26))),
+                        color: engine.ready ? const Color(0xFF33C47A) : (engine.compat ? const Color(0xFFE0A23A) : (dark ? Colors.white24 : Colors.black26))),
                       const SizedBox(width: 5),
-                      Expanded(child: Text(engine.ready ? '可用' : '移植中', maxLines: 1, overflow: TextOverflow.ellipsis,
+                      Expanded(child: Text(engine.ready ? '可用' : (engine.compat ? '仅兼容' : '移植中'), maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 9.5, color: dark ? Colors.white38 : Colors.black38))),
                     ],
                   ),
