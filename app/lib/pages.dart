@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/scheduler.dart';
 
 import 'package:flutter/material.dart';
+import 'package:window_manager/legacy.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
@@ -861,8 +861,10 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> with SingleTickerProviderStateMixin {
-  late final Ticker _ticker;
+class _MainShellState extends State<MainShell> with WindowListener {
+  Timer? _tickerTimer;
+  final Stopwatch _clock = Stopwatch();
+  bool _animPaused = false;
   final PageController _page = PageController();
   int _index = 0;
   Timer? _clip;
@@ -871,9 +873,14 @@ class _MainShellState extends State<MainShell> with SingleTickerProviderStateMix
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker((elapsed) {
-      if (Ui.perFrameActive) Ui.tick.value = elapsed.inMilliseconds / 1000.0;
-    })..start();
+    _clock.start();
+    _syncTicker();
+    for (final a in Ui.anims) {
+      Ui.on(a.key).addListener(_onAnimChanged);
+    }
+    if (Platform.isWindows) {
+      try { windowManager.addListener(this); } catch (_) {}
+    }
     _clip = Timer.periodic(const Duration(seconds: 2), (_) => _watchClipboard());
   }
 
@@ -903,6 +910,45 @@ class _MainShellState extends State<MainShell> with SingleTickerProviderStateMix
     if (ok == true) setState(() {});
   }
 
+  /// 新版管家同款：不再用 Ticker，改成按需定时器。
+  /// Ticker 一旦 start，引擎会持续按刷新率出帧，动画全关也停不下来；
+  /// 这里只在真正有「按帧动画」开着、且窗口在前台时才 16ms 走一格。
+  void _syncTicker() {
+    final need = Ui.perFrameActive && !_animPaused;
+    if (need && _tickerTimer == null) {
+      _tickerTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+        if (!Ui.tick.hasListeners) return;
+        Ui.tick.value = _clock.elapsedMicroseconds / 1000000.0;
+      });
+    } else if (!need && _tickerTimer != null) {
+      _tickerTimer!.cancel();
+      _tickerTimer = null;
+    }
+  }
+
+  void _onAnimChanged() {
+    _syncTicker();
+    if (mounted) setState(() {});
+  }
+
+  void _resumeAnim() {
+    final v = _clock.elapsedMicroseconds / 1000000.0;
+    if ((v - Ui.tick.value).abs() > 0.001) Ui.tick.value = v;
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void onWindowMinimize() { _animPaused = true; _syncTicker(); }
+
+  @override
+  void onWindowBlur() { _animPaused = true; _syncTicker(); }
+
+  @override
+  void onWindowRestore() { _animPaused = false; _resumeAnim(); _syncTicker(); }
+
+  @override
+  void onWindowFocus() { _animPaused = false; _resumeAnim(); _syncTicker(); }
+
   void _go(int i) {
     setState(() => _index = i);
     if (Ui.isOn('pageTransition')) {
@@ -913,7 +959,19 @@ class _MainShellState extends State<MainShell> with SingleTickerProviderStateMix
   }
 
   @override
-  void dispose() { _ticker.dispose(); _clip?.cancel(); _page.dispose(); super.dispose(); }
+  void dispose() {
+    _tickerTimer?.cancel();
+    _clock.stop();
+    for (final a in Ui.anims) {
+      Ui.on(a.key).removeListener(_onAnimChanged);
+    }
+    if (Platform.isWindows) {
+      try { windowManager.removeListener(this); } catch (_) {}
+    }
+    _clip?.cancel();
+    _page.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
