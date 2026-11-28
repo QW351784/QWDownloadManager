@@ -294,8 +294,8 @@ fn probe(client: &reqwest::blocking::Client, url: &str) -> Result<(u64, bool), S
 
 fn build_client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(20))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
