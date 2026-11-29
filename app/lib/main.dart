@@ -44,6 +44,7 @@ Future<void> main(List<String> args) async {
         center: true,
         title: 'QW 多线程下载管理器',
         backgroundColor: Colors.transparent,
+        titleBarStyle: TitleBarStyle.hidden,
       );
       await windowManager.waitUntilReadyToShow(opts, () async {
         if (silent) {
@@ -55,6 +56,12 @@ Future<void> main(List<String> args) async {
       });
       await windowManager.setResizable(false);
       await windowManager.setMaximizable(false);
+      // 无边框后再裁 HWND region；顺序不能反，setAsFrameless 会重设样式。
+      try {
+        await windowManager.setAsFrameless();
+        await windowManager.setHasShadow(false);
+        QwBridge.instance.roundWindow(34);
+      } catch (_) {}
       runApp(SetupApp(
         uninstall: uninstall,
         silent: silent,
@@ -84,10 +91,16 @@ Future<void> main(List<String> args) async {
       center: true,
       title: 'QW 多线程下载管理器',
       backgroundColor: Colors.transparent,
+      titleBarStyle: TitleBarStyle.hidden,
     );
     await windowManager.waitUntilReadyToShow(opts, () async {
       await windowManager.show();
       await windowManager.focus();
+      try {
+        await windowManager.setAsFrameless();
+        await windowManager.setHasShadow(false);
+        QwBridge.instance.roundWindow(34);
+      } catch (_) {}
     });
     // 关闭窗口先走 MainShell.onWindowClose，密码保护开启时在这里验一次。
     await windowManager.setPreventClose(true);
@@ -97,6 +110,9 @@ Future<void> main(List<String> args) async {
   }
 
   runApp(const QwApp());
+  if (Platform.isWindows) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => QwBridge.instance.roundWindow(34));
+  }
   if (Platform.isWindows && Ui.autoUpdate.value) {
     WidgetsBinding.instance.addPostFrameCallback((_) => autoUpdateCheck());
   }

@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 pub mod autostart;
 pub mod engines;
 pub mod installer;
+pub mod roundwin;
 pub mod security;
 pub mod update;
 

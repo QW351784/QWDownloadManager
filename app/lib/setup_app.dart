@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/material.dart';
+import 'package:window_manager/legacy.dart';
 
 import 'setup_api.dart';
 import 'state.dart';
@@ -294,7 +295,7 @@ class _SetupAppState extends State<SetupApp> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 540),
             child: LiquidGlass(
-              radius: 28,
+              radius: 34,
               forceGlass: true,
               padding: const EdgeInsets.all(30),
               child: AnimatedSwitcher(
@@ -315,6 +316,7 @@ class _SetupAppState extends State<SetupApp> {
             style: TextStyle(fontSize: 10.5, color: _dark ? Colors.white30 : Colors.black26),
           ),
         ),
+        const Positioned(top: 0, left: 0, right: 0, child: _SetupWindowBar()),
       ],
     );
   }
@@ -513,5 +515,56 @@ class _SetupAppState extends State<SetupApp> {
       Expanded(child: Text(label, style: const TextStyle(fontSize: 11.5))),
       Switch.adaptive(value: value, onChanged: onChanged),
     ]);
+  }
+}
+
+/// 安装/卸载窗口的无边框标题栏。窗口不可缩放，只保留拖动和关闭。
+class _SetupWindowBar extends StatelessWidget {
+  const _SetupWindowBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return SizedBox(
+      height: 36,
+      child: Row(
+        children: [
+          Expanded(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.move,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) {
+                  if (Platform.isWindows) windowManager.startDragging();
+                },
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 16),
+                    child: Text(
+                      'QW 多线程下载管理器 · 安装向导',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isDark ? Colors.white38 : Colors.black38,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (Platform.isWindows)
+            InkWell(
+              onTap: () => windowManager.close(),
+              borderRadius: BorderRadius.circular(7),
+              child: const Padding(
+                padding: EdgeInsets.all(7),
+                child: Icon(Icons.close_rounded, size: 14),
+              ),
+            ),
+          const SizedBox(width: 8),
+        ],
+      ),
+    );
   }
 }

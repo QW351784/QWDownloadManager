@@ -1188,6 +1188,7 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> with WindowListener {
   Timer? _tickerTimer;
+  Timer? _roundTimer;
   final Stopwatch _clock = Stopwatch();
   bool _animPaused = false;
   final PageController _page = PageController();
@@ -1207,6 +1208,10 @@ class _MainShellState extends State<MainShell> with WindowListener {
       try { windowManager.addListener(this); } catch (_) {}
     }
     _clip = Timer.periodic(const Duration(seconds: 2), (_) => _watchClipboard());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !Platform.isWindows) return;
+      QwBridge.instance.roundWindow(34);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _startupPasswordGate());
   }
 
@@ -1377,6 +1382,30 @@ class _MainShellState extends State<MainShell> with WindowListener {
   @override
   void onWindowFocus() { _animPaused = false; _resumeAnim(); _syncTicker(); }
 
+  /// 窗口大小变化后重新裁 HWND region；120ms 防抖，拖动边缘时不会每帧建 region。
+  void _roundWindowSoon() {
+    if (!Platform.isWindows) return;
+    _roundTimer?.cancel();
+    _roundTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      QwBridge.instance.roundWindow(34);
+    });
+  }
+
+  @override
+  void onWindowResize() => _roundWindowSoon();
+
+  @override
+  void onWindowResized() => _roundWindowSoon();
+
+  @override
+  void onWindowMaximize() {
+    if (Platform.isWindows) QwBridge.instance.clearWindowRegion();
+  }
+
+  @override
+  void onWindowUnmaximize() => _roundWindowSoon();
+
   void _go(int i) {
     setState(() => _index = i);
     if (Ui.isOn('pageTransition')) {
@@ -1389,6 +1418,7 @@ class _MainShellState extends State<MainShell> with WindowListener {
   @override
   void dispose() {
     _tickerTimer?.cancel();
+    _roundTimer?.cancel();
     _clock.stop();
     for (final a in Ui.anims) {
       Ui.on(a.key).removeListener(_onAnimChanged);
@@ -1428,7 +1458,8 @@ class _MainShellState extends State<MainShell> with WindowListener {
           const Positioned.fill(child: AuroraFlow()),
           const Positioned(top: -90, left: -60, child: FloatingBlob(color: Color(0xFF2F7BFF), size: 340, phase: 0)),
           const Positioned(bottom: -110, right: -50, child: FloatingBlob(color: Color(0xFF8A6BFF), size: 380, phase: 2.2)),
-          Positioned.fill(
+          Positioned(
+            top: 36, left: 0, right: 0, bottom: 0,
             child: PageView(
               controller: _page,
               physics: const NeverScrollableScrollPhysics(),
@@ -1454,6 +1485,8 @@ class _MainShellState extends State<MainShell> with WindowListener {
             ),
           ),
           const Positioned.fill(child: IgnorePointer(child: WaterRipple())),
+          // 无边框窗口的自绘标题栏：拖动区 + 最小化/最大化/关闭。
+          const Positioned(top: 0, left: 0, right: 0, child: _WindowBar()),
           Positioned(
             bottom: 18, left: 0, right: 0,
             child: Center(
@@ -1465,6 +1498,77 @@ class _MainShellState extends State<MainShell> with WindowListener {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 无边框窗口的自绘标题栏。
+/// 只保留拖动区和三键；窗口圆角由 native 的 SetWindowRgn 负责。
+class _WindowBar extends StatelessWidget {
+  const _WindowBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    Widget btn(IconData icon, VoidCallback onTap) => InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(7),
+          child: Padding(
+            padding: const EdgeInsets.all(7),
+            child: Icon(icon, size: 14),
+          ),
+        );
+
+    return SizedBox(
+      height: 36,
+      child: Row(
+        children: [
+          Expanded(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.move,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) {
+                  if (Platform.isWindows) windowManager.startDragging();
+                },
+                onDoubleTap: () async {
+                  if (!Platform.isWindows) return;
+                  if (await windowManager.isMaximized()) {
+                    await windowManager.unmaximize();
+                  } else {
+                    await windowManager.maximize();
+                  }
+                },
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 16),
+                    child: Text(
+                      'QW 多线程下载管理器',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isDark ? Colors.white38 : Colors.black38,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (Platform.isWindows) ...[
+            btn(Icons.remove_rounded, () => windowManager.minimize()),
+            btn(Icons.crop_square_rounded, () async {
+              if (await windowManager.isMaximized()) {
+                await windowManager.unmaximize();
+              } else {
+                await windowManager.maximize();
+              }
+            }),
+            btn(Icons.close_rounded, () => windowManager.close()),
+            const SizedBox(width: 8),
+          ],
         ],
       ),
     );

@@ -24,6 +24,10 @@ typedef _Str1C = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str1D = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str2C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str2D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _RegionC = Int32 Function(Int32);
+typedef _RegionD = int Function(int);
+typedef _RegionClearC = Int32 Function();
+typedef _RegionClearD = int Function();
 
 class TaskItem {
   final int id;
@@ -165,6 +169,28 @@ class QwBridge {
     } catch (_) {
       ready = false;
       return false;
+    }
+  }
+
+  /// 把当前进程的主窗口裁成 34px HWND region。只在 Windows 生效。
+  int roundWindow(int radius) {
+    if (!open()) return -1;
+    try {
+      final f = _lib!.lookupFunction<_RegionC, _RegionD>('round_window');
+      return f(radius);
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  /// 最大化/全屏时恢复矩形窗口区域。
+  int clearWindowRegion() {
+    if (!open()) return -1;
+    try {
+      final f = _lib!.lookupFunction<_RegionClearC, _RegionClearD>('clear_window_region');
+      return f();
+    } catch (_) {
+      return -1;
     }
   }
 
