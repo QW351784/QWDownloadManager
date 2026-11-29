@@ -1337,13 +1337,15 @@ class _MainShellState extends State<MainShell> with WindowListener {
     if (ok == true) setState(() {});
   }
 
-  /// 新版管家同款：不再用 Ticker，改成按需定时器。
+  /// 管家同款：不再用 Ticker，改成按需定时器。
   /// Ticker 一旦 start，引擎会持续按刷新率出帧，动画全关也停不下来；
-  /// 这里只在真正有「按帧动画」开着、且窗口在前台时才 16ms 走一格。
+  /// 这里只在真正有「按帧动画」开着、且窗口在前台时才走一格。
+  /// 30fps 对这些 6–60 秒级的慢变化足够，整窗重绘次数直接减半。
   void _syncTicker() {
     final need = Ui.perFrameActive && !_animPaused;
     if (need && _tickerTimer == null) {
-      _tickerTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      _tickerTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+        if (!Ui.tick.hasSubscribers) return;
         Ui.tick.value = _clock.elapsedMicroseconds / 1000000.0;
       });
     } else if (!need && _tickerTimer != null) {
@@ -1432,10 +1434,22 @@ class _MainShellState extends State<MainShell> with WindowListener {
               physics: const NeverScrollableScrollPhysics(),
               onPageChanged: (i) => setState(() => _index = i),
               children: [
-                HomePage(onNewTask: _newTask),
-                const CompletedPage(),
-                const SettingsPage(),
-                const AboutPage(),
+                TickerMode(
+                  enabled: _index == 0,
+                  child: HomePage(onNewTask: _newTask),
+                ),
+                TickerMode(
+                  enabled: _index == 1,
+                  child: const CompletedPage(),
+                ),
+                TickerMode(
+                  enabled: _index == 2,
+                  child: const SettingsPage(),
+                ),
+                TickerMode(
+                  enabled: _index == 3,
+                  child: const AboutPage(),
+                ),
               ],
             ),
           ),

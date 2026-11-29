@@ -25,6 +25,13 @@ class AnimDef {
   const AnimDef(this.key, this.zh, {this.defaultOn = true});
 }
 
+/// 全局动画时钟。单独包一层是为了给外面一个公开的「有没有人听」判断；
+/// ValueNotifier.hasListeners 是 protected，不能在 Ui 类里直接读。
+class UiTick extends ValueNotifier<double> {
+  UiTick() : super(0);
+  bool get hasSubscribers => hasListeners;
+}
+
 class Ui {
   static const List<AnimDef> anims = [
     AnimDef('glass', '液态玻璃材质'),
@@ -97,7 +104,7 @@ class Ui {
   static final downloadDir = ValueNotifier<String>('');
   static final firstRun = ValueNotifier<bool>(true);
 
-  static final ValueNotifier<double> tick = ValueNotifier<double>(0);
+  static final UiTick tick = UiTick();
   static final ValueNotifier<double> frameMs = ValueNotifier<double>(0);
   static final ValueNotifier<int> burstSeq = ValueNotifier<int>(0);
   static final ValueNotifier<Offset> burstAt = ValueNotifier<Offset>(Offset.zero);

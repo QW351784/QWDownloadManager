@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -452,7 +453,10 @@ class LiquidGlass extends StatelessWidget {
     if (blurOn) {
       // 液态玻璃档改走 ImageFilter.shader：中心清晰、边缘 SDF 折射 + 色散。
       // Aero/云母仍用传统 blur（它们本来就是雾面材质）。
-      final shaderFilter = glass
+      // 只给真正的大卡片（radius 28~60）保留 shader；设置页那种每行一个
+      // LiquidGlass 的小卡片退回普通 BackdropFilter，几十个 shader 一起跑
+      // 是 GPU 的主要开销，边缘高光仍由 _Refraction 负责。
+      final shaderFilter = glass && radius >= 28 && radius <= 60
           ? GlassShader.filter(
               radius: radius,
               devicePixelRatio: MediaQuery.of(context).devicePixelRatio,
@@ -999,16 +1003,30 @@ class _RayTrace extends StatefulWidget {
   State<_RayTrace> createState() => _RayTraceState();
 }
 
-class _RayTraceState extends State<_RayTrace> with SingleTickerProviderStateMixin {
+class _RayTraceState extends State<_RayTrace> {
   // 9 秒一轮：玻璃上的高光移动必须慢，快了就成了「KTV 灯球」。
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 9),
-  )..repeat();
+  // 不再用 AnimationController.repeat()——它按 vsync 每帧驱动整块玻璃重绘。
+  // 这里用 10fps 独立计时器；9 秒周期仍有 90 个采样点，肉眼仍是连续慢光，
+  // 但重绘次数少 6 倍。
+  late final ValueNotifier<double> _t = ValueNotifier<double>(0);
+  final Stopwatch _watch = Stopwatch()..start();
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (!mounted) return;
+      // 页面被 TickerMode 关掉时不要推进，隐藏页的玻璃也不重绘。
+      if (!TickerMode.of(context)) return;
+      _t.value = (_watch.elapsedMilliseconds % 9000) / 9000.0;
+    });
+  }
 
   @override
   void dispose() {
-    _c.dispose();
+    _timer?.cancel();
+    _t.dispose();
     super.dispose();
   }
 
@@ -1023,9 +1041,9 @@ class _RayTraceState extends State<_RayTrace> with SingleTickerProviderStateMixi
         return IgnorePointer(
           child: RepaintBoundary(
             child: AnimatedBuilder(
-              animation: _c,
+              animation: _t,
               builder: (_, __) => CustomPaint(
-                painter: _RayTracePainter(radius: widget.radius, dark: isDark, t: _c.value),
+                painter: _RayTracePainter(radius: widget.radius, dark: isDark, t: _t.value),
                 size: Size.infinite,
               ),
             ),

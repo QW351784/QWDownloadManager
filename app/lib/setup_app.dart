@@ -55,10 +55,12 @@ class _SetupAppState extends State<SetupApp> {
   @override
   void initState() {
     super.initState();
-    // 安装向导没有主程序的 16ms 动画时钟，这里单独起一个；
-    // 只驱动 Ui.tick，不重建页面。
+    // 安装向导没有主程序的按需动画时钟，这里单独起一个；
+    // 只驱动 Ui.tick，不重建页面。30fps 对极光/玻璃高光足够，
+    // 比 60fps 少一半重绘。
     _clock.start();
-    _tickTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+    _tickTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+      if (!mounted) return;
       Ui.tick.value = _clock.elapsedMicroseconds / 1000000.0;
     });
     _init();

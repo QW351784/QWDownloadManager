@@ -126,17 +126,20 @@ fn copy_tree(src: &Path, dst: &Path, copied: &mut u64, bytes: &mut u64) -> Resul
 
 fn desktop_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
+    // 注意：%PUBLIC% 是 C:\Users\Public，不是桌面。以前直接把 .lnk 写进
+    // Public 根目录，第一个存在的目录就 break，真正的 Desktop 根本没轮到，
+    // 结果就是「安装成功但没有桌面快捷方式」。这里全部指向 Public\Desktop。
     if let Ok(p) = std::env::var("PUBLIC") {
         if !p.trim().is_empty() {
-            v.push(PathBuf::from(p));
+            v.push(PathBuf::from(p).join("Desktop"));
         }
     }
     if let Ok(sd) = std::env::var("SystemDrive") {
         if !sd.trim().is_empty() {
-            v.push(PathBuf::from(format!("{sd}\\Users\\Public")));
+            v.push(PathBuf::from(format!("{sd}\\Users\\Public\\Desktop")));
         }
     }
-    v.push(PathBuf::from(r"C:\Users\Public"));
+    v.push(PathBuf::from(r"C:\Users\Public\Desktop"));
     if let Ok(up) = std::env::var("USERPROFILE") {
         if !up.trim().is_empty() {
             v.push(PathBuf::from(format!("{up}\\Desktop")));
