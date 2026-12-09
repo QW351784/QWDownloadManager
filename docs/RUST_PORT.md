@@ -8,9 +8,11 @@
 
 为了让 13 个入口先能跑起来，B–M 先接统一 HTTP/HTTPS 近似核心：任务记录带 `engine`、各引擎独立 UA 与连接上限、Ghost 额外同步 24 字节 `.ghd` 旁车。`approx` 只表示“能下 HTTP 直链”，**不是 1:1 完成**；最终每个入口都要用上游源码逐行替换，差分测试全绿后才改为 `ready`。
 
+例外：C Ghost 的 HTTP 执行层已切换到 `engines::ghost::runner`，不再走统一近似核心；其余 B、D–M 仍是近似。
+
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
-| 1 | Ghost Downloader 3 | Python | 近似可用，逐行中 | 任务模型、状态机、文件名/断点路径、HTTP 分段核心已完成；下一步网络读循环 |
+| 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1 | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
 | 2 | Gopeed | Go | 近似可用，排队 1:1 | HTTP/BT/磁力核心 |
 | 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
@@ -25,8 +27,18 @@
 - `native/src/engines/ghost/filesystem.rs` — `toSafeFilename`、`splitStemExt`、`deletePath`、`deletePlaceholder`。
 - `native/src/engines/ghost/task.rs` — `TaskStatus`、`TaskError`、`RemoteFile`、`TaskOptions`、`TaskFile`、`TaskStep`、`Task` 的状态优先级/选择/快照/占位路径/`.ghd` 规则。
 - `native/src/engines/ghost/http.rs` — `matchRange`、`HttpSubworker`、`HttpTaskStep`、初始分片、慢分片再拆分、右侧空分片并入、24 字节 `.ghd` 读写、Range/单流布局。
+- `native/src/engines/ghost/runner.rs` — `HttpTaskStep::run`、`_runSubworker` 三分支、`_supervise` 每秒落盘/速度/进度、`_autoSpeedUp`、`_reassignSubworker`、Range 失败降级、暂停/收尾、`Finish` 共享标志。
 
-下一步：把 `HttpTaskStep` 接上真实网络读循环（reqwest 阻塞版或 tokio 版）、subworker 并发、限速回调、暂停/恢复、Range 失败降级单流。
+Ghost HTTP 执行层要点：
+
+- 未知长度走 `bytes=pos-` 探测；已知长度首连接用 200 全量响应确认 `Content-Length` 后按 `subworkerCount` 拆分。
+- 每块写入前先并入右侧空分片，超过末尾的块只写到当前边界，避免空洞与重复计数。
+- `supervise` 每秒把每个分片的 `start/position/end` 按 24 字节小端写回 `.ghd`，同时算瞬时速度与进度。
+- 自动加速：5 个速度样本波动 <15% 时先拆 4 次，5 秒后比较 worker/速度增幅决定继续或停用。
+- Range 不成立时降级单流；续传范围对不上则清空重下，错误语义与上游一致。
+- 尚未覆盖：`STREAM_READ_TIMEOUT` 的逐次读超时（reqwest 阻塞版只有整请求 timeout）、BT/eD2k/FTP、yt-dlp、浏览器接管、上游测试差分。
+
+下一步：补读超时与上游 `tests/http_pack` 差分用例，然后按批次推进 D–M。
 
 ## 引擎字母目录
 
@@ -36,7 +48,7 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 |---|---|---|---|
 | A | builtin | QW 内置引擎 | 可用，默认 |
 | B | mdm | MDM | 近似 HTTP；1:1 排队 |
-| C | ghost | Ghost Downloader 3 | 近似 HTTP + `.ghd`；逐行执行层进行中 |
+| C | ghost | Ghost Downloader 3 | HTTP 逐行 1:1；BT/eD2k/FTP 待移植 |
 | D | gopeed | Gopeed | 近似 HTTP；1:1 排队 |
 | E | ab | AB Download Manager | 近似 HTTP；1:1 排队 |
 | F | fluxdown | FluxDown | 近似 HTTP；1:1 排队 |

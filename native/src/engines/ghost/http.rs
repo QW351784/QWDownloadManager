@@ -9,6 +9,8 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use super::task::{Task, TaskError, TaskStatus, TaskStep};
 
@@ -121,6 +123,8 @@ pub struct HttpTaskStep {
     pub file_path: String,
     pub is_accelerated: bool,
     pub is_finishing: bool,
+    /// 与执行层共享的“收尾”标志；任意线程调用 `finish()` 都会让读循环退出。
+    pub finish_flag: Arc<AtomicBool>,
     pub subworkers: Vec<HttpSubworker>,
     /// 所属 Task 的输出路径；Python 里是 `self.task.outputPath`。
     pub task_output_path: PathBuf,
@@ -142,6 +146,7 @@ impl HttpTaskStep {
             file_path: String::new(),
             is_accelerated: false,
             is_finishing: false,
+            finish_flag: Arc::new(AtomicBool::new(false)),
             subworkers: Vec::new(),
             task_output_path: PathBuf::new(),
         }
@@ -170,6 +175,8 @@ impl HttpTaskStep {
 
     pub fn finish(&mut self) {
         self.is_finishing = true;
+        self.finish_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn set_options(

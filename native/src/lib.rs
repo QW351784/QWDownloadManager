@@ -667,7 +667,115 @@ fn run_stream(eng: Arc<Engine>, t: Arc<Task>, total: u64) {
     eng.save(&t);
 }
 
+fn fail_task(eng: &Arc<Engine>, t: &Arc<Task>, message: impl Into<String>) {
+    *t.error.lock().unwrap() = message.into();
+    t.status.store(4, Ordering::Relaxed);
+    t.speed.store(0, Ordering::Relaxed);
+    eng.save(t);
+}
+
+/// Ghost 执行层接入：按上游 `HttpTask.run()` 的分片/断点/自动加速跑完整任务。
+fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
+    let profile = engines::profile_for(&t.engine);
+    let client = build_client(profile);
+    let known = t.total.load(Ordering::Relaxed);
+    let (mut total, ranges) = if known == 0 {
+        match probe(&client, &t.url) {
+            Ok(value) => value,
+            Err(error) => {
+                fail_task(&eng, &t, error);
+                return;
+            }
+        }
+    } else {
+        (known, true)
+    };
+
+    let mut step = engines::ghost::HttpTaskStep::new(0);
+    step.url = t.url.clone();
+    step.file_size = total as i64;
+    step.can_use_range_requests = ranges && total > 0;
+    step.subworker_count = t.conns.min(profile.max_conns).max(1);
+    step.user_agent = profile.user_agent.to_string();
+    step.task_output_path = PathBuf::from(&t.dir).join(&t.name);
+    t.total.store(total, Ordering::Relaxed);
+    t.status.store(1, Ordering::Relaxed);
+
+    let chunk = Arc::new(AtomicU64::new(0));
+    let report_chunk = chunk.clone();
+    let report_speed: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |bytes: u64| {
+        report_chunk.store(bytes, Ordering::Relaxed);
+    });
+
+    let limit_eng = eng.clone();
+    let limit_chunk = chunk.clone();
+    let wait_speed_limit: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let limit = limit_eng.limit_kbps.load(Ordering::Relaxed);
+        if limit > 0 {
+            let bytes = limit_chunk.load(Ordering::Relaxed);
+            let seconds = bytes as f64 / (limit as f64 * 1024.0);
+            if seconds > 0.002 {
+                thread::sleep(Duration::from_secs_f64(seconds));
+            }
+        }
+    });
+
+    let cancel_task = t.clone();
+    let cancelled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        cancel_task.stop.load(Ordering::Relaxed) || cancel_task.pause.load(Ordering::Relaxed)
+    });
+
+    let progress_task = t.clone();
+    let progress_eng = eng.clone();
+    let progress_total = total;
+    let progress: Arc<dyn Fn(u64, u64, f64) + Send + Sync> = Arc::new(
+        move |received: u64, speed: u64, percent: f64| {
+            progress_task.done.store(received, Ordering::Relaxed);
+            progress_task.speed.store(speed, Ordering::Relaxed);
+            if percent >= 100.0 && progress_total > 0 {
+                progress_task.done.store(progress_total, Ordering::Relaxed);
+            }
+            progress_eng.save(&progress_task);
+        },
+    );
+
+    let hooks = engines::ghost::RunHooks {
+        report_speed,
+        wait_speed_limit,
+        cancelled,
+        progress,
+        auto_speed_up: true,
+    };
+
+    let outcome = step.run(hooks);
+    match outcome {
+        Ok(engines::ghost::RunOutcome::Completed) => {
+            total = step.base.received_bytes.max(total);
+            t.total.store(total, Ordering::Relaxed);
+            t.done.store(total, Ordering::Relaxed);
+            t.speed.store(0, Ordering::Relaxed);
+            t.status.store(3, Ordering::Relaxed);
+        }
+        Ok(engines::ghost::RunOutcome::Cancelled) => {
+            t.done
+                .store(step.base.received_bytes, Ordering::Relaxed);
+            t.speed.store(0, Ordering::Relaxed);
+            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+            t.status.store(status, Ordering::Relaxed);
+        }
+        Err(error) => {
+            fail_task(&eng, &t, error.to_string());
+            return;
+        }
+    }
+    eng.save(&t);
+}
+
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
+    if t.engine == "ghost" && t.kind != "video" {
+        run_ghost_task(eng, t);
+        return;
+    }
     if t.kind == "video" {
         run_video(eng, t);
         return;

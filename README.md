@@ -35,7 +35,7 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 
 ## 引擎接入状态
 
-A 是默认 QW 内置引擎；B–M 目前已接统一 HTTP/HTTPS 近似核心，可在设置页切换，状态显示“近似可用”。近似层只保证直链下载、断点、限速和分段，**不等于 1:1 移植完成**；逐行替换和差分测试进度见 `docs/RUST_PORT.md`。每个入口的字母位置固定，不会因为状态变化重排。
+A 是默认 QW 内置引擎；C Ghost 的 HTTP 执行层已按上游逐行接入，其余 B、D–M 仍接统一 HTTP/HTTPS 近似核心，可在设置页切换。近似层只保证直链下载、断点、限速和分段，**不等于 1:1 移植完成**；逐行替换和差分测试进度见 `docs/RUST_PORT.md`。每个入口的字母位置固定，不会因为状态变化重排。
 
 ## 安装
 
@@ -82,7 +82,7 @@ scripts/             Windows 构建脚本
 ## 路线
 
 - **1.0**（当前）：HTTP 多线程、视频、浏览器接管、MCP、Rust SFX 安装包；B–M 近似 HTTP 核心可切换。
-- **1.1**：完成 Ghost 1:1 执行层，逐步替换 Gopeed / AB / XDM / FluxDown / MDM 等 HTTP 核心；FTP / BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
+- **1.1**：Ghost HTTP 执行层已 1:1 接入（`engines/ghost/runner.rs`），继续补读超时与上游差分测试；逐步替换 Gopeed / AB / XDM / FluxDown / MDM 等 HTTP 核心；FTP / BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
 - **1.2**：整站抓取、镜像加速、局域网 NAS 推送。
 
 ## License

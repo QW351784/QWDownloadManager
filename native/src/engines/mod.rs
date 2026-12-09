@@ -266,7 +266,7 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'C',
         kind: EngineKind::Ghost,
         name: "Ghost Downloader 3",
-        desc: "HTTP/BT/eD2k/FTP · 近似 HTTP + .ghd",
+        desc: "HTTP 逐行 1:1 · BT/eD2k/FTP 待移植",
         status: EngineStatus::Approx,
     },
     EngineDef {
