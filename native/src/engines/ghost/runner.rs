@@ -1190,6 +1190,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    struct SlowReader {
+        data: Vec<u8>,
+        position: usize,
+    }
+
+    impl std::io::Read for SlowReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let take = buffer
+                .len()
+                .min(4 * 1024)
+                .min(self.data.len().saturating_sub(self.position));
+            if take == 0 {
+                return Ok(0);
+            }
+            thread::sleep(Duration::from_millis(5));
+            buffer[..take].copy_from_slice(&self.data[self.position..self.position + take]);
+            self.position += take;
+            Ok(take)
+        }
+    }
+
     fn parse_range(value: &str) -> Option<(usize, usize)> {
         let spec = value.trim().strip_prefix("bytes=")?;
         let (start, end) = spec.split_once('-')?;
@@ -1237,20 +1258,40 @@ mod tests {
                         Some((start, end)) => (start, end.min(total - 1)),
                         None => (0, total - 1),
                     };
+                    if range.is_none() {
+                        // 首次整文件响应放慢，给拆分出的 Range 分片留出请求窗口。
+                        let reader: Box<dyn std::io::Read + Send> = Box::new(SlowReader {
+                            data: payload[start..=end].to_vec(),
+                            position: 0,
+                        });
+                        let length = end - start + 1;
+                        let mut response = Response::new(
+                            tiny_http::StatusCode(200),
+                            Vec::new(),
+                            reader,
+                            Some(length),
+                            None,
+                        )
+                        .with_chunked_threshold(8 * 1024 * 1024);
+                        response.add_header(Header::from_bytes("Accept-Ranges", "bytes").unwrap());
+                        response.add_header(
+                            Header::from_bytes("Content-Length", length.to_string()).unwrap(),
+                        );
+                        let _ = request.respond(response);
+                        return;
+                    }
                     let body = payload[start..=end].to_vec();
                     let length = body.len();
                     let mut response =
                         Response::from_data(body).with_chunked_threshold(8 * 1024 * 1024);
-                    if range.is_some() {
-                        response = response.with_status_code(tiny_http::StatusCode(206));
-                        response.add_header(
-                            Header::from_bytes(
-                                "Content-Range",
-                                format!("bytes {}-{}/{}", start, end, total),
-                            )
-                            .unwrap(),
-                        );
-                    }
+                    response = response.with_status_code(tiny_http::StatusCode(206));
+                    response.add_header(
+                        Header::from_bytes(
+                            "Content-Range",
+                            format!("bytes {}-{}/{}", start, end, total),
+                        )
+                        .unwrap(),
+                    );
                     response.add_header(Header::from_bytes("Accept-Ranges", "bytes").unwrap());
                     response.add_header(
                         Header::from_bytes("Content-Length", length.to_string()).unwrap(),
