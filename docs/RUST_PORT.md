@@ -33,6 +33,8 @@
 - `native/src/engines/gopeed/retry.rs` — 每连接配额/退避、对端成功免费重试与全量重置、无健康/在途请求时判定 exhausted；等待可被取消。
 - `native/src/engines/gopeed/base.rs` — `Request`/`RequestProxy`/`Resource`/`FileInfo`，字段名与上游 JSON 一致，含 Validate、CalcSize、标签辅助函数。
 - `native/src/engines/gopeed/http.rs` 增 `build_request_parts` — 重定向优先、`ReqExtra` 方法/头/体、缺省 UA 与独立 Host，对应上游 `buildRequestWithURL`。
+- `native/src/engines/gopeed/helper.rs` — `parseRangeResponse`/`validateRangeResponse` 的完整校验与错误文案；`parseFilename`（`filename*` 优先、精确参数匹配、引号内分号、HTML 实体单次解码、Path 风格百分号解码、非 UTF-8 走 GBK）、`appendFilenameExtension`（Content-Type 补扩展）、`mayConfirmRange` 纯判定。
+- `native/src/engines/gopeed/resolve.rs` — 上游 `Resolve`：无 Range 首请求、200/206 校验、Content-Length/Content-Range 取值、`sizeKnown`/`sequentialSizeUnknown`、If-Range、文件名、`reuseResolveBody`、`rangePending`；响应体保留给 Start；重试复用 `RetryPolicy`，响应头超时用独立线程 + 30 秒等待实现（body 不受总超时影响）。
 
 Ghost HTTP 执行层要点：
 

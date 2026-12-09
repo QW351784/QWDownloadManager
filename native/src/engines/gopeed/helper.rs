@@ -1,0 +1,448 @@
+//! Gopeed HTTP 响应解析：Content-Range、Content-Disposition 与文件名扩展。
+//!
+//! 逐行对应上游 `internal/protocol/http/helper.go` 的
+//! `parseRangeResponse`/`validateRangeResponse`/`parseFilename` 一组函数。
+//! 仅省略与当前 Windows HTTP 引擎无关的路径；行为与错误文案保持一致。
+
+use std::path::Path;
+
+pub const ERR_INVALID_RANGE_RESPONSE: &str = "invalid HTTP range response";
+
+/// 上游 `parseRangeResponse`：只接受带已知总长度的单段 206。
+pub fn parse_range_response(
+    content_range: &str,
+    content_length: Option<i64>,
+) -> Result<(i64, i64, i64), String> {
+    let fields: Vec<&str> = content_range.split_whitespace().collect();
+    if fields.len() != 2 || !fields[0].eq_ignore_ascii_case("bytes") {
+        return Err(format!(
+            "{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}"
+        ));
+    }
+
+    let range_and_total: Vec<&str> = fields[1].split('/').collect();
+    if range_and_total.len() != 2 {
+        return Err(format!(
+            "{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}"
+        ));
+    }
+    let bounds: Vec<&str> = range_and_total[0].split('-').collect();
+    if bounds.len() != 2 {
+        return Err(format!(
+            "{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}"
+        ));
+    }
+
+    let start = bounds[0].parse::<i64>().map_err(|_| {
+        format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}")
+    })?;
+    let end = bounds[1].parse::<i64>().map_err(|_| {
+        format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}")
+    })?;
+    let total = range_and_total[1].parse::<i64>().map_err(|_| {
+        format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}")
+    })?;
+
+    if start < 0 || end < start || total <= end {
+        return Err(format!(
+            "{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}"
+        ));
+    }
+
+    let expected_length = end - start + 1;
+    if let Some(length) = content_length {
+        if length >= 0 && length != expected_length {
+            return Err(format!(
+                "{ERR_INVALID_RANGE_RESPONSE}: Content-Length {length} does not match range length {expected_length}"
+            ));
+        }
+    }
+
+    Ok((start, end, total))
+}
+
+/// 上游 `validateRangeResponse`：请求区间、响应区间与资源总长度必须完全一致。
+pub fn validate_range_response(
+    content_range: &str,
+    content_length: Option<i64>,
+    requested_start: i64,
+    requested_end: Option<i64>,
+    total_size: i64,
+) -> Result<(i64, i64), String> {
+    let (start, end, total) = parse_range_response(content_range, content_length)?;
+    if start != requested_start
+        || requested_end.map(|value| value != end).unwrap_or(end != total - 1)
+    {
+        return Err(format!(
+            "{ERR_INVALID_RANGE_RESPONSE}: Content-Range {start}-{end} does not match requested range"
+        ));
+    }
+    if total_size > 0 && total != total_size {
+        return Err(format!(
+            "{ERR_INVALID_RANGE_RESPONSE}: Content-Range total {total} does not match resource size {total_size}"
+        ));
+    }
+    Ok((end - start + 1, total))
+}
+
+/// 上游 `parseFilename`：`filename*` 优先，其次 `filename`，最后回退解析。
+pub fn parse_filename(content_disposition: &str) -> String {
+    let extended = parse_filename_extended(content_disposition);
+    if !extended.is_empty() {
+        return extended;
+    }
+
+    let plain = disposition_param(content_disposition, "filename");
+    if !plain.is_empty() {
+        return decode_filename_param(strip_quotes(&plain));
+    }
+
+    parse_filename_fallback(content_disposition)
+}
+
+/// 上游 `appendFilenameExtension`：无可用扩展名时按 Content-Type 补一个。
+pub fn append_filename_extension(filename: &str, content_type: &str) -> String {
+    let media_type = mime_media_type(content_type);
+    if media_type.is_empty() || media_type == "application/octet-stream" {
+        return filename.to_string();
+    }
+
+    let extension = Path::new(filename)
+        .extension()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if extension.len() > 1 && extension.len() <= 20 {
+        return filename.to_string();
+    }
+
+    if media_type == "text/plain" {
+        return format!("{filename}.txt");
+    }
+    match mime_extension(&media_type) {
+        Some(extension) => format!("{filename}.{extension}"),
+        None => filename.to_string(),
+    }
+}
+
+/// 上游 `mayConfirmRange` 的纯判定部分：200、正长度、没有显式 Accept-Ranges、
+/// 且是普通 GET。调用方需保证该请求没有附加 Range 头。
+pub fn may_confirm_range(status: u16, content_length: Option<i64>, accept_ranges: &str, method: &str, has_range_header: bool) -> bool {
+    status == 200
+        && content_length.map(|value| value > 0).unwrap_or(false)
+        && accept_ranges.is_empty()
+        && method.eq_ignore_ascii_case("GET")
+        && !has_range_header
+}
+
+fn parse_filename_extended(content_disposition: &str) -> String {
+    let value = disposition_param(content_disposition, "filename*");
+    if value.is_empty() {
+        return String::new();
+    }
+
+    if let Some((_, encoded)) = value.split_once("''") {
+        return decode_path_unescape(encoded).unwrap_or_default();
+    }
+    let parts: Vec<&str> = value.splitn(3, '\'').collect();
+    if parts.len() >= 3 {
+        return decode_path_unescape(parts[2]).unwrap_or_default();
+    }
+    String::new()
+}
+
+fn strip_quotes(value: &str) -> &str {
+    if value.len() >= 2 {
+        let bytes = value.as_bytes();
+        let first = bytes[0];
+        let last = bytes[value.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            return &value[1..value.len() - 1];
+        }
+    }
+    value
+}
+
+fn parse_filename_fallback(content_disposition: &str) -> String {
+    let mut value = disposition_param(content_disposition, "filename");
+    if value.len() >= 2 {
+        let first = value.as_bytes()[0];
+        let last = value.as_bytes()[value.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            value = value[1..value.len() - 1].to_string();
+        }
+    }
+    decode_filename_param(&value)
+}
+
+/// 上游 `decodeFilenameParam`：HTML 实体、百分号解码，非 UTF-8 再尝试 GBK。
+fn decode_filename_param(filename: &str) -> String {
+    let unescaped = unescape_html_entities(filename);
+    let decoded = decode_path_unescape(&unescaped).unwrap_or(unescaped);
+    if decoded.is_empty() {
+        return decoded;
+    }
+    if std::str::from_utf8(decoded.as_bytes()).is_ok() {
+        return decoded;
+    }
+    let (gbk, _, _) = encoding_rs::GBK.decode(decoded.as_bytes());
+    if gbk.is_empty() {
+        decoded
+    } else {
+        gbk.into_owned()
+    }
+}
+
+fn decode_path_unescape(value: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut iter = value.bytes();
+    while let Some(byte) = iter.next() {
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let high = iter.next()?;
+        let low = iter.next()?;
+        bytes.push((hex_digit(high)? << 4) | hex_digit(low)?);
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 上游 `unescapeHTMLEntities`：单次从左到右替换，`&amp;lt;` 不会二次解码。
+fn unescape_html_entities(value: &str) -> String {
+    let entities = [
+        ("&amp;", "&"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&apos;", "'"),
+    ];
+    let mut output = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < value.len() {
+        let rest = &value[index..];
+        let matched = entities
+            .iter()
+            .find(|(from, _)| rest.starts_with(*from));
+        if let Some((from, replacement)) = matched {
+            output.push_str(replacement);
+            index += from.len();
+            continue;
+        }
+        let ch = rest.chars().next().expect("index is on a char boundary");
+        output.push(ch);
+        index += ch.len_utf8();
+    }
+    output
+}
+
+/// 上游 `dispositionParam`：按参数名精确匹配，跳过带引号值中的分号。
+fn disposition_param(content_disposition: &str, key: &str) -> String {
+    let (_, mut params) = content_disposition.split_once(';').unwrap_or(("", ""));
+    while !params.is_empty() {
+        let Some((name, value)) = params.split_once('=') else {
+            break;
+        };
+        if let Some(index) = name.find(';') {
+            params = &params[index + 1..];
+            continue;
+        }
+
+        let end = find_param_value_end(value).unwrap_or(value.len());
+        if name.trim().eq_ignore_ascii_case(key) {
+            return value[..end].trim().to_string();
+        }
+        if end == value.len() {
+            break;
+        }
+        params = &value[end + 1..];
+    }
+    String::new()
+}
+
+fn find_param_value_end(value: &str) -> Option<usize> {
+    let offset = value.len() - value.trim_start().len();
+    param_value_end(&value[offset..]).map(|end| offset + end)
+}
+
+fn param_value_end(value: &str) -> Option<usize> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some(0);
+    }
+
+    let first = value.as_bytes()[0];
+    if first == b'"' || first == b'\'' {
+        let quote = first;
+        let bytes = value.as_bytes();
+        let mut index = 1;
+        while index < bytes.len() {
+            if bytes[index] == b'\\' {
+                index += 2;
+                continue;
+            }
+            if bytes[index] == quote {
+                let remaining = &value[index + 1..];
+                return remaining.find(';').map(|semi| index + 1 + semi);
+            }
+            index += 1;
+        }
+        return None;
+    }
+
+    let bytes = value.as_bytes();
+    for index in 0..bytes.len() {
+        if bytes[index] == b';' {
+            let mut is_entity = false;
+            let mut cursor = index;
+            while cursor > 0 && cursor + 10 > index {
+                cursor -= 1;
+                match bytes[cursor] {
+                    b'&' => {
+                        let chars = &value[cursor + 1..index];
+                        if !chars.is_empty()
+                            && chars
+                                .chars()
+                                .all(|ch| ch.is_ascii_alphanumeric() || ch == '#')
+                        {
+                            is_entity = true;
+                        }
+                        break;
+                    }
+                    b' ' | b'"' | b'\'' => break,
+                    _ => {}
+                }
+            }
+            if !is_entity {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+fn mime_media_type(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn mime_extension(media_type: &str) -> Option<&'static str> {
+    Some(match media_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/svg+xml" => "svg",
+        "application/pdf" => "pdf",
+        "application/zip" => "zip",
+        "application/x-7z-compressed" => "7z",
+        "application/x-rar-compressed" => "rar",
+        "application/json" => "json",
+        "application/xml" => "xml",
+        "text/html" => "html",
+        "text/css" => "css",
+        "text/csv" => "csv",
+        "audio/mpeg" => "mp3",
+        "audio/ogg" => "oga",
+        "audio/wav" => "wav",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_response_matches_upstream_rules() {
+        assert_eq!(parse_range_response("bytes 0-99/1000", Some(100)).unwrap(), (0, 99, 1000));
+        assert_eq!(parse_range_response("bytes 500-999/1000", None).unwrap(), (500, 999, 1000));
+        assert!(parse_range_response("bytes 0-99/*", Some(100)).is_err());
+        assert!(parse_range_response("bytes 100-99/1000", None).is_err());
+        assert_eq!(parse_range_response("bytes 0-999/1000", Some(1000)).unwrap(), (0, 999, 1000));
+        assert!(parse_range_response("bytes 0-99/1000", Some(99)).is_err());
+    }
+
+    #[test]
+    fn validate_range_requires_exact_bounds() {
+        let (length, total) =
+            validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 500).unwrap();
+        assert_eq!((length, total), (100, 500));
+        assert!(validate_range_response("bytes 100-199/500", Some(100), 101, Some(199), 500).is_err());
+        assert!(validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 501).is_err());
+    }
+
+    #[test]
+    fn filename_extended_takes_precedence() {
+        assert_eq!(
+            parse_filename("attachment; filename=release.zip; filename*=UTF-8''preview.zip"),
+            "preview.zip"
+        );
+        assert_eq!(parse_filename("attachment; filename=release.zip"), "release.zip");
+    }
+
+    #[test]
+    fn filename_exact_parameter_match_and_quotes() {
+        assert_eq!(
+            parse_filename("attachment; x-filename*=UTF-8''preview.zip; filename=release.zip"),
+            "release.zip"
+        );
+        assert_eq!(
+            parse_filename(r#"attachment; note="text; filename*=UTF-8''preview.zip"; filename=release.zip"#),
+            "release.zip"
+        );
+        assert_eq!(
+            parse_filename(r#"attachment; note="text\\"; filename*=UTF-8''release%2520.zip"#),
+            "release%20.zip"
+        );
+        assert_eq!(parse_filename("attachment; filename= release notes.zip"), "release notes.zip");
+    }
+
+    #[test]
+    fn filename_html_entities_decode_once() {
+        assert_eq!(parse_filename("attachment; filename=\"查询处理&amp;优化.pptx\""), "查询处理&优化.pptx");
+        assert_eq!(parse_filename("attachment; filename=test&amp;file.txt"), "test&file.txt");
+        assert_eq!(unescape_html_entities("a&amp;lt;b.txt"), "a&lt;b.txt");
+    }
+
+    #[test]
+    fn filename_percent_decoding_is_path_style() {
+        assert_eq!(parse_filename("attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87.txt"), "中文.txt");
+        assert_eq!(parse_filename("attachment; filename=a%2Bb.txt"), "a+b.txt");
+    }
+
+    #[test]
+    fn extension_follows_content_type() {
+        assert_eq!(append_filename_extension("download", "image/png"), "download.png");
+        assert_eq!(append_filename_extension("download", "image/png; charset=binary"), "download.png");
+        assert_eq!(append_filename_extension("download.zip", "application/zip"), "download.zip");
+        assert_eq!(append_filename_extension("download", "not a content type"), "download");
+        assert_eq!(append_filename_extension("kubectl", "application/octet-stream"), "kubectl");
+        assert_eq!(append_filename_extension("README", "text/plain; charset=utf-8"), "README.txt");
+        assert_eq!(append_filename_extension("download", "application/x-gopeed-unknown"), "download");
+    }
+
+    #[test]
+    fn range_confirmation_gate_matches_upstream() {
+        assert!(may_confirm_range(200, Some(100), "", "GET", false));
+        assert!(!may_confirm_range(200, Some(100), "none", "GET", false));
+        assert!(!may_confirm_range(206, Some(100), "", "GET", false));
+        assert!(!may_confirm_range(200, None, "", "GET", false));
+    }
+}
