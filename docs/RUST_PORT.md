@@ -13,7 +13,7 @@
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1 | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
-| 2 | Gopeed | Go | HTTP 核心移植中 | `internal/protocol/http` 配置/选项/If-Range 已落；Fetcher 主体、BT/磁力待移植 |
+| 2 | Gopeed | Go | HTTP 核心移植中 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略已落；Resolve/连接循环、BT/磁力待移植 |
 | 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
@@ -30,6 +30,7 @@
 - `native/src/engines/ghost/runner.rs` — `HttpTaskStep::run`、`_runSubworker` 三分支、`_supervise` 每秒落盘/速度/进度、`_autoSpeedUp`、`_reassignSubworker`、Range 失败降级、暂停/收尾、`Finish` 共享标志。
 - `native/src/engines/gopeed/http.rs` — `Config`、`ReqExtra`、`ChecksumOption`、`OptsExtra`、`Stats`、`RequestError`、`extractIfRangeValidator`、`isStrongETag`、`formatRangeHeader`；字节级 ETag 规则与 1 秒日期门槛按上游。
 - `native/src/engines/gopeed/fetcher.rs` — 常量、Fetcher/Connection 状态枚举、`Chunk` 闭区间、`SlowStartController`（1→2→4 平方扩张、封顶恰好到上限）；连接循环与 Resolve 随后接上。
+- `native/src/engines/gopeed/retry.rs` — 每连接配额/退避、对端成功免费重试与全量重置、无健康/在途请求时判定 exhausted；等待可被取消。
 
 Ghost HTTP 执行层要点：
 

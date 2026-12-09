@@ -6,10 +6,12 @@
 
 pub mod fetcher;
 pub mod http;
+pub mod retry;
 
 pub use fetcher::{
     Chunk, Connection, ConnectionRole, ConnectionState, FetcherState, SlowStartController,
 };
+pub use retry::{RetryOutcome, RetryPolicy, RetryState};
 pub use http::{
     format_range_header, ChecksumOption, Config, OptsExtra, ReqExtra, Stats, StatsConnection,
 };
