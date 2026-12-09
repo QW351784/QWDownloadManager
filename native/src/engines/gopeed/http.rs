@@ -4,7 +4,8 @@
 //! 以及 `internal/protocol/http/helper.go` 的校验器部分。字段名、默认值、
 //! 错误文案与上游保持一致，后续 Fetcher 直接复用这些类型。
 
-use reqwest::header::HeaderMap;
+use crate::engines::gopeed::base::Request;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, HOST, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -222,6 +223,71 @@ pub fn extract_if_range_validator(header: &HeaderMap) -> String {
     last_modified.to_string()
 }
 
+/// 一次请求的构造结果；真正发请求时再交给 reqwest。
+#[derive(Clone, Debug)]
+pub struct RequestParts {
+    pub method: String,
+    pub url: String,
+    pub headers: HeaderMap,
+    pub body: Option<String>,
+    /// 上游会把 `Host` 头单独写进 `http.Request.Host`，这里同样单独返回。
+    pub host: Option<String>,
+}
+
+/// 上游 `buildRequestWithURL`：重定向 URL 优先，方法/头/体来自 `ReqExtra`，
+/// 未显式提供 `User-Agent` 时补配置里的默认值。
+pub fn build_request_parts(
+    req: &Request,
+    redirect_url: Option<&str>,
+    user_agent: &str,
+) -> Result<RequestParts, String> {
+    let url = redirect_url
+        .filter(|url| !url.is_empty())
+        .unwrap_or(&req.url)
+        .to_string();
+    let extra = req.extra.as_ref();
+    let method = extra
+        .map(|extra| {
+            if extra.method.is_empty() {
+                "GET".to_string()
+            } else {
+                extra.method.clone()
+            }
+        })
+        .unwrap_or_else(|| "GET".to_string());
+
+    let mut headers = HeaderMap::new();
+    if let Some(extra) = extra {
+        for (key, value) in &extra.header {
+            let name = HeaderName::from_bytes(key.as_bytes())
+                .map_err(|error| format!("invalid header name {key}: {error}"))?;
+            let value = HeaderValue::from_str(value.trim())
+                .map_err(|error| format!("invalid header value for {key}: {error}"))?;
+            headers.insert(name, value);
+        }
+    }
+    if !headers.contains_key(USER_AGENT) {
+        let value = HeaderValue::from_str(user_agent.trim())
+            .map_err(|error| format!("invalid user agent: {error}"))?;
+        headers.insert(USER_AGENT, value);
+    }
+    let body = extra
+        .map(|extra| extra.body.clone())
+        .filter(|body| !body.is_empty());
+    let host = headers
+        .get(HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(ToString::to_string);
+
+    Ok(RequestParts {
+        method,
+        url,
+        headers,
+        body,
+        host,
+    })
+}
+
 /// 上游 `formatRangeHeader`：闭区间用 `bytes=start-end`，开放式用 `bytes=start-`。
 pub fn format_range_header(start: i64, end: Option<i64>) -> String {
     match end {
@@ -416,6 +482,44 @@ mod tests {
     fn range_header_matches_upstream() {
         assert_eq!(format_range_header(0, Some(99)), "bytes=0-99");
         assert_eq!(format_range_header(100, None), "bytes=100-");
+    }
+
+    #[test]
+    fn request_builder_uses_redirect_extra_and_default_ua() {
+        let mut req = Request::default();
+        req.url = "https://origin.example/a.bin".into();
+        req.extra = Some(ReqExtra {
+            method: "POST".into(),
+            header: [("X-Test".to_string(), "  v  ".to_string())].into(),
+            body: "payload".into(),
+        });
+        let parts = build_request_parts(&req, Some("https://cdn.example/a.bin"), " UA/1.0 ")
+            .unwrap();
+        assert_eq!(parts.method, "POST");
+        assert_eq!(parts.url, "https://cdn.example/a.bin");
+        assert_eq!(parts.headers.get("x-test").unwrap(), "v");
+        assert_eq!(parts.headers.get("user-agent").unwrap(), "UA/1.0");
+        assert_eq!(parts.body.as_deref(), Some("payload"));
+
+        let plain = build_request_parts(&req, None, "UA/1.0").unwrap();
+        assert_eq!(plain.url, "https://origin.example/a.bin");
+    }
+
+    #[test]
+    fn request_builder_keeps_explicit_empty_ua_and_host() {
+        let mut req = Request::default();
+        req.url = "https://example.com/a".into();
+        req.extra = Some(ReqExtra {
+            header: [
+                ("User-Agent".to_string(), String::new()),
+                ("Host".to_string(), "vhost.example".to_string()),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let parts = build_request_parts(&req, None, "default").unwrap();
+        assert_eq!(parts.headers.get("user-agent").unwrap(), "");
+        assert_eq!(parts.host.as_deref(), Some("vhost.example"));
     }
 
     #[test]

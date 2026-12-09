@@ -31,6 +31,8 @@
 - `native/src/engines/gopeed/http.rs` — `Config`、`ReqExtra`、`ChecksumOption`、`OptsExtra`、`Stats`、`RequestError`、`extractIfRangeValidator`、`isStrongETag`、`formatRangeHeader`；字节级 ETag 规则与 1 秒日期门槛按上游。
 - `native/src/engines/gopeed/fetcher.rs` — 常量、Fetcher/Connection 状态枚举、`Chunk` 闭区间、`SlowStartController`（1→2→4 平方扩张、封顶恰好到上限）；连接循环与 Resolve 随后接上。
 - `native/src/engines/gopeed/retry.rs` — 每连接配额/退避、对端成功免费重试与全量重置、无健康/在途请求时判定 exhausted；等待可被取消。
+- `native/src/engines/gopeed/base.rs` — `Request`/`RequestProxy`/`Resource`/`FileInfo`，字段名与上游 JSON 一致，含 Validate、CalcSize、标签辅助函数。
+- `native/src/engines/gopeed/http.rs` 增 `build_request_parts` — 重定向优先、`ReqExtra` 方法/头/体、缺省 UA 与独立 Host，对应上游 `buildRequestWithURL`。
 
 Ghost HTTP 执行层要点：
 
