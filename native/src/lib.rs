@@ -23,7 +23,7 @@ pub mod roundwin;
 pub mod security;
 pub mod update;
 
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "1.1.0";
 const MIN_STEAL: u64 = 256 * 1024;
 const CHUNK: u64 = 1024 * 1024;
 

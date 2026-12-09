@@ -17,7 +17,7 @@ use crate::update;
 const APP_NAME: &str = "QW 多线程下载管理器";
 const EXE_NAME: &str = "QWDownloadManager.exe";
 const UNINST_EXE: &str = "QWDownloadManager-Uninstall.exe";
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
 const REG_UNINST: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager";
 
 fn to_c(v: serde_json::Value) -> *mut c_char {

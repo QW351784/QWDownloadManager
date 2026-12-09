@@ -47,7 +47,7 @@ jobs:
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: QWDownloadManager-1.0.0
+          name: QWDownloadManager-1.1.0
           path: dist/*
           retention-days: 30
 
@@ -62,6 +62,6 @@ jobs:
             - Flutter 桌面界面（Mica / 液态玻璃 / 悬浮 Dock）
             - 安装包已含 yt-dlp 与 VC++ 运行库，视频任务开箱可用
           files: |
-            dist/QWDownloadManager-Setup-1.0.0.exe
-            dist/QWDownloadManager-1.0.0-extension.zip
+            dist/QWDownloadManager-Setup-1.1.0.exe
+            dist/QWDownloadManager-1.1.0-extension.zip
             dist/SHA256SUMS.txt

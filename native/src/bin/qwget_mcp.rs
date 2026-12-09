@@ -46,7 +46,7 @@ fn main() {
         let result = match method {
             "initialize" => serde_json::json!({
                 "protocolVersion":"2024-11-05","capabilities":{"tools":{}},
-                "serverInfo":{"name":"qwget","version":"1.0.0"}
+                "serverInfo":{"name":"qwget","version":"1.1.0"}
             }),
             "tools/list" => serde_json::json!({"tools":tools()}),
             "tools/call" => {

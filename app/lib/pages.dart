@@ -645,7 +645,7 @@ class AboutPage extends StatelessWidget {
                     children: [
                       Text('QW Download Manager', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                       SizedBox(height: 3),
-                      Text('QW 多线程下载管理器 · 1.0.0', style: TextStyle(fontSize: 11.5)),
+                      Text('QW 多线程下载管理器 · 1.1.0', style: TextStyle(fontSize: 11.5)),
                     ],
                   ),
                 ],

@@ -41,8 +41,8 @@ A 是默认 QW 内置引擎；C Ghost 的 HTTP 执行层已按上游逐行接入
 
 下载 [Releases](../../releases) 里的：
 
-1. `QWDownloadManager-Setup-1.0.0.exe` — 安装版，带开始菜单 / 桌面快捷方式；
-2. `QWDownloadManager-1.0.0-extension.zip` — 浏览器扩展（Chrome / Edge 开发者模式加载）。
+1. `QWDownloadManager-Setup-1.1.0.exe` — 安装版，带开始菜单 / 桌面快捷方式；
+2. `QWDownloadManager-1.1.0-extension.zip` — 浏览器扩展（Chrome / Edge 开发者模式加载）。
 
 > 需要 Windows 10/11 x64。安装包已带 VC++ 运行库与 yt-dlp，无需另装环境。
 
@@ -81,8 +81,8 @@ scripts/             Windows 构建脚本
 
 ## 路线
 
-- **1.0**（当前）：HTTP 多线程、视频、浏览器接管、MCP、Rust SFX 安装包；B–M 近似 HTTP 核心可切换。
-- **1.1**：Ghost HTTP 执行层已 1:1 接入（`engines/ghost/runner.rs`），继续补读超时与上游差分测试；逐步替换 Gopeed / AB / XDM / FluxDown / MDM 等 HTTP 核心；FTP / BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
+- **1.0**：HTTP 多线程、视频、浏览器接管、MCP、Rust SFX 安装包；B–M 近似 HTTP 核心可切换。
+- **1.1**（当前）：Ghost HTTP 执行层已 1:1 接入（`engines/ghost/runner.rs`）；本版先发这个能力。1.2 起按批次替换 Gopeed / AB / XDM / FluxDown / MDM 等 HTTP 核心；FTP / BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
 - **1.2**：整站抓取、镜像加速、局域网 NAS 推送。
 
 ## License

@@ -86,7 +86,7 @@ $payload = Join-Path $Root 'payload.zip'
 if (Test-Path $payload) { Remove-Item $payload -Force }
 Compress-Archive -Path "$Out\*" -DestinationPath $payload -CompressionLevel Optimal -Force
 
-$setupOut = Join-Path $dist 'QWDownloadManager-Setup-1.0.0.exe'
+$setupOut = Join-Path $dist 'QWDownloadManager-Setup-1.1.0.exe'
 Copy-Item 'native/target/release/qw_setup.exe' $setupOut -Force
 $payloadBytes = [IO.File]::ReadAllBytes($payload)
 $fs = [IO.File]::Open($setupOut, 'Append', 'Write')
@@ -101,5 +101,5 @@ $fs.Close()
 Remove-Item $payload -Force
 
 Write-Host '== 6/6 完成 ==' -ForegroundColor Green
-Compress-Archive -Path 'extension/*' -DestinationPath (Join-Path $Root 'dist/QWDownloadManager-1.0.0-extension.zip') -Force
+Compress-Archive -Path 'extension/*' -DestinationPath (Join-Path $Root 'dist/QWDownloadManager-1.1.0-extension.zip') -Force
 Get-ChildItem dist | Format-Table Name, Length

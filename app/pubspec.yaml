@@ -1,7 +1,7 @@
 name: qwdownloadmanager
 description: QW 多线程下载管理器 — Rust 引擎 + Flutter 桌面
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+1
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

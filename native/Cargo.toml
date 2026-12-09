@@ -1,6 +1,6 @@
 [package]
 name = "qwget_core"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "QW 多线程下载管理器 Rust 核心"
 license = "AGPL-3.0-or-later"
