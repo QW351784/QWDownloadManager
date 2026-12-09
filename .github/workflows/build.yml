@@ -57,7 +57,8 @@ jobs:
         with:
           name: QW 多线程下载管理器 ${{ github.ref_name }}
           body: |
-            QW 多线程下载管理器 1.0
+            QW 多线程下载管理器 ${{ github.ref_name }}
+            - C Ghost 的 HTTP 执行层按上游逐行接入：三分支、每秒 `.ghd` 落盘、自动加速、Range 降级
             - Rust 多线程引擎（动态分段 / 工作窃取 / 断点续传）
             - Flutter 桌面界面（Mica / 液态玻璃 / 悬浮 Dock）
             - 安装包已含 yt-dlp 与 VC++ 运行库，视频任务开箱可用

@@ -13,7 +13,7 @@
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1 | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
-| 2 | Gopeed | Go | 近似可用，排队 1:1 | HTTP/BT/磁力核心 |
+| 2 | Gopeed | Go | HTTP 核心移植中 | `internal/protocol/http` 配置/选项/If-Range 已落；Fetcher 主体、BT/磁力待移植 |
 | 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
@@ -28,6 +28,7 @@
 - `native/src/engines/ghost/task.rs` — `TaskStatus`、`TaskError`、`RemoteFile`、`TaskOptions`、`TaskFile`、`TaskStep`、`Task` 的状态优先级/选择/快照/占位路径/`.ghd` 规则。
 - `native/src/engines/ghost/http.rs` — `matchRange`、`HttpSubworker`、`HttpTaskStep`、初始分片、慢分片再拆分、右侧空分片并入、24 字节 `.ghd` 读写、Range/单流布局。
 - `native/src/engines/ghost/runner.rs` — `HttpTaskStep::run`、`_runSubworker` 三分支、`_supervise` 每秒落盘/速度/进度、`_autoSpeedUp`、`_reassignSubworker`、Range 失败降级、暂停/收尾、`Finish` 共享标志。
+- `native/src/engines/gopeed/http.rs` — `Config`、`ReqExtra`、`ChecksumOption`、`OptsExtra`、`Stats`、`RequestError`、`extractIfRangeValidator`、`isStrongETag`；字节级 ETag 规则与 1 秒日期门槛按上游。
 
 Ghost HTTP 执行层要点：
 
@@ -49,7 +50,7 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 | A | builtin | QW 内置引擎 | 可用，默认 |
 | B | mdm | MDM | 近似 HTTP；1:1 排队 |
 | C | ghost | Ghost Downloader 3 | HTTP 逐行 1:1；BT/eD2k/FTP 待移植 |
-| D | gopeed | Gopeed | 近似 HTTP；1:1 排队 |
+| D | gopeed | Gopeed | HTTP 核心移植中（config/model/If-Range 已落） |
 | E | ab | AB Download Manager | 近似 HTTP；1:1 排队 |
 | F | fluxdown | FluxDown | 近似 HTTP；1:1 排队 |
 | G | xdm | XDM | 近似 HTTP；1:1 排队 |

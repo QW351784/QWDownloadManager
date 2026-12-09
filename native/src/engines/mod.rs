@@ -274,7 +274,7 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'D',
         kind: EngineKind::Gopeed,
         name: "Gopeed",
-        desc: "Go 引擎 · HTTP/BT/磁力 · 近似 HTTP",
+        desc: "Go 引擎 · HTTP 核心移植中 · BT/磁力待移植",
         status: EngineStatus::Approx,
     },
     EngineDef {
