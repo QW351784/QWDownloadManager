@@ -1079,6 +1079,7 @@ dependencies = [
  "arboard",
  "getrandom 0.2.17",
  "hmac",
+ "httpdate",
  "once_cell",
  "pbkdf2",
  "reqwest",
