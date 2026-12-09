@@ -28,7 +28,8 @@
 - `native/src/engines/ghost/task.rs` — `TaskStatus`、`TaskError`、`RemoteFile`、`TaskOptions`、`TaskFile`、`TaskStep`、`Task` 的状态优先级/选择/快照/占位路径/`.ghd` 规则。
 - `native/src/engines/ghost/http.rs` — `matchRange`、`HttpSubworker`、`HttpTaskStep`、初始分片、慢分片再拆分、右侧空分片并入、24 字节 `.ghd` 读写、Range/单流布局。
 - `native/src/engines/ghost/runner.rs` — `HttpTaskStep::run`、`_runSubworker` 三分支、`_supervise` 每秒落盘/速度/进度、`_autoSpeedUp`、`_reassignSubworker`、Range 失败降级、暂停/收尾、`Finish` 共享标志。
-- `native/src/engines/gopeed/http.rs` — `Config`、`ReqExtra`、`ChecksumOption`、`OptsExtra`、`Stats`、`RequestError`、`extractIfRangeValidator`、`isStrongETag`；字节级 ETag 规则与 1 秒日期门槛按上游。
+- `native/src/engines/gopeed/http.rs` — `Config`、`ReqExtra`、`ChecksumOption`、`OptsExtra`、`Stats`、`RequestError`、`extractIfRangeValidator`、`isStrongETag`、`formatRangeHeader`；字节级 ETag 规则与 1 秒日期门槛按上游。
+- `native/src/engines/gopeed/fetcher.rs` — 常量、Fetcher/Connection 状态枚举、`Chunk` 闭区间、`SlowStartController`（1→2→4 平方扩张、封顶恰好到上限）；连接循环与 Resolve 随后接上。
 
 Ghost HTTP 执行层要点：
 

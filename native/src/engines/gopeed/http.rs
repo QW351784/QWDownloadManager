@@ -222,6 +222,14 @@ pub fn extract_if_range_validator(header: &HeaderMap) -> String {
     last_modified.to_string()
 }
 
+/// 上游 `formatRangeHeader`：闭区间用 `bytes=start-end`，开放式用 `bytes=start-`。
+pub fn format_range_header(start: i64, end: Option<i64>) -> String {
+    match end {
+        None => format!("bytes={start}-"),
+        Some(end) => format!("bytes={start}-{end}"),
+    }
+}
+
 /// 上游 `isStrongETag`：必须以 `"` 开头结尾，内部只允许可见 ASCII 与高位字节。
 pub fn is_strong_etag(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -402,6 +410,12 @@ mod tests {
             "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
         );
         assert_eq!(extract_if_range_validator(&no_date), "");
+    }
+
+    #[test]
+    fn range_header_matches_upstream() {
+        assert_eq!(format_range_header(0, Some(99)), "bytes=0-99");
+        assert_eq!(format_range_header(100, None), "bytes=100-");
     }
 
     #[test]
