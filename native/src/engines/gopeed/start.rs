@@ -49,10 +49,23 @@ impl std::fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-#[derive(Debug, Default)]
+/// 写入节流钩子：每写出一块调用一次，由调用方决定休眠多久。
+pub type Pacer = Arc<dyn Fn(u64) + Send + Sync>;
+
+#[derive(Default)]
 pub struct Progress {
     pub(crate) downloaded: AtomicI64,
     pub(crate) total: AtomicI64,
+    pacer: std::sync::Mutex<Option<Pacer>>,
+}
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Progress")
+            .field("downloaded", &self.downloaded())
+            .field("total", &self.total())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Progress {
@@ -67,6 +80,19 @@ impl Progress {
     /// 多连接写入时累加已下载字节。
     pub fn add(&self, bytes: i64) {
         self.downloaded.fetch_add(bytes, Ordering::SeqCst);
+    }
+
+    /// 接入全局限速；`None` 表示不限速。对应上游 Fetcher 的下载速率限制。
+    pub fn set_pacer(&self, pacer: Option<Pacer>) {
+        *self.pacer.lock().unwrap() = pacer;
+    }
+
+    /// 每写出一块后按限速休眠；锁只在取钩子时持有，避免阻塞其他连接。
+    pub fn pace(&self, bytes: u64) {
+        let pacer = self.pacer.lock().unwrap().clone();
+        if let Some(pacer) = pacer {
+            pacer(bytes);
+        }
     }
 }
 
@@ -137,7 +163,7 @@ pub fn start(
 
         let body = match retained.take() {
             Some(response) => response,
-            None => match request_full(&meta) {
+            None => match request_full(&meta, config) {
                 Ok(response) => response,
                 Err(error) => {
                     if attempt >= max_attempts {
@@ -189,7 +215,7 @@ fn truncate_file(file: &mut File) -> Result<(), StartError> {
     Ok(())
 }
 
-fn request_full(meta: &ResolveMeta) -> Result<Response, String> {
+fn request_full(meta: &ResolveMeta, config: &Config) -> Result<Response, String> {
     // 上游重试沿用 `meta.Req` 的方法/头/体，不能退化成裸 GET。
     let mut req = meta.req.clone();
     req.url = if meta.redirect_url.is_empty() {
@@ -199,7 +225,7 @@ fn request_full(meta: &ResolveMeta) -> Result<Response, String> {
     };
     req.raw_url = req.url.clone();
     let client = build_client(&req).map_err(|error| error.message)?;
-    let (_request, response) = send_once(&client, &req)?;
+    let (_request, response) = send_once(&client, &req, &config.user_agent)?;
     let status = response.status().as_u16();
     if status != 200 && status != 206 {
         return Err(format!("http request fail, code:{status}"));
@@ -231,6 +257,7 @@ fn read_full_body(
             .map_err(|error| StartError::retryable(format!("write target file: {error}")))?;
         downloaded += read as i64;
         progress.downloaded.store(downloaded, Ordering::SeqCst);
+        progress.pace(read as u64);
     }
     Ok(downloaded)
 }
@@ -312,6 +339,22 @@ mod tests {
         assert_eq!(progress.downloaded(), 11);
         assert_eq!(progress.total(), 11);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pacer_receives_written_bytes() {
+        let progress = Progress::default();
+        let seen = Arc::new(std::sync::Mutex::new(0u64));
+        let sink = seen.clone();
+        progress.set_pacer(Some(Arc::new(move |bytes| {
+            *sink.lock().unwrap() += bytes;
+        })));
+        progress.pace(5);
+        progress.pace(7);
+        assert_eq!(*seen.lock().unwrap(), 12);
+        progress.set_pacer(None);
+        progress.pace(5);
+        assert_eq!(*seen.lock().unwrap(), 12, "移除钩子后不再计数");
     }
 
     #[test]

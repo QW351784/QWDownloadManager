@@ -105,7 +105,7 @@ pub fn resolve(
         }
         policy.attempt(0);
 
-        match send_once(&client, req) {
+        match send_once(&client, req, &config.user_agent) {
             Ok((request, response)) => {
                 let status = response.status().as_u16();
                 if status != 200 && status != 206 {
@@ -200,8 +200,15 @@ pub(crate) fn build_client(req: &Request) -> Result<Client, ResolveError> {
 pub(crate) fn send_once(
     client: &Client,
     req: &Request,
+    user_agent: &str,
 ) -> Result<(PreparedRequest, Response), String> {
-    let parts = build_request_parts(req, None, &client_user_agent())
+    // 上游 `buildRequestWithURL` 取配置里的 UserAgent；缺省时再回落到默认 UA。
+    let user_agent = if user_agent.is_empty() {
+        crate::engines::gopeed::http::DEFAULT_USER_AGENT
+    } else {
+        user_agent
+    };
+    let parts = build_request_parts(req, None, user_agent)
         .map_err(|error| format!("build request: {error}"))?;
     let method = Method::from_bytes(parts.method.as_bytes())
         .map_err(|error| format!("invalid HTTP method {}: {error}", parts.method))?;
@@ -245,10 +252,6 @@ pub(crate) fn send_once(
 pub(crate) struct PreparedRequest {
     pub method: String,
     pub has_range_header: bool,
-}
-
-fn client_user_agent() -> String {
-    crate::engines::gopeed::http::DEFAULT_USER_AGENT.to_string()
 }
 
 /// 上游 `Resolve` 解析响应头的纯函数部分，便于差分测试。

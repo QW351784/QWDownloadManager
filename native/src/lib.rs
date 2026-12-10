@@ -769,7 +769,157 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
     eng.save(&t);
 }
 
+/// Gopeed 执行层接入：按上游 `Resolve` + `Start` 的 Range 分段/顺序流跑完整任务。
+fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
+    let profile = engines::profile_for(&t.engine);
+    let mut config = engines::gopeed::Config::default();
+    config.user_agent = profile.user_agent.to_string();
+    config.connections = t.conns.min(profile.max_conns).max(1) as i32;
+    let mut req = engines::gopeed::base::Request::default();
+    req.raw_url = t.url.clone();
+    req.url = t.url.clone();
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+
+    // 上游只认 context 取消；这里把任务级 stop/pause 映射成引擎取消信号。
+    {
+        let watch_task = t.clone();
+        let watch_cancel = cancelled.clone();
+        let watch_finished = finished.clone();
+        thread::spawn(move || {
+            while !watch_finished.load(Ordering::Relaxed) {
+                if watch_task.stop.load(Ordering::Relaxed)
+                    || watch_task.pause.load(Ordering::Relaxed)
+                {
+                    watch_cancel.store(true, Ordering::Relaxed);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
+
+    t.status.store(1, Ordering::Relaxed);
+    let outcome = match engines::gopeed::resolve(&req, &config, &cancelled) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            finished.store(true, Ordering::Relaxed);
+            if t.stop.load(Ordering::Relaxed) {
+                t.status.store(5, Ordering::Relaxed);
+            } else if t.pause.load(Ordering::Relaxed) {
+                t.status.store(2, Ordering::Relaxed);
+            } else {
+                fail_task(&eng, &t, error.to_string());
+                return;
+            }
+            eng.save(&t);
+            return;
+        }
+    };
+
+    if outcome.meta.resource.size > 0 {
+        t.total
+            .store(outcome.meta.resource.size as u64, Ordering::Relaxed);
+    }
+    // 任务名优先；上游解析出的文件名只在任务没名字时补位。
+    let mut name = t.name.clone();
+    if name.trim().is_empty() {
+        name = if outcome.meta.resource.name.is_empty() {
+            "download.bin".to_string()
+        } else {
+            outcome.meta.resource.name.clone()
+        };
+    }
+    let target = PathBuf::from(&t.dir).join(&name);
+
+    let progress = Arc::new(engines::gopeed::GopeedProgress::default());
+    // 全局限速与统一核心同口径：按本块字节数折算休眠。
+    let limit_eng = eng.clone();
+    progress.set_pacer(Some(Arc::new(move |bytes: u64| {
+        let limit = limit_eng.limit_kbps.load(Ordering::Relaxed);
+        if limit > 0 {
+            let seconds = bytes as f64 / (limit as f64 * 1024.0);
+            if seconds > 0.002 {
+                thread::sleep(Duration::from_secs_f64(seconds));
+            }
+        }
+    })));
+
+    // 进度采样线程：每 400ms 把 Gopeed 内部计数器同步到任务记录。
+    let reporter = {
+        let report_task = t.clone();
+        let report_eng = eng.clone();
+        let report_progress = progress.clone();
+        let report_finished = finished.clone();
+        thread::spawn(move || {
+            let mut last = Instant::now();
+            let mut last_bytes = 0u64;
+            loop {
+                thread::sleep(Duration::from_millis(400));
+                if report_finished.load(Ordering::Relaxed) {
+                    break;
+                }
+                let downloaded = report_progress.downloaded().max(0) as u64;
+                let total = report_progress.total().max(0) as u64;
+                let dt = last.elapsed().as_secs_f64().max(0.001);
+                let delta = downloaded.saturating_sub(last_bytes);
+                report_task.done.store(downloaded, Ordering::Relaxed);
+                if total > 0 {
+                    report_task.total.store(total, Ordering::Relaxed);
+                }
+                report_task
+                    .speed
+                    .store((delta as f64 / dt) as u64, Ordering::Relaxed);
+                last = Instant::now();
+                last_bytes = downloaded;
+                report_eng.save(&report_task);
+            }
+        })
+    };
+
+    let result = engines::gopeed::start_gopeed(
+        outcome,
+        &config,
+        &target,
+        progress.clone(),
+        cancelled.clone(),
+    );
+    finished.store(true, Ordering::Relaxed);
+    let _ = reporter.join();
+
+    t.speed.store(0, Ordering::Relaxed);
+    t.done
+        .store(progress.downloaded().max(0) as u64, Ordering::Relaxed);
+    if progress.total() > 0 {
+        t.total
+            .store(progress.total().max(0) as u64, Ordering::Relaxed);
+    }
+    match result {
+        Ok(outcome) => {
+            let final_size = outcome.size.max(0) as u64;
+            t.total.store(final_size, Ordering::Relaxed);
+            t.done.store(final_size, Ordering::Relaxed);
+            t.status.store(3, Ordering::Relaxed);
+        }
+        Err(error) => {
+            if error.cancelled {
+                let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                t.status.store(status, Ordering::Relaxed);
+            } else {
+                fail_task(&eng, &t, error.to_string());
+                return;
+            }
+        }
+    }
+    eng.save(&t);
+}
+
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
+    if t.engine == "gopeed" && t.kind != "video" {
+        run_gopeed_task(eng, t);
+        return;
+    }
     if t.engine == "ghost" && t.kind != "video" {
         run_ghost_task(eng, t);
         return;
@@ -1474,5 +1624,108 @@ mod tests {
         let got = std::fs::read(dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn end_to_end_gopeed_engine_task() {
+        use std::sync::atomic::AtomicBool;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let body: Vec<u8> = (0..400_000u32).map(|i| (i % 253) as u8).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let body2 = body.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let mut start = 0usize;
+                    let mut end = body2.len() - 1;
+                    let mut partial = false;
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            let mut it = spec.split('-');
+                            start = it.next().unwrap_or("0").parse().unwrap_or(0);
+                            end = it
+                                .next()
+                                .filter(|v| !v.is_empty())
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(body2.len() - 1);
+                            end = end.min(body2.len() - 1);
+                            partial = true;
+                        }
+                    }
+                    if start > end {
+                        let _ = req.respond(
+                            tiny_http::Response::empty(416).with_header(
+                                tiny_http::Header::from_bytes(
+                                    &b"Content-Range"[..],
+                                    format!("bytes */{}", body2.len()).as_bytes(),
+                                )
+                                .unwrap(),
+                            ),
+                        );
+                        continue;
+                    }
+                    let slice = body2[start..=end].to_vec();
+                    let mut resp = tiny_http::Response::from_data(slice).with_header(
+                        tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                            .unwrap(),
+                    );
+                    if partial {
+                        resp = resp.with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {}-{}/{}", start, end, body2.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("qwget-gopeed-task-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{addr}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file.bin",
+            4,
+            "http",
+            "gopeed",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        run_gopeed_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(
+            status,
+            3,
+            "gopeed task failed: {:?}",
+            task.error.lock().unwrap()
+        );
+        assert_eq!(
+            task.done.load(Ordering::Relaxed),
+            body.len() as u64,
+            "done 字节数应与文件一致"
+        );
+        let got = std::fs::read(download_dir.join("file.bin")).unwrap();
+        assert_eq!(got, body);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -8,12 +8,12 @@
 
 为了让 13 个入口先能跑起来，B–M 先接统一 HTTP/HTTPS 近似核心：任务记录带 `engine`、各引擎独立 UA 与连接上限、Ghost 额外同步 24 字节 `.ghd` 旁车。`approx` 只表示“能下 HTTP 直链”，**不是 1:1 完成**；最终每个入口都要用上游源码逐行替换，差分测试全绿后才改为 `ready`。
 
-例外：C Ghost 的 HTTP 执行层已切换到 `engines::ghost::runner`，不再走统一近似核心；其余 B、D–M 仍是近似。
+例外：C Ghost 与 D Gopeed 的 HTTP 执行层已切到各自 `engines/*` 移植代码，不再走统一近似核心；其余 B、E–M 仍是近似。
 
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1 | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
-| 2 | Gopeed | Go | HTTP 核心移植中 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落；If-Range 续传、校验和落盘、Stats、暂停/恢复、BT/磁力待移植 |
+| 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速；If-Range 续传、校验和落盘、Stats、暂停/恢复、BT/磁力待移植 |
 | 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
@@ -37,6 +37,7 @@
 - `native/src/engines/gopeed/resolve.rs` — 上游 `Resolve`：无 Range 首请求、200/206 校验、Content-Length/Content-Range 取值、`sizeKnown`/`sequentialSizeUnknown`、If-Range、文件名、`reuseResolveBody`、`rangePending`；响应体保留给 Start；重试复用 `RetryPolicy`，响应头超时用独立线程 + 30 秒等待实现（body 不受总超时影响）。
 - `native/src/engines/gopeed/start.rs` — 上游 `Start`：Range 可用时转 `range::start_ranges`，否则走整文件顺序流（优先消费 Resolve 保留的响应体、一次性 URL 路径；读失败按 `maxRetries` 从 0 重开并截断；64KiB 缓冲、原子进度、短响应判 `incomplete HTTP response`、未知长度按 EOF 收尾）。重试请求沿用 `meta.Req` 的方法/头/体。
 - `native/src/engines/gopeed/range.rs` — 上游 `downloadLoop`/`startResolveDownload`/`expandConnections`/`startWorker`/`runConnection`/`downloadChunkOnce` 的 Range 主路径：开放式首请求 `bytes=start-` 从 Content-Range 探明总长、闭区间 206 逐片校验、慢启动 1→2→4 扩连（每批从剩余量最大的分片右半切出，切不动进稳态）、分片下完再按 3s/512KB 阈值窃取他人剩余工作的一半、分片被切走后按最新边界截断写入、`200 OK` 仅在「唯一主连接」时降级为整份顺序流并从 0 重写、线性退避可取消。**尚未接：Resolve 响应体预取复用、If-Range 续传探测、连接 Stats、校验和落盘、暂停/恢复、逐次读超时。**
+- `native/src/lib.rs` 的 `run_gopeed_task` — D 引擎执行层入口：Config 取引擎档案（UA、连接上限）、`Resolve` → `Start`（Range 自动分流）、stop/pause 映射成上游 context 取消、400ms 进度采样回写任务记录、`Progress::set_pacer` 接全局限速；任务名优先、解析文件名补位。
 
 Ghost HTTP 执行层要点：
 
@@ -58,7 +59,7 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 | A | builtin | QW 内置引擎 | 可用，默认 |
 | B | mdm | MDM | 近似 HTTP；1:1 排队 |
 | C | ghost | Ghost Downloader 3 | HTTP 逐行 1:1；BT/eD2k/FTP 待移植 |
-| D | gopeed | Gopeed | HTTP 核心移植中（config/model/If-Range 已落） |
+| D | gopeed | Gopeed | HTTP 执行层已接入（Range 分段/单流降级/限速） |
 | E | ab | AB Download Manager | 近似 HTTP；1:1 排队 |
 | F | fluxdown | FluxDown | 近似 HTTP；1:1 排队 |
 | G | xdm | XDM | 近似 HTTP；1:1 排队 |

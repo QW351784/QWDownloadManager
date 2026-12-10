@@ -79,6 +79,8 @@ struct Job {
     total: AtomicI64,
     progress: Arc<Progress>,
     cancelled: Arc<AtomicBool>,
+    /// 上游 `c.Config.UserAgent`，每个连接请求都要带上。
+    user_agent: String,
     stop: AtomicBool,
     /// 本次 Start 是否仍按 Range 模式进行；单流降级后置 false。
     range_mode: AtomicBool,
@@ -211,6 +213,7 @@ pub fn start_ranges(
         total: AtomicI64::new(size),
         progress,
         cancelled,
+        user_agent: config.user_agent.clone(),
         stop: AtomicBool::new(false),
         range_mode: AtomicBool::new(true),
         sequential: AtomicBool::new(false),
@@ -471,7 +474,7 @@ fn run_worker(
 
         let requested_end = conn.snapshot().end;
         let request = build_range_request(&job, position, requested_end);
-        let response = match send_once(&client, &request) {
+        let response = match send_once(&client, &request, &job.user_agent) {
             Ok((_, response)) => response,
             Err(error) => {
                 signal.fire();
@@ -648,6 +651,7 @@ fn read_chunk_body(
         write_at(file, position, &buffer[..read])?;
         conn.chunk.lock().unwrap().downloaded += read as i64;
         job.progress.add(read as i64);
+        job.progress.pace(read as u64);
     }
 }
 
@@ -689,6 +693,7 @@ fn read_sequential_fallback(
         written += read as i64;
         job.progress.downloaded.store(written, Ordering::SeqCst);
         conn.chunk.lock().unwrap().downloaded = written;
+        job.progress.pace(read as u64);
     }
     let total = job.size();
     if total > 0 && written < total {
@@ -930,6 +935,7 @@ mod tests {
             total: AtomicI64::new(4 * 1024 * 1024),
             progress: Arc::new(Progress::default()),
             cancelled: Arc::new(AtomicBool::new(false)),
+            user_agent: String::new(),
             stop: AtomicBool::new(false),
             range_mode: AtomicBool::new(true),
             sequential: AtomicBool::new(false),
