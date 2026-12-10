@@ -72,8 +72,9 @@ mod tests {
     use std::io::Write;
 
     fn temp_file(name: &str, data: &[u8]) -> std::path::PathBuf {
+        // Windows 不允许文件名里出现引号，目录名只用进程号 + ASCII 标签。
         let dir =
-            std::env::temp_dir().join(format!("qwget-checksum-{}-{:?}", std::process::id(), name));
+            std::env::temp_dir().join(format!("qwget-checksum-{}-{}", std::process::id(), name));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("payload.bin");
         let mut file = File::create(&path).unwrap();
