@@ -55,7 +55,8 @@ fn now_secs() -> u64 {
 }
 
 fn vtuple(s: &str) -> Vec<u64> {
-    s.trim().trim_start_matches('v')
+    s.trim()
+        .trim_start_matches('v')
         .split('.')
         .map(|p| {
             p.chars()
@@ -123,7 +124,10 @@ pub extern "C" fn qw_check_update(repo: *const c_char, current: *const c_char) -
     if let Some(list) = assets {
         for a in list {
             let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
-            let dl = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("");
+            let dl = a
+                .get("browser_download_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
             let at = a
                 .get("updated_at")
                 .or_else(|| a.get("created_at"))
@@ -160,7 +164,9 @@ pub extern "C" fn qw_check_update(repo: *const c_char, current: *const c_char) -
 pub extern "C" fn qw_download_update(url: *const c_char, dst: *const c_char) -> *mut c_char {
     let url = cstr(url);
     let dst = cstr(dst);
-    if !(url.starts_with("https://github.com/") || url.starts_with("https://objects.githubusercontent.com/")) {
+    if !(url.starts_with("https://github.com/")
+        || url.starts_with("https://objects.githubusercontent.com/"))
+    {
         return fail("更新地址不在允许的 GitHub 域名内");
     }
     if dst.is_empty() {
@@ -219,7 +225,17 @@ pub fn set_autoupdate(on: bool) {
     if cfg!(windows) {
         let d = if on { "1" } else { "0" };
         let _ = std::process::Command::new("reg")
-            .args(["add", REG_KEY, "/v", VALUE, "/t", "REG_DWORD", "/d", d, "/f"])
+            .args([
+                "add",
+                REG_KEY,
+                "/v",
+                VALUE,
+                "/t",
+                "REG_DWORD",
+                "/d",
+                d,
+                "/f",
+            ])
             .output();
     }
 }
@@ -234,7 +250,17 @@ pub extern "C" fn qw_autoupdate_set(on: c_int) -> *mut c_char {
     if cfg!(windows) {
         let d = if on != 0 { "1" } else { "0" };
         let out = std::process::Command::new("reg")
-            .args(["add", REG_KEY, "/v", VALUE, "/t", "REG_DWORD", "/d", d, "/f"])
+            .args([
+                "add",
+                REG_KEY,
+                "/v",
+                VALUE,
+                "/t",
+                "REG_DWORD",
+                "/d",
+                d,
+                "/f",
+            ])
             .output();
         if let Ok(o) = out {
             if !o.status.success() {

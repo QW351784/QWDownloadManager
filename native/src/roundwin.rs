@@ -63,7 +63,9 @@ mod win {
     }
 
     pub fn apply(radius: i32) -> bool {
-        let Some(hwnd) = find_window() else { return false };
+        let Some(hwnd) = find_window() else {
+            return false;
+        };
         // 最大化时不要把屏幕四角切掉，清掉 region 让系统正常铺满。
         if unsafe { IsZoomed(hwnd) }.as_bool() {
             return clear_hwnd(hwnd);

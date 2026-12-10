@@ -62,8 +62,15 @@ fn pwd_enabled_flag() -> bool {
 }
 
 enum Pwd {
-    V1 { salt: String, hash: String },
-    V2 { salt: Vec<u8>, iter: u32, hash: Vec<u8> },
+    V1 {
+        salt: String,
+        hash: String,
+    },
+    V2 {
+        salt: Vec<u8>,
+        iter: u32,
+        hash: Vec<u8>,
+    },
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -82,8 +89,15 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 fn rand_bytes(n: usize) -> Vec<u8> {
     let mut v = vec![0u8; n];
     if getrandom::getrandom(&mut v).is_err() {
-        let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let seed = format!("{}:{}:{}", d.as_secs(), d.subsec_nanos(), std::process::id());
+        let d = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let seed = format!(
+            "{}:{}:{}",
+            d.as_secs(),
+            d.subsec_nanos(),
+            std::process::id()
+        );
         let mut h = Sha256::new();
         h.update(seed.as_bytes());
         let out = h.finalize();
@@ -98,7 +112,8 @@ fn derive(salt: &[u8], pwd: &str, iter: u32) -> Vec<u8> {
     use hmac::Hmac;
     type HmacSha256 = Hmac<Sha256>;
     let mut out = [0u8; 32];
-    pbkdf2::pbkdf2::<HmacSha256>(pwd.as_bytes(), salt, iter, &mut out).expect("32 字节输出长度合法");
+    pbkdf2::pbkdf2::<HmacSha256>(pwd.as_bytes(), salt, iter, &mut out)
+        .expect("32 字节输出长度合法");
     out.to_vec()
 }
 
@@ -119,7 +134,10 @@ fn read_pwd() -> Option<Pwd> {
     let ver = v.get("v").and_then(|x| x.as_u64()).unwrap_or(1);
     if ver >= 2 {
         let salt = unhex(v.get("salt")?.as_str()?)?;
-        let iter = v.get("iter").and_then(|x| x.as_u64()).unwrap_or(PBKDF2_ITER as u64) as u32;
+        let iter = v
+            .get("iter")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(PBKDF2_ITER as u64) as u32;
         let hash = unhex(v.get("hash")?.as_str()?)?;
         if salt.is_empty() || hash.is_empty() || iter < 10_000 {
             return None;
@@ -226,7 +244,14 @@ pub extern "C" fn qw_password_set(pwd: *const c_char) -> *mut c_char {
                 AUTH_UNTIL.store(0, Ordering::SeqCst);
             }
             set_enabled(true);
-            ok(if had { "密码已修改" } else { "密码已设置" }, json!({"enabled": true}))
+            ok(
+                if had {
+                    "密码已修改"
+                } else {
+                    "密码已设置"
+                },
+                json!({"enabled": true}),
+            )
         }
         Err(e) => fail(&e),
     }
@@ -283,7 +308,9 @@ pub fn check_uninstall_pwd(pwd: &str) -> Result<(), String> {
         return Ok(());
     }
     match read_pwd() {
-        None => Err("密码凭据丢失（pwd.json 被删除或损坏），已拒绝卸载；请重新安装后重置密码".into()),
+        None => {
+            Err("密码凭据丢失（pwd.json 被删除或损坏），已拒绝卸载；请重新安装后重置密码".into())
+        }
         Some(rec) => {
             if pwd.trim().is_empty() {
                 return Err("已开启密码保护，卸载前必须输入密码".into());

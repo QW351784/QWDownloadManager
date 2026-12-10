@@ -46,15 +46,7 @@ fn write(on: bool) -> Result<(), String> {
     let value = format!("\"{}\"", exe.display());
     let out = std::process::Command::new("reg")
         .args([
-            "add",
-            RUN_KEY,
-            "/v",
-            VALUE_NAME,
-            "/t",
-            "REG_SZ",
-            "/d",
-            &value,
-            "/f",
+            "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &value, "/f",
         ])
         .output()
         .map_err(|e| format!("写注册表失败：{e}"))?;

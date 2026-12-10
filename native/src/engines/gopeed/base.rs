@@ -168,7 +168,10 @@ mod tests {
     fn labels_follow_upstream_helpers() {
         let mut req = Request::default();
         req.put_label("engine", "gopeed");
-        assert_eq!(req.labels.as_ref().unwrap().get("engine").unwrap(), "gopeed");
+        assert_eq!(
+            req.labels.as_ref().unwrap().get("engine").unwrap(),
+            "gopeed"
+        );
         req.del_label("engine");
         assert!(req.labels.as_ref().unwrap().is_empty());
     }

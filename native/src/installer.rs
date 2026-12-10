@@ -18,7 +18,8 @@ const APP_NAME: &str = "QW 多线程下载管理器";
 const EXE_NAME: &str = "QWDownloadManager.exe";
 const UNINST_EXE: &str = "QWDownloadManager-Uninstall.exe";
 const VERSION: &str = "1.1.0";
-const REG_UNINST: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager";
+const REG_UNINST: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager";
 
 fn to_c(v: serde_json::Value) -> *mut c_char {
     CString::new(v.to_string())
@@ -83,7 +84,11 @@ fn count_files(dir: &Path) -> u64 {
     n
 }
 
-fn collect_files(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, PathBuf, u64)>) -> Result<(), String> {
+fn collect_files(
+    src: &Path,
+    dst: &Path,
+    out: &mut Vec<(PathBuf, PathBuf, u64)>,
+) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("创建目录失败 {}: {e}", dst.display()))?;
     let rd = fs::read_dir(src).map_err(|e| format!("读取失败 {}: {e}", src.display()))?;
     for e in rd.flatten() {
@@ -113,12 +118,16 @@ fn copy_tree(src: &Path, dst: &Path, copied: &mut u64, bytes: &mut u64) -> Resul
     let total = files.len() as u64;
     for (i, (p, target, size)) in files.iter().enumerate() {
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
         }
         fs::copy(p, target).map_err(|e| format!("复制失败 {}: {e}", p.display()))?;
         *copied += 1;
         *bytes += *size;
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         set_progress(i as u64 + 1, total, "正在写入文件", &name);
     }
     Ok(())
@@ -206,7 +215,10 @@ fn is_blocked_dir(path: &Path) -> bool {
     if !path.is_absolute() {
         return true;
     }
-    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return true;
     }
     let first = path
@@ -221,12 +233,21 @@ fn is_blocked_dir(path: &Path) -> bool {
         .unwrap_or_default();
     matches!(
         first.as_str(),
-        "WINDOWS" | "PROGRAMDATA" | "$RECYCLE.BIN" | "SYSTEM VOLUME INFORMATION" | "BOOT" | "EFI" | "RECOVERY"
+        "WINDOWS"
+            | "PROGRAMDATA"
+            | "$RECYCLE.BIN"
+            | "SYSTEM VOLUME INFORMATION"
+            | "BOOT"
+            | "EFI"
+            | "RECOVERY"
     )
 }
 
 fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(program).args(args).output().ok()?;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
@@ -238,14 +259,20 @@ pub extern "C" fn qw_recommend_install_dir() -> *mut c_char {
         return fail("推荐目录仅支持 Windows");
     }
     let script = r#"Get-Volume | Where-Object {$_.DriveLetter} | ForEach-Object { $v=$_; try { $p=Get-Partition -DriveLetter $v.DriveLetter; $d=Get-PhysicalDisk -DeviceNumber $p.DiskNumber; [pscustomobject]@{Letter=$v.DriveLetter;Free=[double]$v.SizeRemaining;Media=[string]$d.MediaType;Bus=[string]$d.BusType;Model=[string]$d.FriendlyName} } catch {} } | ConvertTo-Json -Compress"#;
-    let raw = run_cmd("powershell", &["-NoProfile", "-NonInteractive", "-Command", script]).unwrap_or_default();
+    let raw = run_cmd(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+    )
+    .unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(raw.trim()).unwrap_or(serde_json::Value::Null);
     let list = match v {
         serde_json::Value::Array(a) => a,
         serde_json::Value::Object(_) => vec![v],
         _ => Vec::new(),
     };
-    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
+    let system = std::env::var("SystemDrive")
+        .unwrap_or_else(|_| "C:".into())
+        .to_uppercase();
     let mut cands: Vec<(String, f64, String, String)> = Vec::new();
     for item in list {
         let letter = item.get("Letter").and_then(|x| x.as_str()).unwrap_or("");
@@ -253,40 +280,72 @@ pub extern "C" fn qw_recommend_install_dir() -> *mut c_char {
             continue;
         }
         let free = item.get("Free").and_then(|x| x.as_f64()).unwrap_or(0.0) / 1073741824.0;
-        let media = item.get("Media").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let media = item
+            .get("Media")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let bus = item.get("Bus").and_then(|x| x.as_str()).unwrap_or("");
-        let media = if bus.to_uppercase().contains("NVME") && !media.to_uppercase().contains("NVME") {
+        let media = if bus.to_uppercase().contains("NVME") && !media.to_uppercase().contains("NVME")
+        {
             format!("{media}/NVMe")
         } else {
             media
         };
-        let model = item.get("Model").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let model = item
+            .get("Model")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         cands.push((format!("{letter}:\\"), free, media, model));
     }
     if cands.is_empty() {
-        return ok("推荐安装位置", json!({"path": "C:\\", "reason": "没有读到磁盘信息，回退系统盘", "candidates": []}));
+        return ok(
+            "推荐安装位置",
+            json!({"path": "C:\\", "reason": "没有读到磁盘信息，回退系统盘", "candidates": []}),
+        );
     }
     let rank = |c: &(String, f64, String, String)| -> (u8, u8, f64) {
         let m = c.2.to_uppercase();
-        let tier = if m.contains("NVME") { 0u8 } else if m.contains("SSD") { 1 } else { 2 };
-        let is_sys = c.0.to_uppercase().starts_with(&system) || c.0.to_uppercase().starts_with("C:");
+        let tier = if m.contains("NVME") {
+            0u8
+        } else if m.contains("SSD") {
+            1
+        } else {
+            2
+        };
+        let is_sys =
+            c.0.to_uppercase().starts_with(&system) || c.0.to_uppercase().starts_with("C:");
         (tier, if is_sys { 1 } else { 0 }, -(c.1))
     };
     cands.sort_by(|a, b| {
         let ra = rank(a);
         let rb = rank(b);
-        ra.0.cmp(&rb.0).then(ra.1.cmp(&rb.1)).then(rb.2.partial_cmp(&ra.2).unwrap_or(std::cmp::Ordering::Equal))
+        ra.0.cmp(&rb.0)
+            .then(ra.1.cmp(&rb.1))
+            .then(rb.2.partial_cmp(&ra.2).unwrap_or(std::cmp::Ordering::Equal))
     });
     let best = cands.first().unwrap();
     let reason = format!(
         "{}（{} {}，剩余 {:.1} GB{}）",
         best.0,
-        if best.2.is_empty() { "磁盘" } else { best.2.as_str() },
+        if best.2.is_empty() {
+            "磁盘"
+        } else {
+            best.2.as_str()
+        },
         best.3,
         best.1,
-        if best.0.to_uppercase().starts_with("C:") { "，系统盘" } else { "" }
+        if best.0.to_uppercase().starts_with("C:") {
+            "，系统盘"
+        } else {
+            ""
+        }
     );
-    ok("推荐安装位置", json!({"path": best.0, "reason": reason, "candidates": cands.iter().map(|c| json!({"path": c.0, "free_gb": c.1, "media": c.2, "model": c.3})).collect::<Vec<_>>() }))
+    ok(
+        "推荐安装位置",
+        json!({"path": best.0, "reason": reason, "candidates": cands.iter().map(|c| json!({"path": c.0, "free_gb": c.1, "media": c.2, "model": c.3})).collect::<Vec<_>>() }),
+    )
 }
 
 #[no_mangle]
@@ -295,7 +354,10 @@ pub extern "C" fn qw_install_progress() -> *mut c_char {
         .lock()
         .map(|g| (g.copied, g.total, g.phase.clone(), g.file.clone()))
         .unwrap_or((0, 0, String::new(), String::new()));
-    ok("进度", json!({"copied": c, "total": t, "phase": ph, "file": f}))
+    ok(
+        "进度",
+        json!({"copied": c, "total": t, "phase": ph, "file": f}),
+    )
 }
 
 #[no_mangle]
@@ -303,7 +365,8 @@ pub extern "C" fn qw_install_precheck(src: *const c_char) -> *mut c_char {
     if src.is_null() {
         return fail("参数为空");
     }
-    let root = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(src).to_string_lossy().to_string() });
+    let root =
+        PathBuf::from(unsafe { std::ffi::CStr::from_ptr(src).to_string_lossy().to_string() });
     let mut missing = Vec::new();
     for need in [EXE_NAME, "flutter_windows.dll", "qwget_core.dll", "data"] {
         if !root.join(need).exists() {
@@ -311,7 +374,11 @@ pub extern "C" fn qw_install_precheck(src: *const c_char) -> *mut c_char {
         }
     }
     ok(
-        if missing.is_empty() { "环境完整" } else { "环境不完整" },
+        if missing.is_empty() {
+            "环境完整"
+        } else {
+            "环境不完整"
+        },
         json!({"ok": missing.is_empty(), "missing": missing, "src": root}),
     )
 }
@@ -331,7 +398,8 @@ pub extern "C" fn qw_install_run(
     if !cfg!(windows) {
         return fail("安装流程仅支持 Windows");
     }
-    let from = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(src).to_string_lossy().to_string() });
+    let from =
+        PathBuf::from(unsafe { std::ffi::CStr::from_ptr(src).to_string_lossy().to_string() });
     let to = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(dst).to_string_lossy().to_string() });
     if !from.is_dir() {
         return fail("安装源目录不存在");
@@ -417,7 +485,17 @@ pub extern "C" fn qw_install_run(
         reg_set(REG_UNINST, name, &value);
     }
     let _ = std::process::Command::new("reg")
-        .args(["add", REG_UNINST, "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"])
+        .args([
+            "add",
+            REG_UNINST,
+            "/v",
+            "NoModify",
+            "/t",
+            "REG_DWORD",
+            "/d",
+            "1",
+            "/f",
+        ])
         .output();
 
     // 安装界面上的自动更新开关落到 HKCU；同版本重发靠发布时间基线判断，
@@ -426,7 +504,11 @@ pub extern "C" fn qw_install_run(
     let stamp = if asset_time.is_null() {
         String::new()
     } else {
-        unsafe { std::ffi::CStr::from_ptr(asset_time).to_string_lossy().to_string() }
+        unsafe {
+            std::ffi::CStr::from_ptr(asset_time)
+                .to_string_lossy()
+                .to_string()
+        }
     };
     update::write_baseline(&stamp);
 
@@ -449,7 +531,9 @@ fn kill_holders(dir: &Path) {
         if img.eq_ignore_ascii_case(&self_name) {
             continue;
         }
-        let _ = std::process::Command::new("taskkill").args(["/F", "/IM", img]).output();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", img])
+            .output();
     }
     let d = dir.to_string_lossy().to_string();
     let script = format!(
@@ -462,7 +546,9 @@ fn kill_holders(dir: &Path) {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             if let Ok(pid) = line.trim().parse::<u32>() {
                 if pid != self_pid {
-                    let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/PID", &pid.to_string()])
+                        .output();
                 }
             }
         }
@@ -500,7 +586,11 @@ fn remove_tree(path: &Path, removed: &mut u64) {
 }
 
 #[no_mangle]
-pub extern "C" fn qw_uninstall_run(app_dir: *const c_char, keep_config: c_int, pwd: *const c_char) -> *mut c_char {
+pub extern "C" fn qw_uninstall_run(
+    app_dir: *const c_char,
+    keep_config: c_int,
+    pwd: *const c_char,
+) -> *mut c_char {
     if app_dir.is_null() {
         return fail("参数为空");
     }
@@ -515,7 +605,11 @@ pub extern "C" fn qw_uninstall_run(app_dir: *const c_char, keep_config: c_int, p
     if let Err(msg) = security::check_uninstall_pwd(&pass) {
         return fail(msg);
     }
-    let requested = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(app_dir).to_string_lossy().to_string() });
+    let requested = PathBuf::from(unsafe {
+        std::ffi::CStr::from_ptr(app_dir)
+            .to_string_lossy()
+            .to_string()
+    });
     let app = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -564,18 +658,27 @@ pub extern "C" fn qw_uninstall_run(app_dir: *const c_char, keep_config: c_int, p
         let _ = fs::remove_file(dir.join(format!("{APP_NAME}.lnk")));
     }
 
-    reg_del(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "QWDownloadManager");
+    reg_del(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "QWDownloadManager",
+    );
     let _ = std::process::Command::new("reg")
         .args(["delete", REG_UNINST, "/f"])
         .output();
     let _ = std::process::Command::new("reg")
-        .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager_is1", "/f"])
+        .args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager_is1",
+            "/f",
+        ])
         .output();
 
     if app.exists() {
         let self_exe = std::env::current_exe().unwrap_or_default();
         let pstr = app.to_string_lossy().to_string();
-        let safe = !pstr.chars().any(|c| matches!(c, '"' | '%' | '^' | '&' | '|' | '<' | '>'));
+        let safe = !pstr
+            .chars()
+            .any(|c| matches!(c, '"' | '%' | '^' | '&' | '|' | '<' | '>'));
         if safe {
             let line = format!("cmd /c rmdir /s /q \"{pstr}\"");
             reg_set(
@@ -589,10 +692,15 @@ pub extern "C" fn qw_uninstall_run(app_dir: *const c_char, keep_config: c_int, p
             self_exe.display(),
             app.display()
         );
-        let _ = std::process::Command::new("cmd").args(["/c", line.as_str()]).output();
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", line.as_str()])
+            .output();
     }
 
-    ok("卸载完成", json!({"removed_files": removed, "kept_config": keep_config != 0}))
+    ok(
+        "卸载完成",
+        json!({"removed_files": removed, "kept_config": keep_config != 0}),
+    )
 }
 
 fn is_elevated() -> bool {
@@ -607,10 +715,16 @@ fn is_elevated() -> bool {
 #[no_mangle]
 pub extern "C" fn qw_ensure_elevated(mode: c_int) -> *mut c_char {
     if is_elevated() {
-        return ok("已是管理员权限", json!({"elevated": true, "relaunching": false}));
+        return ok(
+            "已是管理员权限",
+            json!({"elevated": true, "relaunching": false}),
+        );
     }
     if !cfg!(windows) {
-        return ok("非 Windows，无需提权", json!({"elevated": true, "relaunching": false}));
+        return ok(
+            "非 Windows，无需提权",
+            json!({"elevated": true, "relaunching": false}),
+        );
     }
     let exe = std::env::current_exe().unwrap_or_default();
     let mode_arg = if mode != 0 { "--uninstall" } else { "--setup" };
@@ -639,7 +753,11 @@ pub extern "C" fn qw_ensure_elevated(mode: c_int) -> *mut c_char {
         .map(|o| o.status.success())
         .unwrap_or(false);
     ok(
-        if launched { "正在请求管理员权限" } else { "用户取消了管理员授权" },
+        if launched {
+            "正在请求管理员权限"
+        } else {
+            "用户取消了管理员授权"
+        },
         json!({"elevated": false, "relaunching": launched}),
     )
 }

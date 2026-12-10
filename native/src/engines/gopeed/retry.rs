@@ -202,7 +202,12 @@ impl RetryPolicy {
 
     /// 测试与诊断用：当前成员状态。
     pub fn state_of(&self, id: u64) -> Option<RetryState> {
-        self.inner.lock().unwrap().members.get(&id).map(RetryMember::state)
+        self.inner
+            .lock()
+            .unwrap()
+            .members
+            .get(&id)
+            .map(RetryMember::state)
     }
 
     /// 测试与诊断用：本连接已计入配额的重试次数。

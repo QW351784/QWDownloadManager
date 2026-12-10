@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, Response};
-use reqwest::header::{HeaderMap, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, HOST};
+use reqwest::header::{
+    HeaderMap, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, HOST,
+};
 use reqwest::{Method, Proxy, Url};
 
 use crate::engines::gopeed::base::{FileInfo, Request, Resource};
@@ -59,6 +61,8 @@ impl std::error::Error for ResolveError {}
 /// 上游 `Resolve` 产出的元数据；响应体由调用方继续持有。
 #[derive(Clone, Debug)]
 pub struct ResolveMeta {
+    /// 上游 `meta.Req`：后续 Range 连接继续沿用原请求的方法/头/体。
+    pub req: Request,
     pub resource: Resource,
     pub redirect_url: String,
     pub status: u16,
@@ -77,7 +81,11 @@ pub struct ResolveOutcome {
 }
 
 /// 上游 `Resolve`：带重试地拿到首个 200/206，解析资源信息并保留响应体。
-pub fn resolve(req: &Request, config: &Config, cancelled: &AtomicBool) -> Result<ResolveOutcome, ResolveError> {
+pub fn resolve(
+    req: &Request,
+    config: &Config,
+    cancelled: &AtomicBool,
+) -> Result<ResolveOutcome, ResolveError> {
     req.validate().map_err(ResolveError::terminal)?;
 
     let policy = RetryPolicy::new(
@@ -121,21 +129,13 @@ pub fn resolve(req: &Request, config: &Config, cancelled: &AtomicBool) -> Result
                         Err(message) => return Err(ResolveError::terminal(message)),
                     }
                     policy.success(0);
-                    let meta = build_resolve_meta(
-                        req,
-                        &request,
-                        &response,
-                        response.url().as_str(),
-                    )?;
+                    let meta =
+                        build_resolve_meta(req, &request, &response, response.url().as_str())?;
                     return Ok(ResolveOutcome { meta, response });
                 } else {
                     policy.success(0);
-                    let meta = build_resolve_meta(
-                        req,
-                        &request,
-                        &response,
-                        response.url().as_str(),
-                    )?;
+                    let meta =
+                        build_resolve_meta(req, &request, &response, response.url().as_str())?;
                     return Ok(ResolveOutcome { meta, response });
                 }
             }
@@ -152,7 +152,9 @@ pub fn resolve(req: &Request, config: &Config, cancelled: &AtomicBool) -> Result
 
         match policy.next(0, cancelled) {
             RetryOutcome::GiveUp => {
-                return Err(last_error.unwrap_or_else(|| ResolveError::retryable("resolve request failed")))
+                return Err(
+                    last_error.unwrap_or_else(|| ResolveError::retryable("resolve request failed"))
+                )
             }
             RetryOutcome::Delay(delay) => {
                 if !sleep_cancellable(delay, cancelled) {
@@ -174,7 +176,11 @@ pub(crate) fn build_client(req: &Request) -> Result<Client, ResolveError> {
                 builder = builder.no_proxy();
             }
             crate::engines::gopeed::base::RequestProxyMode::Custom => {
-                let scheme = if proxy.scheme.is_empty() { "http" } else { &proxy.scheme };
+                let scheme = if proxy.scheme.is_empty() {
+                    "http"
+                } else {
+                    &proxy.scheme
+                };
                 let mut url = format!("{scheme}://{}", proxy.host);
                 if !proxy.usr.is_empty() {
                     url = format!("{scheme}://{}:{}@{}", proxy.usr, proxy.pwd, proxy.host);
@@ -247,7 +253,7 @@ fn client_user_agent() -> String {
 
 /// 上游 `Resolve` 解析响应头的纯函数部分，便于差分测试。
 pub(crate) fn build_resolve_meta(
-    _req: &Request,
+    req: &Request,
     request: &PreparedRequest,
     response: &Response,
     final_url: &str,
@@ -270,8 +276,8 @@ pub(crate) fn build_resolve_meta(
 
     let mut reuse_resolve_body = true;
     if status == 206 {
-        let (start, _, total) = parse_range_response(&content_range, content_length)
-            .map_err(ResolveError::terminal)?;
+        let (start, _, total) =
+            parse_range_response(&content_range, content_length).map_err(ResolveError::terminal)?;
         resource.size = total;
         resource.range = true;
         resource.files = vec![FileInfo {
@@ -294,7 +300,11 @@ pub(crate) fn build_resolve_meta(
 
     let last_modified = {
         let value = header_str(headers, "last-modified");
-        if value.is_empty() { None } else { Some(value) }
+        if value.is_empty() {
+            None
+        } else {
+            Some(value)
+        }
     };
     let if_range = extract_if_range_validator(headers);
 
@@ -314,7 +324,8 @@ pub(crate) fn build_resolve_meta(
             .unwrap_or_default();
     }
     if !from_disposition {
-        filename = append_filename_extension(&filename, &header_str(headers, CONTENT_TYPE.as_str()));
+        filename =
+            append_filename_extension(&filename, &header_str(headers, CONTENT_TYPE.as_str()));
     }
 
     if let Some(file) = resource.files.first_mut() {
@@ -322,15 +333,17 @@ pub(crate) fn build_resolve_meta(
         file.ctime = last_modified.clone();
     }
 
-    let range_pending = !resource.range && may_confirm_range(
-        status,
-        content_length,
-        &accept_ranges,
-        &request.method,
-        request.has_range_header,
-    );
+    let range_pending = !resource.range
+        && may_confirm_range(
+            status,
+            content_length,
+            &accept_ranges,
+            &request.method,
+            request.has_range_header,
+        );
 
     Ok(ResolveMeta {
+        req: req.clone(),
         resource,
         redirect_url: final_url.to_string(),
         status,
@@ -419,7 +432,10 @@ mod tests {
         let url = serve(vec![(
             200,
             vec![
-                header("Content-Disposition", "attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87.txt"),
+                header(
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87.txt",
+                ),
                 header("Content-Type", "application/octet-stream"),
             ],
             b"hello".to_vec(),
@@ -436,7 +452,10 @@ mod tests {
         assert!(outcome.meta.size_known);
         assert!(outcome.meta.reuse_resolve_body);
         assert!(!outcome.meta.resource.range);
-        assert!(outcome.meta.range_pending, "没有 Accept-Ranges 时可确认 Range");
+        assert!(
+            outcome.meta.range_pending,
+            "没有 Accept-Ranges 时可确认 Range"
+        );
         assert_eq!(outcome.response.text().unwrap(), "hello");
     }
 

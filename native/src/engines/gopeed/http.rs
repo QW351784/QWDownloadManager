@@ -86,12 +86,9 @@ impl ChecksumOption {
         if self.is_empty() {
             return Ok(());
         }
-        let algo = self.normalized_algorithm().ok_or_else(|| {
-            format!(
-                "unsupported checksum algorithm: {}",
-                self.algorithm.trim()
-            )
-        })?;
+        let algo = self
+            .normalized_algorithm()
+            .ok_or_else(|| format!("unsupported checksum algorithm: {}", self.algorithm.trim()))?;
         let expected = self.expected.trim();
         if expected.is_empty() {
             return Err("checksum expected hash is required when algorithm is set".to_string());
@@ -331,12 +328,7 @@ mod tests {
     fn checksum_validation_matches_upstream() {
         let cases: Vec<(&str, Option<ChecksumOption>, bool, &str)> = vec![
             ("nil option", None, false, ""),
-            (
-                "empty option",
-                Some(ChecksumOption::default()),
-                false,
-                "",
-            ),
+            ("empty option", Some(ChecksumOption::default()), false, ""),
             (
                 "whitespace option",
                 Some(ChecksumOption {
@@ -493,8 +485,8 @@ mod tests {
             header: [("X-Test".to_string(), "  v  ".to_string())].into(),
             body: "payload".into(),
         });
-        let parts = build_request_parts(&req, Some("https://cdn.example/a.bin"), " UA/1.0 ")
-            .unwrap();
+        let parts =
+            build_request_parts(&req, Some("https://cdn.example/a.bin"), " UA/1.0 ").unwrap();
         assert_eq!(parts.method, "POST");
         assert_eq!(parts.url, "https://cdn.example/a.bin");
         assert_eq!(parts.headers.get("x-test").unwrap(), "v");

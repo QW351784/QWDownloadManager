@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use reqwest::blocking::Response;
 
-use crate::engines::gopeed::base::Request;
 use crate::engines::gopeed::fetcher::CONN_READ_BUFFER_SIZE;
 use crate::engines::gopeed::http::Config;
 use crate::engines::gopeed::resolve::{build_client, send_once, ResolveMeta, ResolveOutcome};
@@ -27,14 +26,14 @@ pub struct StartError {
 }
 
 impl StartError {
-    fn retryable(message: impl Into<String>) -> Self {
+    pub(crate) fn retryable(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             cancelled: false,
         }
     }
 
-    fn cancelled() -> Self {
+    pub(crate) fn cancelled() -> Self {
         Self {
             message: "download cancelled".to_string(),
             cancelled: true,
@@ -52,8 +51,8 @@ impl std::error::Error for StartError {}
 
 #[derive(Debug, Default)]
 pub struct Progress {
-    downloaded: AtomicI64,
-    total: AtomicI64,
+    pub(crate) downloaded: AtomicI64,
+    pub(crate) total: AtomicI64,
 }
 
 impl Progress {
@@ -64,6 +63,11 @@ impl Progress {
     pub fn total(&self) -> i64 {
         self.total.load(Ordering::SeqCst)
     }
+
+    /// 多连接写入时累加已下载字节。
+    pub fn add(&self, bytes: i64) {
+        self.downloaded.fetch_add(bytes, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +75,8 @@ pub struct StartOutcome {
     pub downloaded: i64,
     pub size: i64,
     pub attempts: u32,
+    /// 本次实际用到的连接数（顺序流恒为 1）。
+    pub connections: usize,
 }
 
 /// 上游 `Start` 的当前实现：顺序流下载整个资源。
@@ -79,12 +85,20 @@ pub fn start(
     config: &Config,
     target: &Path,
     progress: Arc<Progress>,
-    cancelled: &AtomicBool,
+    cancelled: Arc<AtomicBool>,
 ) -> Result<StartOutcome, StartError> {
     let ResolveOutcome { meta, response } = outcome;
     let size = meta.resource.size.max(0);
     progress.total.store(size, Ordering::SeqCst);
     progress.downloaded.store(0, Ordering::SeqCst);
+
+    if meta.resource.range || meta.range_pending {
+        // Range 分段路径：Resolve 响应体不再复用（一次性 URL 的原 URL 回退待补）。
+        drop(response);
+        return crate::engines::gopeed::range::start_ranges(
+            &meta.req, &meta, config, target, progress, cancelled,
+        );
+    }
 
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
@@ -129,7 +143,7 @@ pub fn start(
                     if attempt >= max_attempts {
                         return Err(StartError::retryable(error));
                     }
-                    if !wait_retry(attempt, cancelled) {
+                    if !wait_retry(attempt, &cancelled) {
                         return Err(StartError::cancelled());
                     }
                     continue;
@@ -137,7 +151,7 @@ pub fn start(
             },
         };
 
-        match read_full_body(body, &mut file, &progress, cancelled, size) {
+        match read_full_body(body, &mut file, &progress, &cancelled, size) {
             Ok(downloaded) => {
                 let final_size = if size > 0 { size } else { downloaded };
                 progress.total.store(final_size, Ordering::SeqCst);
@@ -149,6 +163,7 @@ pub fn start(
                     downloaded,
                     size: final_size,
                     attempts: attempt,
+                    connections: 1,
                 });
             }
             Err(error) => {
@@ -158,7 +173,7 @@ pub fn start(
                 if attempt >= max_attempts {
                     return Err(error);
                 }
-                if !wait_retry(attempt, cancelled) {
+                if !wait_retry(attempt, &cancelled) {
                     return Err(StartError::cancelled());
                 }
             }
@@ -175,11 +190,14 @@ fn truncate_file(file: &mut File) -> Result<(), StartError> {
 }
 
 fn request_full(meta: &ResolveMeta) -> Result<Response, String> {
-    let req = Request {
-        raw_url: meta.redirect_url.clone(),
-        url: meta.redirect_url.clone(),
-        ..Request::default()
+    // 上游重试沿用 `meta.Req` 的方法/头/体，不能退化成裸 GET。
+    let mut req = meta.req.clone();
+    req.url = if meta.redirect_url.is_empty() {
+        meta.req.url.clone()
+    } else {
+        meta.redirect_url.clone()
     };
+    req.raw_url = req.url.clone();
     let client = build_client(&req).map_err(|error| error.message)?;
     let (_request, response) = send_once(&client, &req)?;
     let status = response.status().as_u16();
@@ -244,6 +262,7 @@ fn wait_retry(attempt: u32, cancelled: &AtomicBool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::gopeed::base::Request;
     use std::sync::atomic::AtomicBool;
     use tiny_http::{Header, Response, Server};
 
@@ -251,9 +270,10 @@ mod tests {
         let server = Server::http("127.0.0.1:0").unwrap();
         let address = format!("http://{}", server.server_addr());
         std::thread::spawn(move || {
-            if let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(10)) {
-                let response = Response::from_data(body)
-                    .with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap());
+            while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(10)) {
+                let response = Response::from_data(body.clone()).with_header(
+                    Header::from_bytes("Content-Type", "application/octet-stream").unwrap(),
+                );
                 let _ = request.respond(response);
             }
         });
@@ -266,12 +286,8 @@ mod tests {
             url,
             ..Request::default()
         };
-        crate::engines::gopeed::resolve::resolve(
-            &req,
-            &Config::default(),
-            &AtomicBool::new(false),
-        )
-        .unwrap()
+        crate::engines::gopeed::resolve::resolve(&req, &Config::default(), &AtomicBool::new(false))
+            .unwrap()
     }
 
     #[test]
@@ -286,11 +302,12 @@ mod tests {
             &Config::default(),
             &target,
             progress.clone(),
-            &AtomicBool::new(false),
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
         assert_eq!(result.downloaded, 11);
         assert_eq!(result.attempts, 1);
+        assert_eq!(result.connections, 1);
         assert_eq!(std::fs::read(&target).unwrap(), b"hello world");
         assert_eq!(progress.downloaded(), 11);
         assert_eq!(progress.total(), 11);
@@ -303,5 +320,4 @@ mod tests {
         assert!(ensure_complete(12, 12).is_ok());
         assert!(ensure_complete(100, 0).is_ok(), "未知长度流按 EOF 收尾");
     }
-
 }

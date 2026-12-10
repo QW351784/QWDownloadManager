@@ -728,16 +728,15 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
     let progress_task = t.clone();
     let progress_eng = eng.clone();
     let progress_total = total;
-    let progress: Arc<dyn Fn(u64, u64, f64) + Send + Sync> = Arc::new(
-        move |received: u64, speed: u64, percent: f64| {
+    let progress: Arc<dyn Fn(u64, u64, f64) + Send + Sync> =
+        Arc::new(move |received: u64, speed: u64, percent: f64| {
             progress_task.done.store(received, Ordering::Relaxed);
             progress_task.speed.store(speed, Ordering::Relaxed);
             if percent >= 100.0 && progress_total > 0 {
                 progress_task.done.store(progress_total, Ordering::Relaxed);
             }
             progress_eng.save(&progress_task);
-        },
-    );
+        });
 
     let hooks = engines::ghost::RunHooks {
         report_speed,
@@ -757,8 +756,7 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
             t.status.store(3, Ordering::Relaxed);
         }
         Ok(engines::ghost::RunOutcome::Cancelled) => {
-            t.done
-                .store(step.base.received_bytes, Ordering::Relaxed);
+            t.done.store(step.base.received_bytes, Ordering::Relaxed);
             t.speed.store(0, Ordering::Relaxed);
             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
             t.status.store(status, Ordering::Relaxed);

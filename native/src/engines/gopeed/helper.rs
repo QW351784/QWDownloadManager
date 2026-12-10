@@ -71,7 +71,9 @@ pub fn validate_range_response(
 ) -> Result<(i64, i64), String> {
     let (start, end, total) = parse_range_response(content_range, content_length)?;
     if start != requested_start
-        || requested_end.map(|value| value != end).unwrap_or(end != total - 1)
+        || requested_end
+            .map(|value| value != end)
+            .unwrap_or(end != total - 1)
     {
         return Err(format!(
             "{ERR_INVALID_RANGE_RESPONSE}: Content-Range {start}-{end} does not match requested range"
@@ -126,7 +128,13 @@ pub fn append_filename_extension(filename: &str, content_type: &str) -> String {
 
 /// 上游 `mayConfirmRange` 的纯判定部分：200、正长度、没有显式 Accept-Ranges、
 /// 且是普通 GET。调用方需保证该请求没有附加 Range 头。
-pub fn may_confirm_range(status: u16, content_length: Option<i64>, accept_ranges: &str, method: &str, has_range_header: bool) -> bool {
+pub fn may_confirm_range(
+    status: u16,
+    content_length: Option<i64>,
+    accept_ranges: &str,
+    method: &str,
+    has_range_header: bool,
+) -> bool {
     status == 200
         && content_length.map(|value| value > 0).unwrap_or(false)
         && accept_ranges.is_empty()
@@ -230,9 +238,7 @@ fn unescape_html_entities(value: &str) -> String {
     let mut index = 0;
     while index < value.len() {
         let rest = &value[index..];
-        let matched = entities
-            .iter()
-            .find(|(from, _)| rest.starts_with(*from));
+        let matched = entities.iter().find(|(from, _)| rest.starts_with(*from));
         if let Some((from, replacement)) = matched {
             output.push_str(replacement);
             index += from.len();
@@ -371,11 +377,20 @@ mod tests {
 
     #[test]
     fn range_response_matches_upstream_rules() {
-        assert_eq!(parse_range_response("bytes 0-99/1000", Some(100)).unwrap(), (0, 99, 1000));
-        assert_eq!(parse_range_response("bytes 500-999/1000", None).unwrap(), (500, 999, 1000));
+        assert_eq!(
+            parse_range_response("bytes 0-99/1000", Some(100)).unwrap(),
+            (0, 99, 1000)
+        );
+        assert_eq!(
+            parse_range_response("bytes 500-999/1000", None).unwrap(),
+            (500, 999, 1000)
+        );
         assert!(parse_range_response("bytes 0-99/*", Some(100)).is_err());
         assert!(parse_range_response("bytes 100-99/1000", None).is_err());
-        assert_eq!(parse_range_response("bytes 0-999/1000", Some(1000)).unwrap(), (0, 999, 1000));
+        assert_eq!(
+            parse_range_response("bytes 0-999/1000", Some(1000)).unwrap(),
+            (0, 999, 1000)
+        );
         assert!(parse_range_response("bytes 0-99/1000", Some(99)).is_err());
     }
 
@@ -384,8 +399,12 @@ mod tests {
         let (length, total) =
             validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 500).unwrap();
         assert_eq!((length, total), (100, 500));
-        assert!(validate_range_response("bytes 100-199/500", Some(100), 101, Some(199), 500).is_err());
-        assert!(validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 501).is_err());
+        assert!(
+            validate_range_response("bytes 100-199/500", Some(100), 101, Some(199), 500).is_err()
+        );
+        assert!(
+            validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 501).is_err()
+        );
     }
 
     #[test]
@@ -394,7 +413,10 @@ mod tests {
             parse_filename("attachment; filename=release.zip; filename*=UTF-8''preview.zip"),
             "preview.zip"
         );
-        assert_eq!(parse_filename("attachment; filename=release.zip"), "release.zip");
+        assert_eq!(
+            parse_filename("attachment; filename=release.zip"),
+            "release.zip"
+        );
     }
 
     #[test]
@@ -404,38 +426,73 @@ mod tests {
             "release.zip"
         );
         assert_eq!(
-            parse_filename(r#"attachment; note="text; filename*=UTF-8''preview.zip"; filename=release.zip"#),
+            parse_filename(
+                r#"attachment; note="text; filename*=UTF-8''preview.zip"; filename=release.zip"#
+            ),
             "release.zip"
         );
         assert_eq!(
             parse_filename(r#"attachment; note="text\\"; filename*=UTF-8''release%2520.zip"#),
             "release%20.zip"
         );
-        assert_eq!(parse_filename("attachment; filename= release notes.zip"), "release notes.zip");
+        assert_eq!(
+            parse_filename("attachment; filename= release notes.zip"),
+            "release notes.zip"
+        );
     }
 
     #[test]
     fn filename_html_entities_decode_once() {
-        assert_eq!(parse_filename("attachment; filename=\"查询处理&amp;优化.pptx\""), "查询处理&优化.pptx");
-        assert_eq!(parse_filename("attachment; filename=test&amp;file.txt"), "test&file.txt");
+        assert_eq!(
+            parse_filename("attachment; filename=\"查询处理&amp;优化.pptx\""),
+            "查询处理&优化.pptx"
+        );
+        assert_eq!(
+            parse_filename("attachment; filename=test&amp;file.txt"),
+            "test&file.txt"
+        );
         assert_eq!(unescape_html_entities("a&amp;lt;b.txt"), "a&lt;b.txt");
     }
 
     #[test]
     fn filename_percent_decoding_is_path_style() {
-        assert_eq!(parse_filename("attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87.txt"), "中文.txt");
+        assert_eq!(
+            parse_filename("attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87.txt"),
+            "中文.txt"
+        );
         assert_eq!(parse_filename("attachment; filename=a%2Bb.txt"), "a+b.txt");
     }
 
     #[test]
     fn extension_follows_content_type() {
-        assert_eq!(append_filename_extension("download", "image/png"), "download.png");
-        assert_eq!(append_filename_extension("download", "image/png; charset=binary"), "download.png");
-        assert_eq!(append_filename_extension("download.zip", "application/zip"), "download.zip");
-        assert_eq!(append_filename_extension("download", "not a content type"), "download");
-        assert_eq!(append_filename_extension("kubectl", "application/octet-stream"), "kubectl");
-        assert_eq!(append_filename_extension("README", "text/plain; charset=utf-8"), "README.txt");
-        assert_eq!(append_filename_extension("download", "application/x-gopeed-unknown"), "download");
+        assert_eq!(
+            append_filename_extension("download", "image/png"),
+            "download.png"
+        );
+        assert_eq!(
+            append_filename_extension("download", "image/png; charset=binary"),
+            "download.png"
+        );
+        assert_eq!(
+            append_filename_extension("download.zip", "application/zip"),
+            "download.zip"
+        );
+        assert_eq!(
+            append_filename_extension("download", "not a content type"),
+            "download"
+        );
+        assert_eq!(
+            append_filename_extension("kubectl", "application/octet-stream"),
+            "kubectl"
+        );
+        assert_eq!(
+            append_filename_extension("README", "text/plain; charset=utf-8"),
+            "README.txt"
+        );
+        assert_eq!(
+            append_filename_extension("download", "application/x-gopeed-unknown"),
+            "download"
+        );
     }
 
     #[test]

@@ -110,7 +110,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let status = if is_elevated() {
-        Command::new(&setup).args(&args).current_dir(&tmp).status()?
+        Command::new(&setup)
+            .args(&args)
+            .current_dir(&tmp)
+            .status()?
     } else {
         run_as_admin(&setup, &args)?;
         // UAC 子进程已经结束；没有直接拿到 ExitCode，按成功处理。
