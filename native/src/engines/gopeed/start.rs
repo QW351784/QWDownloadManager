@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use reqwest::blocking::Response;
 
+use crate::engines::gopeed::checksum::verify_checksum;
 use crate::engines::gopeed::fetcher::CONN_READ_BUFFER_SIZE;
-use crate::engines::gopeed::http::Config;
+use crate::engines::gopeed::http::{ChecksumOption, Config};
 use crate::engines::gopeed::resolve::{build_client, send_once, ResolveMeta, ResolveOutcome};
 
 pub const ERR_INCOMPLETE_RESPONSE: &str = "incomplete HTTP response";
@@ -23,6 +24,8 @@ pub const ERR_INCOMPLETE_RESPONSE: &str = "incomplete HTTP response";
 pub struct StartError {
     pub message: String,
     pub cancelled: bool,
+    /// 整份文件下完但校验和不符；上游据此要求下次 Start 全量重下。
+    pub checksum_failed: bool,
 }
 
 impl StartError {
@@ -30,6 +33,7 @@ impl StartError {
         Self {
             message: message.into(),
             cancelled: false,
+            checksum_failed: false,
         }
     }
 
@@ -37,6 +41,16 @@ impl StartError {
         Self {
             message: "download cancelled".to_string(),
             cancelled: true,
+            checksum_failed: false,
+        }
+    }
+
+    /// 校验和不符：不按普通错误自动重试，交由调用方决定是否全量重下。
+    pub(crate) fn checksum(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            cancelled: false,
+            checksum_failed: true,
         }
     }
 }
@@ -105,6 +119,13 @@ pub struct StartOutcome {
     pub connections: usize,
 }
 
+/// 上游 `Start` 的附加选项；对应 `meta.Opts.Extra.(*fhttp.OptsExtra)` 里与本层相关的字段。
+#[derive(Clone, Debug, Default)]
+pub struct StartOptions {
+    /// 完成校验；`None` 表示未配置。
+    pub checksum: Option<ChecksumOption>,
+}
+
 /// 上游 `Start` 的当前实现：顺序流下载整个资源。
 pub fn start(
     outcome: ResolveOutcome,
@@ -112,6 +133,24 @@ pub fn start(
     target: &Path,
     progress: Arc<Progress>,
     cancelled: Arc<AtomicBool>,
+) -> Result<StartOutcome, StartError> {
+    start_with_options(
+        outcome,
+        config,
+        target,
+        progress,
+        cancelled,
+        &StartOptions::default(),
+    )
+}
+
+pub fn start_with_options(
+    outcome: ResolveOutcome,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: Arc<AtomicBool>,
+    options: &StartOptions,
 ) -> Result<StartOutcome, StartError> {
     let ResolveOutcome { meta, response } = outcome;
     let size = meta.resource.size.max(0);
@@ -121,8 +160,8 @@ pub fn start(
     if meta.resource.range || meta.range_pending {
         // Range 分段路径：Resolve 响应体不再复用（一次性 URL 的原 URL 回退待补）。
         drop(response);
-        return crate::engines::gopeed::range::start_ranges(
-            &meta.req, &meta, config, target, progress, cancelled,
+        return crate::engines::gopeed::range::start_ranges_with_options(
+            &meta.req, &meta, config, target, progress, cancelled, options,
         );
     }
 
@@ -185,6 +224,8 @@ pub fn start(
                 if let Err(error) = file.flush() {
                     return Err(StartError::retryable(format!("flush target file: {error}")));
                 }
+                // 上游在 downloadLoop 收尾时校验整份文件，失败即 stateError。
+                verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
                 return Ok(StartOutcome {
                     downloaded,
                     size: final_size,
@@ -193,7 +234,7 @@ pub fn start(
                 });
             }
             Err(error) => {
-                if error.cancelled {
+                if error.cancelled || error.checksum_failed {
                     return Err(error);
                 }
                 if attempt >= max_attempts {
@@ -355,6 +396,53 @@ mod tests {
         progress.set_pacer(None);
         progress.pace(5);
         assert_eq!(*seen.lock().unwrap(), 12, "移除钩子后不再计数");
+    }
+
+    #[test]
+    fn checksum_mismatch_fails_once_without_retry() {
+        use std::sync::atomic::AtomicUsize;
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(10)) {
+                counter.fetch_add(1, Ordering::SeqCst);
+                // 明确拒绝 Range，走 Resolve 响应体复用 + 顺序流，请求数可确定。
+                let response = Response::from_data(b"hello world".to_vec())
+                    .with_header(Header::from_bytes("Accept-Ranges", "none").unwrap());
+                let _ = request.respond(response);
+            }
+        });
+        let outcome = resolve_once(address);
+        let dir =
+            std::env::temp_dir().join(format!("qwget-gopeed-checksum-{}", std::process::id()));
+        let target = dir.join("hello.bin");
+        let options = StartOptions {
+            checksum: Some(ChecksumOption {
+                algorithm: "md5".to_string(),
+                expected: "deadbeef".to_string(),
+            }),
+        };
+        let error = start_with_options(
+            outcome,
+            &Config::default(),
+            &target,
+            Arc::new(Progress::default()),
+            Arc::new(AtomicBool::new(false)),
+            &options,
+        )
+        .unwrap_err();
+        assert!(error.checksum_failed, "校验失败要标记，避免同轮自动重试");
+        assert!(
+            error
+                .message
+                .starts_with("checksum mismatch: expected deadbeef"),
+            "{}",
+            error.message
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "校验失败不应触发整份重下");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

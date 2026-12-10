@@ -6,6 +6,7 @@
 //! Start 顺序流、Range 分段、慢启动扩连与单流降级已接入。
 
 pub mod base;
+pub mod checksum;
 pub mod fetcher;
 pub mod helper;
 pub mod http;
@@ -14,6 +15,7 @@ pub mod resolve;
 pub mod retry;
 pub mod start;
 
+pub use checksum::verify_checksum;
 pub use fetcher::{
     Chunk, Connection, ConnectionRole, ConnectionState, FetcherState, SlowStartController,
 };
@@ -21,7 +23,10 @@ pub use http::{
     build_request_parts, format_range_header, ChecksumOption, Config, OptsExtra, ReqExtra,
     RequestParts, Stats, StatsConnection,
 };
-pub use range::start_ranges;
+pub use range::{start_ranges, start_ranges_with_options};
 pub use resolve::{resolve, ResolveError, ResolveMeta, ResolveOutcome};
 pub use retry::{RetryOutcome, RetryPolicy, RetryState};
-pub use start::{start as start_gopeed, Progress as GopeedProgress, StartError, StartOutcome};
+pub use start::{
+    start as start_gopeed, start_with_options as start_gopeed_with_options,
+    Progress as GopeedProgress, StartError, StartOptions, StartOutcome,
+};

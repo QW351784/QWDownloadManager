@@ -20,13 +20,16 @@ use reqwest::blocking::Response;
 use reqwest::header::CONTENT_RANGE;
 
 use crate::engines::gopeed::base::Request;
+use crate::engines::gopeed::checksum::verify_checksum;
 use crate::engines::gopeed::fetcher::{
     SlowStartController, CONN_READ_BUFFER_SIZE, STEAL_MIN_CHUNK_SIZE,
 };
 use crate::engines::gopeed::helper::validate_range_response;
 use crate::engines::gopeed::http::{format_range_header, Config, RequestError};
 use crate::engines::gopeed::resolve::{build_client, send_once};
-use crate::engines::gopeed::start::{Progress, StartError, StartOutcome, ERR_INCOMPLETE_RESPONSE};
+use crate::engines::gopeed::start::{
+    Progress, StartError, StartOptions, StartOutcome, ERR_INCOMPLETE_RESPONSE,
+};
 
 pub const ERR_RANGE_REQUEST_IGNORED: &str = "server ignored HTTP range request";
 
@@ -177,6 +180,26 @@ pub fn start_ranges(
     progress: Arc<Progress>,
     cancelled: Arc<AtomicBool>,
 ) -> Result<StartOutcome, StartError> {
+    start_ranges_with_options(
+        req,
+        meta,
+        config,
+        target,
+        progress,
+        cancelled,
+        &StartOptions::default(),
+    )
+}
+
+pub fn start_ranges_with_options(
+    req: &Request,
+    meta: &crate::engines::gopeed::resolve::ResolveMeta,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: Arc<AtomicBool>,
+    options: &StartOptions,
+) -> Result<StartOutcome, StartError> {
     let size = meta.resource.size.max(0);
     progress.total.store(size, Ordering::SeqCst);
     progress.downloaded.store(0, Ordering::SeqCst);
@@ -293,6 +316,8 @@ pub fn start_ranges(
     }
     let final_size = if total > 0 { total } else { downloaded };
     job.progress.total.store(final_size, Ordering::SeqCst);
+    // 上游在 downloadLoop 收尾时校验整份文件；失败即 stateError 且不自动重试。
+    verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
     Ok(StartOutcome {
         downloaded,
         size: final_size,

@@ -13,7 +13,7 @@
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1 | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
-| 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速；If-Range 续传、校验和落盘、Stats、暂停/恢复、BT/磁力待移植 |
+| 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）已移植；If-Range 续传、Stats、暂停/恢复、BT/磁力待移植 |
 | 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
@@ -36,7 +36,8 @@
 - `native/src/engines/gopeed/helper.rs` — `parseRangeResponse`/`validateRangeResponse` 的完整校验与错误文案；`parseFilename`（`filename*` 优先、精确参数匹配、引号内分号、HTML 实体单次解码、Path 风格百分号解码、非 UTF-8 走 GBK）、`appendFilenameExtension`（Content-Type 补扩展）、`mayConfirmRange` 纯判定。
 - `native/src/engines/gopeed/resolve.rs` — 上游 `Resolve`：无 Range 首请求、200/206 校验、Content-Length/Content-Range 取值、`sizeKnown`/`sequentialSizeUnknown`、If-Range、文件名、`reuseResolveBody`、`rangePending`；响应体保留给 Start；重试复用 `RetryPolicy`，响应头超时用独立线程 + 30 秒等待实现（body 不受总超时影响）。
 - `native/src/engines/gopeed/start.rs` — 上游 `Start`：Range 可用时转 `range::start_ranges`，否则走整文件顺序流（优先消费 Resolve 保留的响应体、一次性 URL 路径；读失败按 `maxRetries` 从 0 重开并截断；64KiB 缓冲、原子进度、短响应判 `incomplete HTTP response`、未知长度按 EOF 收尾）。重试请求沿用 `meta.Req` 的方法/头/体。
-- `native/src/engines/gopeed/range.rs` — 上游 `downloadLoop`/`startResolveDownload`/`expandConnections`/`startWorker`/`runConnection`/`downloadChunkOnce` 的 Range 主路径：开放式首请求 `bytes=start-` 从 Content-Range 探明总长、闭区间 206 逐片校验、慢启动 1→2→4 扩连（每批从剩余量最大的分片右半切出，切不动进稳态）、分片下完再按 3s/512KB 阈值窃取他人剩余工作的一半、分片被切走后按最新边界截断写入、`200 OK` 仅在「唯一主连接」时降级为整份顺序流并从 0 重写、线性退避可取消。**尚未接：Resolve 响应体预取复用、If-Range 续传探测、连接 Stats、校验和落盘、暂停/恢复、逐次读超时。**
+- `native/src/engines/gopeed/range.rs` — 上游 `downloadLoop`/`startResolveDownload`/`expandConnections`/`startWorker`/`runConnection`/`downloadChunkOnce` 的 Range 主路径：开放式首请求 `bytes=start-` 从 Content-Range 探明总长、闭区间 206 逐片校验、慢启动 1→2→4 扩连（每批从剩余量最大的分片右半切出，切不动进稳态）、分片下完再按 3s/512KB 阈值窃取他人剩余工作的一半、分片被切走后按最新边界截断写入、`200 OK` 仅在「唯一主连接」时降级为整份顺序流并从 0 重写、线性退避可取消。**尚未接：Resolve 响应体预取复用、If-Range 续传探测、连接 Stats、暂停/恢复、逐次读超时。**
+- `native/src/engines/gopeed/checksum.rs` — 上游 `verifyChecksum`：空配置放行、md5/sha1/sha256 白名单、64KiB 读缓冲、大小写折叠比较、`checksum mismatch: expected …, got …` 与不支持算法的文案逐字一致；`StartError::checksum` 标记校验失败且同轮不自动重试（对应上游 `checksumFailed` 下次全量重下）。
 - `native/src/lib.rs` 的 `run_gopeed_task` — D 引擎执行层入口：Config 取引擎档案（UA、连接上限）、`Resolve` → `Start`（Range 自动分流）、stop/pause 映射成上游 context 取消、400ms 进度采样回写任务记录、`Progress::set_pacer` 接全局限速；任务名优先、解析文件名补位。
 
 Ghost HTTP 执行层要点：
