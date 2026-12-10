@@ -163,7 +163,7 @@ pub fn resolve(req: &Request, config: &Config, cancelled: &AtomicBool) -> Result
     }
 }
 
-fn build_client(req: &Request) -> Result<Client, ResolveError> {
+pub(crate) fn build_client(req: &Request) -> Result<Client, ResolveError> {
     let mut builder = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(10))
@@ -191,7 +191,7 @@ fn build_client(req: &Request) -> Result<Client, ResolveError> {
         .map_err(|error| ResolveError::terminal(format!("build HTTP client: {error}")))
 }
 
-fn send_once(
+pub(crate) fn send_once(
     client: &Client,
     req: &Request,
 ) -> Result<(PreparedRequest, Response), String> {
@@ -229,7 +229,6 @@ fn send_once(
     Ok((
         PreparedRequest {
             method: method.as_str().to_string(),
-            url: response.url().clone(),
             has_range_header,
         },
         response,
@@ -237,9 +236,8 @@ fn send_once(
 }
 
 #[derive(Clone, Debug)]
-pub struct PreparedRequest {
+pub(crate) struct PreparedRequest {
     pub method: String,
-    pub url: Url,
     pub has_range_header: bool,
 }
 
@@ -248,7 +246,7 @@ fn client_user_agent() -> String {
 }
 
 /// 上游 `Resolve` 解析响应头的纯函数部分，便于差分测试。
-pub fn build_resolve_meta(
+pub(crate) fn build_resolve_meta(
     _req: &Request,
     request: &PreparedRequest,
     response: &Response,

@@ -35,6 +35,7 @@
 - `native/src/engines/gopeed/http.rs` 增 `build_request_parts` — 重定向优先、`ReqExtra` 方法/头/体、缺省 UA 与独立 Host，对应上游 `buildRequestWithURL`。
 - `native/src/engines/gopeed/helper.rs` — `parseRangeResponse`/`validateRangeResponse` 的完整校验与错误文案；`parseFilename`（`filename*` 优先、精确参数匹配、引号内分号、HTML 实体单次解码、Path 风格百分号解码、非 UTF-8 走 GBK）、`appendFilenameExtension`（Content-Type 补扩展）、`mayConfirmRange` 纯判定。
 - `native/src/engines/gopeed/resolve.rs` — 上游 `Resolve`：无 Range 首请求、200/206 校验、Content-Length/Content-Range 取值、`sizeKnown`/`sequentialSizeUnknown`、If-Range、文件名、`reuseResolveBody`、`rangePending`；响应体保留给 Start；重试复用 `RetryPolicy`，响应头超时用独立线程 + 30 秒等待实现（body 不受总超时影响）。
+- `native/src/engines/gopeed/start.rs` — 上游 `Start` 的顺序流部分：优先消费 Resolve 保留的响应体、一次性 URL 路径；读失败按 `maxRetries` 重新从 0 请求、每次截断文件；64KiB 读缓冲、进度原子计数、已知长度下短响应判 `incomplete HTTP response`、未知长度按 EOF 收尾。**尚未接 Range 分段、慢启动扩连、工作窃取、校验和落盘。**
 
 Ghost HTTP 执行层要点：
 

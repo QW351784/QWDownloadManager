@@ -1,0 +1,307 @@
+//! Gopeed HTTP 启动与顺序流下载，对应上游 `Start`/`readResolveResp`/`runConnectionFallback`。
+//!
+//! 本批先落“整文件顺序流”：优先复用 Resolve 保留的响应体（一次性 URL 关键路径），
+//! 读失败后按重试策略重新从字节 0 请求。Range 分段与慢启动扩连在下一批接入。
+//! 读缓冲、进度计数、文件截断与错误分类与上游一致。
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::blocking::Response;
+
+use crate::engines::gopeed::base::Request;
+use crate::engines::gopeed::fetcher::CONN_READ_BUFFER_SIZE;
+use crate::engines::gopeed::http::Config;
+use crate::engines::gopeed::resolve::{build_client, send_once, ResolveMeta, ResolveOutcome};
+
+pub const ERR_INCOMPLETE_RESPONSE: &str = "incomplete HTTP response";
+
+#[derive(Clone, Debug)]
+pub struct StartError {
+    pub message: String,
+    pub cancelled: bool,
+}
+
+impl StartError {
+    fn retryable(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            cancelled: false,
+        }
+    }
+
+    fn cancelled() -> Self {
+        Self {
+            message: "download cancelled".to_string(),
+            cancelled: true,
+        }
+    }
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+#[derive(Debug, Default)]
+pub struct Progress {
+    downloaded: AtomicI64,
+    total: AtomicI64,
+}
+
+impl Progress {
+    pub fn downloaded(&self) -> i64 {
+        self.downloaded.load(Ordering::SeqCst)
+    }
+
+    pub fn total(&self) -> i64 {
+        self.total.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StartOutcome {
+    pub downloaded: i64,
+    pub size: i64,
+    pub attempts: u32,
+}
+
+/// 上游 `Start` 的当前实现：顺序流下载整个资源。
+pub fn start(
+    outcome: ResolveOutcome,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: &AtomicBool,
+) -> Result<StartOutcome, StartError> {
+    let ResolveOutcome { meta, response } = outcome;
+    let size = meta.resource.size.max(0);
+    progress.total.store(size, Ordering::SeqCst);
+    progress.downloaded.store(0, Ordering::SeqCst);
+
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| StartError::retryable(format!("create target dir: {error}")))?;
+        }
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(true)
+        .open(target)
+        .map_err(|error| StartError::retryable(format!("open target file: {error}")))?;
+
+    let max_attempts = if config.max_retries < 0 {
+        u32::MAX
+    } else {
+        config.max_retries as u32 + 1
+    };
+    let mut retained = if meta.reuse_resolve_body {
+        Some(response)
+    } else {
+        None
+    };
+    let mut attempt = 0u32;
+
+    loop {
+        attempt += 1;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(StartError::cancelled());
+        }
+
+        truncate_file(&mut file)?;
+        progress.downloaded.store(0, Ordering::SeqCst);
+
+        let body = match retained.take() {
+            Some(response) => response,
+            None => match request_full(&meta) {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt >= max_attempts {
+                        return Err(StartError::retryable(error));
+                    }
+                    if !wait_retry(attempt, cancelled) {
+                        return Err(StartError::cancelled());
+                    }
+                    continue;
+                }
+            },
+        };
+
+        match read_full_body(body, &mut file, &progress, cancelled, size) {
+            Ok(downloaded) => {
+                let final_size = if size > 0 { size } else { downloaded };
+                progress.total.store(final_size, Ordering::SeqCst);
+                progress.downloaded.store(downloaded, Ordering::SeqCst);
+                if let Err(error) = file.flush() {
+                    return Err(StartError::retryable(format!("flush target file: {error}")));
+                }
+                return Ok(StartOutcome {
+                    downloaded,
+                    size: final_size,
+                    attempts: attempt,
+                });
+            }
+            Err(error) => {
+                if error.cancelled {
+                    return Err(error);
+                }
+                if attempt >= max_attempts {
+                    return Err(error);
+                }
+                if !wait_retry(attempt, cancelled) {
+                    return Err(StartError::cancelled());
+                }
+            }
+        }
+    }
+}
+
+fn truncate_file(file: &mut File) -> Result<(), StartError> {
+    file.set_len(0)
+        .map_err(|error| StartError::retryable(format!("truncate target file: {error}")))?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| StartError::retryable(format!("seek target file: {error}")))?;
+    Ok(())
+}
+
+fn request_full(meta: &ResolveMeta) -> Result<Response, String> {
+    let req = Request {
+        raw_url: meta.redirect_url.clone(),
+        url: meta.redirect_url.clone(),
+        ..Request::default()
+    };
+    let client = build_client(&req).map_err(|error| error.message)?;
+    let (_request, response) = send_once(&client, &req)?;
+    let status = response.status().as_u16();
+    if status != 200 && status != 206 {
+        return Err(format!("http request fail, code:{status}"));
+    }
+    Ok(response)
+}
+
+fn read_full_body(
+    mut response: Response,
+    file: &mut File,
+    progress: &Progress,
+    cancelled: &AtomicBool,
+    expected_size: i64,
+) -> Result<i64, StartError> {
+    let mut buffer = vec![0u8; CONN_READ_BUFFER_SIZE];
+    let mut downloaded = 0i64;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(StartError::cancelled());
+        }
+        let read = response
+            .read(&mut buffer)
+            .map_err(|error| StartError::retryable(error.to_string()))?;
+        if read == 0 {
+            ensure_complete(downloaded, expected_size)?;
+            break;
+        }
+        file.write_all(&buffer[..read])
+            .map_err(|error| StartError::retryable(format!("write target file: {error}")))?;
+        downloaded += read as i64;
+        progress.downloaded.store(downloaded, Ordering::SeqCst);
+    }
+    Ok(downloaded)
+}
+
+fn ensure_complete(downloaded: i64, expected_size: i64) -> Result<(), StartError> {
+    if expected_size > 0 && downloaded < expected_size {
+        return Err(StartError::retryable(format!(
+            "{ERR_INCOMPLETE_RESPONSE}: downloaded {downloaded} of {expected_size}"
+        )));
+    }
+    Ok(())
+}
+
+fn wait_retry(attempt: u32, cancelled: &AtomicBool) -> bool {
+    let delay = Duration::from_secs(attempt.min(30) as u64);
+    let step = Duration::from_millis(50);
+    let mut slept = Duration::ZERO;
+    while slept < delay {
+        if cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = delay.saturating_sub(slept).min(step);
+        std::thread::sleep(now);
+        slept += now;
+    }
+    !cancelled.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use tiny_http::{Header, Response, Server};
+
+    fn serve(body: Vec<u8>) -> String {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            if let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(10)) {
+                let response = Response::from_data(body)
+                    .with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap());
+                let _ = request.respond(response);
+            }
+        });
+        address
+    }
+
+    fn resolve_once(url: String) -> ResolveOutcome {
+        let req = Request {
+            raw_url: url.clone(),
+            url,
+            ..Request::default()
+        };
+        crate::engines::gopeed::resolve::resolve(
+            &req,
+            &Config::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn start_reuses_resolve_body_and_writes_file() {
+        let url = serve(b"hello world".to_vec());
+        let outcome = resolve_once(url);
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-start-{}", std::process::id()));
+        let target = dir.join("hello.bin");
+        let progress = Arc::new(Progress::default());
+        let result = start(
+            outcome,
+            &Config::default(),
+            &target,
+            progress.clone(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(result.downloaded, 11);
+        assert_eq!(result.attempts, 1);
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello world");
+        assert_eq!(progress.downloaded(), 11);
+        assert_eq!(progress.total(), 11);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incomplete_body_is_not_clean_eof() {
+        assert!(ensure_complete(5, 12).is_err());
+        assert!(ensure_complete(12, 12).is_ok());
+        assert!(ensure_complete(100, 0).is_ok(), "未知长度流按 EOF 收尾");
+    }
+
+}
