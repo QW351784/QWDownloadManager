@@ -485,7 +485,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '下载引擎',
           children: [
-            _RowLabel('引擎顺序', 'A 默认且永远第一；B–M 已接统一 HTTP 近似核心，后续逐个换成 1:1 移植实现'),
+            _RowLabel('引擎顺序', 'A 默认且永远第一；C/D 已换成 1:1 移植执行层，B、E–M 仍走统一 HTTP 近似核心'),
             Wrap(
               spacing: 8, runSpacing: 8,
               children: [
