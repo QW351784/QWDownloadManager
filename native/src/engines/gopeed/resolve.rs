@@ -77,7 +77,35 @@ pub struct ResolveMeta {
 
 pub struct ResolveOutcome {
     pub meta: ResolveMeta,
-    pub response: Response,
+    /// 非 Range 路径保留的响应体；Range 路径已交给后台预取。
+    pub response: Option<Response>,
+    /// 上游 `asyncPrefetch`：Resolve 响应体的后台预取句柄。
+    pub prefetch: Option<crate::engines::gopeed::prefetch::Prefetch>,
+}
+
+/// 上游 Resolve 尾段：支持 Range 且响应体可当前缀复用（200 或 206 从 0 开始）
+/// 时启动后台预取，否则把响应体留给 Start。
+fn finish_resolve(meta: ResolveMeta, response: Response) -> ResolveOutcome {
+    if meta.resource.range && meta.reuse_resolve_body {
+        match crate::engines::gopeed::prefetch::Prefetch::try_start(response) {
+            Ok(prefetch) => ResolveOutcome {
+                meta,
+                response: None,
+                prefetch: Some(prefetch),
+            },
+            Err((_message, response)) => ResolveOutcome {
+                meta,
+                response: Some(response),
+                prefetch: None,
+            },
+        }
+    } else {
+        ResolveOutcome {
+            meta,
+            response: Some(response),
+            prefetch: None,
+        }
+    }
 }
 
 /// 上游 `Resolve`：带重试地拿到首个 200/206，解析资源信息并保留响应体。
@@ -131,12 +159,12 @@ pub fn resolve(
                     policy.success(0);
                     let meta =
                         build_resolve_meta(req, &request, &response, response.url().as_str())?;
-                    return Ok(ResolveOutcome { meta, response });
+                    return Ok(finish_resolve(meta, response));
                 } else {
                     policy.success(0);
                     let meta =
                         build_resolve_meta(req, &request, &response, response.url().as_str())?;
-                    return Ok(ResolveOutcome { meta, response });
+                    return Ok(finish_resolve(meta, response));
                 }
             }
             Err(message) => {
@@ -459,7 +487,42 @@ mod tests {
             outcome.meta.range_pending,
             "没有 Accept-Ranges 时可确认 Range"
         );
-        assert_eq!(outcome.response.text().unwrap(), "hello");
+        assert_eq!(outcome.response.unwrap().text().unwrap(), "hello");
+    }
+
+    #[test]
+    fn resolve_prefetches_range_body_for_reuse() {
+        // Range 资源：响应体交给后台预取，finish 后写到目标文件开头。
+        let body: Vec<u8> = (0..200_000u32).map(|index| (index % 251) as u8).collect();
+        let body_for_server = body.clone();
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(5)) {
+                let response = Response::from_data(body_for_server.clone())
+                    .with_header(header("Accept-Ranges", "bytes"));
+                let _ = request.respond(response);
+            }
+        });
+        let outcome = resolve(
+            &request(format!("{address}/big.bin")),
+            &Config::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(outcome.meta.resource.range);
+        assert!(outcome.response.is_none(), "预取启动后响应体不再外露");
+        let prefetch = outcome.prefetch.expect("Range 资源应启动预取");
+        let dir =
+            std::env::temp_dir().join(format!("qwget-gopeed-prefetch-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let target = dir.join("prefix.bin");
+        let copied = prefetch.finish(&target).unwrap();
+        assert!(copied > 0, "预取至少读到一个字节块");
+        let got = std::fs::read(&target).unwrap();
+        assert_eq!(got.len() as i64, copied);
+        assert_eq!(got, body[..copied as usize]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

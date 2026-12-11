@@ -10,6 +10,7 @@ pub mod checksum;
 pub mod fetcher;
 pub mod helper;
 pub mod http;
+pub mod prefetch;
 pub mod range;
 pub mod resolve;
 pub mod retry;
@@ -24,6 +25,7 @@ pub use http::{
     RequestParts, Stats, StatsConnection,
 };
 pub use range::{start_ranges, start_ranges_with_options};
+pub use prefetch::Prefetch;
 pub use resolve::{resolve, ResolveError, ResolveMeta, ResolveOutcome};
 pub use retry::{RetryOutcome, RetryPolicy, RetryState};
 pub use start::{

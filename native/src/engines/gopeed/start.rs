@@ -152,11 +152,16 @@ pub fn start_with_options(
     cancelled: Arc<AtomicBool>,
     options: &StartOptions,
 ) -> Result<StartOutcome, StartError> {
-    let ResolveOutcome { meta, response } = outcome;
+    let ResolveOutcome {
+        meta,
+        response,
+        prefetch,
+    } = outcome;
     // 上游在 downloadLoop 的 defer 里回写文件时间：无论成功失败都执行。
     let result = start_inner(
         meta.clone(),
         response,
+        prefetch,
         config,
         target,
         progress,
@@ -188,7 +193,8 @@ pub(crate) fn apply_server_ctime(config: &Config, meta: &ResolveMeta, path: &Pat
 
 fn start_inner(
     meta: ResolveMeta,
-    response: reqwest::blocking::Response,
+    response: Option<reqwest::blocking::Response>,
+    prefetch: Option<crate::engines::gopeed::prefetch::Prefetch>,
     config: &Config,
     target: &Path,
     progress: Arc<Progress>,
@@ -200,10 +206,25 @@ fn start_inner(
     progress.downloaded.store(0, Ordering::SeqCst);
 
     if meta.resource.range || meta.range_pending {
-        // Range 分段路径：Resolve 响应体不再复用（一次性 URL 的原 URL 回退待补）。
+        // Range 路径：先把 Resolve 预取到的前缀拷进目标文件，再从该偏移分段。
+        // 对应上游 `stopPrefetchAndCopyData` + `resolveDataPos`。
+        let mut start_offset = 0i64;
+        if let Some(prefetch) = prefetch {
+            match prefetch.finish(target) {
+                Ok(prefetched) => start_offset = prefetched,
+                Err(_) => start_offset = 0,
+            }
+        }
         drop(response);
-        return crate::engines::gopeed::range::start_ranges_with_options(
-            &meta.req, &meta, config, target, progress, cancelled, options,
+        return crate::engines::gopeed::range::start_ranges_at(
+            &meta.req,
+            &meta,
+            config,
+            target,
+            progress,
+            cancelled,
+            options,
+            start_offset,
         );
     }
 
@@ -227,7 +248,7 @@ fn start_inner(
         config.max_retries as u32 + 1
     };
     let mut retained = if meta.reuse_resolve_body {
-        Some(response)
+        response
     } else {
         None
     };

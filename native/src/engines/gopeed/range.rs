@@ -80,6 +80,8 @@ struct Job {
     path: PathBuf,
     /// 0 表示总长度未知。
     total: AtomicI64,
+    /// Resolve 预取已写入目标文件的前缀长度；Range 连接从这里开始。
+    start_offset: i64,
     progress: Arc<Progress>,
     cancelled: Arc<AtomicBool>,
     /// 上游 `c.Config.UserAgent`，每个连接请求都要带上。
@@ -200,7 +202,30 @@ pub fn start_ranges_with_options(
     cancelled: Arc<AtomicBool>,
     options: &StartOptions,
 ) -> Result<StartOutcome, StartError> {
-    let result = start_ranges_inner(req, meta, config, target, progress, cancelled, options);
+    start_ranges_at(req, meta, config, target, progress, cancelled, options, 0)
+}
+
+/// 带 Resolve 预取前缀的 Range 入口：`start_offset` 之前的字节已在目标文件里。
+pub fn start_ranges_at(
+    req: &Request,
+    meta: &crate::engines::gopeed::resolve::ResolveMeta,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: Arc<AtomicBool>,
+    options: &StartOptions,
+    start_offset: i64,
+) -> Result<StartOutcome, StartError> {
+    let result = start_ranges_inner(
+        req,
+        meta,
+        config,
+        target,
+        progress,
+        cancelled,
+        options,
+        start_offset,
+    );
     // 上游 downloadLoop 的 defer：结束时按 UseServerCtime 回写文件时间。
     crate::engines::gopeed::start::apply_server_ctime(config, meta, target);
     result
@@ -214,10 +239,23 @@ fn start_ranges_inner(
     progress: Arc<Progress>,
     cancelled: Arc<AtomicBool>,
     options: &StartOptions,
+    start_offset: i64,
 ) -> Result<StartOutcome, StartError> {
     let size = meta.resource.size.max(0);
+    let start_offset = start_offset.max(0);
     progress.total.store(size, Ordering::SeqCst);
-    progress.downloaded.store(0, Ordering::SeqCst);
+    progress.downloaded.store(start_offset, Ordering::SeqCst);
+
+    if size > 0 && start_offset >= size {
+        // 预取已经把整份文件写完：无需再开连接，直接收尾校验。
+        verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
+        return Ok(StartOutcome {
+            downloaded: size,
+            size,
+            attempts: 1,
+            connections: 0,
+        });
+    }
 
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
@@ -229,7 +267,7 @@ fn start_ranges_inner(
         .create(true)
         .read(true)
         .write(true)
-        .truncate(true)
+        .truncate(start_offset == 0)
         .open(target)
         .map_err(|error| StartError::retryable(format!("open target file: {error}")))?;
     // 已知大小先按上游 `Touch` 预分配，避免多线程写尾部时反复扩文件。
@@ -249,6 +287,7 @@ fn start_ranges_inner(
         },
         path: target.to_path_buf(),
         total: AtomicI64::new(size),
+        start_offset,
         progress,
         cancelled,
         user_agent: config.user_agent.clone(),
@@ -349,15 +388,16 @@ fn allocate_connections(job: &Job, batch: usize) -> Vec<Arc<Conn>> {
 
     if conns.is_empty() {
         let total = job.size();
+        let begin = job.start_offset;
         let chunk = if total > 0 {
             ChunkState {
-                begin: 0,
+                begin,
                 end: Some(total - 1),
                 downloaded: 0,
             }
         } else {
             ChunkState {
-                begin: 0,
+                begin,
                 end: None,
                 downloaded: 0,
             }
@@ -973,6 +1013,7 @@ mod tests {
             url: String::new(),
             path: PathBuf::new(),
             total: AtomicI64::new(4 * 1024 * 1024),
+            start_offset: 0,
             progress: Arc::new(Progress::default()),
             cancelled: Arc::new(AtomicBool::new(false)),
             user_agent: String::new(),
