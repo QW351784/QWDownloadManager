@@ -200,6 +200,21 @@ pub fn start_ranges_with_options(
     cancelled: Arc<AtomicBool>,
     options: &StartOptions,
 ) -> Result<StartOutcome, StartError> {
+    let result = start_ranges_inner(req, meta, config, target, progress, cancelled, options);
+    // 上游 downloadLoop 的 defer：结束时按 UseServerCtime 回写文件时间。
+    crate::engines::gopeed::start::apply_server_ctime(config, meta, target);
+    result
+}
+
+fn start_ranges_inner(
+    req: &Request,
+    meta: &crate::engines::gopeed::resolve::ResolveMeta,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: Arc<AtomicBool>,
+    options: &StartOptions,
+) -> Result<StartOutcome, StartError> {
     let size = meta.resource.size.max(0);
     progress.total.store(size, Ordering::SeqCst);
     progress.downloaded.store(0, Ordering::SeqCst);

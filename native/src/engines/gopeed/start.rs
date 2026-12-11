@@ -153,6 +153,48 @@ pub fn start_with_options(
     options: &StartOptions,
 ) -> Result<StartOutcome, StartError> {
     let ResolveOutcome { meta, response } = outcome;
+    // 上游在 downloadLoop 的 defer 里回写文件时间：无论成功失败都执行。
+    let result = start_inner(
+        meta.clone(),
+        response,
+        config,
+        target,
+        progress,
+        cancelled,
+        options,
+    );
+    apply_server_ctime(config, &meta, target);
+    result
+}
+
+/// 上游 `setft.SetFileTime(path, now, ctime, ctime)`：把服务器 Last-Modified
+/// 写回目标文件的修改时间（创建时间仅 Windows 支持，这里写访问/修改时间）。
+pub(crate) fn apply_server_ctime(config: &Config, meta: &ResolveMeta, path: &Path) {
+    if !config.use_server_ctime {
+        return;
+    }
+    let Some(file) = meta.resource.files.first() else {
+        return;
+    };
+    let Some(ctime) = file.ctime.as_deref() else {
+        return;
+    };
+    let Ok(time) = httpdate::parse_http_date(ctime) else {
+        return;
+    };
+    let modified = filetime::FileTime::from_system_time(time);
+    let _ = filetime::set_file_times(path, filetime::FileTime::now(), modified);
+}
+
+fn start_inner(
+    meta: ResolveMeta,
+    response: reqwest::blocking::Response,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: Arc<AtomicBool>,
+    options: &StartOptions,
+) -> Result<StartOutcome, StartError> {
     let size = meta.resource.size.max(0);
     progress.total.store(size, Ordering::SeqCst);
     progress.downloaded.store(0, Ordering::SeqCst);
@@ -356,6 +398,52 @@ mod tests {
         };
         crate::engines::gopeed::resolve::resolve(&req, &Config::default(), &AtomicBool::new(false))
             .unwrap()
+    }
+
+    fn serve_with_last_modified(body: Vec<u8>, last_modified: &'static str) -> String {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(10)) {
+                let response = Response::from_data(body.clone())
+                    .with_header(
+                        Header::from_bytes("Content-Type", "application/octet-stream").unwrap(),
+                    )
+                    .with_header(Header::from_bytes("Last-Modified", last_modified).unwrap());
+                let _ = request.respond(response);
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn use_server_ctime_rewrites_file_mtime() {
+        // 上游 `downloadLoop` 收尾按 `UseServerCtime` 回写文件时间。
+        let last_modified = "Wed, 21 Oct 2015 07:28:00 GMT";
+        let url = serve_with_last_modified(b"ctime body".to_vec(), last_modified);
+        let outcome = resolve_once(url);
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-ctime-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let target = dir.join("ctime.bin");
+        let config = Config {
+            use_server_ctime: true,
+            ..Config::default()
+        };
+        let progress = Arc::new(Progress::default());
+        start(
+            outcome,
+            &config,
+            &target,
+            progress,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let metadata = std::fs::metadata(&target).unwrap();
+        let modified = filetime::FileTime::from_last_modification_time(&metadata);
+        let expected =
+            filetime::FileTime::from_system_time(httpdate::parse_http_date(last_modified).unwrap());
+        assert_eq!(modified, expected);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
