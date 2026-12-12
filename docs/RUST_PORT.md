@@ -13,7 +13,7 @@
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1 | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
-| 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）、`UseServerCtime` 文件时间回写、Resolve 响应体预取复用（`asyncPrefetch`/`stopPrefetchAndCopyData`/`resolveDataPos`）、连接 `Stats()`（`averageConnectionTotal`、终态完成标记、预取聚合连接）已移植；If-Range 续传、暂停/恢复、BT/磁力待移植 |
+| 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）、`UseServerCtime` 文件时间回写、Resolve 响应体预取复用（`asyncPrefetch`/`stopPrefetchAndCopyData`/`resolveDataPos`）、连接 `Stats()`（`averageConnectionTotal`、终态完成标记、预取聚合连接）已移植；有预取前缀时钉住 `If-Range` 已在进程内生效（资源变化退回整份 200），跨进程续传探测（`.gopeed` 记录）、暂停/恢复、BT/磁力待移植 |
 | 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
@@ -37,6 +37,7 @@
 - `native/src/engines/gopeed/resolve.rs` — 上游 `Resolve`：无 Range 首请求、200/206 校验、Content-Length/Content-Range 取值、`sizeKnown`/`sequentialSizeUnknown`、If-Range、文件名、`reuseResolveBody`、`rangePending`；响应体保留给 Start；重试复用 `RetryPolicy`，响应头超时用独立线程 + 30 秒等待实现（body 不受总超时影响）。
 - `native/src/engines/gopeed/start.rs` — 上游 `Start`：Range 可用时转 `range::start_ranges`，否则走整文件顺序流（优先消费 Resolve 保留的响应体、一次性 URL 路径；读失败按 `maxRetries` 从 0 重开并截断；64KiB 缓冲、原子进度、短响应判 `incomplete HTTP response`、未知长度按 EOF 收尾）。重试请求沿用 `meta.Req` 的方法/头/体。
 - `native/src/engines/gopeed/range.rs` — 上游 `downloadLoop`/`startResolveDownload`/`expandConnections`/`startWorker`/`runConnection`/`downloadChunkOnce` 的 Range 主路径：开放式首请求 `bytes=start-` 从 Content-Range 探明总长、闭区间 206 逐片校验、慢启动 1→2→4 扩连（每批从剩余量最大的分片右半切出，切不动进稳态）、分片下完再按 3s/512KB 阈值窃取他人剩余工作的一半、分片被切走后按最新边界截断写入、`200 OK` 仅在「唯一主连接」时降级为整份顺序流并从 0 重写、线性退避可取消。**尚未接：Resolve 响应体预取复用、If-Range 续传探测、连接 Stats、暂停/恢复、逐次读超时。**
+- `native/src/engines/gopeed/range.rs`（If-Range）— 上游 `rangeValidatorPinned`/`resolveFallback` 分支：`start_offset > 0` 且 Resolve 拿到 ETag/Last-Modified 时，所有 Range 请求带 `If-Range`；服务器返回 200 即视为资源变化，走单流降级从 0 重写，避免把新旧版本字节拼在一起。跨进程续传仍需 `.gopeed` 元数据。
 - `native/src/engines/gopeed/start.rs`（Stats）— 上游 `Stats()`/`averageConnectionTotal`：`Progress` 记录每连接已下载、重试次数、完成/失败，`stats()` 按当前连接数把总长上取整均分，终态未失败连接标完成；无正式连接但 Resolve 预取有字节时合成一条聚合连接，预取覆盖全文件时按总长显示。
 - `native/src/engines/gopeed/prefetch.rs` — 上游 `asyncPrefetch`/`stopPrefetchAndCopyData`：Resolve 拿到响应头后由后台线程把响应体写临时文件；Start 时停止并拷到目标文件开头，返回 `resolveDataPos`，Range 连接从该偏移开始（`range::start_ranges_at`），跳过重复请求前缀。
 - `native/src/engines/gopeed/start.rs`（时间回写）— 上游 `downloadLoop` 的 defer：`UseServerCtime` 且响应带 `Last-Modified` 时，用 `filetime` 把服务器时间写回目标文件的修改时间；顺序流与 Range 路径都在返回前执行，成功失败一致。

@@ -86,6 +86,9 @@ struct Job {
     cancelled: Arc<AtomicBool>,
     /// 上游 `c.Config.UserAgent`，每个连接请求都要带上。
     user_agent: String,
+    /// 上游 `rangeValidatorPinned`：已有预取前缀时钉住校验器，
+    /// 每个 Range 请求带 `If-Range`，资源变化就退回整份 200。
+    if_range: String,
     stop: AtomicBool,
     /// 本次 Start 是否仍按 Range 模式进行；单流降级后置 false。
     range_mode: AtomicBool,
@@ -292,6 +295,11 @@ fn start_ranges_inner(
         progress,
         cancelled,
         user_agent: config.user_agent.clone(),
+        if_range: if start_offset > 0 {
+            meta.if_range.clone()
+        } else {
+            String::new()
+        },
         stop: AtomicBool::new(false),
         range_mode: AtomicBool::new(true),
         sequential: AtomicBool::new(false),
@@ -708,6 +716,11 @@ fn build_range_request(job: &Job, start: i64, end: Option<i64>) -> Request {
     extra
         .header
         .insert("Range".to_string(), format_range_header(start, end));
+    if !job.if_range.is_empty() {
+        extra
+            .header
+            .insert("If-Range".to_string(), job.if_range.clone());
+    }
     req
 }
 
@@ -860,6 +873,53 @@ mod tests {
                 if body.is_empty() {
                     break;
                 }
+            }
+        });
+        address
+    }
+
+    /// 严格服务器：Range 请求必须带匹配的 If-Range 才回 206，否则回整份 200。
+    fn serve_strict_if_range(
+        body: Vec<u8>,
+        expected: String,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> String {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let if_range = request
+                    .headers()
+                    .iter()
+                    .find(|header| header.field.equiv("If-Range"))
+                    .map(|header| header.value.to_string())
+                    .unwrap_or_default();
+                seen.lock().unwrap().push(if_range.clone());
+                let total = body.len() as i64;
+                let range = request
+                    .headers()
+                    .iter()
+                    .find(|header| header.field.equiv("Range"))
+                    .map(|header| header.value.to_string());
+                if if_range == expected {
+                    if let Some((start, end)) =
+                        range.and_then(|value| parse_test_range(&value, total))
+                    {
+                        let slice = body[start as usize..=end as usize].to_vec();
+                        let response = TinyResponse::from_data(slice)
+                            .with_status_code(206)
+                            .with_header(
+                                Header::from_bytes(
+                                    "Content-Range",
+                                    format!("bytes {start}-{end}/{total}"),
+                                )
+                                .unwrap(),
+                            );
+                        let _ = request.respond(response);
+                        continue;
+                    }
+                }
+                let _ = request.respond(TinyResponse::from_data(body.clone()));
             }
         });
         address
@@ -1022,6 +1082,72 @@ mod tests {
     }
 
     #[test]
+    fn range_requests_pin_if_range_when_prefix_resumed() {
+        let payload = body(2 * 1024 * 1024);
+        let total = payload.len() as i64;
+        let validator = "\"v1\"".to_string();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let url = serve_strict_if_range(payload.clone(), validator.clone(), seen.clone());
+        let req = Request {
+            raw_url: url.clone(),
+            url: url.clone(),
+            ..Request::default()
+        };
+        let meta = crate::engines::gopeed::resolve::ResolveMeta {
+            req: req.clone(),
+            resource: crate::engines::gopeed::base::Resource {
+                size: total,
+                range: true,
+                ..Default::default()
+            },
+            redirect_url: url.clone(),
+            status: 206,
+            if_range: validator.clone(),
+            last_modified: None,
+            size_known: true,
+            sequential_size_unknown: false,
+            range_pending: false,
+            reuse_resolve_body: false,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-gopeed-ifrange-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("ifrange.bin");
+        let prefix = 256 * 1024usize;
+        std::fs::write(&target, &payload[..prefix]).unwrap();
+        let config = Config {
+            connections: 2,
+            ..Config::default()
+        };
+        let outcome = start_ranges_at(
+            &req,
+            &meta,
+            &config,
+            &target,
+            Arc::new(Progress::default()),
+            Arc::new(AtomicBool::new(false)),
+            &StartOptions::default(),
+            prefix as i64,
+        )
+        .unwrap();
+        assert_eq!(outcome.downloaded, total);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty(), "至少发出一次 Range 请求");
+        assert!(
+            seen.iter().all(|value| value == &validator),
+            "所有 Range 请求都要钉住 If-Range，实际: {seen:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn allocate_splits_largest_chunk_in_half() {
         let job = Job {
             base: Request::default(),
@@ -1032,6 +1158,7 @@ mod tests {
             progress: Arc::new(Progress::default()),
             cancelled: Arc::new(AtomicBool::new(false)),
             user_agent: String::new(),
+            if_range: String::new(),
             stop: AtomicBool::new(false),
             range_mode: AtomicBool::new(true),
             sequential: AtomicBool::new(false),
