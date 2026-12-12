@@ -513,6 +513,12 @@ mod tests {
         assert!(outcome.meta.resource.range);
         assert!(outcome.response.is_none(), "预取启动后响应体不再外露");
         let prefetch = outcome.prefetch.expect("Range 资源应启动预取");
+        // 等后台线程至少读到一个块，避免 stop 抢在首次 read 之前（合法但会让断言落空）。
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while prefetch.prefetched() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(prefetch.prefetched() > 0, "预取线程应读到数据");
         let dir =
             std::env::temp_dir().join(format!("qwget-gopeed-prefetch-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);

@@ -249,6 +249,7 @@ fn start_ranges_inner(
     if size > 0 && start_offset >= size {
         // 预取已经把整份文件写完：无需再开连接，直接收尾校验。
         verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
+        progress.finish();
         return Ok(StartOutcome {
             downloaded: size,
             size,
@@ -372,6 +373,7 @@ fn start_ranges_inner(
     job.progress.total.store(final_size, Ordering::SeqCst);
     // 上游在 downloadLoop 收尾时校验整份文件；失败即 stateError 且不自动重试。
     verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
+    job.progress.finish();
     Ok(StartOutcome {
         downloaded,
         size: final_size,
@@ -407,6 +409,7 @@ fn allocate_connections(job: &Job, batch: usize) -> Vec<Arc<Conn>> {
             chunk: Mutex::new(chunk),
             done: AtomicBool::new(false),
         });
+        job.progress.register_connection(begin);
         conns.push(conn.clone());
         created.push(conn);
         return created;
@@ -443,8 +446,9 @@ fn allocate_connections(job: &Job, batch: usize) -> Vec<Arc<Conn>> {
             chunk.end = Some(split);
             (split, end)
         };
+        let id = conns.len();
         let conn = Arc::new(Conn {
-            id: conns.len(),
+            id,
             chunk: Mutex::new(ChunkState {
                 begin: split_point + 1,
                 end: Some(end),
@@ -452,6 +456,7 @@ fn allocate_connections(job: &Job, batch: usize) -> Vec<Arc<Conn>> {
             }),
             done: AtomicBool::new(false),
         });
+        job.progress.register_connection(0);
         conns.push(conn.clone());
         created.push(conn);
     }
@@ -560,6 +565,7 @@ fn run_worker(
                 signal.fire();
                 wait_gate(&gate);
                 retries += 1;
+                job.progress.record_retry(conn.id);
                 if retries > max_retries {
                     job.fail(error);
                     break;
@@ -604,6 +610,7 @@ fn run_worker(
                             break;
                         }
                         retries += 1;
+                        job.progress.record_retry(conn.id);
                         if retries > max_retries {
                             job.fail(error.message);
                             break;
@@ -617,6 +624,7 @@ fn run_worker(
                     signal.fire();
                     wait_gate(&gate);
                     retries += 1;
+                    job.progress.record_retry(conn.id);
                     if retries > max_retries {
                         job.fail(message);
                         break;
@@ -665,6 +673,11 @@ fn run_worker(
     }
 
     conn.done.store(true, Ordering::SeqCst);
+    if job.has_error() {
+        job.progress.mark_failed(conn.id);
+    } else if !job.stopped() {
+        job.progress.mark_completed(conn.id);
+    }
     job.conn_finished();
 }
 
@@ -731,6 +744,7 @@ fn read_chunk_body(
         write_at(file, position, &buffer[..read])?;
         conn.chunk.lock().unwrap().downloaded += read as i64;
         job.progress.add(read as i64);
+        job.progress.record_downloaded(conn.id, read as i64);
         job.progress.pace(read as u64);
     }
 }
@@ -772,6 +786,7 @@ fn read_sequential_fallback(
         write_at(file, written, &buffer[..read])?;
         written += read as i64;
         job.progress.downloaded.store(written, Ordering::SeqCst);
+        job.progress.set_downloaded(conn.id, written);
         conn.chunk.lock().unwrap().downloaded = written;
         job.progress.pace(read as u64);
     }

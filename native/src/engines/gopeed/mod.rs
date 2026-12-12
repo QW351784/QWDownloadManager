@@ -24,8 +24,8 @@ pub use http::{
     build_request_parts, format_range_header, ChecksumOption, Config, OptsExtra, ReqExtra,
     RequestParts, Stats, StatsConnection,
 };
-pub use range::{start_ranges, start_ranges_with_options};
 pub use prefetch::Prefetch;
+pub use range::{start_ranges, start_ranges_with_options};
 pub use resolve::{resolve, ResolveError, ResolveMeta, ResolveOutcome};
 pub use retry::{RetryOutcome, RetryPolicy, RetryState};
 pub use start::{

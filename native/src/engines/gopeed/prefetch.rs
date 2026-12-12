@@ -84,6 +84,11 @@ impl Prefetch {
         })
     }
 
+    /// 已写入临时文件的字节数，供调用方观察预取进度。
+    pub fn prefetched(&self) -> i64 {
+        self.size.load(Ordering::SeqCst)
+    }
+
     fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {

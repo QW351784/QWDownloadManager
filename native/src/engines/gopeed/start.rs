@@ -8,14 +8,14 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::blocking::Response;
 
 use crate::engines::gopeed::checksum::verify_checksum;
 use crate::engines::gopeed::fetcher::CONN_READ_BUFFER_SIZE;
-use crate::engines::gopeed::http::{ChecksumOption, Config};
+use crate::engines::gopeed::http::{ChecksumOption, Config, Stats, StatsConnection};
 use crate::engines::gopeed::resolve::{build_client, send_once, ResolveMeta, ResolveOutcome};
 
 pub const ERR_INCOMPLETE_RESPONSE: &str = "incomplete HTTP response";
@@ -71,6 +71,17 @@ pub struct Progress {
     pub(crate) downloaded: AtomicI64,
     pub(crate) total: AtomicI64,
     pacer: std::sync::Mutex<Option<Pacer>>,
+    /// 上游 `Stats()` 的连接快照；连接创建/写入/重试/结束时更新。
+    stats: Mutex<StatsState>,
+    /// Resolve 预取已写入的字节数（`resolveDataPos`）。
+    prefetched: AtomicI64,
+    /// 整个下载已成功结束（上游 `stateDone`）。
+    terminal: AtomicBool,
+}
+
+#[derive(Default)]
+struct StatsState {
+    connections: Vec<StatsConnection>,
 }
 
 impl std::fmt::Debug for Progress {
@@ -107,6 +118,97 @@ impl Progress {
         if let Some(pacer) = pacer {
             pacer(bytes);
         }
+    }
+
+    /// 新建一条连接并登记快照，返回连接 ID（与创建顺序一致）。
+    pub(crate) fn register_connection(&self, downloaded: i64) -> usize {
+        let mut stats = self.stats.lock().unwrap();
+        let id = stats.connections.len();
+        stats.connections.push(StatsConnection {
+            downloaded,
+            ..Default::default()
+        });
+        id
+    }
+
+    /// 连接读到一块数据；`downloaded` 按块累加。
+    pub(crate) fn record_downloaded(&self, id: usize, bytes: i64) {
+        let mut stats = self.stats.lock().unwrap();
+        if let Some(connection) = stats.connections.get_mut(id) {
+            connection.downloaded += bytes;
+        }
+    }
+
+    /// 顺序流从头重写时覆盖该连接已下载量。
+    pub(crate) fn set_downloaded(&self, id: usize, downloaded: i64) {
+        let mut stats = self.stats.lock().unwrap();
+        if let Some(connection) = stats.connections.get_mut(id) {
+            connection.downloaded = downloaded;
+        }
+    }
+
+    pub(crate) fn record_retry(&self, id: usize) {
+        let mut stats = self.stats.lock().unwrap();
+        if let Some(connection) = stats.connections.get_mut(id) {
+            connection.retry_times += 1;
+        }
+    }
+
+    pub(crate) fn mark_completed(&self, id: usize) {
+        let mut stats = self.stats.lock().unwrap();
+        if let Some(connection) = stats.connections.get_mut(id) {
+            connection.completed = true;
+        }
+    }
+
+    pub(crate) fn mark_failed(&self, id: usize) {
+        let mut stats = self.stats.lock().unwrap();
+        if let Some(connection) = stats.connections.get_mut(id) {
+            connection.failed = true;
+        }
+    }
+
+    pub(crate) fn set_prefetched(&self, bytes: i64) {
+        self.prefetched.store(bytes, Ordering::SeqCst);
+    }
+
+    /// 整个下载成功结束；对应上游终态 `stateDone`。
+    pub(crate) fn finish(&self) {
+        self.terminal.store(true, Ordering::SeqCst);
+    }
+
+    /// 上游 `Stats()` + `averageConnectionTotal`：按当前连接数重算每连接均分总量，
+    /// 终态下未失败的连接都视为完成；没有正式连接但预取有数据时合成一条聚合连接。
+    pub fn stats(&self) -> Stats {
+        let total = self.total();
+        let terminal = self.terminal.load(Ordering::SeqCst);
+        let prefetched = self.prefetched.load(Ordering::SeqCst);
+        let mut connections = self.stats.lock().unwrap().connections.clone();
+        let mut count = connections.len();
+        if count == 0 && prefetched > 0 {
+            let mut downloaded = prefetched;
+            if terminal && total > downloaded {
+                downloaded = total;
+            }
+            connections.push(StatsConnection {
+                downloaded,
+                completed: terminal,
+                ..Default::default()
+            });
+            count = 1;
+        }
+        let average = if total > 0 && count > 0 {
+            (total + count as i64 - 1) / count as i64
+        } else {
+            0
+        };
+        for connection in &mut connections {
+            connection.total = average;
+            if terminal && !connection.failed {
+                connection.completed = true;
+            }
+        }
+        Stats { connections }
     }
 }
 
@@ -216,6 +318,7 @@ fn start_inner(
             }
         }
         drop(response);
+        progress.set_prefetched(start_offset);
         return crate::engines::gopeed::range::start_ranges_at(
             &meta.req,
             &meta,
@@ -247,6 +350,7 @@ fn start_inner(
     } else {
         config.max_retries as u32 + 1
     };
+    let stats_connection = progress.register_connection(0);
     let mut retained = if meta.reuse_resolve_body {
         response
     } else {
@@ -262,6 +366,7 @@ fn start_inner(
 
         truncate_file(&mut file)?;
         progress.downloaded.store(0, Ordering::SeqCst);
+        progress.set_downloaded(stats_connection, 0);
 
         let body = match retained.take() {
             Some(response) => response,
@@ -279,7 +384,14 @@ fn start_inner(
             },
         };
 
-        match read_full_body(body, &mut file, &progress, &cancelled, size) {
+        match read_full_body(
+            body,
+            &mut file,
+            &progress,
+            stats_connection,
+            &cancelled,
+            size,
+        ) {
             Ok(downloaded) => {
                 let final_size = if size > 0 { size } else { downloaded };
                 progress.total.store(final_size, Ordering::SeqCst);
@@ -289,6 +401,7 @@ fn start_inner(
                 }
                 // 上游在 downloadLoop 收尾时校验整份文件，失败即 stateError。
                 verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
+                progress.finish();
                 return Ok(StartOutcome {
                     downloaded,
                     size: final_size,
@@ -341,6 +454,7 @@ fn read_full_body(
     mut response: Response,
     file: &mut File,
     progress: &Progress,
+    stats_connection: usize,
     cancelled: &AtomicBool,
     expected_size: i64,
 ) -> Result<i64, StartError> {
@@ -361,6 +475,7 @@ fn read_full_body(
             .map_err(|error| StartError::retryable(format!("write target file: {error}")))?;
         downloaded += read as i64;
         progress.downloaded.store(downloaded, Ordering::SeqCst);
+        progress.set_downloaded(stats_connection, downloaded);
         progress.pace(read as u64);
     }
     Ok(downloaded)
@@ -488,6 +603,11 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"hello world");
         assert_eq!(progress.downloaded(), 11);
         assert_eq!(progress.total(), 11);
+        let stats = progress.stats();
+        assert_eq!(stats.connections.len(), 1);
+        assert_eq!(stats.connections[0].downloaded, 11);
+        assert_eq!(stats.connections[0].total, 11);
+        assert!(stats.connections[0].completed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -505,6 +625,56 @@ mod tests {
         progress.set_pacer(None);
         progress.pace(5);
         assert_eq!(*seen.lock().unwrap(), 12, "移除钩子后不再计数");
+    }
+
+    #[test]
+    fn stats_averages_total_and_marks_terminal_connections() {
+        let progress = Progress::default();
+        progress.total.store(1000, Ordering::SeqCst);
+        let first = progress.register_connection(100);
+        let second = progress.register_connection(0);
+        assert_eq!((first, second), (0, 1));
+        progress.record_downloaded(first, 200);
+        progress.record_downloaded(second, 50);
+        progress.record_retry(second);
+        progress.mark_completed(first);
+        progress.mark_failed(second);
+
+        let stats = progress.stats();
+        assert_eq!(stats.connections.len(), 2);
+        assert_eq!(stats.connections[0].downloaded, 300);
+        assert_eq!(stats.connections[0].total, 500, "1000 / 2 上取整");
+        assert!(stats.connections[0].completed);
+        assert!(stats.connections[1].failed);
+        assert_eq!(stats.connections[1].retry_times, 1);
+
+        // 终态：未失败的连接一律视为完成（工作窃取后可能残留非终态）。
+        progress.mark_completed(second);
+        progress.finish();
+        let stats = progress.stats();
+        assert!(stats
+            .connections
+            .iter()
+            .all(|connection| connection.completed));
+    }
+
+    #[test]
+    fn stats_synthesizes_aggregate_connection_from_prefetch() {
+        let progress = Progress::default();
+        progress.total.store(4000, Ordering::SeqCst);
+        progress.set_prefetched(400);
+        let stats = progress.stats();
+        assert_eq!(stats.connections.len(), 1, "无正式连接时用预取合成一条");
+        assert_eq!(stats.connections[0].downloaded, 400);
+        assert_eq!(stats.connections[0].total, 4000);
+        assert!(!stats.connections[0].completed);
+
+        // 预取已覆盖整份文件并成功收尾：聚合连接显示满额完成。
+        progress.set_prefetched(4000);
+        progress.finish();
+        let stats = progress.stats();
+        assert_eq!(stats.connections[0].downloaded, 4000);
+        assert!(stats.connections[0].completed);
     }
 
     #[test]
