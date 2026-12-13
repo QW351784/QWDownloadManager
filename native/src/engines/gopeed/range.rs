@@ -30,7 +30,7 @@ use crate::engines::gopeed::resolve::{build_client, send_once};
 use crate::engines::gopeed::start::{
     Progress, StartError, StartOptions, StartOutcome, ERR_INCOMPLETE_RESPONSE,
 };
-use crate::engines::gopeed::timeout_reader::TimeoutReader;
+use crate::engines::timeout_reader::TimeoutReader;
 
 pub const ERR_RANGE_REQUEST_IGNORED: &str = "server ignored HTTP range request";
 

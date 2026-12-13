@@ -12,7 +12,7 @@
 
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
-| 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1 | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
+| 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1（同步 4.6.6 / http_pack 1.2.6） | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级、单次读 30s 超时、1.2.6 的 `buildClient` 身份头过滤（显式 UA 优先、auto/raw 才透传来源 UA、具体指纹过滤 `sec-ch-ua`）已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
 | 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）、`UseServerCtime` 文件时间回写、Resolve 响应体预取复用（`asyncPrefetch`/`stopPrefetchAndCopyData`/`resolveDataPos`）、连接 `Stats()`（`averageConnectionTotal`、终态完成标记、预取聚合连接）、`TimeoutReader` 单次读无进展超时（15s，接入 Range/顺序流/预取三条读取路径）已移植；有预取前缀时钉住 `If-Range` 已在进程内生效（资源变化退回整份 200），跨进程续传探测（`.gopeed` 记录）、暂停/恢复、BT/磁力待移植 |
 | 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
@@ -33,11 +33,13 @@
 - `native/src/engines/gopeed/retry.rs` — 每连接配额/退避、对端成功免费重试与全量重置、无健康/在途请求时判定 exhausted；等待可被取消。
 - `native/src/engines/gopeed/base.rs` — `Request`/`RequestProxy`/`Resource`/`FileInfo`，字段名与上游 JSON 一致，含 Validate、CalcSize、标签辅助函数。
 - `native/src/engines/gopeed/http.rs` 增 `build_request_parts` — 重定向优先、`ReqExtra` 方法/头/体、缺省 UA 与独立 Host，对应上游 `buildRequestWithURL`。
-- `native/src/engines/gopeed/helper.rs` — `parseRangeResponse`/`validateRangeResponse` 的完整校验与错误文案；`parseFilename`（`filename*` 优先、精确参数匹配、引号内分号、HTML 实体单次解码、Path 风格百分号解码、非 UTF-8 走 GBK）、`appendFilenameExtension`（Content-Type 补扩展）、`mayConfirmRange` 纯判定。
+- `native/src/engines/gopeed/helper.rs` — `parseRangeResponse`/`validateRangeResponse` 的完整校验与错误文案；`parseFilename`（`filename*` 优先且只接受 `charset'language'value` 三段式、ISO-8859-1 按字节解码、精确参数匹配、引号内分号、HTML 实体单次解码、Path 风格百分号解码、非 UTF-8 走 GBK）、`appendFilenameExtension`（Content-Type 补扩展）、`mayConfirmRange` 纯判定。
+- `native/src/engines/ghost/runner.rs`（读超时）— 上游 `STREAM_READ_TIMEOUT = 30`：Range 未知长度、单流、Range 已知长度三条读取循环都套 `TimeoutReader`，单次读 30 秒无进展即报错并按原有重试路径退避；reqwest 阻塞版同样只能事后上报，不能中途打断。
+- `native/src/engines/ghost/http.rs`（身份头）— 上游 http_pack 1.2.6 `buildClient`：`client_identity()` 计算有效 UA 与过滤后的头。显式 `userAgent` 覆盖浏览器头并删除 UA/`sec-ch-ua`；`auto` 且未指定 UA 时沿用来源请求头 UA；`raw` 全量透传；指定具体指纹时不透传浏览器 UA。`request_headers()` 只再附加 `accept-encoding: identity` 与 Range，和 1.2.6 的 probe/Step 请求一致。
 - `native/src/engines/gopeed/resolve.rs` — 上游 `Resolve`：无 Range 首请求、200/206 校验、Content-Length/Content-Range 取值、`sizeKnown`/`sequentialSizeUnknown`、If-Range、文件名、`reuseResolveBody`、`rangePending`；响应体保留给 Start；重试复用 `RetryPolicy`，响应头超时用独立线程 + 30 秒等待实现（body 不受总超时影响）。
 - `native/src/engines/gopeed/start.rs` — 上游 `Start`：Range 可用时转 `range::start_ranges`，否则走整文件顺序流（优先消费 Resolve 保留的响应体、一次性 URL 路径；读失败按 `maxRetries` 从 0 重开并截断；64KiB 缓冲、原子进度、短响应判 `incomplete HTTP response`、未知长度按 EOF 收尾）。重试请求沿用 `meta.Req` 的方法/头/体。
 - `native/src/engines/gopeed/range.rs` — 上游 `downloadLoop`/`startResolveDownload`/`expandConnections`/`startWorker`/`runConnection`/`downloadChunkOnce` 的 Range 主路径：开放式首请求 `bytes=start-` 从 Content-Range 探明总长、闭区间 206 逐片校验、慢启动 1→2→4 扩连（每批从剩余量最大的分片右半切出，切不动进稳态）、分片下完再按 3s/512KB 阈值窃取他人剩余工作的一半、分片被切走后按最新边界截断写入、`200 OK` 仅在「唯一主连接」时降级为整份顺序流并从 0 重写、线性退避可取消；Resolve 预取复用、连接 Stats、进程内 If-Range、单次读超时已接入。**尚未接：跨进程 `.gopeed` 续传探测、暂停/恢复、Resolve 与首个 Range 的重叠接管。**
-- `native/src/engines/gopeed/timeout_reader.rs` — 上游 `timeout_reader.go`：一次 `Read` 超过 15 秒无进展即报 `read timeout`，计时只覆盖 `Read` 内部、调用方空闲不计；超时后后续读取保持失败，可选取消标志通知上层。reqwest 阻塞版无法外部打断已阻塞的读，等价上游 `cancel == nil` 降级。
+- `native/src/engines/timeout_reader.rs` — 上游 `timeout_reader.go`（Gopeed 15s、Ghost 30s 共用）：一次 `Read` 超过阈值无进展即报 `read timeout`，计时只覆盖 `Read` 内部、调用方空闲不计；超时后后续读取保持失败，可选取消标志通知上层。reqwest 阻塞版无法外部打断已阻塞的读，等价上游 `cancel == nil` 降级。
 - `native/src/engines/gopeed/range.rs`（If-Range）— 上游 `rangeValidatorPinned`/`resolveFallback` 分支：`start_offset > 0` 且 Resolve 拿到 ETag/Last-Modified 时，所有 Range 请求带 `If-Range`；服务器返回 200 即视为资源变化，走单流降级从 0 重写，避免把新旧版本字节拼在一起。跨进程续传仍需 `.gopeed` 元数据。
 - `native/src/engines/gopeed/start.rs`（Stats）— 上游 `Stats()`/`averageConnectionTotal`：`Progress` 记录每连接已下载、重试次数、完成/失败，`stats()` 按当前连接数把总长上取整均分，终态未失败连接标完成；无正式连接但 Resolve 预取有字节时合成一条聚合连接，预取覆盖全文件时按总长显示。
 - `native/src/engines/gopeed/prefetch.rs` — 上游 `asyncPrefetch`/`stopPrefetchAndCopyData`：Resolve 拿到响应头后由后台线程把响应体写临时文件；Start 时停止并拷到目标文件开头，返回 `resolveDataPos`，Range 连接从该偏移开始（`range::start_ranges_at`），跳过重复请求前缀。
@@ -52,9 +54,9 @@ Ghost HTTP 执行层要点：
 - `supervise` 每秒把每个分片的 `start/position/end` 按 24 字节小端写回 `.ghd`，同时算瞬时速度与进度。
 - 自动加速：5 个速度样本波动 <15% 时先拆 4 次，5 秒后比较 worker/速度增幅决定继续或停用。
 - Range 不成立时降级单流；续传范围对不上则清空重下，错误语义与上游一致。
-- 尚未覆盖：`STREAM_READ_TIMEOUT` 的逐次读超时（reqwest 阻塞版只有整请求 timeout）、BT/eD2k/FTP、yt-dlp、浏览器接管、上游测试差分。
+- 尚未覆盖：上游 `tests/http_pack` 差分、BT/eD2k/FTP、yt-dlp、浏览器接管。`STREAM_READ_TIMEOUT` 已按 `TimeoutReader` 接入三条读取路径，但 reqwest 阻塞版只能事后上报、不能中途打断。
 
-下一步：补读超时与上游 `tests/http_pack` 差分用例，然后按批次推进 D–M。
+下一步：补上游 `tests/http_pack` 差分用例，然后按批次推进 D–M。
 
 ## 引擎字母目录
 

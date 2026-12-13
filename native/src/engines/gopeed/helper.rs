@@ -148,14 +148,36 @@ fn parse_filename_extended(content_disposition: &str) -> String {
         return String::new();
     }
 
-    if let Some((_, encoded)) = value.split_once("''") {
-        return decode_path_unescape(encoded).unwrap_or_default();
-    }
+    // 上游 1.2.x：只接受 `charset'language'value` 三段式；先用 PathUnescape
+    // 还原百分号字节，再按 charset 解码。ISO-8859-1 需要按字节映射，不能走
+    // UTF-8 有损解码，否则扩展名里的西欧字符会变成替换符。
     let parts: Vec<&str> = value.splitn(3, '\'').collect();
-    if parts.len() >= 3 {
-        return decode_path_unescape(parts[2]).unwrap_or_default();
+    if parts.len() != 3 {
+        return String::new();
     }
-    String::new()
+    let Some(bytes) = path_unescape_bytes(parts[2]) else {
+        return String::new();
+    };
+    if parts[0].eq_ignore_ascii_case("ISO-8859-1") {
+        return bytes.iter().map(|byte| char::from(*byte)).collect();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// `url.PathUnescape` 的字节版：保留原始字节，供 Latin-1 等非 UTF-8 字符集解码。
+fn path_unescape_bytes(value: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut iter = value.bytes();
+    while let Some(byte) = iter.next() {
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let high = iter.next()?;
+        let low = iter.next()?;
+        bytes.push((hex_digit(high)? << 4) | hex_digit(low)?);
+    }
+    Some(bytes)
 }
 
 fn strip_quotes(value: &str) -> &str {
@@ -201,18 +223,7 @@ fn decode_filename_param(filename: &str) -> String {
 }
 
 fn decode_path_unescape(value: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(value.len());
-    let mut iter = value.bytes();
-    while let Some(byte) = iter.next() {
-        if byte != b'%' {
-            bytes.push(byte);
-            continue;
-        }
-        let high = iter.next()?;
-        let low = iter.next()?;
-        bytes.push((hex_digit(high)? << 4) | hex_digit(low)?);
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    path_unescape_bytes(value).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -452,6 +463,31 @@ mod tests {
             "test&file.txt"
         );
         assert_eq!(unescape_html_entities("a&amp;lt;b.txt"), "a&lt;b.txt");
+    }
+
+    #[test]
+    fn filename_extended_decodes_latin1_charset() {
+        assert_eq!(
+            parse_filename("attachment; filename*=ISO-8859-1''caf%E9.txt"),
+            "café.txt"
+        );
+        assert_eq!(
+            parse_filename("attachment; filename*=iso-8859-1'en'%A3%20rates.txt"),
+            "£ rates.txt"
+        );
+    }
+
+    #[test]
+    fn filename_extended_rejects_malformed_segments() {
+        assert_eq!(parse_filename("attachment; filename*=UTF-8''"), "");
+        assert_eq!(
+            parse_filename("attachment; filename*=UTF-8%20broken.txt"),
+            ""
+        );
+        assert_eq!(
+            parse_filename("attachment; filename*=UTF-8''bad%zz.txt"),
+            ""
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::engines::gopeed::checksum::verify_checksum;
 use crate::engines::gopeed::fetcher::{CONN_READ_BUFFER_SIZE, READ_TIMEOUT};
 use crate::engines::gopeed::http::{ChecksumOption, Config, Stats, StatsConnection};
 use crate::engines::gopeed::resolve::{build_client, send_once, ResolveMeta, ResolveOutcome};
-use crate::engines::gopeed::timeout_reader::TimeoutReader;
+use crate::engines::timeout_reader::TimeoutReader;
 
 pub const ERR_INCOMPLETE_RESPONSE: &str = "incomplete HTTP response";
 

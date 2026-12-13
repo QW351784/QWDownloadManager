@@ -24,8 +24,10 @@ use super::http::{
     is_cloudflare_mitigated, is_permanent_status, match_range, HttpSubworker, HttpTaskStep, UNKNOWN,
 };
 use super::task::{TaskError, TaskStatus};
+use crate::engines::timeout_reader::TimeoutReader;
 
-/// `STREAM_READ_TIMEOUT`
+/// `STREAM_READ_TIMEOUT`（秒）：单次读取无进展上限。
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// `MAX_BAD_RANGE_RESPONSES`
 const MAX_BAD_RANGE_RESPONSES: i32 = 3;
 /// `cfg.maxReassignSize` 默认 512KB
@@ -367,9 +369,9 @@ fn run_unknown_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
             continue;
         }
         let mut buffer = vec![0u8; READ_BUFFER];
-        let mut response = response;
+        let mut reader = TimeoutReader::new(response, STREAM_READ_TIMEOUT);
         loop {
-            match response.read(&mut buffer) {
+            match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
                     if !ctx.contains(cell) {
@@ -444,10 +446,10 @@ fn run_stream(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
             inner.received_bytes = 0;
         }
         let mut buffer = vec![0u8; READ_BUFFER];
-        let mut response = response;
+        let mut reader = TimeoutReader::new(response, STREAM_READ_TIMEOUT);
         let mut interrupted: Option<String> = None;
         loop {
-            match response.read(&mut buffer) {
+            match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
                     let position = cell.position();
@@ -646,8 +648,9 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
         }
 
         let mut buffer = vec![0u8; READ_BUFFER];
+        let mut reader = TimeoutReader::new(response, STREAM_READ_TIMEOUT);
         loop {
-            match response.read(&mut buffer) {
+            match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
                     if !ctx.contains(cell) {
@@ -971,6 +974,7 @@ impl HttpTaskStep {
             })?;
 
         loop {
+            let (client_headers, client_user_agent) = self.client_identity();
             let path = self.output_path();
             let writer = GhostWriter::open(&path).map_err(|error| {
                 TaskError::new("无法打开下载文件：{detail}").with_param("detail", error)
@@ -992,8 +996,8 @@ impl HttpTaskStep {
 
             let ctx = Arc::new(Ctx {
                 url: Mutex::new(self.url.clone()),
-                headers: self.headers.clone(),
-                user_agent: self.user_agent.clone(),
+                headers: client_headers,
+                user_agent: client_user_agent,
                 client: client.clone(),
                 writer,
                 subs: Mutex::new(cells.clone()),

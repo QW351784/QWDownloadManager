@@ -415,16 +415,44 @@ impl HttpTaskStep {
         })
     }
 
-    /// 生成与 Ghost 一致的请求头：UA、identity、Range；单流模式不带 Range。
-    pub fn request_headers(&self, subworker: &HttpSubworker) -> HashMap<String, String> {
-        let mut headers = self.headers.clone();
-        if !self.user_agent.is_empty()
-            && !headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case("user-agent"))
-        {
-            headers.insert("user-agent".to_string(), self.user_agent.clone());
+    /// 对应上游 1.2.6 `buildClient` 的身份与请求头过滤：
+    /// 显式 userAgent 优先并移除浏览器 UA/`sec-ch-ua`；`auto`/`raw` 且未指定
+    /// userAgent 时保留来源请求头里的浏览器 UA；指定了具体指纹时不透传浏览器 UA。
+    pub fn client_identity(&self) -> (HashMap<String, String>, String) {
+        let profile = if self.client_profile.is_empty() {
+            "auto".to_string()
+        } else {
+            self.client_profile.to_ascii_lowercase()
+        };
+        let explicit = self.user_agent.trim().to_string();
+        let browser_ua = self
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+
+        if explicit.is_empty() && (profile == "auto" || profile == "raw") {
+            return (self.headers.clone(), browser_ua);
         }
+
+        let mut headers = self.headers.clone();
+        headers.retain(|key, _| {
+            !key.eq_ignore_ascii_case("user-agent")
+                && !key.to_ascii_lowercase().starts_with("sec-ch-ua")
+        });
+        let user_agent = if explicit.is_empty() {
+            String::new()
+        } else {
+            explicit
+        };
+        (headers, user_agent)
+    }
+
+    /// 生成每次请求附加的头：identity 与 Range；单流模式不带 Range。
+    /// 对应上游 1.2.6 起 `probe`/`HttpTaskStep` 只额外传这两类头，身份头交给客户端。
+    pub fn request_headers(&self, subworker: &HttpSubworker) -> HashMap<String, String> {
+        let mut headers = HashMap::new();
         headers.insert("accept-encoding".to_string(), "identity".to_string());
         if self.can_use_range_requests && subworker.end != NOT_SUPPORTED {
             let position = self.http_byte_offset + subworker.position();
@@ -611,10 +639,7 @@ mod tests {
             headers.get("accept-encoding").map(String::as_str),
             Some("identity")
         );
-        assert_eq!(
-            headers.get("user-agent").map(String::as_str),
-            Some("QW/1.0")
-        );
+        assert!(headers.get("user-agent").is_none());
     }
 
     #[test]
@@ -625,5 +650,37 @@ mod tests {
         assert_eq!(status_error(206, true, false), None);
         assert_eq!(status_error(200, false, false), None);
         assert_eq!(status_error(500, false, false), Some("unexpected"));
+    }
+
+    #[test]
+    fn client_identity_prefers_explicit_user_agent() {
+        let mut step = HttpTaskStep::new(0);
+        step.client_profile = "auto".into();
+        step.user_agent = "QW/1.0".into();
+        step.headers
+            .insert("User-Agent".into(), "Firefox/128".into());
+        step.headers.insert("sec-ch-ua".into(), "chromium".into());
+        let (headers, user_agent) = step.client_identity();
+        assert_eq!(user_agent, "QW/1.0");
+        assert!(headers.get("User-Agent").is_none());
+        assert!(headers.get("sec-ch-ua").is_none());
+    }
+
+    #[test]
+    fn client_identity_keeps_source_ua_only_for_auto_or_raw() {
+        let mut step = HttpTaskStep::new(0);
+        step.headers
+            .insert("User-Agent".into(), "Firefox/128".into());
+        let (_, user_agent) = step.client_identity();
+        assert_eq!(user_agent, "Firefox/128");
+
+        step.client_profile = "chrome".into();
+        let (headers, user_agent) = step.client_identity();
+        assert!(user_agent.is_empty());
+        assert!(headers.get("User-Agent").is_none());
+
+        step.client_profile = "raw".into();
+        let (_, user_agent) = step.client_identity();
+        assert_eq!(user_agent, "Firefox/128");
     }
 }

@@ -346,7 +346,7 @@ pub(crate) fn build_resolve_meta(
     }
     let from_disposition = !filename.is_empty();
     if filename.is_empty() {
-        filename = url_filename(final_url, request);
+        filename = url_filename(final_url);
     }
     if filename.is_empty() || filename == "/" || filename == "." {
         filename = Url::parse(final_url)
@@ -396,7 +396,7 @@ fn header_str(headers: &HeaderMap, name: &str) -> String {
         .to_string()
 }
 
-fn url_filename(final_url: &str, _request: &PreparedRequest) -> String {
+fn url_filename(final_url: &str) -> String {
     let Ok(url) = Url::parse(final_url) else {
         return String::new();
     };
@@ -565,5 +565,15 @@ mod tests {
         .unwrap();
         assert!(!outcome.meta.resource.range);
         assert!(!outcome.meta.range_pending);
+    }
+
+    #[test]
+    fn url_filename_decodes_once_and_preserves_literal_percent() {
+        assert_eq!(url_filename("https://example.com/a%2520b.txt"), "a%20b.txt");
+        assert_eq!(url_filename("https://example.com/100%25.txt"), "100%.txt");
+        assert_eq!(
+            url_filename("https://example.com/%E4%B8%AD%E6%96%87.txt"),
+            "中文.txt"
+        );
     }
 }

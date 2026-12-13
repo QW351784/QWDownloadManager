@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use reqwest::blocking::Response;
 
 use crate::engines::gopeed::fetcher::{CONN_READ_BUFFER_SIZE, READ_TIMEOUT};
-use crate::engines::gopeed::timeout_reader::TimeoutReader;
+use crate::engines::timeout_reader::TimeoutReader;
 
 static PREFETCH_SEQ: AtomicUsize = AtomicUsize::new(0);
 
