@@ -6,6 +6,7 @@
 //!
 //! 当前批次：HTTP 响应信息、Content-Range 解析、分片模型与安全区分裂。
 
+pub mod client;
 pub mod connection;
 pub mod destination;
 pub mod download_item;
@@ -17,6 +18,7 @@ pub mod part_store;
 pub mod response;
 pub mod split;
 
+pub use client::ReqwestAbClient;
 pub use connection::{
     AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient, SpeedLimiter,
 };
