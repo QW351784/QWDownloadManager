@@ -7,6 +7,7 @@
 use std::io;
 use std::time::UNIX_EPOCH;
 
+use super::connection::HttpDownloaderClient;
 use super::download_item::{DownloadJobStatus, HttpDownloadItem, LENGTH_UNKNOWN};
 use super::part::{DownloadPart, PartDownloadStatus, PartSplitSupport, RangedPart};
 use super::part_store::PartListFileStorage;
@@ -35,6 +36,7 @@ pub enum JobError {
     LengthChanged { old: i64, new: i64 },
     ETagChanged { old: String, new: String },
     InvalidParts(String),
+    Network(String),
 }
 
 impl std::fmt::Display for JobError {
@@ -47,6 +49,7 @@ impl std::fmt::Display for JobError {
             }
             Self::ETagChanged { old, new } => write!(f, "file etag changed from {old} to {new}"),
             Self::InvalidParts(message) => write!(f, "{message}"),
+            Self::Network(message) => write!(f, "{message}"),
         }
     }
 }
@@ -213,6 +216,24 @@ impl HttpDownloadJob {
             self.set_parts(vec![RangedPart::new(0, to)]);
         }
         Ok(true)
+    }
+
+    /// 上游 `fetchDownloadInfoAndValidate()` 的网络入口：先 `client.test()`
+    /// 探测（HEAD 0-255，失败退全量 HEAD），再走纯校验。
+    pub fn fetch_download_info(
+        &mut self,
+        client: &dyn HttpDownloaderClient,
+    ) -> Result<(), JobError> {
+        let response = client
+            .probe(&self.item)
+            .map_err(|error| JobError::Network(error.to_string()))?;
+        if !response.is_successful() {
+            return Err(JobError::Network(format!(
+                "unexpected response status {}: {}",
+                response.status_code, response.message
+            )));
+        }
+        self.fetch_download_info_and_validate(&response)
     }
 
     /// 上游 `fetchDownloadInfoAndValidate`：校验续传能力、网页、长度与 ETag。
@@ -449,6 +470,44 @@ mod tests {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
         )
+    }
+
+    struct ProbeClient(HttpResponseInfo);
+
+    impl HttpDownloaderClient for ProbeClient {
+        fn probe(
+            &self,
+            _credentials: &dyn super::super::connection::HttpCredentials,
+        ) -> Result<HttpResponseInfo, super::super::connection::AbError> {
+            Ok(self.0.clone())
+        }
+
+        fn connect(
+            &self,
+            _credentials: &dyn super::super::connection::HttpCredentials,
+            _from: i64,
+            _to: Option<i64>,
+        ) -> Result<super::super::connection::Connection, super::super::connection::AbError>
+        {
+            Err(super::super::connection::AbError::Critical("unused".into()))
+        }
+    }
+
+    #[test]
+    fn fetch_download_info_sets_length_and_etag() {
+        let mut job = HttpDownloadJob::new(item("file.bin", LENGTH_UNKNOWN));
+        let client = ProbeClient(response(
+            206,
+            &[
+                ("content-length", "256"),
+                ("content-range", "bytes 0-255/1000"),
+                ("etag", "\"abc\""),
+            ],
+        ));
+        job.fetch_download_info(&client).unwrap();
+        assert_eq!(job.item.content_length, 1000);
+        assert_eq!(job.item.server_etag.as_deref(), Some("\"abc\""));
+        assert_eq!(job.supports_concurrent, Some(true));
     }
 
     #[test]

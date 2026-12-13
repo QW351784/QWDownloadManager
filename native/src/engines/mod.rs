@@ -283,8 +283,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'E',
         kind: EngineKind::Ab,
         name: "AB Download Manager",
-        desc: "Kotlin 引擎 · 队列/分段 · 近似 HTTP",
-        status: EngineStatus::Approx,
+        desc: "Kotlin 引擎 · HTTP 分片执行 1:1 · 队列/界面待接",
+        status: EngineStatus::Translating,
     },
     EngineDef {
         letter: 'F',

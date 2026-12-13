@@ -116,6 +116,11 @@ impl Connection {
 
 /// 上游 `HttpDownloaderClient.connect(credentials, from, to)`。
 pub trait HttpDownloaderClient: Send + Sync {
+    /// 上游 `test(credentials)`：先 HEAD 0-255 探测，失败再退全量 HEAD。
+    fn probe(&self, _credentials: &dyn HttpCredentials) -> Result<HttpResponseInfo, AbError> {
+        Err(AbError::Critical("probe is not supported".into()))
+    }
+
     fn connect(
         &self,
         credentials: &dyn HttpCredentials,

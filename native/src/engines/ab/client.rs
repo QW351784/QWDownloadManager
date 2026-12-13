@@ -32,7 +32,67 @@ impl ReqwestAbClient {
     }
 }
 
+impl ReqwestAbClient {
+    fn head_info(
+        &self,
+        credentials: &dyn HttpCredentials,
+        range: Option<(i64, Option<i64>)>,
+    ) -> Result<HttpResponseInfo, AbError> {
+        let mut request = self.client.head(credentials.link());
+        if let Some(headers) = credentials.headers() {
+            for (key, value) in headers {
+                request = request.header(key, value);
+            }
+        }
+        if let Some((from, to)) = range {
+            let value = match to {
+                Some(to) => format!("bytes={from}-{to}"),
+                None => format!("bytes={from}-"),
+            };
+            request = request.header(reqwest::header::RANGE, value);
+        }
+        if let Some(page) = credentials.download_page() {
+            request = request.header(reqwest::header::REFERER, page);
+        }
+        if let Some(username) = credentials.username() {
+            request = request.basic_auth(username, credentials.password());
+        }
+        if let Some(user_agent) = credentials.user_agent() {
+            request = request.header(reqwest::header::USER_AGENT, user_agent);
+        }
+        let response = request
+            .send()
+            .map_err(|error| AbError::Critical(format!("head failed: {error}")))?;
+        Ok(HttpResponseInfo::new(
+            response.status().as_u16() as i32,
+            response.status().canonical_reason().unwrap_or(""),
+            credentials.link(),
+            HashMap::new(),
+            response
+                .headers()
+                .iter()
+                .filter_map(|(key, value)| {
+                    value
+                        .to_str()
+                        .ok()
+                        .map(|value| (key.as_str().to_string(), value.to_string()))
+                })
+                .collect(),
+        ))
+    }
+}
+
 impl HttpDownloaderClient for ReqwestAbClient {
+    fn probe(&self, credentials: &dyn HttpCredentials) -> Result<HttpResponseInfo, AbError> {
+        const RANGE_LENGTH: i64 = 256;
+        if let Ok(response) = self.head_info(credentials, Some((0, Some(RANGE_LENGTH - 1)))) {
+            if response.is_successful() && response.total_length() != Some(RANGE_LENGTH) {
+                return Ok(response);
+            }
+        }
+        self.head_info(credentials, None)
+    }
+
     fn connect(
         &self,
         credentials: &dyn HttpCredentials,
@@ -161,5 +221,24 @@ mod tests {
         connection.close();
         handle.join().unwrap();
         let _ = address;
+    }
+
+    #[test]
+    fn probe_falls_back_to_full_head() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = server.server_addr().to_ip().unwrap();
+        let handle = thread::spawn(move || {
+            let request = server.recv().unwrap();
+            let response = Response::from_string("")
+                .with_status_code(200)
+                .with_header(Header::from_bytes("Content-Length", "16").unwrap());
+            request.respond(response).unwrap();
+        });
+        let client = ReqwestAbClient::new();
+        let credentials = Credentials(format!("http://{address}/file"));
+        let info = client.probe(&credentials).unwrap();
+        assert_eq!(info.status_code, 200);
+        assert_eq!(info.total_length(), Some(16));
+        handle.join().unwrap();
     }
 }
