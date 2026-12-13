@@ -16,7 +16,8 @@ use std::thread::JoinHandle;
 
 use reqwest::blocking::Response;
 
-use crate::engines::gopeed::fetcher::CONN_READ_BUFFER_SIZE;
+use crate::engines::gopeed::fetcher::{CONN_READ_BUFFER_SIZE, READ_TIMEOUT};
+use crate::engines::gopeed::timeout_reader::TimeoutReader;
 
 static PREFETCH_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -32,7 +33,7 @@ pub struct Prefetch {
 impl Prefetch {
     /// 起一条后台线程读响应体。创建临时文件失败时把响应体原样退回，
     /// 调用方仍可走普通下载路径（对应上游 `prefetchErr` 的降级）。
-    pub fn try_start(mut response: Response) -> Result<Self, (String, Response)> {
+    pub fn try_start(response: Response) -> Result<Self, (String, Response)> {
         let path = std::env::temp_dir().join(format!(
             "gopeed-prefetch-{}-{}",
             std::process::id(),
@@ -53,11 +54,12 @@ impl Prefetch {
         let thread_error = error_slot.clone();
         let handle = std::thread::spawn(move || {
             let mut buffer = vec![0u8; CONN_READ_BUFFER_SIZE];
+            let mut reader = TimeoutReader::new(response, READ_TIMEOUT);
             loop {
                 if thread_stop.load(Ordering::SeqCst) {
                     break;
                 }
-                match response.read(&mut buffer) {
+                match reader.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(read) => {
                         if let Err(error) = file.write_all(&buffer[..read]) {

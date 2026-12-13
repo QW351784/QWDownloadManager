@@ -22,7 +22,7 @@ use reqwest::header::CONTENT_RANGE;
 use crate::engines::gopeed::base::Request;
 use crate::engines::gopeed::checksum::verify_checksum;
 use crate::engines::gopeed::fetcher::{
-    SlowStartController, CONN_READ_BUFFER_SIZE, STEAL_MIN_CHUNK_SIZE,
+    SlowStartController, CONN_READ_BUFFER_SIZE, READ_TIMEOUT, STEAL_MIN_CHUNK_SIZE,
 };
 use crate::engines::gopeed::helper::validate_range_response;
 use crate::engines::gopeed::http::{format_range_header, Config, RequestError};
@@ -30,6 +30,7 @@ use crate::engines::gopeed::resolve::{build_client, send_once};
 use crate::engines::gopeed::start::{
     Progress, StartError, StartOptions, StartOutcome, ERR_INCOMPLETE_RESPONSE,
 };
+use crate::engines::gopeed::timeout_reader::TimeoutReader;
 
 pub const ERR_RANGE_REQUEST_IGNORED: &str = "server ignored HTTP range request";
 
@@ -728,10 +729,11 @@ fn build_range_request(job: &Job, start: i64, end: Option<i64>) -> Request {
 fn read_chunk_body(
     job: &Job,
     file: &mut File,
-    mut response: Response,
+    response: Response,
     conn: &Arc<Conn>,
     buffer: &mut [u8],
 ) -> Result<(), StartError> {
+    let mut reader = TimeoutReader::new(response, READ_TIMEOUT);
     loop {
         if job.stopped() {
             return Err(StartError::cancelled());
@@ -748,7 +750,7 @@ fn read_chunk_body(
             }
             None => buffer.len(),
         };
-        let read = response
+        let read = reader
             .read(&mut buffer[..want])
             .map_err(|error| StartError::retryable(error.to_string()))?;
         if read == 0 {
@@ -766,10 +768,12 @@ fn read_chunk_body(
 fn read_sequential_fallback(
     job: &Job,
     file: &mut File,
-    mut response: Response,
+    response: Response,
     conn: &Arc<Conn>,
     buffer: &mut [u8],
 ) -> Result<(), StartError> {
+    let content_length = response.content_length();
+    let mut reader = TimeoutReader::new(response, READ_TIMEOUT);
     file.set_len(0)
         .map_err(|error| StartError::retryable(format!("truncate target file: {error}")))?;
     job.progress.downloaded.store(0, Ordering::SeqCst);
@@ -777,11 +781,11 @@ fn read_sequential_fallback(
         let mut chunk = conn.chunk.lock().unwrap();
         *chunk = ChunkState {
             begin: 0,
-            end: response.content_length().map(|length| length as i64 - 1),
+            end: content_length.map(|length| length as i64 - 1),
             downloaded: 0,
         };
     }
-    if let Some(length) = response.content_length() {
+    if let Some(length) = content_length {
         job.confirm_size(length as i64);
     }
 
@@ -790,7 +794,7 @@ fn read_sequential_fallback(
         if job.stopped() {
             return Err(StartError::cancelled());
         }
-        let read = response
+        let read = reader
             .read(buffer)
             .map_err(|error| StartError::retryable(error.to_string()))?;
         if read == 0 {

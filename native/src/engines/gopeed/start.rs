@@ -14,9 +14,10 @@ use std::time::Duration;
 use reqwest::blocking::Response;
 
 use crate::engines::gopeed::checksum::verify_checksum;
-use crate::engines::gopeed::fetcher::CONN_READ_BUFFER_SIZE;
+use crate::engines::gopeed::fetcher::{CONN_READ_BUFFER_SIZE, READ_TIMEOUT};
 use crate::engines::gopeed::http::{ChecksumOption, Config, Stats, StatsConnection};
 use crate::engines::gopeed::resolve::{build_client, send_once, ResolveMeta, ResolveOutcome};
+use crate::engines::gopeed::timeout_reader::TimeoutReader;
 
 pub const ERR_INCOMPLETE_RESPONSE: &str = "incomplete HTTP response";
 
@@ -451,7 +452,7 @@ fn request_full(meta: &ResolveMeta, config: &Config) -> Result<Response, String>
 }
 
 fn read_full_body(
-    mut response: Response,
+    response: Response,
     file: &mut File,
     progress: &Progress,
     stats_connection: usize,
@@ -459,12 +460,13 @@ fn read_full_body(
     expected_size: i64,
 ) -> Result<i64, StartError> {
     let mut buffer = vec![0u8; CONN_READ_BUFFER_SIZE];
+    let mut reader = TimeoutReader::new(response, READ_TIMEOUT);
     let mut downloaded = 0i64;
     loop {
         if cancelled.load(Ordering::SeqCst) {
             return Err(StartError::cancelled());
         }
-        let read = response
+        let read = reader
             .read(&mut buffer)
             .map_err(|error| StartError::retryable(error.to_string()))?;
         if read == 0 {

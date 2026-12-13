@@ -15,6 +15,7 @@ pub mod range;
 pub mod resolve;
 pub mod retry;
 pub mod start;
+pub mod timeout_reader;
 
 pub use checksum::verify_checksum;
 pub use fetcher::{
@@ -32,3 +33,4 @@ pub use start::{
     start as start_gopeed, start_with_options as start_gopeed_with_options,
     Progress as GopeedProgress, StartError, StartOptions, StartOutcome,
 };
+pub use timeout_reader::TimeoutReader;
