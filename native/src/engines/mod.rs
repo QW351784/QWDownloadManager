@@ -232,7 +232,10 @@ impl EngineStatus {
     }
 
     pub fn is_available(self) -> bool {
-        matches!(self, Self::Ready | Self::Approx | Self::Compat)
+        matches!(
+            self,
+            Self::Ready | Self::Approx | Self::Compat | Self::Translating
+        )
     }
 }
 
