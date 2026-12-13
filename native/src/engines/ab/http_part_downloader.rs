@@ -226,8 +226,7 @@ impl HttpPartDownloader {
                 return Err(AbError::Cancelled);
             }
             if self.tries >= PART_MAX_TRIES {
-                let message = format!("this part {} have too many errors", self.part.from);
-                self.on_canceled(message.clone());
+                // 保留最后一次真实错误，不能用“too many errors”覆盖诊断信息。
                 return Err(AbError::TooManyErrors {
                     tries: self.tries,
                     last: self.last_error.clone(),

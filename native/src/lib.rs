@@ -915,6 +915,130 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
     eng.save(&t);
 }
 
+/// AB 执行层接入：用上游 `HttpDownloadJob` + `AbJobRunner` 的 Range 分片、
+/// `.json` 分片存档、暂停/恢复和限速跑完整任务。
+fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
+    use engines::ab::{
+        AbJobRunner, FileDestination, HttpDownloadItem, HttpDownloadJob, PartListFileStorage,
+        ReqwestAbClient, LENGTH_UNKNOWN,
+    };
+
+    let profile = engines::profile_for(&t.engine);
+    let known = t.total.load(Ordering::Relaxed);
+    let conns = t.conns.min(profile.max_conns).max(1) as i64;
+    let path = PathBuf::from(&t.dir).join(&t.name);
+    let destination = match FileDestination::open(&path) {
+        Ok(destination) => destination,
+        Err(error) => {
+            fail_task(&eng, &t, format!("无法创建文件: {error}"));
+            return;
+        }
+    };
+    let mut item = HttpDownloadItem::new(t.url.clone(), t.id, t.dir.clone(), t.name.clone());
+    item.content_length = if known > 0 {
+        known as i64
+    } else {
+        LENGTH_UNKNOWN
+    };
+    item.preferred_connection_count = Some(conns as i32);
+    item.user_agent = Some(profile.user_agent.to_string());
+    item.speed_limit = eng.limit_kbps.load(Ordering::Relaxed).saturating_mul(1024) as i64;
+    t.total.store(known, Ordering::Relaxed);
+
+    let job = HttpDownloadJob::new(item);
+    let store = PartListFileStorage::new(PathBuf::from(&t.dir).join(".qwget-ab"));
+    let progress_task = t.clone();
+    let progress_sample = Arc::new(Mutex::new((Instant::now(), 0u64)));
+    let progress: Arc<dyn Fn(i64, Vec<engines::ab::RangedPart>) + Send + Sync> =
+        Arc::new(move |downloaded: i64, _parts| {
+            let downloaded = downloaded.max(0) as u64;
+            progress_task.done.store(downloaded, Ordering::Relaxed);
+            let mut sample = progress_sample.lock().unwrap();
+            let elapsed = sample.0.elapsed();
+            if elapsed >= Duration::from_millis(400) {
+                let delta = downloaded.saturating_sub(sample.1);
+                progress_task.speed.store(
+                    (delta as f64 / elapsed.as_secs_f64().max(0.001)) as u64,
+                    Ordering::Relaxed,
+                );
+                *sample = (Instant::now(), downloaded);
+            }
+        });
+
+    let mut runner = AbJobRunner::new(
+        job,
+        Arc::new(ReqwestAbClient::new()),
+        destination,
+        conns,
+        512 * 1024,
+    )
+    .with_parts_store(store)
+    .with_progress_callback(progress);
+    let control = runner.control();
+
+    let monitor_done = Arc::new(AtomicBool::new(false));
+    let monitor_task = t.clone();
+    let monitor_done_flag = monitor_done.clone();
+    let monitor = thread::spawn(move || {
+        while !monitor_done_flag.load(Ordering::Relaxed) {
+            if monitor_task.stop.load(Ordering::Relaxed) {
+                control.cancel();
+                return;
+            }
+            if monitor_task.pause.load(Ordering::Relaxed) {
+                control.pause();
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+
+    let result = runner.run();
+    monitor_done.store(true, Ordering::Relaxed);
+    let _ = monitor.join();
+
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            fail_task(&eng, &t, error.to_string());
+            return;
+        }
+    };
+    let final_total = runner.job.item.content_length.max(0) as u64;
+    let final_total = if final_total > 0 {
+        final_total
+    } else {
+        runner.job.downloaded_size().max(0) as u64
+    };
+    t.total.store(final_total, Ordering::Relaxed);
+    t.done.store(
+        runner.job.downloaded_size().max(0) as u64,
+        Ordering::Relaxed,
+    );
+    t.speed.store(0, Ordering::Relaxed);
+
+    if result.completed {
+        t.done.store(final_total, Ordering::Relaxed);
+        t.status.store(3, Ordering::Relaxed);
+    } else if t.stop.load(Ordering::Relaxed) {
+        t.status.store(5, Ordering::Relaxed);
+    } else if result.paused && t.pause.load(Ordering::Relaxed) {
+        t.status.store(2, Ordering::Relaxed);
+    } else if result.paused {
+        // 用户已经点了恢复，新的执行线程会接管，旧线程只退出。
+        return;
+    } else {
+        let message = result
+            .errors
+            .first()
+            .map(|(from, error)| format!("part {from}: {error}"))
+            .unwrap_or_else(|| "下载失败".into());
+        fail_task(&eng, &t, message);
+        return;
+    }
+    eng.save(&t);
+}
+
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     if t.engine == "gopeed" && t.kind != "video" {
         run_gopeed_task(eng, t);
@@ -922,6 +1046,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     }
     if t.engine == "ghost" && t.kind != "video" {
         run_ghost_task(eng, t);
+        return;
+    }
+    if t.engine == "ab" && t.kind != "video" {
+        run_ab_task(eng, t);
         return;
     }
     if t.kind == "video" {
@@ -1724,6 +1852,111 @@ mod tests {
             body.len() as u64,
             "done 字节数应与文件一致"
         );
+        let got = std::fs::read(download_dir.join("file.bin")).unwrap();
+        assert_eq!(got, body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_ab_engine_task() {
+        use std::sync::atomic::AtomicBool;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let body: Vec<u8> = (0..(2 * 1024 * 1024u32)).map(|i| (i % 251) as u8).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let body2 = body.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let mut start = 0usize;
+                    let mut end = body2.len() - 1;
+                    let mut partial = false;
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            let mut it = spec.split('-');
+                            start = it.next().unwrap_or("0").parse().unwrap_or(0);
+                            end = it
+                                .next()
+                                .filter(|v| !v.is_empty())
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(body2.len() - 1);
+                            end = end.min(body2.len() - 1);
+                            partial = true;
+                        }
+                    }
+                    if start > end {
+                        let _ = req.respond(
+                            tiny_http::Response::empty(416).with_header(
+                                tiny_http::Header::from_bytes(
+                                    &b"Content-Range"[..],
+                                    format!("bytes */{}", body2.len()).as_bytes(),
+                                )
+                                .unwrap(),
+                            ),
+                        );
+                        continue;
+                    }
+                    let slice = body2[start..=end].to_vec();
+                    let mut resp = tiny_http::Response::from_data(slice).with_header(
+                        tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                            .unwrap(),
+                    );
+                    if partial {
+                        resp = resp.with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {}-{}/{}", start, end, body2.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("qwget-ab-task-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{addr}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file.bin",
+            4,
+            "http",
+            "ab",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        // 第一次先暂停：执行线程应在启动前退出并保留暂停状态。
+        task.pause.store(true, Ordering::Relaxed);
+        run_ab_task(eng.clone(), task.clone());
+        assert_eq!(task.status.load(Ordering::Relaxed), 2);
+        assert_eq!(task.done.load(Ordering::Relaxed), 0);
+
+        task.pause.store(false, Ordering::Relaxed);
+        task.stop.store(false, Ordering::Relaxed);
+        task.status.store(1, Ordering::Relaxed);
+        run_ab_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "ab task failed: {error}");
+        assert_eq!(task.done.load(Ordering::Relaxed), body.len() as u64);
+        assert!(!download_dir.join(".qwget-ab").join("1.json").exists());
         let got = std::fs::read(download_dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
         let _ = std::fs::remove_dir_all(&root);

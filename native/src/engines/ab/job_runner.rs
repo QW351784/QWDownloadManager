@@ -70,6 +70,8 @@ pub struct AbJobRunner {
     pub part_retry_delay: Duration,
     /// 上游 `settings.maxDownloadRetryCount`，默认 0。
     pub max_job_retries: u32,
+    /// 每批分片结束后上报总进度（字节数 + 当前分片快照）。
+    pub progress: Option<Arc<dyn Fn(i64, Vec<RangedPart>) + Send + Sync>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -107,11 +109,20 @@ impl AbJobRunner {
             retry_delay: Duration::from_secs(3),
             part_retry_delay: super::http_part_downloader::RETRY_DELAY,
             max_job_retries: 0,
+            progress: None,
         }
     }
 
     pub fn with_speed_limiters(mut self, speed_limiters: Vec<Arc<dyn SpeedLimiter>>) -> Self {
         self.speed_limiters = speed_limiters;
+        self
+    }
+
+    pub fn with_progress_callback(
+        mut self,
+        progress: Arc<dyn Fn(i64, Vec<RangedPart>) + Send + Sync>,
+    ) -> Self {
+        self.progress = Some(progress);
         self
     }
 
@@ -234,6 +245,9 @@ impl AbJobRunner {
             }
 
             self.job.parts = slots.iter().map(|slot| slot.part().clone()).collect();
+            if let Some(progress) = &self.progress {
+                progress(self.job.downloaded_size(), self.job.parts.clone());
+            }
             if let Some(store) = &self.store {
                 let _ = self.job.save_parts_if_changed(store, self.job.item.id);
             }

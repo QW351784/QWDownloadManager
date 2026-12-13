@@ -286,7 +286,7 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'E',
         kind: EngineKind::Ab,
         name: "AB Download Manager",
-        desc: "Kotlin 引擎 · HTTP 分片执行 1:1 · 队列/界面待接",
+        desc: "Kotlin 引擎 · HTTP 分片执行 1:1 · 暂停/恢复/限速 · Flutter 入口待接",
         status: EngineStatus::Translating,
     },
     EngineDef {

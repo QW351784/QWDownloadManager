@@ -139,21 +139,31 @@ impl HttpDownloaderClient for ReqwestAbClient {
                     .map(|value| (key.as_str().to_string(), value.to_string()))
             })
             .collect();
-        let content_length = response
+        let mut info = HttpResponseInfo::new(
+            status,
+            message,
+            credentials.link(),
+            HashMap::new(),
+            response_headers,
+        );
+        let mut content_length = response
             .content_length()
             .map(|value| value as i64)
             .unwrap_or(-1);
+        if content_length < 0 {
+            // 部分服务器用 chunked 响应但给出 Content-Range；按区间长度补出
+            // 本分片的 Content-Length，等价于 OkHttp 已解码的 body 长度。
+            if let Some((start, end)) = info.content_range().and_then(|value| value.range) {
+                content_length = end - start + 1;
+                info.response_headers
+                    .insert("content-length".into(), content_length.to_string());
+            }
+        }
         let source: Box<dyn std::io::Read + Send> = Box::new(response);
         Ok(Connection {
             source,
             content_length,
-            response_info: HttpResponseInfo::new(
-                status,
-                message,
-                credentials.link(),
-                HashMap::new(),
-                response_headers,
-            ),
+            response_info: info,
         })
     }
 }

@@ -367,6 +367,179 @@ fn remove_value(values: &mut Vec<i64>, value: i64) -> bool {
     }
 }
 
+/// 上游 `ManualDownloadQueue`：限制全局同时下载数的轻量队列。
+///
+/// Kotlin 版通过 `DownloadManagerEvents` 监听任务状态；Rust 这里把事件入口
+/// 暴露为 `resume` / `pause` / `on_download_*`，由任务层在对应时机调用。
+#[derive(Clone, Debug)]
+pub struct ManualDownloadQueue {
+    /// 0 或负数表示不限；内部统一存成 `i64::MAX`。
+    pub max_concurrent: i64,
+    pub active_items: Vec<i64>,
+    pub total_items: Vec<i64>,
+    pub trimmed_items: HashSet<i64>,
+}
+
+impl Default for ManualDownloadQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ManualDownloadQueue {
+    pub fn new() -> Self {
+        Self {
+            max_concurrent: i64::MAX,
+            active_items: Vec::new(),
+            total_items: Vec::new(),
+            trimmed_items: HashSet::new(),
+        }
+    }
+
+    pub fn set_max_concurrent(
+        &mut self,
+        value: i64,
+        control: &mut dyn QueueControl,
+    ) -> ShakeResult {
+        self.max_concurrent = if value <= 0 { i64::MAX } else { value };
+        self.actual_shake(control)
+    }
+
+    /// 上游 `resume(item)`：加入队列并立即尝试启动。
+    pub fn resume(&mut self, item: i64, control: &mut dyn QueueControl) -> ShakeResult {
+        if !self.total_items.contains(&item) {
+            self.total_items.push(item);
+        }
+        self.actual_shake(control)
+    }
+
+    /// 上游 `pause(item)`：交给任务层停止；取消事件随后走 `on_download_canceled`。
+    pub fn pause(&mut self, item: i64, control: &mut dyn QueueControl) {
+        self.trimmed_items.remove(&item);
+        control.stop_job(item);
+    }
+
+    pub fn on_download_canceled(&mut self, id: i64, control: &mut dyn QueueControl) -> ShakeResult {
+        if self.trimmed_items.remove(&id) {
+            remove_value(&mut self.active_items, id);
+        } else {
+            self.remove_from_queue(&[id]);
+        }
+        self.actual_shake(control)
+    }
+
+    pub fn on_download_finished(&mut self, id: i64, control: &mut dyn QueueControl) -> ShakeResult {
+        self.remove_from_queue(&[id]);
+        self.actual_shake(control)
+    }
+
+    pub fn on_download_removed(&mut self, id: i64, control: &mut dyn QueueControl) -> ShakeResult {
+        self.remove_from_queue(&[id]);
+        self.actual_shake(control)
+    }
+
+    pub fn clear_queue(&mut self) {
+        self.trimmed_items.clear();
+        self.active_items.clear();
+        self.total_items.clear();
+    }
+
+    pub fn remove_from_queue(&mut self, ids: &[i64]) {
+        let remove: HashSet<i64> = ids.iter().copied().collect();
+        self.total_items.retain(|id| !remove.contains(id));
+        self.active_items.retain(|id| !remove.contains(id));
+        self.trimmed_items.retain(|id| !remove.contains(id));
+    }
+
+    pub fn move_items(&mut self, ids: &[i64], diff: i64) {
+        if diff == 0 {
+            return;
+        }
+        let mut moving: Vec<usize> = ids
+            .iter()
+            .filter_map(|id| self.total_items.iter().position(|item| item == id))
+            .collect();
+        moving.sort_unstable_by(|left, right| right.cmp(left));
+        if diff < 0 {
+            moving.reverse();
+        }
+        let len = self.total_items.len();
+        let mut dont_move = HashSet::new();
+        for index in moving {
+            let new_position = index as i64 + diff;
+            if new_position < 0 || new_position >= len as i64 {
+                dont_move.insert(index);
+                continue;
+            }
+            let new_position = new_position as usize;
+            if dont_move.contains(&new_position) {
+                dont_move.insert(index);
+                continue;
+            }
+            self.total_items.swap(index, new_position);
+        }
+    }
+
+    pub fn move_up(&mut self, ids: &[i64]) {
+        self.move_items(ids, -1);
+    }
+
+    pub fn move_down(&mut self, ids: &[i64]) {
+        self.move_items(ids, 1);
+    }
+
+    pub fn swap_orders(&mut self, order: usize, to_order: usize) {
+        if order < self.total_items.len() && to_order < self.total_items.len() {
+            self.total_items.swap(order, to_order);
+        }
+    }
+
+    pub fn get_order(&self, item: i64) -> Option<usize> {
+        self.total_items.iter().position(|value| *value == item)
+    }
+
+    pub fn get_queue_item_from_order(&self, order: usize) -> Option<i64> {
+        self.total_items.get(order).copied()
+    }
+
+    /// 上游 `actualShake()`：先补足活动项，再裁掉超出的最右侧项。
+    pub fn actual_shake(&mut self, control: &mut dyn QueueControl) -> ShakeResult {
+        let mut result = ShakeResult::default();
+        while (self.active_items.len() as i64) < self.max_concurrent {
+            let Some(id) = self.next_downloadable_item(control) else {
+                break;
+            };
+            self.active_items.push(id);
+            control.start_job(id);
+            result.started.push(id);
+        }
+        while (self.active_items.len() as i64) > self.max_concurrent {
+            let Some(id) = self.active_items.last().copied() else {
+                break;
+            };
+            self.trimmed_items.insert(id);
+            remove_value(&mut self.active_items, id);
+            control.stop_job(id);
+            result.stopped.push(id);
+        }
+        result
+    }
+
+    fn next_downloadable_item(&mut self, control: &dyn QueueControl) -> Option<i64> {
+        loop {
+            let id = self
+                .total_items
+                .iter()
+                .copied()
+                .find(|id| !self.active_items.contains(id))?;
+            if control.can_activate_job(id) {
+                return Some(id);
+            }
+            self.remove_from_queue(&[id]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +570,58 @@ mod tests {
         model.queue_items = items.to_vec();
         model.max_concurrent = max;
         DownloadQueue::new(model)
+    }
+
+    #[test]
+    fn manual_queue_starts_trims_and_restarts() {
+        let mut queue = ManualDownloadQueue::new();
+        let mut control = FakeControl::default();
+        queue.set_max_concurrent(2, &mut control);
+        queue.resume(10, &mut control);
+        queue.resume(20, &mut control);
+        queue.resume(30, &mut control);
+        assert_eq!(control.started, vec![10, 20]);
+        assert_eq!(queue.active_items, vec![10, 20]);
+
+        let result = queue.set_max_concurrent(1, &mut control);
+        assert_eq!(result.stopped, vec![20]);
+        assert!(queue.trimmed_items.contains(&20));
+        assert_eq!(queue.active_items, vec![10]);
+
+        queue.on_download_canceled(20, &mut control);
+        assert_eq!(queue.total_items, vec![10, 20, 30]);
+        queue.on_download_finished(10, &mut control);
+        assert_eq!(queue.active_items, vec![20]);
+        assert_eq!(control.started.last(), Some(&20));
+    }
+
+    #[test]
+    fn manual_queue_pause_then_cancel_removes_item() {
+        let mut queue = ManualDownloadQueue::new();
+        let mut control = FakeControl::default();
+        queue.set_max_concurrent(1, &mut control);
+        queue.resume(7, &mut control);
+        queue.pause(7, &mut control);
+        assert_eq!(control.stopped, vec![7]);
+        assert_eq!(queue.total_items, vec![7]);
+        queue.on_download_canceled(7, &mut control);
+        assert!(queue.total_items.is_empty());
+        assert!(queue.active_items.is_empty());
+    }
+
+    #[test]
+    fn manual_queue_move_and_swap_orders() {
+        let mut queue = ManualDownloadQueue::new();
+        let mut control = FakeControl::default();
+        queue.resume(1, &mut control);
+        queue.resume(2, &mut control);
+        queue.resume(3, &mut control);
+        queue.move_up(&[3]);
+        assert_eq!(queue.total_items, vec![1, 3, 2]);
+        queue.swap_orders(0, 2);
+        assert_eq!(queue.total_items, vec![2, 3, 1]);
+        assert_eq!(queue.get_order(3), Some(1));
+        assert_eq!(queue.get_queue_item_from_order(0), Some(2));
     }
 
     #[test]

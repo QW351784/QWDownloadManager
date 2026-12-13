@@ -38,7 +38,9 @@ pub use part::{
     SAFE_ZONE_SIZE,
 };
 pub use part_store::PartListFileStorage;
-pub use queue::{DownloadQueue, QueueControl, QueueModel, ScheduleTimes, ShakeResult};
+pub use queue::{
+    DownloadQueue, ManualDownloadQueue, QueueControl, QueueModel, ScheduleTimes, ShakeResult,
+};
 pub use response::{ContentRangeValue, HttpResponseInfo};
 pub use speed::AbSpeedLimiter;
 pub use split::split_to_range;
