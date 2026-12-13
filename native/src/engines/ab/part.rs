@@ -4,12 +4,15 @@
 //! `current == to + 1`。`safe_zone` 表示已经切给本分片、可以安全读取的右边界，
 //! 新分片只能从安全区右侧切出，避免两个分片同时写同一段文件。
 
+use serde::{Deserialize, Serialize};
+
 /// 上游 `PartSplitSupport.SAFE_ZONE_SIZE = 128 * 8192`。
 pub const SAFE_ZONE_SIZE: i64 = 128 * 8192;
 
 /// 上游 `PartDownloadStatus`：分片当前阶段。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PartDownloadStatus {
+    #[default]
     Idle,
     Canceled(String),
     Completed,
@@ -41,11 +44,12 @@ pub trait DownloadPart {
 }
 
 /// 上游 `RangedPart`。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RangedPart {
     pub from: i64,
     pub to: Option<i64>,
     pub current: i64,
+    #[serde(skip)]
     pub status: PartDownloadStatus,
 }
 
@@ -145,7 +149,8 @@ impl DownloadPart for RangedPart {
 }
 
 /// 上游 `MediaSegment`（HLS 分片）。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaSegment {
     pub segment_index: i64,
     pub link: String,
@@ -153,6 +158,7 @@ pub struct MediaSegment {
     pub is_completed: bool,
     pub length: Option<i64>,
     pub current: i64,
+    #[serde(skip)]
     pub status: PartDownloadStatus,
 }
 
@@ -213,10 +219,13 @@ impl DownloadPart for MediaSegment {
 }
 
 /// 上游 `Parts`：可持久化的分片列表。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
 pub enum Parts {
-    Ranges(Vec<RangedPart>),
-    MediaSegments(Vec<MediaSegment>),
+    #[serde(rename = "ranges")]
+    Ranges { list: Vec<RangedPart> },
+    #[serde(rename = "mediaSegments")]
+    MediaSegments { list: Vec<MediaSegment> },
 }
 
 /// 上游 `PartSplitSupport`：安全区推进与对半分裂。
@@ -431,9 +440,13 @@ mod tests {
 
     #[test]
     fn parts_enum_clones_both_variants() {
-        let ranges = Parts::Ranges(vec![RangedPart::new(0, Some(9))]);
+        let ranges = Parts::Ranges {
+            list: vec![RangedPart::new(0, Some(9))],
+        };
         assert_eq!(ranges.clone(), ranges);
-        let segments = Parts::MediaSegments(vec![MediaSegment::new(0, "a.ts", 1.0)]);
+        let segments = Parts::MediaSegments {
+            list: vec![MediaSegment::new(0, "a.ts", 1.0)],
+        };
         assert_eq!(segments.clone(), segments);
     }
 }

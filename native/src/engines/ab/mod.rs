@@ -11,6 +11,7 @@ pub mod download_item;
 pub mod download_job;
 pub mod http_part_downloader;
 pub mod part;
+pub mod part_store;
 pub mod response;
 pub mod split;
 
@@ -20,11 +21,14 @@ pub use connection::{
 pub use download_item::{
     DownloadJobStatus, DownloadStatus, HttpCredentialsData, HttpDownloadItem, LENGTH_UNKNOWN,
 };
-pub use download_job::{HttpDownloadJob, JobError, RetryDecision};
+pub use download_job::{
+    HttpDownloadJob, JobError, PartSlot, PartStatusAction, RetryDecision, SchedulePlan,
+};
 pub use http_part_downloader::{HttpPartDownloader, PART_MAX_TRIES, RETRY_DELAY};
 pub use part::{
     DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart,
     SAFE_ZONE_SIZE,
 };
+pub use part_store::PartListFileStorage;
 pub use response::{ContentRangeValue, HttpResponseInfo};
 pub use split::split_to_range;

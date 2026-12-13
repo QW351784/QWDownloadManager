@@ -4,10 +4,12 @@
 //! `fetchDownloadInfoAndValidate` 的服务器信息校验、重试计数决策、
 //! 盲分片完成时的长度回写。下载线程调度与持久化在下一批接入。
 
+use std::io;
 use std::time::UNIX_EPOCH;
 
 use super::download_item::{DownloadJobStatus, HttpDownloadItem, LENGTH_UNKNOWN};
-use super::part::{DownloadPart, RangedPart};
+use super::part::{DownloadPart, PartDownloadStatus, PartSplitSupport, RangedPart};
+use super::part_store::PartListFileStorage;
 use super::response::HttpResponseInfo;
 use super::split::split_to_range;
 
@@ -23,6 +25,7 @@ pub struct HttpDownloadJob {
     pub failed_download_tries: u32,
     pub downloaded_size_before_retry: i64,
     pub max_allowed_retries: Option<u32>,
+    pub last_saved_parts: Vec<RangedPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +57,65 @@ pub enum RetryDecision {
     Pause(String),
 }
 
+/// 上游 `partDownloaderList` 中一个下载器的可调度状态。
+#[derive(Clone, Debug)]
+pub struct PartSlot {
+    pub support: PartSplitSupport,
+    pub active: bool,
+    pub injured: bool,
+}
+
+impl PartSlot {
+    pub fn new(part: RangedPart, min_part_size: i64) -> Self {
+        Self {
+            support: PartSplitSupport::new(part, min_part_size),
+            active: false,
+            injured: false,
+        }
+    }
+
+    pub fn part(&self) -> &RangedPart {
+        &self.support.part
+    }
+
+    pub fn part_from(&self) -> i64 {
+        self.support.part.from
+    }
+
+    pub fn remaining_length(&self) -> Option<i64> {
+        self.support.part.remaining_length()
+    }
+
+    pub fn is_completed(&self) -> bool {
+        self.support.part.is_completed()
+    }
+
+    pub fn can_split(&self) -> bool {
+        self.support.can_split()
+    }
+
+    pub fn split_part(&mut self) -> Option<RangedPart> {
+        self.support.split_part()
+    }
+}
+
+/// 一次调度的结果：启动/停止的分片起点，以及动态切出来的新分片。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SchedulePlan {
+    pub started: Vec<i64>,
+    pub stopped: Vec<i64>,
+    pub split: Vec<RangedPart>,
+}
+
+/// 上游 `onPartStatusChanged` 对作业层的三种动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartStatusAction {
+    AllCompleted,
+    Schedule,
+    PartCanceled,
+    None,
+}
+
 impl HttpDownloadJob {
     pub fn new(item: HttpDownloadItem) -> Self {
         Self {
@@ -66,6 +128,7 @@ impl HttpDownloadJob {
             failed_download_tries: 0,
             downloaded_size_before_retry: 0,
             max_allowed_retries: None,
+            last_saved_parts: Vec::new(),
         }
     }
 
@@ -242,6 +305,113 @@ impl HttpDownloadJob {
 
     pub fn should_retry_if_initial_failed(&self) -> bool {
         true
+    }
+
+    /// 上游 `beginDownloadParts()` 的纯调度部分：补足活动下载器、动态切分、
+    /// 连接数减少时停掉最右侧的连接。返回需要启动/停止的分片起点。
+    pub fn plan_download_parts(
+        &self,
+        slots: &mut Vec<PartSlot>,
+        requested_count: i64,
+        dynamic_part_creation: bool,
+        min_part_size: i64,
+    ) -> SchedulePlan {
+        let mut plan = SchedulePlan::default();
+        let active_count = slots.iter().filter(|slot| slot.active).count() as i64;
+        let create_count = requested_count - active_count;
+        if create_count > 0 {
+            for _ in 0..create_count {
+                let inactive = slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, slot)| !slot.active && !slot.is_completed())
+                    .min_by_key(|(_, slot)| slot.part_from())
+                    .map(|(index, _)| index);
+                if let Some(index) = inactive {
+                    slots[index].active = true;
+                    plan.started.push(slots[index].part_from());
+                    continue;
+                }
+
+                if self.supports_concurrent == Some(true) && dynamic_part_creation {
+                    let candidate = slots
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, slot)| slot.can_split())
+                        .max_by_key(|(_, slot)| slot.remaining_length().unwrap_or(0))
+                        .map(|(index, _)| index);
+                    if let Some(index) = candidate {
+                        if let Some(new_part) = slots[index].split_part() {
+                            let from = new_part.from;
+                            plan.split.push(new_part.clone());
+                            slots.push(PartSlot::new(new_part, min_part_size));
+                            slots.sort_by_key(|slot| slot.part_from());
+                            plan.started.push(from);
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+        } else if create_count < 0 {
+            let mut active: Vec<usize> = slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.active)
+                .map(|(index, _)| index)
+                .collect();
+            active.sort_by_key(|index| std::cmp::Reverse(slots[*index].part_from()));
+            for index in active.into_iter().take((-create_count) as usize) {
+                slots[index].active = false;
+                plan.stopped.push(slots[index].part_from());
+            }
+        }
+        plan
+    }
+
+    /// 上游 `onPartStatusChanged`：完成且全部分片完成就收尾，否则继续调度；
+    /// 取消只通知目标文件，不自动重排。
+    pub fn on_part_status(
+        &self,
+        slots: &[PartSlot],
+        status: &PartDownloadStatus,
+    ) -> PartStatusAction {
+        match status {
+            PartDownloadStatus::Completed => {
+                if slots.iter().all(PartSlot::is_completed) {
+                    PartStatusAction::AllCompleted
+                } else {
+                    PartStatusAction::Schedule
+                }
+            }
+            PartDownloadStatus::Canceled(_) => PartStatusAction::PartCanceled,
+            _ => PartStatusAction::None,
+        }
+    }
+
+    /// 上游 `saveParts()` 的差异判断：分片没变就不重写。
+    pub fn save_parts_if_changed(
+        &mut self,
+        store: &PartListFileStorage,
+        id: i64,
+    ) -> io::Result<bool> {
+        if self.parts == self.last_saved_parts {
+            return Ok(false);
+        }
+        store.set_parts(
+            id,
+            &super::part::Parts::Ranges {
+                list: self.parts.clone(),
+            },
+        )?;
+        self.last_saved_parts = self.parts.clone();
+        Ok(true)
+    }
+
+    /// 上游 `actualRestoreState()` 的分片部分。
+    pub fn restore_parts(&mut self, saved: Vec<RangedPart>) {
+        self.set_parts(saved.clone());
+        self.last_saved_parts = saved;
     }
 
     /// 上游 `onDownloadFinishedBeforeSave`：盲分片收尾时回写文件长度。
@@ -436,5 +606,92 @@ mod tests {
         job.parts[1].current = 70;
         assert_eq!(job.downloaded_size(), 40);
         assert_eq!(job.status, DownloadJobStatus::Idle);
+    }
+
+    #[test]
+    fn scheduler_fills_inactive_slots_in_order() {
+        let job = HttpDownloadJob::new(item("file.bin", 100));
+        let mut slots = vec![
+            PartSlot::new(RangedPart::new(0, Some(9)), 1),
+            PartSlot::new(RangedPart::new(10, Some(19)), 1),
+            PartSlot::new(RangedPart::new(20, Some(29)), 1),
+        ];
+        let plan = job.plan_download_parts(&mut slots, 2, false, 1);
+        assert_eq!(plan.started, vec![0, 10]);
+        assert_eq!(plan.stopped, Vec::<i64>::new());
+        assert!(slots[0].active && slots[1].active && !slots[2].active);
+    }
+
+    #[test]
+    fn scheduler_dynamically_splits_largest_part() {
+        let mut job = HttpDownloadJob::new(item("file.bin", 1000));
+        job.supports_concurrent = Some(true);
+        let mut slots = vec![PartSlot::new(RangedPart::new(0, Some(999)), 10)];
+        slots[0].active = true;
+        let plan = job.plan_download_parts(&mut slots, 2, true, 10);
+        assert_eq!(plan.started.len(), 1);
+        assert_eq!(plan.split.len(), 1);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].part().from, 0);
+        assert_eq!(slots[1].part().from, 500);
+    }
+
+    #[test]
+    fn scheduler_stops_rightmost_active_slots() {
+        let job = HttpDownloadJob::new(item("file.bin", 100));
+        let mut slots = vec![
+            PartSlot::new(RangedPart::new(0, Some(9)), 1),
+            PartSlot::new(RangedPart::new(10, Some(19)), 1),
+            PartSlot::new(RangedPart::new(20, Some(29)), 1),
+        ];
+        for slot in &mut slots {
+            slot.active = true;
+        }
+        let plan = job.plan_download_parts(&mut slots, 1, false, 1);
+        assert_eq!(plan.stopped, vec![20, 10]);
+        assert!(slots[0].active && !slots[1].active && !slots[2].active);
+    }
+
+    #[test]
+    fn part_status_completion_and_cancel_actions() {
+        let job = HttpDownloadJob::new(item("file.bin", 100));
+        let mut slots = vec![
+            PartSlot::new(RangedPart::new(0, Some(9)), 1),
+            PartSlot::new(RangedPart::new(10, Some(19)), 1),
+        ];
+        assert_eq!(
+            job.on_part_status(&slots, &PartDownloadStatus::Completed),
+            PartStatusAction::Schedule
+        );
+        slots[0].support.part.current = 10;
+        slots[1].support.part.current = 20;
+        assert_eq!(
+            job.on_part_status(&slots, &PartDownloadStatus::Completed),
+            PartStatusAction::AllCompleted
+        );
+        assert_eq!(
+            job.on_part_status(&slots, &PartDownloadStatus::Canceled("x".into())),
+            PartStatusAction::PartCanceled
+        );
+    }
+
+    #[test]
+    fn saves_only_changed_parts_and_restores() {
+        let dir = std::env::temp_dir().join(format!("qw-ab-job-parts-{}", std::process::id()));
+        let store = PartListFileStorage::new(&dir);
+        let mut job = HttpDownloadJob::new(item("file.bin", 100));
+        job.set_parts(vec![RangedPart::new(0, Some(99))]);
+        assert!(job.save_parts_if_changed(&store, 1).unwrap());
+        assert!(!job.save_parts_if_changed(&store, 1).unwrap());
+        job.parts[0].current = 10;
+        assert!(job.save_parts_if_changed(&store, 1).unwrap());
+        let saved = store.get_parts(1).unwrap();
+        let mut restored = HttpDownloadJob::new(item("file.bin", 100));
+        match saved {
+            super::super::part::Parts::Ranges { list } => restored.restore_parts(list),
+            _ => panic!("expected ranges"),
+        }
+        assert_eq!(restored.parts[0].current, 10);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
