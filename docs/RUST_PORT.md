@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1（同步 4.6.6 / http_pack 1.2.6） | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级、单次读 30s 超时、1.2.6 的 `buildClient` 身份头过滤（显式 UA 优先、auto/raw 才透传来源 UA、具体指纹过滤 `sec-ch-ua`）已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
 | 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）、`UseServerCtime` 文件时间回写、Resolve 响应体预取复用（`asyncPrefetch`/`stopPrefetchAndCopyData`/`resolveDataPos`）、连接 `Stats()`（`averageConnectionTotal`、终态完成标记、预取聚合连接）、`TimeoutReader` 单次读无进展超时（15s，接入 Range/顺序流/预取三条读取路径）已移植；有预取前缀时钉住 `If-Range` 已在进程内生效（资源变化退回整份 200），跨进程续传探测（`.gopeed` 记录）、暂停/恢复、BT/磁力待移植 |
-| 3 | AB Download Manager | Kotlin | 近似可用，排队 1:1 | 队列、分段、限速 |
+| 3 | AB Download Manager | Kotlin | HTTP 核心首批移植（v1.12.0） | 响应信息/Content-Range、`RangedPart`、`PartSplitSupport` 安全区与对半分裂已 1:1；队列、`HttpDownloadJob`、限速、断点持久化待移植 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
 | 6 | MDM / DLMan / Risuko / FLUXDOWN | Rust | 近似可用，排队 1:1 | 多连接、Tauri、BT/eD2k/FTP、工作窃取 |
@@ -34,6 +34,8 @@
 - `native/src/engines/gopeed/base.rs` — `Request`/`RequestProxy`/`Resource`/`FileInfo`，字段名与上游 JSON 一致，含 Validate、CalcSize、标签辅助函数。
 - `native/src/engines/gopeed/http.rs` 增 `build_request_parts` — 重定向优先、`ReqExtra` 方法/头/体、缺省 UA 与独立 Host，对应上游 `buildRequestWithURL`。
 - `native/src/engines/gopeed/helper.rs` — `parseRangeResponse`/`validateRangeResponse` 的完整校验与错误文案；`parseFilename`（`filename*` 优先且只接受 `charset'language'value` 三段式、ISO-8859-1 按字节解码、精确参数匹配、引号内分号、HTML 实体单次解码、Path 风格百分号解码、非 UTF-8 走 GBK）、`appendFilenameExtension`（Content-Type 补扩展）、`mayConfirmRange` 纯判定。
+- `native/src/engines/ab/response.rs` — 上游 `HttpResponseInfo.kt` / `RangeHeaderExtractor.kt`：状态码、Content-Length、Content-Range（可省略 `bytes ` 前缀、`*` 处理、畸形返回 null）、总长、206 续传判定、401/Basic、HTML 判定、Last-Modified/ETag。
+- `native/src/engines/ab/part.rs` — 上游 `RangedPart.kt` / `PartSplitSupport.kt`：闭区间分片、`current`/完成判定、盲分片收尾、安全区按 `128*8192` 推进、`howMuchCanRead` 的扩展条件、对半分裂与最小分片阈值。
 - `native/src/engines/ghost/runner.rs`（读超时）— 上游 `STREAM_READ_TIMEOUT = 30`：Range 未知长度、单流、Range 已知长度三条读取循环都套 `TimeoutReader`，单次读 30 秒无进展即报错并按原有重试路径退避；reqwest 阻塞版同样只能事后上报，不能中途打断。
 - `native/src/engines/ghost/http.rs`（身份头）— 上游 http_pack 1.2.6 `buildClient`：`client_identity()` 计算有效 UA 与过滤后的头。显式 `userAgent` 覆盖浏览器头并删除 UA/`sec-ch-ua`；`auto` 且未指定 UA 时沿用来源请求头 UA；`raw` 全量透传；指定具体指纹时不透传浏览器 UA。`request_headers()` 只再附加 `accept-encoding: identity` 与 Range，和 1.2.6 的 probe/Step 请求一致。
 - `native/src/engines/gopeed/resolve.rs` — 上游 `Resolve`：无 Range 首请求、200/206 校验、Content-Length/Content-Range 取值、`sizeKnown`/`sequentialSizeUnknown`、If-Range、文件名、`reuseResolveBody`、`rangePending`；响应体保留给 Start；重试复用 `RetryPolicy`，响应头超时用独立线程 + 30 秒等待实现（body 不受总超时影响）。

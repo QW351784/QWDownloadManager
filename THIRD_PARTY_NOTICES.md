@@ -23,6 +23,12 @@
 
 ## 源码移植
 
+- **AB Download Manager** — https://github.com/amir1376/ab-download-manager
+  - Copyright © Amir Hossein Abdolmotallebi
+  - 许可证：Apache-2.0
+  - 移植文件：`native/src/engines/ab/response.rs`、`native/src/engines/ab/part.rs`
+  - 说明：按 Apache-2.0 与 AGPL-3.0 兼容方式并入本项目，保留上游版权与许可证声明。
+
 - **Ghost Downloader 3** — https://github.com/XiaoYouChR/Ghost-Downloader-3
   - Copyright © 2023-2026 XiaoYouChR
   - 许可证：GPL-3.0
