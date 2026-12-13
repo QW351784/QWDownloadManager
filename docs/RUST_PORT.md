@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1（同步 4.6.6 / http_pack 1.2.6） | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级、单次读 30s 超时、1.2.6 的 `buildClient` 身份头过滤（显式 UA 优先、auto/raw 才透传来源 UA、具体指纹过滤 `sec-ch-ua`）已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
 | 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）、`UseServerCtime` 文件时间回写、Resolve 响应体预取复用（`asyncPrefetch`/`stopPrefetchAndCopyData`/`resolveDataPos`）、连接 `Stats()`（`averageConnectionTotal`、终态完成标记、预取聚合连接）、`TimeoutReader` 单次读无进展超时（15s，接入 Range/顺序流/预取三条读取路径）已移植；有预取前缀时钉住 `If-Range` 已在进程内生效（资源变化退回整份 200），跨进程续传探测（`.gopeed` 记录）、暂停/恢复、BT/磁力待移植 |
-| 3 | AB Download Manager | Kotlin | HTTP 核心首批移植（v1.12.0） | 响应信息/Content-Range、`RangedPart`、`PartSplitSupport` 安全区与对半分裂已 1:1；队列、`HttpDownloadJob`、限速、断点持久化待移植 |
+| 3 | AB Download Manager | Kotlin | HTTP 核心首批移植（v1.12.0） | 响应信息/Content-Range、`RangedPart`、`PartDownloadStatus`、`DownloadPart`、`Parts`/`MediaSegment`、`PartSplitSupport` 安全区与对半分裂已 1:1；`HttpDownloadJob`、`HttpPartDownloader`、队列、限速、断点持久化待移植 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
 | 6 | MDM / DLMan / Risuko / FLUXDOWN | Rust | 近似可用，排队 1:1 | 多连接、Tauri、BT/eD2k/FTP、工作窃取 |

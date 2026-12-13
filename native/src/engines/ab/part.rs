@@ -7,12 +7,46 @@
 /// 上游 `PartSplitSupport.SAFE_ZONE_SIZE = 128 * 8192`。
 pub const SAFE_ZONE_SIZE: i64 = 128 * 8192;
 
+/// 上游 `PartDownloadStatus`：分片当前阶段。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PartDownloadStatus {
+    Idle,
+    Canceled(String),
+    Completed,
+    Connecting,
+    ReceivingData,
+}
+
+impl PartDownloadStatus {
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Connecting | Self::ReceivingData)
+    }
+
+    pub fn is_inactive(&self) -> bool {
+        !self.is_active()
+    }
+}
+
+/// 上游 `DownloadPart` 接口的 Rust 表达；`RangedPart` 与 `MediaSegment` 都实现它。
+pub trait DownloadPart {
+    fn current(&self) -> i64;
+    fn set_current(&mut self, current: i64);
+    fn status(&self) -> &PartDownloadStatus;
+    fn set_status(&mut self, status: PartDownloadStatus);
+    fn is_completed(&self) -> bool;
+    fn percent(&self) -> Option<i64>;
+    fn how_much_proceed(&self) -> i64;
+    fn reset_current(&mut self);
+    fn id(&self) -> i64;
+}
+
 /// 上游 `RangedPart`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangedPart {
     pub from: i64,
     pub to: Option<i64>,
     pub current: i64,
+    pub status: PartDownloadStatus,
 }
 
 impl RangedPart {
@@ -21,6 +55,7 @@ impl RangedPart {
             from,
             to,
             current: from,
+            status: PartDownloadStatus::Idle,
         }
     }
 
@@ -69,6 +104,119 @@ impl RangedPart {
     pub fn id(&self) -> i64 {
         self.from
     }
+}
+
+impl DownloadPart for RangedPart {
+    fn current(&self) -> i64 {
+        self.current
+    }
+
+    fn set_current(&mut self, current: i64) {
+        self.current = current;
+    }
+
+    fn status(&self) -> &PartDownloadStatus {
+        &self.status
+    }
+
+    fn set_status(&mut self, status: PartDownloadStatus) {
+        self.status = status;
+    }
+
+    fn is_completed(&self) -> bool {
+        RangedPart::is_completed(self)
+    }
+
+    fn percent(&self) -> Option<i64> {
+        RangedPart::percent(self)
+    }
+
+    fn how_much_proceed(&self) -> i64 {
+        RangedPart::how_much_proceed(self)
+    }
+
+    fn reset_current(&mut self) {
+        RangedPart::reset_current(self);
+    }
+
+    fn id(&self) -> i64 {
+        RangedPart::id(self)
+    }
+}
+
+/// 上游 `MediaSegment`（HLS 分片）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaSegment {
+    pub segment_index: i64,
+    pub link: String,
+    pub duration: f64,
+    pub is_completed: bool,
+    pub length: Option<i64>,
+    pub current: i64,
+    pub status: PartDownloadStatus,
+}
+
+impl MediaSegment {
+    pub fn new(segment_index: i64, link: impl Into<String>, duration: f64) -> Self {
+        Self {
+            segment_index,
+            link: link.into(),
+            duration,
+            is_completed: false,
+            length: None,
+            current: 0,
+            status: PartDownloadStatus::Idle,
+        }
+    }
+}
+
+impl DownloadPart for MediaSegment {
+    fn current(&self) -> i64 {
+        self.current
+    }
+
+    fn set_current(&mut self, current: i64) {
+        self.current = current;
+    }
+
+    fn status(&self) -> &PartDownloadStatus {
+        &self.status
+    }
+
+    fn set_status(&mut self, status: PartDownloadStatus) {
+        self.status = status;
+    }
+
+    fn is_completed(&self) -> bool {
+        self.is_completed
+    }
+
+    fn percent(&self) -> Option<i64> {
+        let length = self.length?;
+        if length == 0 {
+            return None;
+        }
+        Some(self.current * 100 / length)
+    }
+
+    fn how_much_proceed(&self) -> i64 {
+        self.current
+    }
+
+    fn reset_current(&mut self) {
+        self.current = 0;
+    }
+
+    fn id(&self) -> i64 {
+        self.segment_index
+    }
+}
+
+/// 上游 `Parts`：可持久化的分片列表。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parts {
+    Ranges(Vec<RangedPart>),
+    MediaSegments(Vec<MediaSegment>),
 }
 
 /// 上游 `PartSplitSupport`：安全区推进与对半分裂。
@@ -212,6 +360,7 @@ mod tests {
                 from: 0,
                 to: Some(99),
                 current: 60,
+                status: PartDownloadStatus::Idle,
             },
             10,
         );
@@ -259,5 +408,32 @@ mod tests {
         support.part.current = 10;
         assert_eq!(support.remaining_safe(), 0);
         assert!(!support.extend_safe_zone());
+    }
+
+    #[test]
+    fn status_classification_and_media_segment() {
+        assert!(PartDownloadStatus::Connecting.is_active());
+        assert!(PartDownloadStatus::ReceivingData.is_active());
+        assert!(PartDownloadStatus::Completed.is_inactive());
+        assert!(PartDownloadStatus::Canceled("x".into()).is_inactive());
+
+        let mut segment = MediaSegment::new(3, "https://example.com/seg.ts", 4.5);
+        assert_eq!(segment.id(), 3);
+        assert_eq!(segment.how_much_proceed(), 0);
+        segment.length = Some(200);
+        segment.current = 50;
+        assert_eq!(segment.percent(), Some(25));
+        segment.is_completed = true;
+        assert!(segment.is_completed());
+        segment.reset_current();
+        assert_eq!(segment.current, 0);
+    }
+
+    #[test]
+    fn parts_enum_clones_both_variants() {
+        let ranges = Parts::Ranges(vec![RangedPart::new(0, Some(9))]);
+        assert_eq!(ranges.clone(), ranges);
+        let segments = Parts::MediaSegments(vec![MediaSegment::new(0, "a.ts", 1.0)]);
+        assert_eq!(segments.clone(), segments);
     }
 }

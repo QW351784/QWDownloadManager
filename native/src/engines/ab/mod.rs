@@ -9,5 +9,8 @@
 pub mod part;
 pub mod response;
 
-pub use part::{PartSplitSupport, RangedPart, SAFE_ZONE_SIZE};
+pub use part::{
+    DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart,
+    SAFE_ZONE_SIZE,
+};
 pub use response::{ContentRangeValue, HttpResponseInfo};
