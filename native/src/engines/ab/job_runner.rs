@@ -62,6 +62,13 @@ impl AbJobRunner {
 
     /// 上游 `startDownload()` 的阻塞版：分批启动分片，直到全部完成、出错或被取消。
     pub fn run(&mut self) -> io::Result<RunReport> {
+        if self.stop.load(Ordering::SeqCst) {
+            self.job.status = DownloadJobStatus::Canceled {
+                message: "canceled".into(),
+                normal: true,
+            };
+            return Ok(RunReport::default());
+        }
         if self.job.parts.is_empty() {
             if let Some(store) = &self.store {
                 if let Some(Parts::Ranges { list }) = store.get_parts(self.job.item.id) {
@@ -69,15 +76,17 @@ impl AbJobRunner {
                 }
             }
         }
+        if self.job.supports_concurrent.is_none() {
+            self.job
+                .fetch_download_info(self.client.as_ref())
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+        }
         if self.job.parts.is_empty() {
             self.job
                 .create_parts_if_not_created(self.min_part_size, self.max_connections as i32)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
         }
-        let length = self.job.item.content_length;
-        if length > 0 && length != super::download_item::LENGTH_UNKNOWN {
-            self.destination.set_len(length as u64)?;
-        }
+        self.prepare_destination()?;
 
         let credentials: Arc<dyn HttpCredentials> = Arc::new(self.job.item.clone());
         let mut slots: Vec<PartSlot> = self
@@ -150,6 +159,29 @@ impl AbJobRunner {
         self.destination.flush()?;
         report.parts = self.job.parts.clone();
         Ok(report)
+    }
+
+    /// 上游 `prepareDestination()` 的校验部分：文件不存在或长度不符时，
+    /// 所有分片回到起点重下；否则保留已有进度。
+    fn prepare_destination(&mut self) -> io::Result<()> {
+        let length = self.job.item.content_length;
+        if length <= 0 || length == super::download_item::LENGTH_UNKNOWN {
+            return Ok(());
+        }
+        let actual = std::fs::metadata(self.destination.path())
+            .map(|meta| meta.len() as i64)
+            .unwrap_or(-1);
+        if actual != length {
+            for part in &mut self.job.parts {
+                part.current = part.from;
+                part.status = super::part::PartDownloadStatus::Idle;
+            }
+            if let Some(store) = &self.store {
+                let _ = self.job.save_parts_if_changed(store, self.job.item.id);
+            }
+            self.destination.set_len(length as u64)?;
+        }
+        Ok(())
     }
 
     fn start_batch(
@@ -418,5 +450,33 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), body);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(store_dir);
+    }
+
+    #[test]
+    fn invalid_existing_file_resets_parts_before_download() {
+        let body: Vec<u8> = (0..32).collect();
+        let path = temp_file();
+        std::fs::write(&path, b"short").unwrap();
+        let mut job = HttpDownloadJob::new(item(body.len() as i64));
+        job.supports_concurrent = Some(true);
+        job.parts = vec![RangedPart::new(0, Some(15)), RangedPart::new(16, Some(31))];
+        job.parts[0].current = 8;
+        job.parts[1].current = 20;
+        let destination = FileDestination::open(&path).unwrap();
+        let mut runner = AbJobRunner::new(
+            job,
+            Arc::new(FakeClient {
+                body: body.clone(),
+                unknown_length: false,
+            }),
+            destination,
+            2,
+            4,
+        );
+        let report = runner.run().unwrap();
+        assert!(report.completed, "{:?}", report.errors);
+        runner.destination.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        let _ = std::fs::remove_file(path);
     }
 }
