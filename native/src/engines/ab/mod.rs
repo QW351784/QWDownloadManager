@@ -8,6 +8,7 @@
 
 pub mod connection;
 pub mod download_item;
+pub mod download_job;
 pub mod http_part_downloader;
 pub mod part;
 pub mod response;
@@ -19,6 +20,7 @@ pub use connection::{
 pub use download_item::{
     DownloadJobStatus, DownloadStatus, HttpCredentialsData, HttpDownloadItem, LENGTH_UNKNOWN,
 };
+pub use download_job::{HttpDownloadJob, JobError, RetryDecision};
 pub use http_part_downloader::{HttpPartDownloader, PART_MAX_TRIES, RETRY_DELAY};
 pub use part::{
     DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart,

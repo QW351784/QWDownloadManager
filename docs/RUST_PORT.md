@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1（同步 4.6.6 / http_pack 1.2.6） | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级、单次读 30s 超时、1.2.6 的 `buildClient` 身份头过滤（显式 UA 优先、auto/raw 才透传来源 UA、具体指纹过滤 `sec-ch-ua`）已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
 | 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）、`UseServerCtime` 文件时间回写、Resolve 响应体预取复用（`asyncPrefetch`/`stopPrefetchAndCopyData`/`resolveDataPos`）、连接 `Stats()`（`averageConnectionTotal`、终态完成标记、预取聚合连接）、`TimeoutReader` 单次读无进展超时（15s，接入 Range/顺序流/预取三条读取路径）已移植；有预取前缀时钉住 `If-Range` 已在进程内生效（资源变化退回整份 200），跨进程续传探测（`.gopeed` 记录）、暂停/恢复、BT/磁力待移植 |
-| 3 | AB Download Manager | Kotlin | HTTP 核心首批移植（v1.12.0） | 响应信息/Content-Range、`RangedPart`、`PartDownloadStatus`、`DownloadPart`、`Parts`/`MediaSegment`、`PartSplitSupport` 安全区与对半分裂已 1:1；`HttpPartDownloader` 的连接校验、长度不符处理、`copyDataSync` 安全区读取、10 次重试与状态流转已落；`HttpDownloadItem`/`HttpDownloadCredentials`、`DownloadStatus`/`DownloadJobStatus`、`splitToRange` 已落；`HttpDownloadJob` 编排、队列、断点持久化待移植 |
+| 3 | AB Download Manager | Kotlin | HTTP 核心首批移植（v1.12.0） | 响应信息/Content-Range、`RangedPart`、`PartDownloadStatus`、`DownloadPart`、`Parts`/`MediaSegment`、`PartSplitSupport` 安全区与对半分裂已 1:1；`HttpPartDownloader` 的连接校验、长度不符处理、`copyDataSync` 安全区读取、10 次重试与状态流转已落；`HttpDownloadItem`/`HttpDownloadCredentials`、`DownloadStatus`/`DownloadJobStatus`、`splitToRange`、`HttpDownloadJob` 的分片创建/连续性校验/服务器信息校验/重试计数已落；下载线程调度、队列、断点持久化待移植 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
 | 6 | MDM / DLMan / Risuko / FLUXDOWN | Rust | 近似可用，排队 1:1 | 多连接、Tauri、BT/eD2k/FTP、工作窃取 |
@@ -34,6 +34,7 @@
 - `native/src/engines/gopeed/base.rs` — `Request`/`RequestProxy`/`Resource`/`FileInfo`，字段名与上游 JSON 一致，含 Validate、CalcSize、标签辅助函数。
 - `native/src/engines/gopeed/http.rs` 增 `build_request_parts` — 重定向优先、`ReqExtra` 方法/头/体、缺省 UA 与独立 Host，对应上游 `buildRequestWithURL`。
 - `native/src/engines/gopeed/helper.rs` — `parseRangeResponse`/`validateRangeResponse` 的完整校验与错误文案；`parseFilename`（`filename*` 优先且只接受 `charset'language'value` 三段式、ISO-8859-1 按字节解码、精确参数匹配、引号内分号、HTML 实体单次解码、Path 风格百分号解码、非 UTF-8 走 GBK）、`appendFilenameExtension`（Content-Type 补扩展）、`mayConfirmRange` 纯判定。
+- `native/src/engines/ab/download_job.rs` — 上游 `HttpDownloadJob.kt` 编排首批：`setParts`、`getDownloadedSize`、`expectValid`、`createPartsIfNotCreated`、`fetchDownloadInfoAndValidate`（续传能力变化、网页/HTML、长度与 ETag 变化）、`downloadFailedRetryOrPause` 计数、盲分片完成回写。
 - `native/src/engines/ab/download_item.rs` — 上游 `HttpDownloadItem.kt`/`HttpDownloadCredentials.kt`/`DownloadStatus.kt`/`DownloadJobStatus.kt`：字段与默认值、`createWithCredentials`、`applyFrom`、`withHttpCredentials`、URL 校验、状态到下载状态的映射。
 - `native/src/engines/ab/split.rs` — 上游 `utils/SplitToRange.kt`：最小分片数、最大连接数取小、余数从首片开始每片 +1，区间连续覆盖 `0..size-1`。
 - `native/src/engines/ab/connection.rs` — 上游 `Connection.kt`/`HttpDownloaderClient.kt`：`Connection`、`HttpCredentials`、`DestWriter`、`SpeedLimiter`、`AbError`，`expectSuccess` 与限速器按 `fold` 顺序包装。
