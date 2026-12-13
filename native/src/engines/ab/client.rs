@@ -62,7 +62,7 @@ impl ReqwestAbClient {
         }
         let response = request
             .send()
-            .map_err(|error| AbError::Critical(format!("head failed: {error}")))?;
+            .map_err(|error| AbError::Network(format!("head failed: {error}")))?;
         Ok(HttpResponseInfo::new(
             response.status().as_u16() as i32,
             response.status().canonical_reason().unwrap_or(""),
@@ -122,7 +122,7 @@ impl HttpDownloaderClient for ReqwestAbClient {
 
         let response = request
             .send()
-            .map_err(|error| AbError::Critical(format!("connect failed: {error}")))?;
+            .map_err(|error| AbError::Network(format!("connect failed: {error}")))?;
         let status = response.status().as_u16() as i32;
         let message = response
             .status()

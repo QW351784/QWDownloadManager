@@ -17,6 +17,7 @@ pub mod part;
 pub mod part_store;
 pub mod queue;
 pub mod response;
+pub mod speed;
 pub mod split;
 
 pub use client::ReqwestAbClient;
@@ -31,7 +32,7 @@ pub use download_job::{
     HttpDownloadJob, JobError, PartSlot, PartStatusAction, RetryDecision, SchedulePlan,
 };
 pub use http_part_downloader::{HttpPartDownloader, PART_MAX_TRIES, RETRY_DELAY};
-pub use job_runner::{AbJobRunner, RunReport};
+pub use job_runner::{AbJobRunner, JobControl, RunReport};
 pub use part::{
     DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart,
     SAFE_ZONE_SIZE,
@@ -39,4 +40,5 @@ pub use part::{
 pub use part_store::PartListFileStorage;
 pub use queue::{DownloadQueue, QueueControl, QueueModel, ScheduleTimes, ShakeResult};
 pub use response::{ContentRangeValue, HttpResponseInfo};
+pub use speed::AbSpeedLimiter;
 pub use split::split_to_range;

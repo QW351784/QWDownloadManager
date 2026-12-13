@@ -30,6 +30,8 @@ pub enum AbError {
         tries: u32,
         last: Option<String>,
     },
+    /// 可重试的网络/读取错误（连不上、连接中断等）。
+    Network(String),
     Critical(String),
 }
 
@@ -53,6 +55,7 @@ impl fmt::Display for AbError {
             Self::TooManyErrors { tries, last } => {
                 write!(f, "too many errors after {tries} tries: {last:?}")
             }
+            Self::Network(message) => write!(f, "{message}"),
             Self::Critical(message) => write!(f, "{message}"),
         }
     }
