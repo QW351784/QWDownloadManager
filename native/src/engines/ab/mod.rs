@@ -7,9 +7,11 @@
 //! 当前批次：HTTP 响应信息、Content-Range 解析、分片模型与安全区分裂。
 
 pub mod connection;
+pub mod destination;
 pub mod download_item;
 pub mod download_job;
 pub mod http_part_downloader;
+pub mod job_runner;
 pub mod part;
 pub mod part_store;
 pub mod response;
@@ -18,6 +20,7 @@ pub mod split;
 pub use connection::{
     AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient, SpeedLimiter,
 };
+pub use destination::FileDestination;
 pub use download_item::{
     DownloadJobStatus, DownloadStatus, HttpCredentialsData, HttpDownloadItem, LENGTH_UNKNOWN,
 };
@@ -25,6 +28,7 @@ pub use download_job::{
     HttpDownloadJob, JobError, PartSlot, PartStatusAction, RetryDecision, SchedulePlan,
 };
 pub use http_part_downloader::{HttpPartDownloader, PART_MAX_TRIES, RETRY_DELAY};
+pub use job_runner::{AbJobRunner, RunReport};
 pub use part::{
     DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart,
     SAFE_ZONE_SIZE,

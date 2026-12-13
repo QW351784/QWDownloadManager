@@ -217,7 +217,7 @@ impl HttpPartDownloader {
     pub fn download_with_retries(
         &mut self,
         client: &dyn HttpDownloaderClient,
-        mut writer_factory: impl FnMut() -> io::Result<Box<dyn DestWriter>>,
+        mut writer_factory: impl FnMut(i64) -> io::Result<Box<dyn DestWriter>>,
     ) -> Result<(), AbError> {
         self.tries = 0;
         self.last_error = None;
@@ -240,7 +240,7 @@ impl HttpPartDownloader {
                 self.on_finish();
                 return Ok(());
             }
-            let attempt = writer_factory()
+            let attempt = writer_factory(self.part.current)
                 .map_err(AbError::Io)
                 .and_then(|mut writer| self.download_once(client, writer.as_mut()));
             match attempt {
@@ -367,7 +367,7 @@ mod tests {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let writer_bytes = bytes.clone();
         downloader
-            .download_with_retries(&client, move || {
+            .download_with_retries(&client, move |_offset| {
                 Ok(Box::new(VecWriter(writer_bytes.clone())))
             })
             .unwrap();
@@ -454,7 +454,7 @@ mod tests {
         let mut downloader =
             HttpPartDownloader::new(Arc::new(Credentials), part(0, 4), true, 1, Vec::new());
         downloader.retry_delay = Duration::ZERO;
-        let result = downloader.download_with_retries(&FailingClient, || {
+        let result = downloader.download_with_retries(&FailingClient, |_| {
             Ok(Box::new(VecWriter(Arc::new(Mutex::new(Vec::new())))))
         });
         assert!(matches!(
