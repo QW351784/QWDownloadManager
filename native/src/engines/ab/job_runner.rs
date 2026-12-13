@@ -14,7 +14,8 @@ use super::destination::FileDestination;
 use super::download_item::DownloadJobStatus;
 use super::download_job::{HttpDownloadJob, PartSlot, SchedulePlan};
 use super::http_part_downloader::HttpPartDownloader;
-use super::part::RangedPart;
+use super::part::{Parts, RangedPart};
+use super::part_store::PartListFileStorage;
 
 pub struct AbJobRunner {
     pub job: HttpDownloadJob,
@@ -24,6 +25,7 @@ pub struct AbJobRunner {
     pub min_part_size: i64,
     pub dynamic_part_creation: bool,
     pub stop: Arc<AtomicBool>,
+    pub store: Option<PartListFileStorage>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,11 +51,24 @@ impl AbJobRunner {
             min_part_size: min_part_size.max(1),
             dynamic_part_creation: true,
             stop: Arc::new(AtomicBool::new(false)),
+            store: None,
         }
+    }
+
+    pub fn with_parts_store(mut self, store: PartListFileStorage) -> Self {
+        self.store = Some(store);
+        self
     }
 
     /// 上游 `startDownload()` 的阻塞版：分批启动分片，直到全部完成、出错或被取消。
     pub fn run(&mut self) -> io::Result<RunReport> {
+        if self.job.parts.is_empty() {
+            if let Some(store) = &self.store {
+                if let Some(Parts::Ranges { list }) = store.get_parts(self.job.item.id) {
+                    self.job.restore_parts(list);
+                }
+            }
+        }
         if self.job.parts.is_empty() {
             self.job
                 .create_parts_if_not_created(self.min_part_size, self.max_connections as i32)
@@ -107,8 +122,14 @@ impl AbJobRunner {
             }
 
             self.job.parts = slots.iter().map(|slot| slot.part().clone()).collect();
+            if let Some(store) = &self.store {
+                let _ = self.job.save_parts_if_changed(store, self.job.item.id);
+            }
             if self.job.parts.iter().all(RangedPart::is_completed) {
                 self.job.status = DownloadJobStatus::Finished;
+                if let Some(store) = &self.store {
+                    let _ = store.remove_parts(self.job.item.id);
+                }
                 report.completed = true;
                 break;
             }
@@ -357,5 +378,45 @@ mod tests {
         let report = runner.run().unwrap();
         assert!(!report.completed);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn restores_saved_parts_and_clears_them_on_finish() {
+        let body: Vec<u8> = (0..32).collect();
+        let path = temp_file();
+        let store_dir = path.with_extension("parts");
+        let store = PartListFileStorage::new(&store_dir);
+        let mut job = HttpDownloadJob::new(item(body.len() as i64));
+        job.supports_concurrent = Some(true);
+        job.parts = vec![RangedPart::new(0, Some(15)), RangedPart::new(16, Some(31))];
+        store
+            .set_parts(
+                job.item.id,
+                &Parts::Ranges {
+                    list: job.parts.clone(),
+                },
+            )
+            .unwrap();
+        let destination = FileDestination::open(&path).unwrap();
+        let restored_job = HttpDownloadJob::new(item(body.len() as i64));
+        let mut runner = AbJobRunner::new(
+            restored_job,
+            Arc::new(FakeClient {
+                body: body.clone(),
+                unknown_length: false,
+            }),
+            destination,
+            2,
+            4,
+        )
+        .with_parts_store(store.clone());
+        runner.job.supports_concurrent = Some(true);
+        let report = runner.run().unwrap();
+        assert!(report.completed, "{:?}", report.errors);
+        assert!(store.get_parts(1).is_none());
+        runner.destination.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(store_dir);
     }
 }
