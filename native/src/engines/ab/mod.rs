@@ -15,6 +15,7 @@ pub mod http_part_downloader;
 pub mod job_runner;
 pub mod part;
 pub mod part_store;
+pub mod queue;
 pub mod response;
 pub mod split;
 
@@ -36,5 +37,6 @@ pub use part::{
     SAFE_ZONE_SIZE,
 };
 pub use part_store::PartListFileStorage;
+pub use queue::{DownloadQueue, QueueControl, QueueModel, ScheduleTimes, ShakeResult};
 pub use response::{ContentRangeValue, HttpResponseInfo};
 pub use split::split_to_range;
