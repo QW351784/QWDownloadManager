@@ -27,6 +27,16 @@ impl HttpResponseMeta {
     pub fn is_success(&self) -> bool {
         (200..=299).contains(&self.status_code)
     }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn is_redirected(&self) -> bool {
+        self.final_url.as_deref().is_some_and(|url| !url.is_empty())
+    }
 }
 
 /// 上游 `HttpResponse`：元信息 + 可取消的响应体。

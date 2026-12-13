@@ -5,6 +5,8 @@
 //! 保存平台相关的随机写句柄。
 
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -153,6 +155,9 @@ pub struct HttpTaskContext {
     pub final_url: Mutex<Option<String>>,
     pub fills_gaps: AtomicBool,
     pub allocation: PartAllocation,
+    /// 下载的共享随机写句柄；暂停/失败/完成后永久关闭。
+    pub output: Mutex<Option<Arc<Mutex<File>>>>,
+    pub output_closed: AtomicBool,
 }
 
 impl HttpTaskContext {
@@ -185,6 +190,8 @@ impl HttpTaskContext {
             final_url: Mutex::new(None),
             fills_gaps: AtomicBool::new(false),
             allocation: PartAllocation::new(),
+            output: Mutex::new(None),
+            output_closed: AtomicBool::new(false),
         }
     }
 
@@ -230,6 +237,73 @@ impl HttpTaskContext {
             headers.insert("If-Range".into(), validator);
         }
         headers
+    }
+
+    /// 上游 `HttpTaskContext.output(open)`：惰性打开共享写句柄。
+    pub fn output(&self) -> io::Result<Option<Arc<Mutex<File>>>> {
+        if self.output_closed.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut output = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(file) = output.as_ref() {
+            return Ok(Some(file.clone()));
+        }
+        let path = self.part_file();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)?;
+        if let Some(size) = self.total_size() {
+            if size > 0 && !self.allocation.is_active() && file.metadata()?.len() == 0 {
+                file.set_len(size as u64)?;
+            }
+        }
+        self.temp_file_created.store(true, Ordering::SeqCst);
+        let file = Arc::new(Mutex::new(file));
+        *output = Some(file.clone());
+        Ok(Some(file))
+    }
+
+    /// 上游 `closeOutput()`：等待进行中的写入结束后关闭，且不再重开。
+    pub fn close_output(&self) {
+        self.output_closed.store(true, Ordering::SeqCst);
+        let file = self.output.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(file) = file {
+            let _ = file.lock().unwrap_or_else(|e| e.into_inner()).flush();
+        }
+    }
+
+    /// 按绝对偏移写入；`PartAllocation` 填盘期间先等待。
+    pub fn write_at(&self, offset: i64, data: &[u8]) -> io::Result<()> {
+        self.allocation.wait_writes_allowed(|| {
+            self.stop_flag.load(Ordering::SeqCst) || self.completed.load(Ordering::SeqCst)
+        })?;
+        let Some(file) = self.output()? else {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "part file output is closed",
+            ));
+        };
+        let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+        file.seek(SeekFrom::Start(offset.max(0) as u64))?;
+        file.write_all(data)
+    }
+
+    pub fn flush_output(&self) -> io::Result<()> {
+        let file = self
+            .output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(file) = file {
+            file.lock().unwrap_or_else(|e| e.into_inner()).flush()?;
+        }
+        Ok(())
     }
 
     /// 上游 `piecesMakeUpFile`：已知长度时分片必须从 0 到 size 连续且全部完成。
