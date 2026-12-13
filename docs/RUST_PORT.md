@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | Ghost Downloader 3 | Python | HTTP 执行层 1:1（同步 4.6.6 / http_pack 1.2.6） | 任务模型、断点路径、`_runSubworker` 三分支、`_supervise`、`_autoSpeedUp`、Range 降级、单次读 30s 超时、1.2.6 的 `buildClient` 身份头过滤（显式 UA 优先、auto/raw 才透传来源 UA、具体指纹过滤 `sec-ch-ua`）已完成；BT/eD2k/FTP、yt-dlp、浏览器接管待移植 |
 | 2 | Gopeed | Go | HTTP 执行层已接入 | 配置/选项/If-Range、Fetcher 状态机、慢启动、重试策略、Resolve、Range 分段与单流降级已落，`run_gopeed_task` 已接任务层与全局限速，完成校验和（md5/sha1/sha256）、`UseServerCtime` 文件时间回写、Resolve 响应体预取复用（`asyncPrefetch`/`stopPrefetchAndCopyData`/`resolveDataPos`）、连接 `Stats()`（`averageConnectionTotal`、终态完成标记、预取聚合连接）、`TimeoutReader` 单次读无进展超时（15s，接入 Range/顺序流/预取三条读取路径）已移植；有预取前缀时钉住 `If-Range` 已在进程内生效（资源变化退回整份 200），跨进程续传探测（`.gopeed` 记录）、暂停/恢复、BT/磁力待移植 |
-| 3 | AB Download Manager | Kotlin | HTTP 执行层 1:1（v1.12.0） | 响应信息/Content-Range、`RangedPart`、`PartSplitSupport`、`HttpPartDownloader` 10 次重试、`HttpDownloadItem`、`splitToRange`、`HttpDownloadJob` 的分片创建/校验/重试计数已 1:1；新增 `beginDownloadParts` 调度（补足/动态切分/收缩）、`onPartStatusChanged`、`PartListFileStorage` 原子 JSON 持久化、`SimpleDownloadDestination` 随机写、`AbJobRunner` 多线程执行、`ReqwestAbClient` Range/HEAD 探测、启动前文件校验；队列、暂停/恢复、限速接线、Flutter 入口待移植 |
+| 3 | AB Download Manager | Kotlin | HTTP 执行层 1:1（v1.12.0） | 响应信息/Content-Range、`RangedPart`、`PartSplitSupport`、`HttpPartDownloader` 10 次重试、`HttpDownloadItem`、`splitToRange`、`HttpDownloadJob` 的分片创建/校验/重试计数已 1:1；新增 `beginDownloadParts` 调度（补足/动态切分/收缩）、`onPartStatusChanged`、`PartListFileStorage` 原子 JSON 持久化、`SimpleDownloadDestination` 随机写、`AbJobRunner` 多线程执行、`ReqwestAbClient` Range/HEAD 探测、启动前文件校验；`DownloadQueue` 并发上限、空队列停止、取消/裁剪集合、上下移动与交换顺序已落；暂停/恢复、限速接线、Flutter 入口待移植 |
 | 4 | XDM / JDownloader 2 | Kotlin/Java | 近似可用，排队 1:1 | 下载核心、协议层；JDownloader hoster 插件做兼容接口 |
 | 5 | Motrix / Persepolis | JS/Python + aria2 | 近似可用，排队 1:1 | 外壳可翻；aria2 是 C++，用 Rust 引擎替代 |
 | 6 | MDM / DLMan / Risuko / FLUXDOWN | Rust | 近似可用，排队 1:1 | 多连接、Tauri、BT/eD2k/FTP、工作窃取 |
@@ -39,6 +39,7 @@
 - `native/src/engines/ab/destination.rs` — 上游 `destination/SimpleDownloadDestination.kt`：按分片偏移随机写同一文件、独立写入器、flush/set_len。
 - `native/src/engines/ab/job_runner.rs` — 上游 `HttpDownloadJob.startDownload()`：`AbJobRunner` 按调度计划起线程、共享 `FileDestination`、合并分片进度、启动前 `isDownloadedPartsIsValid` 不合格则重置分片、完成后删除分片记录。
 - `native/src/engines/ab/client.rs` — 上游 `HttpDownloaderClient`/OkHttp：`ReqwestAbClient` 的 Range 连接、headers/Referer/Basic/UA、`probe` 先 HEAD 0-255 再退全量 HEAD。
+- `native/src/engines/ab/queue.rs` — 上游 `queue/DownloadQueue.kt`/`ManualDownloadQueue.kt`/`QueueModel`/`ScheduleTimes`：并发上限、`actualShake` 启动/裁剪、空队列自动停止、取消/裁剪集合、`move`/`swap`、`nearestDayOfWork`。
 - `native/src/engines/ab/download_item.rs` — 上游 `HttpDownloadItem.kt`/`HttpDownloadCredentials.kt`/`DownloadStatus.kt`/`DownloadJobStatus.kt`：字段与默认值、`createWithCredentials`、`applyFrom`、`withHttpCredentials`、URL 校验、状态到下载状态的映射。
 - `native/src/engines/ab/split.rs` — 上游 `utils/SplitToRange.kt`：最小分片数、最大连接数取小、余数从首片开始每片 +1，区间连续覆盖 `0..size-1`。
 - `native/src/engines/ab/connection.rs` — 上游 `Connection.kt`/`HttpDownloaderClient.kt`：`Connection`、`HttpCredentials`、`DestWriter`、`SpeedLimiter`、`AbError`，`expectSuccess` 与限速器按 `fold` 顺序包装。
