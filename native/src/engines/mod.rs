@@ -9,6 +9,7 @@ pub mod ab;
 pub mod ghost;
 pub mod gopeed;
 pub mod timeout_reader;
+pub mod xdm;
 
 /// 上游引擎来源。用于任务记录、引擎选择和许可证归属。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -29,6 +29,12 @@
   - 移植文件：`native/src/engines/ab/response.rs`、`native/src/engines/ab/part.rs`、`native/src/engines/ab/connection.rs`、`native/src/engines/ab/http_part_downloader.rs`、`native/src/engines/ab/download_item.rs`、`native/src/engines/ab/download_job.rs`、`native/src/engines/ab/split.rs`
   - 说明：按 Apache-2.0 与 AGPL-3.0 兼容方式并入本项目，保留上游版权与许可证声明。
 
+- **Xtreme Download Manager（XDM）** — https://github.com/subhra74/xdm
+  - Copyright © Subhra Das Gupta
+  - 许可证：GPL-3.0-or-later，附 XDM 官方商店构建附加条款（`xdm-android/NOTICE`）；本项目仅移植桌面下载核心，不包含该附加条款相关代码。
+  - 移植文件：`native/src/engines/xdm/models.rs`、`native/src/engines/xdm/allocation.rs`、`native/src/engines/xdm/retry.rs`、`native/src/engines/xdm/response.rs`
+  - 说明：按 GPL-3.0-or-later 与 AGPL-3.0 兼容方式并入本项目，保留上游版权与许可证声明。
+
 - **Ghost Downloader 3** — https://github.com/XiaoYouChR/Ghost-Downloader-3
   - Copyright © 2023-2026 XiaoYouChR
   - 许可证：GPL-3.0
