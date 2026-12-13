@@ -6,9 +6,15 @@
 //!
 //! 当前批次：HTTP 响应信息、Content-Range 解析、分片模型与安全区分裂。
 
+pub mod connection;
+pub mod http_part_downloader;
 pub mod part;
 pub mod response;
 
+pub use connection::{
+    AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient, SpeedLimiter,
+};
+pub use http_part_downloader::{HttpPartDownloader, PART_MAX_TRIES, RETRY_DELAY};
 pub use part::{
     DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart,
     SAFE_ZONE_SIZE,
