@@ -6,9 +6,12 @@
 
 pub mod config;
 pub mod error_code;
+pub mod filename;
+pub mod http;
 pub mod limits;
 pub mod options;
 pub mod proxy;
+pub mod resume_meta;
 pub mod routing;
 pub mod stats;
 pub mod task;
