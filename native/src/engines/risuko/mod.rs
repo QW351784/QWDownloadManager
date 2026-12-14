@@ -4,8 +4,13 @@
 //! 字段名、常量、错误语义与 aria2 兼容的 RPC 输出形态，
 //! 再把异步执行层接到本项目的线程任务调度上。
 
+pub mod stats;
 pub mod task;
 
+pub use stats::{
+    DownloadStatsManager, DownloadStatsMinuteInput, DownloadStatsQuery, DownloadStatsStore,
+    DownloadStatsTaskInput, DownloadStatsView, StatsStorage,
+};
 pub use task::{
     disk_component, generate_gid, is_invisible_format_char, now_ms, ChunkProgress, DownloadFile,
     DownloadTask, Ed2kKadTaskStatus, FileStamp, FileUri, M3u8StagingMigration, MirrorStat,
