@@ -8,6 +8,7 @@ use serde_json::json;
 pub mod ab;
 pub mod ghost;
 pub mod gopeed;
+pub mod risuko;
 pub mod timeout_reader;
 pub mod xdm;
 
@@ -337,8 +338,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'L',
         kind: EngineKind::Risuko,
         name: "Risuko",
-        desc: "Rust 引擎 · BT/eD2k/FTP · 近似 HTTP",
-        status: EngineStatus::Approx,
+        desc: "Rust 引擎 · 任务模型/状态位图 RPC 1:1 · 调度层待接",
+        status: EngineStatus::Translating,
     },
     EngineDef {
         letter: 'M',

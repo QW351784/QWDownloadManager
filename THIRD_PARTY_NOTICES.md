@@ -23,6 +23,13 @@
 
 ## 源码移植
 
+- **Risuko** — https://github.com/YueMiyuki/Risuko
+  - Copyright © YueMiyuki and Risuko contributors
+  - 许可证：MIT
+  - 移植文件：`native/src/engines/risuko/task.rs`
+  - 说明：任务状态/类型枚举、`RpcKeyMask` 位图、`DownloadTask` 全字段与序列化键名、各 `new_*` 构造、`to_rpc_status_masked` 输出、`TaskFileStamp`、`fs_component` 文件名清洗、`generate_gid` 均按上游 `crates/risuko-engine/src/engine/task.rs`（commit 5e2c66c）逐行搬运。
+
+
 - **AB Download Manager** — https://github.com/amir1376/ab-download-manager
   - Copyright © Amir Hossein Abdolmotallebi
   - 许可证：Apache-2.0
