@@ -23,6 +23,9 @@ const FILL_BYTES: usize = 64 * 1024;
 
 /// 网络客户端抽象；真实实现见后续 `client.rs`，测试用假实现。
 pub trait XdmHttpClient: Send + Sync {
+    /// 上游 `httpClient.close()`：关闭连接池，打断正在进行的请求。
+    fn close(&self) {}
+
     /// `end` 为开区间上界（等价上游 `Range(start, end - 1)`）。
     fn get_response(
         &self,
@@ -331,11 +334,7 @@ impl HttpChunkRetriever {
                 return CopyResult::Cancel;
             }
             let (remaining, status) = {
-                let chunks = self
-                    .context
-                    .chunks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let chunks = self.context.chunks.lock();
                 let Some(chunk) = chunks.get(&self.id) else {
                     return CopyResult::Cancel;
                 };
@@ -344,14 +343,7 @@ impl HttpChunkRetriever {
             if status == ChunkStatus::Finished {
                 return CopyResult::Done;
             }
-            let Some(_chunk) = self
-                .context
-                .chunks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&self.id)
-                .cloned()
-            else {
+            let Some(_chunk) = self.context.chunks.lock().get(&self.id).cloned() else {
                 return CopyResult::Cancel;
             };
             if remaining <= 0 {
@@ -384,11 +376,7 @@ impl HttpChunkRetriever {
                 };
             }
             let offset = {
-                let chunks = self
-                    .context
-                    .chunks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let chunks = self.context.chunks.lock();
                 let Some(chunk) = chunks.get(&self.id) else {
                     return CopyResult::Cancel;
                 };
@@ -401,11 +389,7 @@ impl HttpChunkRetriever {
                 return CopyResult::DiskError;
             }
             {
-                let chunks = self
-                    .context
-                    .chunks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let chunks = self.context.chunks.lock();
                 let Some(chunk) = chunks.get(&self.id) else {
                     return CopyResult::Cancel;
                 };
@@ -445,11 +429,7 @@ impl HttpChunkRetriever {
                 return CopyResult::Cancel;
             }
             let offset = {
-                let chunks = self
-                    .context
-                    .chunks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let chunks = self.context.chunks.lock();
                 let Some(chunk) = chunks.get(&self.id) else {
                     return CopyResult::Cancel;
                 };
@@ -462,11 +442,7 @@ impl HttpChunkRetriever {
                 return CopyResult::DiskError;
             }
             {
-                let chunks = self
-                    .context
-                    .chunks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let chunks = self.context.chunks.lock();
                 let Some(chunk) = chunks.get(&self.id) else {
                     return CopyResult::Cancel;
                 };
@@ -481,11 +457,7 @@ impl HttpChunkRetriever {
     }
 
     fn request_data(&self) -> Option<RequestData> {
-        let chunks = self
-            .context
-            .chunks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let chunks = self.context.chunks.lock();
         let chunk = chunks.get(&self.id)?;
         Some(RequestData {
             url: self.context.url(),
@@ -511,18 +483,13 @@ impl HttpChunkRetriever {
         self.context
             .chunks
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .get(&self.id)
             .map(|chunk| chunk.downloaded())
             .unwrap_or(0)
     }
 
     fn mark_downloading(&self) {
-        let chunks = self
-            .context
-            .chunks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let chunks = self.context.chunks.lock();
         if let Some(chunk) = chunks.get(&self.id) {
             let mut status = chunk.status.lock().unwrap_or_else(|e| e.into_inner());
             if *status == ChunkStatus::Ready {
@@ -532,27 +499,31 @@ impl HttpChunkRetriever {
     }
 
     fn finish_chunk(&self) {
-        let chunks = self
-            .context
-            .chunks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(chunk) = chunks.get(&self.id) {
-            let mut status = chunk.status.lock().unwrap_or_else(|e| e.into_inner());
-            if *status != ChunkStatus::Finished {
-                *status = ChunkStatus::Finished;
-                self.controller.on_chunk_finished(self.id);
+        // 上游在 `context.read {}` / `isAlreadyDone` 里改完状态才回调；回调会取写锁，
+        // 所以这里先放开分片表，再通知调度层（Rust 的 Mutex 不可重入）。
+        let changed = {
+            let chunks = self.context.chunks.lock();
+            match chunks.get(&self.id) {
+                Some(chunk) => {
+                    let mut status = chunk.status.lock().unwrap_or_else(|e| e.into_inner());
+                    if *status != ChunkStatus::Finished {
+                        *status = ChunkStatus::Finished;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => false,
             }
+        };
+        if changed {
+            self.controller.on_chunk_finished(self.id);
         }
     }
 
     fn chunk_failed(&self, error: DownloadError) {
         {
-            let chunks = self
-                .context
-                .chunks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let chunks = self.context.chunks.lock();
             if let Some(chunk) = chunks.get(&self.id) {
                 chunk.set_status(ChunkStatus::Failed);
             }
@@ -570,11 +541,7 @@ impl HttpChunkRetriever {
 
     /// 上游 `isAlreadyDone`：恢复时把已下满但状态仍是 Downloading 的分片标成 Finished。
     fn is_already_done(&self) -> bool {
-        let chunks = self
-            .context
-            .chunks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let chunks = self.context.chunks.lock();
         let Some(chunk) = chunks.get(&self.id) else {
             return true;
         };
@@ -597,11 +564,7 @@ impl HttpChunkRetriever {
         if self.context.stop_flag.load(Ordering::SeqCst) {
             return true;
         }
-        let chunks = self
-            .context
-            .chunks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let chunks = self.context.chunks.lock();
         let Some(chunk) = chunks.get(&self.id) else {
             return true;
         };
@@ -747,7 +710,7 @@ mod tests {
         ));
         ctx.set_total_size(Some(body_len));
         let chunk = Arc::new(Chunk::new(0, 0, body_len));
-        ctx.chunks.lock().unwrap().insert(0, chunk.clone());
+        ctx.chunks.lock().insert(0, chunk.clone());
         (ctx, chunk, dir)
     }
 

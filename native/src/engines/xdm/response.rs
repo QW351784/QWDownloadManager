@@ -49,4 +49,9 @@ impl HttpResponseReader {
     pub fn new(meta: HttpResponseMeta, source: Box<dyn Read + Send>) -> Self {
         Self { meta, source }
     }
+
+    /// 上游 `inputStream.read(buf, offset, length)`。
+    pub fn read_some(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.source.read(buffer)
+    }
 }

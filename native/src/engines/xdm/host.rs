@@ -1,0 +1,160 @@
+//! 上游 `downloaders/DownloadHost.kt` 与 `downloaders/Models.kt` 中下载与进度类型的
+//! 逐行移植。
+//!
+//! Kotlin 的 `DownloadHost : FileProvider` 接口在 Rust 里落成一个 trait：宿主负责
+//! 目录可写检测、FAT32/exFAT 空洞检测、距里发布（rename）与所有进度回调。
+
+use std::path::Path;
+
+use super::models::HeaderMap;
+use super::progress::{SegmentProgress, SlotProgress};
+use super::retry::DownloadError;
+
+/// 上游 `DownloadType`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadType {
+    Http,
+    Hls,
+    Dash,
+    Torrent,
+    Batch,
+}
+
+impl DownloadType {
+    /// 上游 `StableId.id`。
+    pub fn id(&self) -> i32 {
+        match self {
+            DownloadType::Http => 1,
+            DownloadType::Hls => 2,
+            DownloadType::Dash => 3,
+            DownloadType::Torrent => 4,
+            DownloadType::Batch => 5,
+        }
+    }
+}
+
+/// 上游 `PauseEvent`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseEvent {
+    PausedByUser,
+    PausedBySystem,
+}
+
+/// 上游 `CommitResult`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitResult {
+    Success {
+        file_name: String,
+        output_dir: String,
+    },
+    Failed(DownloadError),
+}
+
+/// 上游 `HttpDownloadTaskInfo`，只保留 HTTP 下载用到的字段。
+#[derive(Clone, Debug)]
+pub struct HttpDownloadTaskInfo {
+    pub id: i64,
+    pub url: String,
+    pub file_name: String,
+    pub respect_file_name: bool,
+    pub cookie: Option<String>,
+    pub headers: Option<HeaderMap>,
+    pub origin: Option<String>,
+    pub category_id: Option<String>,
+    /// 下载写入并发布的目录；分片文件路径由它与 id 派生。
+    pub target_folder: String,
+    pub max_piece: i32,
+    pub known_file_size: Option<i64>,
+}
+
+/// 上游 `partFileName(id)`：`.<id 十六进制>.xdm-part`，无真实扩展名。
+pub fn part_file_name(id: i64) -> String {
+    format!(".{:x}.xdm-part", id as u64)
+}
+
+/// 上游 `DownloadStatusInfo.InitInfo`。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InitInfo {
+    pub id: i64,
+    pub url: String,
+    pub is_redirect: bool,
+    pub file_size: Option<i64>,
+    pub content_disposition: Option<String>,
+    pub content_type: Option<String>,
+}
+
+/// 上游 `DownloadStatusInfo.ProgressInfo`（去掉 torrent/batch 专用计数）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProgressInfo {
+    pub id: i64,
+    pub progress: i32,
+    pub speed: f32,
+    pub eta: i64,
+    pub downloaded: i64,
+    pub segments: Vec<SegmentProgress>,
+    pub slots: Vec<SlotProgress>,
+    pub files_done: i32,
+    pub failed_files: i32,
+    pub files_total: i32,
+    /// 全部连接都在等服务器时的下一次重试时刻（毫秒），0 表示没在等。
+    pub retry_at: i64,
+}
+
+/// 向上游 `DownloadStatusInfo.FinalInfo` 提供的数据。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FinalInfo {
+    pub id: i64,
+    pub file_size: i64,
+    pub final_file_name: String,
+    pub final_output_folder: String,
+}
+
+/// 上游 `DownloadHost : FileProvider`。
+pub trait DownloadHost: Send + Sync {
+    fn app_dir(&self) -> &str;
+
+    fn apply_speed_limit(&self) -> bool;
+
+    fn speed_limit(&self) -> i64;
+
+    fn on_download_activated(&self, id: i64);
+
+    fn on_download_init(&self, data: &InitInfo, download_type: DownloadType);
+
+    fn on_download_progress(&self, event: &ProgressInfo);
+
+    fn on_download_success(&self, event: &FinalInfo);
+
+    fn on_download_failed(&self, id: i64, error: DownloadError);
+
+    fn on_download_paused(&self, id: i64, event: PauseEvent);
+
+    fn on_allocate_progress(&self, _id: i64, _percent: i32) {}
+
+    /// 上游 `partFile.folder.prepareForWriting()`。
+    fn prepare_for_writing(&self, folder: &Path) -> bool;
+
+    /// 上游 `folder.fillsGaps()`：磁盘无空洞（FAT32/exFAT）时为 true。
+    fn fills_gaps(&self, folder: &Path) -> bool;
+
+    /// 上游 `commitOutputFile(id, part, downloadType)`：把分片文件发布成最终名字。
+    fn commit_output_file(&self, id: i64, part: &Path, download_type: DownloadType)
+        -> CommitResult;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_file_name_is_id_based_hex() {
+        assert_eq!(part_file_name(255), ".ff.xdm-part");
+        assert_eq!(part_file_name(1), ".1.xdm-part");
+    }
+
+    #[test]
+    fn download_type_ids_match_upstream() {
+        assert_eq!(DownloadType::Http.id(), 1);
+        assert_eq!(DownloadType::Batch.id(), 5);
+    }
+}

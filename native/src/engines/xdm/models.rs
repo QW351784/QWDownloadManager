@@ -7,14 +7,104 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use super::allocation::PartAllocation;
 use super::response::HttpResponseReader;
 
 pub type HeaderMap = HashMap<String, String>;
+
+/// 分片表。持锁期间会记录线程号；等待超过 2 秒未拿到时打印持锁线程，
+/// 便于定位 Rust 版（非重入锁）与上游可重入读写锁的差异。
+#[derive(Debug, Default)]
+pub struct ChunkTable {
+    inner: Mutex<HashMap<i64, Arc<Chunk>>>,
+    holder: AtomicU64,
+}
+
+fn thread_tag() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::thread::current().id().hash(&mut hasher);
+    hasher.finish()
+}
+
+impl ChunkTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn lock(&self) -> ChunkTableGuard<'_> {
+        let me = thread_tag();
+        let start = std::time::Instant::now();
+        loop {
+            match self.inner.try_lock() {
+                Ok(guard) => {
+                    self.holder.store(me, Ordering::SeqCst);
+                    return ChunkTableGuard {
+                        inner: guard,
+                        holder: &self.holder,
+                        me,
+                    };
+                }
+                Err(TryLockError::Poisoned(error)) => {
+                    self.holder.store(me, Ordering::SeqCst);
+                    return ChunkTableGuard {
+                        inner: error.into_inner(),
+                        holder: &self.holder,
+                        me,
+                    };
+                }
+                Err(TryLockError::WouldBlock) => {
+                    if start.elapsed().as_millis() >= 2000 {
+                        debug_lock_wait(me, self.holder.load(Ordering::SeqCst));
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        }
+    }
+}
+
+/// 只在 debug 构建里提示长时间等锁，用于发现同线程重入（release 构建无输出）。
+fn debug_lock_wait(me: u64, holder: u64) {
+    #[cfg(debug_assertions)]
+    eprintln!("[chunk-table] thread {me} waits for {holder}");
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (me, holder);
+    }
+}
+
+pub struct ChunkTableGuard<'a> {
+    inner: MutexGuard<'a, HashMap<i64, Arc<Chunk>>>,
+    holder: &'a AtomicU64,
+    me: u64,
+}
+
+impl Deref for ChunkTableGuard<'_> {
+    type Target = HashMap<i64, Arc<Chunk>>;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl DerefMut for ChunkTableGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl Drop for ChunkTableGuard<'_> {
+    fn drop(&mut self) {
+        if self.holder.load(Ordering::SeqCst) == self.me {
+            self.holder.store(0, Ordering::SeqCst);
+        }
+    }
+}
 
 /// 上游 `ChunkConfirmedData`。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,6 +173,8 @@ pub struct Chunk {
     pub synced: AtomicI64,
     /// 该分片当前读取的响应取消标记；未保存。
     pub response_cancel: Arc<AtomicBool>,
+    /// 该分片此刻是否持有打开的响应（上游 `response != null`）。
+    pub response_active: AtomicBool,
 }
 
 impl Chunk {
@@ -96,6 +188,7 @@ impl Chunk {
             last_take_over: AtomicI64::new(0),
             synced: AtomicI64::new(0),
             response_cancel: Arc::new(AtomicBool::new(false)),
+            response_active: AtomicBool::new(false),
         }
     }
 
@@ -136,7 +229,7 @@ impl Chunk {
 /// 上游 `HttpTaskContext`。共享写入句柄由执行层持有，这里只保留可序列化状态。
 pub struct HttpTaskContext {
     pub id: i64,
-    pub chunks: Mutex<HashMap<i64, Arc<Chunk>>>,
+    pub chunks: ChunkTable,
     pub init: AtomicBool,
     pub total_size: Mutex<Option<i64>>,
     pub downloaded: AtomicI64,
@@ -171,7 +264,7 @@ impl HttpTaskContext {
     ) -> Self {
         Self {
             id,
-            chunks: Mutex::new(HashMap::new()),
+            chunks: ChunkTable::new(),
             init: AtomicBool::new(false),
             total_size: Mutex::new(None),
             downloaded: AtomicI64::new(0),
@@ -294,6 +387,19 @@ impl HttpTaskContext {
         file.write_all(data)
     }
 
+    /// 不等待 `PartAllocation` 的写入：填盘线程自己走这条路径（上游取 `Guarded.inner`）。
+    pub fn write_at_raw(&self, offset: i64, data: &[u8]) -> io::Result<()> {
+        let Some(file) = self.output()? else {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "part file output is closed",
+            ));
+        };
+        let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+        file.seek(SeekFrom::Start(offset.max(0) as u64))?;
+        file.write_all(data)
+    }
+
     pub fn flush_output(&self) -> io::Result<()> {
         let file = self
             .output
@@ -308,13 +414,22 @@ impl HttpTaskContext {
 
     /// 上游 `piecesMakeUpFile`：已知长度时分片必须从 0 到 size 连续且全部完成。
     pub fn pieces_make_up_file(&self, actual_file_length: i64) -> bool {
+        let chunks = self.chunks.lock();
+        self.pieces_make_up_file_with(&chunks, actual_file_length)
+    }
+
+    /// 上游 `piecesMakeUpFile`，由已持有分片表的调用方使用。
+    pub fn pieces_make_up_file_with(
+        &self,
+        chunks: &HashMap<i64, Arc<Chunk>>,
+        actual_file_length: i64,
+    ) -> bool {
         let Some(size) = self.total_size() else {
             return true;
         };
         if actual_file_length != size {
             return false;
         }
-        let chunks = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
         let mut sorted: Vec<_> = chunks.values().cloned().collect();
         sorted.sort_by_key(|chunk| chunk.offset);
         let mut next = 0i64;
@@ -372,7 +487,7 @@ mod tests {
     fn pieces_make_up_file_requires_contiguous_complete_ranges() {
         let ctx = HttpTaskContext::new(1, "http://x", None, None, "/tmp", "a");
         ctx.set_total_size(Some(10));
-        let mut chunks = ctx.chunks.lock().unwrap();
+        let mut chunks = ctx.chunks.lock();
         let first = Chunk::with_downloaded(1, 0, 5, 5);
         first.set_status(ChunkStatus::Finished);
         let second = Chunk::with_downloaded(2, 5, 5, 5);
@@ -384,7 +499,6 @@ mod tests {
         assert!(!ctx.pieces_make_up_file(9));
         ctx.chunks
             .lock()
-            .unwrap()
             .get(&2)
             .unwrap()
             .downloaded

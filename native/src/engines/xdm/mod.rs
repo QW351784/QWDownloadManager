@@ -7,10 +7,16 @@
 
 pub mod allocation;
 pub mod client;
+pub mod downloader;
+pub mod host;
 pub mod models;
+pub mod progress;
 pub mod response;
 pub mod retriever;
 pub mod retry;
+pub mod speed;
+pub mod state;
+pub mod tail_racer;
 
 pub use allocation::PartAllocation;
 pub use client::ReqwestXdmClient;
@@ -26,3 +32,9 @@ pub use retry::{
     classify, is_link_expired_status, retry_after_ms, DownloadClock, DownloadError, PartRetry,
     RetryDecision, RetryTimings, Trouble,
 };
+
+/// 上游 `RACE_MAX_BYTES`：尾块抢占最多读这么多（正好是不能拆分的上限）。
+pub const RACE_MAX_BYTES: i64 = 256 * 1024;
+
+/// 上游 `PartAllocation.MIN_BYTES` 的便捷别名。
+pub const MIN_SPLIT_BYTES: i64 = 256 * 1024;
