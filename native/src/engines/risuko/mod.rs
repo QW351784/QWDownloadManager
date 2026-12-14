@@ -16,6 +16,7 @@ pub mod routing;
 pub mod stats;
 pub mod task;
 pub mod upload;
+pub mod uri_selector;
 
 pub use error_code::{classify_error, ErrorCode};
 pub use stats::{

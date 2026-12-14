@@ -10,10 +10,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use serde_json::{Map, Value};
-
-use super::filename::{is_invisible_format_char, safe_filename, truncate_filename};
 
 const PART_SUFFIX: &str = ".part";
 const DEFAULT_MIN_SPLIT_SIZE: u64 = 1024 * 1024;
@@ -386,6 +385,244 @@ struct ProbeResult {
     final_url: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// 分片队列：1:1 移植自上游 `engine/http.rs` 的 `Piece` / `PieceQueue`（432–580）。
+// 差异仅在并发原语：上游用 `tokio::sync::Notify` 异步等待，这里用
+// `Mutex<u64>` 世代计数 + `Condvar` 做等价阻塞等待，语义（不漏唤醒、只在
+// 有 in-flight 且无空闲分片时等待）保持一致。
+// ---------------------------------------------------------------------------
+
+const PIECE_FREE: u8 = 0;
+const PIECE_INFLIGHT: u8 = 1;
+const PIECE_DONE: u8 = 2;
+
+pub(crate) struct Piece {
+    pub(crate) offset: u64,
+    pub(crate) length: u32,
+    pub(crate) completed: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    state: std::sync::atomic::AtomicU8,
+}
+
+pub(crate) struct PieceQueue {
+    pub(crate) pieces: Vec<Piece>,
+    pub(crate) piece_size: u64,
+    next_hint: std::sync::atomic::AtomicUsize,
+    free_count: std::sync::atomic::AtomicUsize,
+    inflight_count: std::sync::atomic::AtomicUsize,
+    done_count: std::sync::atomic::AtomicUsize,
+    changed: (std::sync::Mutex<u64>, std::sync::Condvar),
+}
+
+impl PieceQueue {
+    #[cfg(test)]
+    fn new(content_length: u64) -> Self {
+        Self::with_piece_size(content_length, PIECE_SIZE)
+    }
+
+    pub(crate) fn with_piece_size(content_length: u64, piece_size: u64) -> Self {
+        assert!(content_length > 0);
+        let n = content_length.div_ceil(piece_size) as usize;
+        let mut pieces = Vec::with_capacity(n);
+        for i in 0..n {
+            let offset = i as u64 * piece_size;
+            let length = std::cmp::min(piece_size, content_length - offset) as u32;
+            pieces.push(Piece {
+                offset,
+                length,
+                completed: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                state: std::sync::atomic::AtomicU8::new(PIECE_FREE),
+            });
+        }
+        Self {
+            pieces,
+            piece_size,
+            next_hint: std::sync::atomic::AtomicUsize::new(0),
+            free_count: std::sync::atomic::AtomicUsize::new(n),
+            inflight_count: std::sync::atomic::AtomicUsize::new(0),
+            done_count: std::sync::atomic::AtomicUsize::new(0),
+            changed: (std::sync::Mutex::new(0), std::sync::Condvar::new()),
+        }
+    }
+
+    pub(crate) fn claim_next(&self) -> Option<usize> {
+        let n = self.pieces.len();
+        if n == 0 || self.free_count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let start = self.next_hint.load(Ordering::Relaxed) % n;
+        for di in 0..n {
+            let i = (start + di) % n;
+            let p = &self.pieces[i];
+            if p.state
+                .compare_exchange(
+                    PIECE_FREE,
+                    PIECE_INFLIGHT,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                self.free_count.fetch_sub(1, Ordering::AcqRel);
+                self.inflight_count.fetch_add(1, Ordering::AcqRel);
+                self.next_hint.store(i + 1, Ordering::Relaxed);
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn transition_state(&self, idx: usize, next: u8) {
+        let prev = self.pieces[idx].state.swap(next, Ordering::AcqRel);
+        if prev == next {
+            return;
+        }
+        match prev {
+            PIECE_FREE => {
+                self.free_count.fetch_sub(1, Ordering::AcqRel);
+            }
+            PIECE_INFLIGHT => {
+                self.inflight_count.fetch_sub(1, Ordering::AcqRel);
+            }
+            PIECE_DONE => {
+                self.done_count.fetch_sub(1, Ordering::AcqRel);
+            }
+            _ => {}
+        }
+        match next {
+            PIECE_FREE => {
+                self.free_count.fetch_add(1, Ordering::AcqRel);
+            }
+            PIECE_INFLIGHT => {
+                self.inflight_count.fetch_add(1, Ordering::AcqRel);
+            }
+            PIECE_DONE => {
+                self.done_count.fetch_add(1, Ordering::AcqRel);
+            }
+            _ => {}
+        }
+    }
+
+    fn notify_change(&self) {
+        let mut gen = self.changed.0.lock().unwrap_or_else(|e| e.into_inner());
+        *gen = gen.wrapping_add(1);
+        self.changed.1.notify_all();
+    }
+
+    pub(crate) fn release(&self, idx: usize) {
+        self.transition_state(idx, PIECE_FREE);
+        let cur = self.next_hint.load(Ordering::Relaxed);
+        if idx < cur {
+            self.next_hint.store(idx, Ordering::Relaxed);
+        }
+        self.notify_change();
+    }
+
+    pub(crate) fn has_inflight(&self) -> bool {
+        self.inflight_count.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn has_free(&self) -> bool {
+        self.free_count.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn complete(&self, idx: usize) {
+        self.transition_state(idx, PIECE_DONE);
+        self.notify_change();
+    }
+
+    /// 等到「还有 in-flight 分片且已无空闲分片」这一状态发生变化；其它情况立即返回。
+    pub(crate) fn wait_for_change(&self) {
+        self.wait_for_change_timeout(None);
+    }
+
+    /// 带超时版本；返回 true 表示确实等待过（条件成立），false 表示无需等待。
+    pub(crate) fn wait_for_change_timeout(&self, timeout: Option<std::time::Duration>) -> bool {
+        if !(self.has_inflight() && !self.has_free()) {
+            return false;
+        }
+        let mut guard = self.changed.0.lock().unwrap_or_else(|e| e.into_inner());
+        let gen = *guard;
+        while *guard == gen && self.has_inflight() && !self.has_free() {
+            guard = match timeout {
+                Some(t) => match self.changed.1.wait_timeout(guard, t) {
+                    Ok((g, _)) => g,
+                    Err(e) => e.into_inner().0,
+                },
+                None => self
+                    .changed
+                    .1
+                    .wait(guard)
+                    .unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+        true
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.done_count.load(Ordering::Acquire) == self.pieces.len()
+    }
+}
+
+const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_NZB_BODY_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_LOWEST_SPEED_TIMEOUT_SECS: u64 = 30;
+
+/// 1:1 移植自上游 `StallWatchdog`：低于 `lowest-speed-limit` 持续
+/// `lowest-speed-limit-timeout` 秒即置位中止标记。
+#[derive(Clone)]
+pub(crate) struct StallWatchdog {
+    pub(crate) lowest_speed: u64,
+    pub(crate) timeout: std::time::Duration,
+    pub(crate) flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StallWatchdog {
+    pub(crate) fn disabled() -> Self {
+        Self {
+            lowest_speed: 0,
+            timeout: std::time::Duration::ZERO,
+            flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn from_options(options: &Map<String, Value>) -> Self {
+        let lowest_speed = options
+            .get("lowest-speed-limit")
+            .map(super::limits::parse_speed_limit)
+            .unwrap_or(0);
+        let timeout = parse_duration_secs_option(
+            options.get("lowest-speed-limit-timeout"),
+            DEFAULT_LOWEST_SPEED_TIMEOUT_SECS,
+        );
+        Self {
+            lowest_speed,
+            timeout,
+            flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.lowest_speed > 0 && !self.timeout.is_zero()
+    }
+
+    pub(crate) fn tripped(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+}
+
+pub(crate) fn parse_duration_secs_option(v: Option<&Value>, default: u64) -> std::time::Duration {
+    let secs = v
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .unwrap_or(default);
+    std::time::Duration::from_secs(secs)
+}
+
+fn _assert_ordering_imported() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,5 +813,70 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().len(), 8);
         truncate_oversized_part(&file, 16).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn piece_queue_claims_in_order_and_tracks_state() {
+        let q = PieceQueue::new(3 * PIECE_SIZE + 7);
+        assert_eq!(q.pieces.len(), 4);
+        assert_eq!(q.pieces[3].length as u64, 7);
+        assert!(q.has_free() && !q.has_inflight() && !q.is_finished());
+
+        let a = q.claim_next().unwrap();
+        let b = q.claim_next().unwrap();
+        assert_eq!((a, b), (0, 1));
+        assert_eq!(q.free_count.load(Ordering::Acquire), 2);
+        q.complete(a);
+        assert!(q.is_finished() == false);
+        assert_eq!(q.done_count.load(Ordering::Acquire), 1);
+        // 释放后指针回收到更小下标，下次从该处继续
+        q.release(b);
+        assert_eq!(q.claim_next().unwrap(), 1);
+    }
+
+    #[test]
+    fn piece_queue_exhausts_and_reports_finished() {
+        let q = PieceQueue::with_piece_size(2 * PIECE_SIZE, PIECE_SIZE);
+        for _ in 0..2 {
+            let i = q.claim_next().unwrap();
+            q.complete(i);
+        }
+        assert!(q.claim_next().is_none());
+        assert!(q.is_finished());
+    }
+
+    #[test]
+    fn wait_for_change_returns_immediately_without_inflight() {
+        let q = PieceQueue::new(PIECE_SIZE);
+        assert!(!q.wait_for_change_timeout(Some(std::time::Duration::from_millis(5))));
+    }
+
+    #[test]
+    fn wait_for_change_wakes_on_release() {
+        let q = std::sync::Arc::new(PieceQueue::with_piece_size(PIECE_SIZE, PIECE_SIZE));
+        let i = q.claim_next().unwrap();
+        let waiter = std::sync::Arc::clone(&q);
+        let t = std::thread::spawn(move || waiter.wait_for_change());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        q.release(i);
+        t.join().unwrap();
+        assert!(q.has_free());
+    }
+
+    #[test]
+    fn stall_watchdog_parses_options() {
+        let mut m = Map::new();
+        assert!(!StallWatchdog::from_options(&m).is_enabled());
+        m.insert("lowest-speed-limit".into(), Value::from(1024));
+        let w = StallWatchdog::from_options(&m);
+        assert_eq!(w.lowest_speed, 1024);
+        assert_eq!(w.timeout, std::time::Duration::from_secs(30));
+        assert!(w.is_enabled() && !w.tripped());
+        m.insert("lowest-speed-limit-timeout".into(), Value::from(5u64));
+        assert_eq!(
+            StallWatchdog::from_options(&m).timeout,
+            std::time::Duration::from_secs(5)
+        );
+        assert!(!StallWatchdog::disabled().is_enabled());
     }
 }
