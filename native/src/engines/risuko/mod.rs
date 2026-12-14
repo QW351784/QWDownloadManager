@@ -4,9 +4,15 @@
 //! 字段名、常量、错误语义与 aria2 兼容的 RPC 输出形态，
 //! 再把异步执行层接到本项目的线程任务调度上。
 
+pub mod config;
 pub mod error_code;
+pub mod limits;
+pub mod options;
+pub mod proxy;
+pub mod routing;
 pub mod stats;
 pub mod task;
+pub mod upload;
 
 pub use error_code::{classify_error, ErrorCode};
 pub use stats::{

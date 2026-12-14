@@ -1,0 +1,66 @@
+//! 逐行移植自 Risuko `crates/risuko-engine/src/engine/upload/mod.rs` 的分类函数
+//! （v1.6，commit 5e2c66c）。上传管线本身（FTP/SFTP/S3/WebDAV sink）后续再搬。
+
+pub fn resolve_category(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let dot = name.rfind('.')?;
+    if dot == 0 || dot >= name.len() - 1 {
+        return None;
+    }
+    let ext = name[dot..].to_ascii_lowercase();
+    static MUSIC: &[&str] = &[
+        ".aac", ".ape", ".flac", ".m4a", ".mp3", ".ogg", ".wav", ".wma",
+    ];
+    static VIDEO: &[&str] = &[
+        ".avi", ".flv", ".m3u8", ".m4v", ".mkv", ".mov", ".mp4", ".mpg", ".rmvb", ".ts", ".vob",
+        ".wmv",
+    ];
+    static IMAGE: &[&str] = &[
+        ".ai", ".bmp", ".eps", ".fig", ".gif", ".heic", ".icn", ".ico", ".jpeg", ".jpg", ".png",
+        ".psd", ".raw", ".sketch", ".svg", ".tif", ".webp", ".xd",
+    ];
+    static DOCUMENT: &[&str] = &[
+        ".azw3", ".csv", ".doc", ".docx", ".epub", ".key", ".mobi", ".numbers", ".pages", ".pdf",
+        ".ppt", ".pptx", ".txt", ".xls", ".xlsx",
+    ];
+    static COMPRESSED: &[&str] = &[
+        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso",
+    ];
+    static PROGRAM: &[&str] = &[
+        ".exe",
+        ".msi",
+        ".dmg",
+        ".pkg",
+        ".deb",
+        ".rpm",
+        ".appimage",
+        ".apk",
+    ];
+    for &(cat, table) in &[
+        ("music", MUSIC),
+        ("video", VIDEO),
+        ("image", IMAGE),
+        ("document", DOCUMENT),
+        ("compressed", COMPRESSED),
+        ("program", PROGRAM),
+    ] {
+        if table.contains(&ext.as_str()) {
+            return Some(cat.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_category_maps_flv_to_video_and_ignores_typo() {
+        assert_eq!(resolve_category("clip.flv").as_deref(), Some("video"));
+        assert_eq!(resolve_category("song.flac").as_deref(), Some("music"));
+        assert_eq!(resolve_category("not-real.flav"), None);
+    }
+}
