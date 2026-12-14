@@ -301,8 +301,9 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'G',
         kind: EngineKind::Xdm,
         name: "XDM",
-        desc: "Kotlin/Java · 浏览器接管 · 近似 HTTP",
-        status: EngineStatus::Approx,
+        desc:
+            "Kotlin 引擎 · HTTP 分片执行 1:1 · 尾块抢占/暂停恢复/限速/断点状态 · Flutter 入口待接",
+        status: EngineStatus::Translating,
     },
     EngineDef {
         letter: 'H',

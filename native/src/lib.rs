@@ -1039,6 +1039,185 @@ fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
     eng.save(&t);
 }
 
+/// XDM 执行层接入：上游 `HttpDownloaderTask` 的分片拆分、尾块抢占、暂停恢复与发布。
+fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
+    use engines::xdm::downloader::HttpDownloaderTask;
+    use engines::xdm::host::{
+        CommitResult, DownloadHost, DownloadType, FinalInfo, HttpDownloadTaskInfo, InitInfo,
+        PauseEvent, ProgressInfo,
+    };
+    use engines::xdm::retry::DownloadError;
+    use engines::xdm::speed::CoreConfig;
+    use engines::xdm::ReqwestXdmClient;
+
+    /// 把上游 `DownloadHost` 接到 QW 的任务状态与引擎存储。
+    struct XdmTaskHost {
+        eng: Arc<Engine>,
+        t: Arc<Task>,
+        limit_kbps: u64,
+    }
+
+    impl DownloadHost for XdmTaskHost {
+        fn app_dir(&self) -> &str {
+            &self.eng.dir
+        }
+        fn apply_speed_limit(&self) -> bool {
+            self.limit_kbps > 0
+        }
+        fn speed_limit(&self) -> i64 {
+            self.limit_kbps as i64
+        }
+        fn on_download_activated(&self, _id: i64) {
+            self.t.status.store(1, Ordering::Relaxed);
+        }
+        fn on_download_init(&self, data: &InitInfo, _t: DownloadType) {
+            if let Some(size) = data.file_size {
+                if size > 0 {
+                    self.t.total.store(size as u64, Ordering::Relaxed);
+                }
+            }
+        }
+        fn on_download_progress(&self, event: &ProgressInfo) {
+            if event.downloaded > 0 {
+                self.t
+                    .done
+                    .store(event.downloaded as u64, Ordering::Relaxed);
+            }
+            self.t
+                .speed
+                .store(event.speed.max(0.0) as u64, Ordering::Relaxed);
+        }
+        fn on_download_success(&self, event: &FinalInfo) {
+            self.t
+                .total
+                .store(event.file_size.max(0) as u64, Ordering::Relaxed);
+            self.t
+                .done
+                .store(event.file_size.max(0) as u64, Ordering::Relaxed);
+            self.t.speed.store(0, Ordering::Relaxed);
+            self.t.status.store(3, Ordering::Relaxed);
+        }
+        fn on_download_failed(&self, _id: i64, error: DownloadError) {
+            self.t.status.store(4, Ordering::Relaxed);
+            *self.t.error.lock().unwrap() = format!("{error}");
+            self.t.speed.store(0, Ordering::Relaxed);
+        }
+        fn on_download_paused(&self, _id: i64, _event: PauseEvent) {
+            self.t.speed.store(0, Ordering::Relaxed);
+            self.t.status.store(2, Ordering::Relaxed);
+        }
+        fn prepare_for_writing(&self, folder: &std::path::Path) -> bool {
+            if std::fs::create_dir_all(folder).is_err() {
+                return false;
+            }
+            let probe = folder.join(".qwget-xdm-probe");
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&probe)
+            {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(probe);
+                    true
+                }
+                Err(_) => false,
+            }
+        }
+        fn fills_gaps(&self, folder: &std::path::Path) -> bool {
+            engines::xdm::host::fills_gaps_for(folder)
+        }
+        fn commit_output_file(
+            &self,
+            _id: i64,
+            part: &std::path::Path,
+            _download_type: DownloadType,
+        ) -> CommitResult {
+            let target = std::path::PathBuf::from(&self.t.dir).join(&self.t.name);
+            match std::fs::rename(part, &target) {
+                Ok(()) => CommitResult::Success {
+                    file_name: self.t.name.clone(),
+                    output_dir: self.t.dir.clone(),
+                },
+                Err(_) => CommitResult::Failed(DownloadError::OutputWriteError),
+            }
+        }
+    }
+
+    let profile = engines::profile_for(&t.engine);
+    let conns = t.conns.max(1) as i32;
+    let limit = eng.limit_kbps.load(Ordering::Relaxed);
+    let info = HttpDownloadTaskInfo {
+        id: t.id,
+        url: t.url.clone(),
+        file_name: t.name.clone(),
+        respect_file_name: true,
+        cookie: None,
+        headers: None,
+        origin: None,
+        category_id: None,
+        target_folder: t.dir.clone(),
+        max_piece: conns,
+        known_file_size: None,
+    };
+    let config = CoreConfig {
+        speed_limiter_enabled: limit > 0,
+        speed_limit: limit as i64,
+        max_segments: conns,
+    };
+    let host = Arc::new(XdmTaskHost {
+        eng: eng.clone(),
+        t: t.clone(),
+        limit_kbps: limit,
+    });
+    let client = Arc::new(ReqwestXdmClient::new(profile.user_agent));
+    let config_dir = PathBuf::from(&t.dir).join(".qwget-xdm");
+    let downloader = HttpDownloaderTask::new(
+        &info,
+        host,
+        client,
+        config_dir.to_string_lossy().into_owned(),
+        config,
+    );
+    t.status.store(1, Ordering::Relaxed);
+    downloader.start();
+
+    let done = Arc::new(AtomicBool::new(false));
+    let monitor_dl = downloader.clone();
+    let monitor_task = t.clone();
+    let monitor_done = done.clone();
+    let monitor = thread::spawn(move || {
+        loop {
+            if monitor_done.load(Ordering::Relaxed) {
+                return;
+            }
+            if monitor_task.stop.load(Ordering::Relaxed)
+                || monitor_task.pause.load(Ordering::Relaxed)
+            {
+                // 暂停与停止都由 `stop()` 保存状态并关闭分片文件；宿主会报暂停。
+                monitor_dl.stop();
+                monitor_done.store(true, Ordering::Relaxed);
+                return;
+            }
+            if monitor_dl.context.completed.load(Ordering::Relaxed)
+                || monitor_task.status.load(Ordering::Relaxed) >= 4
+            {
+                monitor_done.store(true, Ordering::Relaxed);
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let _ = monitor.join();
+
+    if t.stop.load(Ordering::Relaxed) {
+        t.status.store(5, Ordering::Relaxed);
+        t.speed.store(0, Ordering::Relaxed);
+        downloader.delete_temp();
+    }
+    eng.save(&t);
+}
+
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     if t.engine == "gopeed" && t.kind != "video" {
         run_gopeed_task(eng, t);
@@ -1050,6 +1229,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     }
     if t.engine == "ab" && t.kind != "video" {
         run_ab_task(eng, t);
+        return;
+    }
+    if t.engine == "xdm" && t.kind != "video" {
+        run_xdm_task(eng, t);
         return;
     }
     if t.kind == "video" {

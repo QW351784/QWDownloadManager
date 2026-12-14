@@ -142,6 +142,47 @@ pub trait DownloadHost: Send + Sync {
         -> CommitResult;
 }
 
+/// 上游 `folder.fillsGaps()`：判断目标目录所在文件系统是否不能打洞（FAT32/exFAT）。
+///
+/// Linux 读 `/proc/mounts` 找最长匹配的挂载点与类型；其它平台先按“能打洞”处理。
+pub fn fills_gaps_for(folder: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
+            return false;
+        };
+        let path = folder.to_string_lossy().replace("\\040", " ");
+        let canonical = std::fs::canonicalize(folder)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.clone());
+        let mut best: Option<(usize, String)> = None;
+        for line in mounts.lines() {
+            let mut parts = line.split_whitespace();
+            let _dev = parts.next();
+            let Some(point) = parts.next() else { continue };
+            let Some(fstype) = parts.next() else { continue };
+            let point = point.replace("\\040", " ");
+            if canonical.starts_with(&point)
+                && best.as_ref().map_or(true, |(len, _)| point.len() > *len)
+            {
+                best = Some((point.len(), fstype.to_string()));
+            }
+        }
+        match best {
+            Some((_, fstype)) => matches!(
+                fstype.as_str(),
+                "vfat" | "msdos" | "exfat" | "fat" | "fat32"
+            ),
+            None => false,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = folder;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

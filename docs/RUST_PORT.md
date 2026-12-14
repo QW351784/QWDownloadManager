@@ -82,7 +82,7 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 | D | gopeed | Gopeed | HTTP 执行层已接入（Range 分段/单流降级/限速） |
 | E | ab | AB Download Manager | HTTP 执行层 1:1；已接统一任务入口，Flutter/定时器待接 |
 | F | fluxdown | FluxDown | 近似 HTTP；1:1 排队 |
-| G | xdm | XDM | HTTP 模型/预分配/重试/Range 分片读取/任务调度/进度/限速/`.state` 持久化 1:1；统一入口待接 |
+| G | xdm | XDM | HTTP 模型/预分配/重试/Range 分片读取/任务调度/进度/限速/`.state` 持久化/统一入口 1:1；Flutter 入口与 JDownloader 契约待接 |
 | H | jdownloader | JDownloader 2 | 近似 HTTP；1:1 排队 |
 | I | motrix | Motrix | 近似 HTTP；1:1 排队 |
 | J | persepolis | Persepolis | 近似 HTTP；1:1 排队 |
