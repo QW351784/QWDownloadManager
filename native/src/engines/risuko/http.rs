@@ -1192,6 +1192,241 @@ fn drain_blocking_response(resp: &mut reqwest::blocking::Response) {
     }
 }
 
+/// 逐行移植自上游 `piece_worker`（阻塞版）：领片 → 选镜像 → 带租约下载 → 记账/重试。
+/// 与上游唯一差异：异步 `select!` 换为 50ms 超时轮询 `wait_for_change_timeout`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn piece_worker(
+    worker_id: usize,
+    client: &reqwest::blocking::Client,
+    pool: std::sync::Arc<super::mirror::MirrorPool>,
+    mirror_headers: &[HeaderMap],
+    file: std::sync::Arc<std::fs::File>,
+    queue: std::sync::Arc<PieceQueue>,
+    completed: std::sync::Arc<AtomicU64>,
+    cancel_token: super::mirror::CancelToken,
+    throttle: super::limits::Throttle,
+    expected_etag: Option<String>,
+    expected_last_modified: Option<String>,
+    expected_total: Option<u64>,
+    worker_completed: Option<std::sync::Arc<AtomicU64>>,
+    max_retries: u32,
+    idle_timeout: Option<std::time::Duration>,
+) -> Result<(), String> {
+    let mut retry_count: u32 = 0;
+    let mut source_error_streak: u32 = 0;
+    loop {
+        if cancel_token.is_cancelled() {
+            return Err("Download cancelled".to_string());
+        }
+
+        let idx = match queue.claim_next() {
+            Some(i) => i,
+            None if queue.has_inflight() => {
+                pool.begin_endgame();
+                if !queue.wait_for_change_timeout(Some(std::time::Duration::from_millis(50))) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                continue;
+            }
+            None => return Ok(()),
+        };
+
+        let piece_offset = queue.pieces[idx].offset;
+        let piece_length = queue.pieces[idx].length;
+        let piece_completed = std::sync::Arc::clone(&queue.pieces[idx].completed);
+
+        let already = piece_completed.load(Ordering::Relaxed);
+        if already >= piece_length {
+            queue.complete(idx);
+            continue;
+        }
+
+        let range = ChunkRange::new(
+            piece_offset + already as u64,
+            piece_offset + piece_length as u64 - 1,
+        );
+
+        let (mirror_idx, mirror_key) = loop {
+            match pool.acquire() {
+                Some(picked) => break picked,
+                None => {
+                    if !pool.has_live() {
+                        queue.release(idx);
+                        return Err(format!(
+                            "Worker {worker_id}: all mirrors failed on piece {idx}"
+                        ));
+                    }
+                    if cancel_token.is_cancelled() {
+                        queue.release(idx);
+                        return Err("Download cancelled".to_string());
+                    }
+                    if !cancellable_sleep(&cancel_token, std::time::Duration::from_millis(50)) {
+                        queue.release(idx);
+                        return Err("Download cancelled".to_string());
+                    }
+                }
+            }
+        };
+        let base_headers = match mirror_headers
+            .get(mirror_idx)
+            .or_else(|| mirror_headers.first())
+        {
+            Some(h) => h,
+            None => {
+                pool.release(&mirror_key);
+                queue.release(idx);
+                return Err(format!("Worker {worker_id}: no mirror headers available"));
+            }
+        };
+        let (uri, headers, used_resolved) = pool.target(mirror_idx, base_headers);
+        let headers = &headers;
+        let started = std::time::Instant::now();
+        let mut observed_url: Option<String> = None;
+        let transfer = cancel_token.child_token();
+        pool.lease(
+            idx,
+            super::mirror::PieceLease {
+                mirror: mirror_idx,
+                started,
+                start_completed: already,
+                length: piece_length,
+                completed: std::sync::Arc::clone(&piece_completed),
+                stop: transfer.clone(),
+            },
+        );
+
+        let outcome = download_piece_stream(
+            client,
+            &uri,
+            headers,
+            range,
+            &file,
+            &completed,
+            &transfer,
+            &throttle,
+            expected_etag.as_deref(),
+            expected_last_modified.as_deref(),
+            worker_completed.as_ref(),
+            &piece_completed,
+            expected_total,
+            idle_timeout,
+            &mut observed_url,
+        );
+        pool.end_lease(idx);
+        pool.release(&mirror_key);
+        if !used_resolved {
+            if let Some(final_url) = observed_url.as_deref() {
+                pool.record_resolved(mirror_idx, final_url);
+            }
+        }
+
+        let now_completed = piece_completed.load(Ordering::Relaxed);
+        let downloaded = (now_completed as u64).saturating_sub(already as u64);
+
+        if matches!(outcome, Err(PieceDownloadError::Cancelled)) && !cancel_token.is_cancelled() {
+            if downloaded > 0 {
+                pool.record_success(&mirror_key, downloaded, started.elapsed().as_secs_f64());
+            }
+            if now_completed >= piece_length {
+                queue.complete(idx);
+            } else {
+                queue.release(idx);
+            }
+            continue;
+        }
+
+        match outcome {
+            Ok(()) => {
+                source_error_streak = 0;
+                if now_completed >= piece_length {
+                    pool.record_success(&mirror_key, downloaded, started.elapsed().as_secs_f64());
+                    queue.complete(idx);
+                    retry_count = 0;
+                } else if now_completed > already {
+                    pool.record_success(&mirror_key, downloaded, started.elapsed().as_secs_f64());
+                    queue.release(idx);
+                    retry_count = 0;
+                } else {
+                    queue.release(idx);
+                    charge_retry_if_no_progress(&mut retry_count, downloaded);
+                    if retry_count > max_retries {
+                        return Err(format!(
+                            "Worker {worker_id} failed after {max_retries} retries on \
+                             piece {idx}: server closed stream early"
+                        ));
+                    }
+                    eprintln!(
+                        "Worker {worker_id} piece {idx} attempt \
+                         {retry_count}/{max_retries}: early EOF, will retry"
+                    );
+                    if !cancellable_sleep(
+                        &cancel_token,
+                        std::time::Duration::from_secs(retry_count as u64),
+                    ) {
+                        return Err("Download cancelled".to_string());
+                    }
+                }
+            }
+            Err(PieceDownloadError::Cancelled) => {
+                queue.release(idx);
+                return Err("Download cancelled".to_string());
+            }
+            Err(PieceDownloadError::Changed(error)) => {
+                queue.release(idx);
+                pool.mark_changed();
+                cancel_token.cancel();
+                return Err(format!("Worker {worker_id}: {error}"));
+            }
+            Err(PieceDownloadError::Storage(error)) => {
+                queue.release(idx);
+                return Err(format!(
+                    "Worker {worker_id} local storage failure on piece {idx}: {error}"
+                ));
+            }
+            Err(PieceDownloadError::Source(error)) => {
+                queue.release(idx);
+                if used_resolved && matches!(http_error_status(&error), Some(401 | 403 | 404 | 410))
+                {
+                    eprintln!("Cached redirect target rejected ({error}); re-resolving");
+                    pool.forget_resolved(mirror_idx);
+                    continue;
+                }
+                source_error_streak = source_error_streak.saturating_add(1);
+                if !charge_retry_if_no_progress(&mut retry_count, downloaded) {
+                    pool.record_success(&mirror_key, downloaded, started.elapsed().as_secs_f64());
+                    let backoff = partial_error_backoff(source_error_streak);
+                    eprintln!(
+                        "Worker {worker_id} piece {idx} on {mirror_key} failed after writing \
+                         {downloaded} bytes: {error}; retry budget reset, retrying in {}ms",
+                        backoff.as_millis()
+                    );
+                    if !cancellable_sleep(&cancel_token, backoff) {
+                        return Err("Download cancelled".to_string());
+                    }
+                    continue;
+                }
+                pool.record_failure(&mirror_key);
+                if retry_count > max_retries {
+                    return Err(format!(
+                        "Worker {worker_id} failed after {max_retries} retries on \
+                         piece {idx}: {error}"
+                    ));
+                }
+                eprintln!(
+                    "Worker {worker_id} piece {idx} on {mirror_key} attempt \
+                     {retry_count}/{max_retries}: {error}, will retry"
+                );
+                if !cancellable_sleep(
+                    &cancel_token,
+                    std::time::Duration::from_secs(retry_count as u64),
+                ) {
+                    return Err("Download cancelled".to_string());
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1741,6 +1976,125 @@ mod tests {
         assert_eq!(completed.load(Ordering::Relaxed), 10);
         assert_eq!(piece_completed.load(Ordering::Relaxed), 10);
         assert!(final_url.unwrap().contains("/file"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn piece_workers_download_multi_piece_file_end_to_end() {
+        use super::super::limits::Throttle;
+        use super::super::mirror::{CancelToken, MirrorPool};
+        use super::super::uri_selector::Strategy;
+        use std::sync::Arc;
+
+        const TOTAL: usize = 100;
+        const PIECE: u64 = 30;
+        let payload: Vec<u8> = (0..TOTAL).map(|i| (i as u8).wrapping_mul(7)).collect();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let served = Arc::new(AtomicU64::new(0));
+        let served_srv = Arc::clone(&served);
+        let payload_srv = payload.clone();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let req = match server.recv() {
+                    Ok(r) => r,
+                    Err(_) => break,
+                };
+                let range = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Range"))
+                    .map(|h| h.value.as_str().to_string())
+                    .unwrap_or_default();
+                let (start, end) = range
+                    .trim_start_matches("bytes=")
+                    .split_once('-')
+                    .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))
+                    .unwrap();
+                served_srv.fetch_add(1, Ordering::Relaxed);
+                let body = payload_srv[start..=end].to_vec();
+                let mut resp = tiny_http::Response::from_data(body).with_status_code(206);
+                resp = resp.with_header(
+                    tiny_http::Header::from_bytes(
+                        &b"Content-Range"[..],
+                        format!("bytes {start}-{end}/{TOTAL}").as_bytes(),
+                    )
+                    .unwrap(),
+                );
+                resp = resp.with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..])
+                        .unwrap(),
+                );
+                let _ = req.respond(resp);
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-workers-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("multi.bin");
+        let f = fs::File::create(&path).unwrap();
+        f.set_len(TOTAL as u64).unwrap();
+        drop(f);
+        let file = Arc::new(fs::OpenOptions::new().write(true).open(&path).unwrap());
+
+        let uri = format!("http://127.0.0.1:{port}/multi.bin");
+        let pool = Arc::new(MirrorPool::new(vec![uri], Strategy::Inorder, 4, None));
+        let queue = Arc::new(PieceQueue::with_piece_size(TOTAL as u64, PIECE));
+        let completed = Arc::new(AtomicU64::new(0));
+        let cancel = CancelToken::new();
+        let client = reqwest::blocking::Client::new();
+        let headers = vec![HeaderMap::new()];
+        let throttles = Throttle::unlimited();
+
+        let mut handles = Vec::new();
+        for worker_id in 0..2 {
+            let client = client.clone();
+            let pool = Arc::clone(&pool);
+            let file = Arc::clone(&file);
+            let queue = Arc::clone(&queue);
+            let completed = Arc::clone(&completed);
+            let cancel = cancel.clone();
+            let headers = headers.clone();
+            let throttle =
+                Throttle::new(Arc::clone(throttles.global()), Arc::clone(throttles.task()));
+            handles.push(std::thread::spawn(move || {
+                piece_worker(
+                    worker_id,
+                    &client,
+                    pool,
+                    &headers,
+                    file,
+                    queue,
+                    completed,
+                    cancel,
+                    throttle,
+                    None,
+                    None,
+                    Some(TOTAL as u64),
+                    None,
+                    3,
+                    None,
+                )
+            }));
+        }
+        for h in handles {
+            h.join().unwrap().expect("worker 应正常结束");
+        }
+        let _ = handle.join();
+
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        assert_eq!(completed.load(Ordering::Relaxed), TOTAL as u64);
+        assert!(queue.is_finished());
+        assert!(!pool.is_changed());
+        assert_eq!(served.load(Ordering::Relaxed), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 }

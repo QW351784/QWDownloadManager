@@ -42,6 +42,7 @@ impl<T: Default> Default for Mutex<T> {
 #[derive(Clone, Default)]
 pub(crate) struct CancelToken {
     flag: Arc<AtomicBool>,
+    parent: Option<Arc<AtomicBool>>,
 }
 
 impl CancelToken {
@@ -55,6 +56,18 @@ impl CancelToken {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|p| p.load(Ordering::Acquire))
+    }
+
+    /// 子令牌：父令牌取消时随之取消；取消子令牌不影响父令牌。
+    pub(crate) fn child_token(&self) -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            parent: Some(self.flag.clone()),
+        }
     }
 }
 
@@ -99,17 +112,17 @@ fn endpoint_key(uri: &str) -> String {
     }
 }
 
-struct PieceLease {
-    mirror: usize,
-    started: std::time::Instant,
-    start_completed: u32,
-    length: u32,
-    completed: Arc<AtomicU32>,
-    stop: CancelToken,
+pub(crate) struct PieceLease {
+    pub(crate) mirror: usize,
+    pub(crate) started: std::time::Instant,
+    pub(crate) start_completed: u32,
+    pub(crate) length: u32,
+    pub(crate) completed: Arc<AtomicU32>,
+    pub(crate) stop: CancelToken,
 }
 
 impl PieceLease {
-    fn mature(&self, now: std::time::Instant) -> bool {
+    pub(crate) fn mature(&self, now: std::time::Instant) -> bool {
         !self.stop.is_cancelled() && now.duration_since(self.started) >= RECLAIM_MIN_AGE
     }
 
@@ -129,7 +142,7 @@ impl PieceLease {
     }
 }
 
-struct MirrorPool {
+pub(crate) struct MirrorPool {
     uris: Vec<String>,
     keys: Vec<String>,
     strategy: Strategy,
@@ -145,7 +158,7 @@ struct MirrorPool {
 }
 
 impl MirrorPool {
-    fn new(
+    pub(crate) fn new(
         uris: Vec<String>,
         strategy: Strategy,
         max_conn_per_server: usize,
@@ -188,11 +201,23 @@ impl MirrorPool {
         s.len().max(1)
     }
 
-    fn has_live(&self) -> bool {
+    pub(crate) fn begin_endgame(&self) {
+        self.endgame.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn mark_changed(&self) {
+        self.changed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_changed(&self) -> bool {
+        self.changed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn has_live(&self) -> bool {
         !self.uris.is_empty()
     }
 
-    fn acquire(&self) -> Option<(usize, String)> {
+    pub(crate) fn acquire(&self) -> Option<(usize, String)> {
         let stats = self.stats.lock();
         let mut active = self.active.lock();
         let all_blacklisted = self.keys.iter().all(|k| stats.is_blacklisted(k));
@@ -264,7 +289,7 @@ impl MirrorPool {
         Some((chosen, key))
     }
 
-    fn target(&self, idx: usize, base: &HeaderMap) -> (String, HeaderMap, bool) {
+    pub(crate) fn target(&self, idx: usize, base: &HeaderMap) -> (String, HeaderMap, bool) {
         let cached = self.resolved.lock().get(idx).cloned().flatten();
         match cached {
             Some(url) => {
@@ -279,7 +304,7 @@ impl MirrorPool {
         }
     }
 
-    fn record_resolved(&self, idx: usize, final_url: &str) {
+    pub(crate) fn record_resolved(&self, idx: usize, final_url: &str) {
         if final_url != self.uris[idx] && is_http_scheme(final_url) {
             if let Some(slot) = self.resolved.lock().get_mut(idx) {
                 *slot = Some(final_url.to_string());
@@ -287,30 +312,30 @@ impl MirrorPool {
         }
     }
 
-    fn forget_resolved(&self, idx: usize) {
+    pub(crate) fn forget_resolved(&self, idx: usize) {
         if let Some(slot) = self.resolved.lock().get_mut(idx) {
             *slot = None;
         }
     }
 
-    fn release(&self, key: &str) {
+    pub(crate) fn release(&self, key: &str) {
         let mut active = self.active.lock();
         if let Some(c) = active.get_mut(key) {
             *c = c.saturating_sub(1);
         }
     }
-    fn record_success(&self, key: &str, bytes: u64, secs: f64) {
+    pub(crate) fn record_success(&self, key: &str, bytes: u64, secs: f64) {
         self.stats.lock().record_success(key, bytes, secs);
     }
-    fn record_failure(&self, key: &str) {
+    pub(crate) fn record_failure(&self, key: &str) {
         self.stats.lock().record_failure(key);
     }
 
-    fn lease(&self, piece: usize, lease: PieceLease) {
+    pub(crate) fn lease(&self, piece: usize, lease: PieceLease) {
         self.leases.lock().insert(piece, lease);
     }
 
-    fn end_lease(&self, piece: usize) {
+    pub(crate) fn end_lease(&self, piece: usize) {
         let mut leases = self.leases.lock();
         if let Some(lease) = leases.remove(&piece) {
             let done = lease
