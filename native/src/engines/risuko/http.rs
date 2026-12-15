@@ -734,6 +734,124 @@ pub(crate) fn cookie_header_has_name(raw: &str, name: &str) -> bool {
         .any(|cookie_name| cookie_name.eq_ignore_ascii_case(name))
 }
 
+// ---------------------------------------------------------------------------
+// 错误分类与退避：1:1 移植自上游 `engine/http.rs`
+// （`cloudflare_error` 1946–1954、`loggable_headers` 1956–1974、
+// `cancellable_sleep` 2018–2024、`http_error_status` 3007–3009、
+// `charge_retry_if_no_progress` 3011–3019、`partial_error_backoff` 3021–3026、
+// `PieceDownloadError` 3028–3034、`infer_filename_from_uri`/`url_decode` 4518–4584、
+// `initial_part_path` 2012–2024）。
+// ---------------------------------------------------------------------------
+
+const PARTIAL_ERROR_BACKOFF_STEP: std::time::Duration = std::time::Duration::from_millis(50);
+const PARTIAL_ERROR_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_millis(250);
+
+pub(crate) fn cloudflare_error(uri: &str, status: u16) -> String {
+    let host = reqwest::Url::parse(uri)
+        .ok()
+        .and_then(|u| u.host_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "unknown".to_string());
+    format!("{CLOUDFLARE_MARKER} host={host} status={status}")
+}
+
+/// 打印请求/响应头时剔除凭据类字段。
+pub(crate) fn loggable_headers(headers: &HeaderMap) -> String {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            let name_str = name.as_str();
+            if matches!(
+                name_str.to_lowercase().as_str(),
+                "authorization" | "set-cookie" | "cookie" | "proxy-authorization"
+            ) {
+                None
+            } else {
+                Some(format!("{}: {:?}", name_str, value))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(crate) fn http_error_status(error: &str) -> Option<u16> {
+    error.strip_prefix("HTTP error: ")?.trim().parse().ok()
+}
+
+/// 无进展才计入重试预算；有任何字节落盘则清零。
+pub(crate) fn charge_retry_if_no_progress(retry_count: &mut u32, downloaded: u64) -> bool {
+    if downloaded > 0 {
+        *retry_count = 0;
+        false
+    } else {
+        *retry_count = retry_count.saturating_add(1);
+        true
+    }
+}
+
+pub(crate) fn partial_error_backoff(error_streak: u32) -> std::time::Duration {
+    PARTIAL_ERROR_BACKOFF_STEP
+        .saturating_mul(error_streak.max(1))
+        .min(PARTIAL_ERROR_BACKOFF_MAX)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PieceDownloadError {
+    Cancelled,
+    Changed(String),
+    Source(String),
+    Storage(String),
+}
+
+/// 可取消睡眠（阻塞版）：返回 false 表示期间被取消。
+pub(crate) fn cancellable_sleep(
+    cancel_token: &super::mirror::CancelToken,
+    dur: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + dur;
+    loop {
+        if cancel_token.is_cancelled() {
+            return false;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(20)));
+    }
+}
+
+pub fn url_decode(s: &str) -> String {
+    percent_encoding::percent_decode_str(s)
+        .decode_utf8_lossy()
+        .into_owned()
+}
+
+pub fn infer_filename_from_uri(uri: &str) -> String {
+    let without_hash = uri.split('#').next().unwrap_or(uri);
+    let without_query = without_hash.split('?').next().unwrap_or(without_hash);
+    let candidate = without_query.rsplit('/').next().unwrap_or("").trim();
+    if candidate.is_empty() || !candidate.contains('.') {
+        "download".to_string()
+    } else {
+        url_decode(candidate)
+    }
+}
+
+/// 依据目录/输出名/URI 推导 `.part` 路径（`.part` 已是后缀则不重复追加）。
+pub(crate) fn initial_part_path(dir: &str, out: &str, uri: &str) -> PathBuf {
+    let name = if out.is_empty() {
+        sanitize_filename(&infer_filename_from_uri(uri))
+    } else {
+        sanitize_filename(out)
+    };
+    let part_name = if name.ends_with(PART_SUFFIX) {
+        name
+    } else {
+        format!("{name}{PART_SUFFIX}")
+    };
+    Path::new(dir).join(part_name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1074,5 +1192,101 @@ mod tests {
         assert!(!headers_have_cookie_name(&h, "clear"));
         assert!(!cookie_header_has_name("a=1; b=2", "c"));
         assert!(cookie_header_has_name("a=1; b=2", "B"));
+    }
+
+    #[test]
+    fn cloudflare_error_carries_marker_and_host() {
+        let msg = cloudflare_error("https://cdn.example.com/a/b?x=1", 403);
+        assert!(msg.starts_with(CLOUDFLARE_MARKER));
+        assert!(msg.contains("host=cdn.example.com"));
+        assert!(msg.contains("status=403"));
+        assert!(cloudflare_error("not a url", 503).contains("host=unknown"));
+    }
+
+    #[test]
+    fn loggable_headers_strip_credentials() {
+        let mut map = HeaderMap::new();
+        map.insert("set-cookie", "sid=secret-1".parse().unwrap());
+        map.insert("Authorization", "Bearer secret-2".parse().unwrap());
+        map.insert("cookie", "jar=secret-3".parse().unwrap());
+        map.insert("proxy-authorization", "Basic secret-4".parse().unwrap());
+        map.insert("content-type", "text/html".parse().unwrap());
+        let text = loggable_headers(&map);
+        assert!(text.contains("content-type"));
+        for secret in ["secret-1", "secret-2", "secret-3", "secret-4"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+
+    #[test]
+    fn retry_budget_resets_on_progress_and_backoff_caps() {
+        let mut r = 0u32;
+        assert!(charge_retry_if_no_progress(&mut r, 0));
+        assert!(charge_retry_if_no_progress(&mut r, 0));
+        assert_eq!(r, 2);
+        assert!(!charge_retry_if_no_progress(&mut r, 17));
+        assert_eq!(r, 0);
+        assert_eq!(
+            partial_error_backoff(1),
+            std::time::Duration::from_millis(50)
+        );
+        assert_eq!(
+            partial_error_backoff(99),
+            std::time::Duration::from_millis(250)
+        );
+        assert_eq!(
+            partial_error_backoff(0),
+            std::time::Duration::from_millis(50)
+        );
+    }
+
+    #[test]
+    fn http_error_status_parses_only_prefixed_errors() {
+        assert_eq!(http_error_status("HTTP error: 404"), Some(404));
+        assert_eq!(http_error_status("HTTP error:  410 "), Some(410));
+        assert_eq!(http_error_status("timeout"), None);
+        assert_eq!(http_error_status("HTTP error: abc"), None);
+    }
+
+    #[test]
+    fn part_path_and_filename_inference() {
+        assert_eq!(
+            infer_filename_from_uri("https://x/a%20b.zip?q=1#f"),
+            "a b.zip"
+        );
+        assert_eq!(infer_filename_from_uri("https://x/"), "download");
+        assert_eq!(infer_filename_from_uri("https://x/noext"), "download");
+        let p = initial_part_path("/tmp", "", "https://x/movie.mkv");
+        assert_eq!(p.file_name().unwrap(), "movie.mkv.part");
+        let q = initial_part_path("/tmp", "given.bin.part", "https://x/a");
+        assert_eq!(q.file_name().unwrap(), "given.bin.part");
+    }
+
+    #[test]
+    fn cancellable_sleep_honours_cancel_flag() {
+        use super::super::mirror::CancelToken;
+        let token = CancelToken::new();
+        assert!(cancellable_sleep(
+            &token,
+            std::time::Duration::from_millis(10)
+        ));
+        let token = CancelToken::new();
+        token.cancel();
+        assert!(!cancellable_sleep(
+            &token,
+            std::time::Duration::from_secs(5)
+        ));
+    }
+
+    #[test]
+    fn piece_download_error_variants_are_distinct() {
+        assert_ne!(
+            PieceDownloadError::Cancelled,
+            PieceDownloadError::Source("x".into())
+        );
+        assert_eq!(
+            PieceDownloadError::Changed("etag".into()),
+            PieceDownloadError::Changed("etag".into())
+        );
     }
 }
