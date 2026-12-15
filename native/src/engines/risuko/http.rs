@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
+use reqwest::header::{HeaderMap, COOKIE};
 use serde_json::{Map, Value};
 
 const PART_SUFFIX: &str = ".part";
@@ -623,6 +624,116 @@ pub(crate) fn parse_duration_secs_option(v: Option<&Value>, default: u64) -> std
 
 fn _assert_ordering_imported() {}
 
+// ---------------------------------------------------------------------------
+// 续传侧车探测 + Cloudflare 拦截判定：1:1 移植自上游 `engine/http.rs`
+// （`snapshot_piece_meta` 314–350、`probe_from_sidecar` 1789–1810、
+// `CLOUDFLARE_MARKER`/`looks_like_cloudflare_block` 1812–1843、
+// `headers_have_cookie_name`/`cookie_header_has_name` 1845–1863）。
+// ---------------------------------------------------------------------------
+
+/// 由当前分片进度生成 `.chunk-meta` 快照；无强校验器时不写分片表（与上游一致）。
+pub(crate) fn snapshot_piece_meta(
+    queue: &PieceQueue,
+    content_length: u64,
+    etag: &Option<String>,
+    last_modified: &Option<String>,
+    origin: &Option<String>,
+) -> ChunkMeta {
+    let pieces: Vec<PieceProgress> = if has_resume_validator(etag, last_modified) {
+        queue
+            .pieces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let c = p.completed.load(Ordering::Relaxed);
+                if c == 0 {
+                    None
+                } else {
+                    Some(PieceProgress { i: i as u32, c })
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    ChunkMeta {
+        version: META_VERSION,
+        content_length,
+        piece_size: queue.piece_size as u32,
+        etag: etag.clone(),
+        last_modified: last_modified.clone(),
+        origin: origin.clone(),
+        pieces,
+    }
+}
+
+/// 从磁盘上的 `.chunk-meta` 反推探测结果：版本/长度/校验器任一不符即放弃。
+pub(crate) fn probe_from_sidecar(part_path: &Path) -> Option<ProbeResult> {
+    let data = fs::read_to_string(chunk_meta_path(part_path)).ok()?;
+    let meta: ChunkMeta = serde_json::from_str(&data).ok()?;
+    let file_len = fs::metadata(part_path).ok()?.len();
+    if meta.version != META_VERSION
+        || meta.content_length == 0
+        || file_len > meta.content_length
+        || !has_resume_validator(&meta.etag, &meta.last_modified)
+    {
+        return None;
+    }
+    Some(ProbeResult {
+        content_length: meta.content_length,
+        etag: meta.etag,
+        last_modified: meta.last_modified,
+        suggested_filename: None,
+        content_type: None,
+        range_supported: true,
+        final_url: None,
+    })
+}
+
+pub const CLOUDFLARE_MARKER: &str = "[cloudflare-challenge]";
+
+/// 403/429/503 且带 `cf-ray`、`server: cloudflare` 或 `cf-mitigated: challenge` 即判为 CF 拦截。
+pub(crate) fn looks_like_cloudflare_block(headers: &HeaderMap, status: u16) -> bool {
+    if !matches!(status, 403 | 429 | 503) {
+        return false;
+    }
+    let header_str = |name: &str| -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_ascii_lowercase())
+    };
+
+    if headers.get("cf-ray").is_some() {
+        return true;
+    }
+    if let Some(server) = header_str("server") {
+        if server.contains("cloudflare") {
+            return true;
+        }
+    }
+    if let Some(mitigated) = header_str("cf-mitigated") {
+        if mitigated.contains("challenge") {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn headers_have_cookie_name(headers: &HeaderMap, name: &str) -> bool {
+    headers
+        .get(COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|raw| cookie_header_has_name(raw, name))
+}
+
+pub(crate) fn cookie_header_has_name(raw: &str, name: &str) -> bool {
+    raw.split(';')
+        .filter_map(|kv| kv.split('=').next())
+        .map(str::trim)
+        .any(|cookie_name| cookie_name.eq_ignore_ascii_case(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -878,5 +989,90 @@ mod tests {
             std::time::Duration::from_secs(5)
         );
         assert!(!StallWatchdog::disabled().is_enabled());
+    }
+
+    #[test]
+    fn snapshot_piece_meta_only_records_started_pieces_with_validator() {
+        let q = PieceQueue::with_piece_size(3 * PIECE_SIZE, PIECE_SIZE);
+        q.pieces[0]
+            .completed
+            .store(PIECE_SIZE as u32, Ordering::Relaxed);
+        q.pieces[1].completed.store(123, Ordering::Relaxed);
+        q.complete(0);
+
+        let etag = Some("\"abc\"".to_string());
+        let meta = snapshot_piece_meta(&q, 3 * PIECE_SIZE, &etag, &None, &None);
+        assert_eq!(meta.version, META_VERSION);
+        assert_eq!(meta.piece_size as u64, PIECE_SIZE);
+        assert_eq!(meta.pieces.len(), 2);
+        assert_eq!((meta.pieces[0].i, meta.pieces[0].c), (0, PIECE_SIZE as u32));
+        assert_eq!((meta.pieces[1].i, meta.pieces[1].c), (1, 123));
+
+        // 没有强校验器时不落分片表
+        let weak = snapshot_piece_meta(&q, 3 * PIECE_SIZE, &None, &None, &None);
+        assert!(weak.pieces.is_empty());
+    }
+
+    #[test]
+    fn probe_from_sidecar_roundtrips_and_rejects_stale_meta() {
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("file.bin");
+        fs::write(&part, vec![0u8; 100]).unwrap();
+        let q = PieceQueue::with_piece_size(100, PIECE_SIZE);
+        q.pieces[0].completed.store(40, Ordering::Relaxed);
+        let etag = Some("\"v1\"".to_string());
+        let meta = snapshot_piece_meta(&q, 100, &etag, &None, &None);
+        write_piece_meta(&part, &meta);
+
+        let probed = probe_from_sidecar(&part).expect("有效侧车应可探测");
+        assert_eq!(probed.content_length, 100);
+        assert_eq!(probed.etag.as_deref(), Some("\"v1\""));
+        assert!(probed.range_supported);
+
+        // 文件比记录的 content_length 长 → 视为过期
+        fs::write(&part, vec![0u8; 120]).unwrap();
+        assert!(probe_from_sidecar(&part).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloudflare_block_detection_covers_markers() {
+        let mut h = HeaderMap::new();
+        assert!(!looks_like_cloudflare_block(&h, 200));
+        h.insert("cf-ray", "abc".parse().unwrap());
+        assert!(!looks_like_cloudflare_block(&h, 200));
+        assert!(looks_like_cloudflare_block(&h, 403));
+
+        let mut h2 = HeaderMap::new();
+        h2.insert("server", "cloudflare".parse().unwrap());
+        assert!(looks_like_cloudflare_block(&h2, 503));
+
+        let mut h3 = HeaderMap::new();
+        h3.insert("cf-mitigated", "challenge".parse().unwrap());
+        assert!(looks_like_cloudflare_block(&h3, 429));
+
+        let mut h4 = HeaderMap::new();
+        h4.insert("server", "nginx".parse().unwrap());
+        assert!(!looks_like_cloudflare_block(&h4, 403));
+        assert_eq!(CLOUDFLARE_MARKER, "[cloudflare-challenge]");
+    }
+
+    #[test]
+    fn cookie_name_matching_is_case_insensitive_and_scoped() {
+        let mut h = HeaderMap::new();
+        h.insert(COOKIE, "cf_clearance=1; SID=2".parse().unwrap());
+        assert!(headers_have_cookie_name(&h, "cf_clearance"));
+        assert!(headers_have_cookie_name(&h, "sid"));
+        assert!(!headers_have_cookie_name(&h, "clear"));
+        assert!(!cookie_header_has_name("a=1; b=2", "c"));
+        assert!(cookie_header_has_name("a=1; b=2", "B"));
     }
 }
