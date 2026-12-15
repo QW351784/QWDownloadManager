@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use reqwest::header::{HeaderMap, COOKIE};
 use serde_json::{Map, Value};
@@ -38,6 +38,7 @@ pub(crate) fn is_cross_device_error(e: &std::io::Error) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
 struct ChunkRange {
     start: u64,
     end: u64,
@@ -852,6 +853,345 @@ pub(crate) fn initial_part_path(dir: &str, out: &str, uri: &str) -> PathBuf {
     Path::new(dir).join(part_name)
 }
 
+// ---------------------------------------------------------------------------
+// 单分片流式下载：1:1 移植自上游 `engine/http.rs`
+// （`ContentRange`/`parse_content_range` 3538–3563、`download_piece_stream` 3272–3540）。
+// 差异：异步字节流 → 阻塞 `Read`；上游 `ChunkWriter` 独立任务 → 同线程
+// `PositionedWriter`（同样按绝对偏移写入并把字节计入 `completed`/分片计数）。
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ContentRange {
+    pub start: u64,
+    pub end: u64,
+    pub total: Option<u64>,
+}
+
+pub(crate) fn parse_content_range(value: &str) -> Option<ContentRange> {
+    let value = value.trim();
+    let (unit, rest) = value.split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (span, total) = rest.trim().split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let end = end.trim().parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse::<u64>().ok()?),
+    };
+    Some(ContentRange { start, end, total })
+}
+
+/// 按绝对偏移写入的定位写入器：超出区间上限的字节直接丢弃，
+/// 每次成功写入都累加全局 `completed`、可选 worker 计数与分片计数。
+struct PositionedWriter {
+    file: std::sync::Arc<std::fs::File>,
+    pos: u64,
+    limit: u64,
+    completed: std::sync::Arc<AtomicU64>,
+    worker_completed: Option<std::sync::Arc<AtomicU64>>,
+    piece_completed: std::sync::Arc<AtomicU32>,
+}
+
+impl PositionedWriter {
+    fn write_chunk(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let room = self.limit.saturating_sub(self.pos);
+        if room == 0 {
+            return Ok(0);
+        }
+        let take = std::cmp::min(room, buf.len() as u64) as usize;
+        if take == 0 {
+            return Ok(0);
+        }
+        let written = write_all_at(&self.file, &buf[..take], self.pos)?;
+        self.pos += written as u64;
+        self.completed.fetch_add(written as u64, Ordering::Relaxed);
+        if let Some(w) = &self.worker_completed {
+            w.fetch_add(written as u64, Ordering::Relaxed);
+        }
+        self.piece_completed
+            .fetch_add(written as u32, Ordering::Relaxed);
+        Ok(written)
+    }
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &std::fs::File, mut buf: &[u8], mut pos: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let total = buf.len();
+    while !buf.is_empty() {
+        match file.write_at(buf, pos) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ))
+            }
+            Ok(n) => {
+                buf = &buf[n..];
+                pos += n as u64;
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &std::fs::File, mut buf: &[u8], mut pos: u64) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    let total = buf.len();
+    while !buf.is_empty() {
+        match file.seek_write(buf, pos) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ))
+            }
+            Ok(n) => {
+                buf = &buf[n..];
+                pos += n as u64;
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(total)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn download_piece_stream(
+    client: &reqwest::blocking::Client,
+    uri: &str,
+    headers: &HeaderMap,
+    range: ChunkRange,
+    file: &std::sync::Arc<std::fs::File>,
+    completed: &std::sync::Arc<AtomicU64>,
+    cancel_token: &super::mirror::CancelToken,
+    throttle: &super::limits::Throttle,
+    expected_etag: Option<&str>,
+    expected_last_modified: Option<&str>,
+    worker_completed: Option<&std::sync::Arc<AtomicU64>>,
+    piece_completed: &std::sync::Arc<AtomicU32>,
+    expected_total: Option<u64>,
+    idle_timeout: Option<std::time::Duration>,
+    final_url: &mut Option<String>,
+) -> Result<(), PieceDownloadError> {
+    use reqwest::header::{
+        ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, ETAG, IF_MATCH, IF_UNMODIFIED_SINCE,
+        RANGE,
+    };
+
+    if cancel_token.is_cancelled() {
+        return Err(PieceDownloadError::Cancelled);
+    }
+
+    // 先带用户头，再强制 identity，避免压缩体落到解码后的偏移
+    let mut req = client
+        .get(uri)
+        .headers(headers.clone())
+        .header(ACCEPT_ENCODING, "identity")
+        .header(RANGE, range.to_range_header_value());
+
+    let strong_expected_etag = expected_etag.filter(|etag| etags_strongly_equal(etag, etag));
+
+    if let Some(etag) = strong_expected_etag {
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(etag) {
+            req = req.header(IF_MATCH, v);
+        }
+    }
+
+    if strong_expected_etag.is_none() {
+        if let Some(lm) = expected_last_modified {
+            if let Ok(v) = reqwest::header::HeaderValue::from_str(lm) {
+                req = req.header(IF_UNMODIFIED_SINCE, v);
+            }
+        }
+    }
+
+    if let Some(limit) = idle_timeout {
+        req = req.timeout(limit);
+    }
+
+    let mut resp = req
+        .send()
+        .map_err(|e| PieceDownloadError::Source(format!("HTTP request failed: {e}")))?;
+
+    let status = resp.status().as_u16();
+
+    if looks_like_cloudflare_block(resp.headers(), status) {
+        let err = cloudflare_error(uri, status);
+        drain_blocking_response(&mut resp);
+        return Err(PieceDownloadError::Source(err));
+    }
+
+    if let Some(expected) = strong_expected_etag.filter(|_| status == 200 || status == 206) {
+        let mismatch = resp
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|actual| !etags_strongly_equal(actual, expected));
+        if mismatch {
+            drop(resp);
+            return Err(PieceDownloadError::Changed(
+                "Server file changed (ETag mismatch), aborting download".to_string(),
+            ));
+        }
+    }
+
+    if status == 412 && (strong_expected_etag.is_some() || expected_last_modified.is_some()) {
+        drop(resp);
+        return Err(PieceDownloadError::Changed(
+            "Server file changed (precondition failed), aborting download".to_string(),
+        ));
+    }
+
+    if status >= 400 {
+        let safe_headers = loggable_headers(resp.headers());
+        let body_len = resp.content_length().unwrap_or(0);
+        const MAX_SNIPPET_BYTES: usize = 256;
+        let snippet = if body_len > 0 {
+            let buf = read_body_prefix_blocking(&mut resp, MAX_SNIPPET_BYTES);
+            String::from_utf8_lossy(&buf).to_string()
+        } else {
+            "<empty body>".to_string()
+        };
+        eprintln!(
+            "Piece request got HTTP {status} for range {}; safe_headers=[{safe_headers}]; \
+             body_len={body_len}; body_snippet={snippet:?}",
+            range.to_range_header_value()
+        );
+        return Err(PieceDownloadError::Source(format!("HTTP error: {status}")));
+    }
+
+    if status != 206 {
+        return Err(PieceDownloadError::Source(format!(
+            "Expected 206 Partial Content with matching Content-Range, got {status}"
+        )));
+    }
+    let Some(cr) = resp
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Err(PieceDownloadError::Source(
+            "Expected 206 Partial Content with matching Content-Range, \
+             but Content-Range header is missing"
+                .to_string(),
+        ));
+    };
+    let Some(parsed) = parse_content_range(cr) else {
+        return Err(PieceDownloadError::Source(format!(
+            "Malformed Content-Range header: {cr:?}"
+        )));
+    };
+    if parsed.start != range.start {
+        return Err(PieceDownloadError::Source(format!(
+            "Expected 206 Partial Content with matching Content-Range: \
+             requested start {} but got {}",
+            range.start, parsed.start
+        )));
+    }
+    if let (Some(want_total), Some(got_total)) = (expected_total, parsed.total) {
+        if got_total != want_total {
+            return Err(PieceDownloadError::Source(format!(
+                "mirror size mismatch: expected total {want_total} but got \
+                 {got_total} (serving a different file)"
+            )));
+        }
+    }
+
+    let content_encoding = resp
+        .headers()
+        .get(CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    if !content_encoding.is_empty() && !content_encoding.eq_ignore_ascii_case("identity") {
+        return Err(PieceDownloadError::Source(format!(
+            "Server answered the range request with Content-Encoding: {content_encoding}"
+        )));
+    }
+    *final_url = Some(resp.url().to_string());
+
+    let max_bytes = range.end - range.start + 1;
+    let mut writer = PositionedWriter {
+        file: std::sync::Arc::clone(file),
+        pos: range.start,
+        limit: range.start + max_bytes,
+        completed: std::sync::Arc::clone(completed),
+        worker_completed: worker_completed.cloned(),
+        piece_completed: std::sync::Arc::clone(piece_completed),
+    };
+
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut received: u64 = 0;
+    loop {
+        if cancel_token.is_cancelled() {
+            return Err(PieceDownloadError::Cancelled);
+        }
+        let n = match std::io::Read::read(&mut resp, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(PieceDownloadError::Source(format!("Stream error: {e}")));
+            }
+        };
+        let room = (max_bytes - received) as usize;
+        let n = std::cmp::min(n, room);
+        throttle.acquire(n);
+        if let Err(e) = writer.write_chunk(&buf[..n]) {
+            return Err(PieceDownloadError::Storage(format!("write failed: {e}")));
+        }
+        received += n as u64;
+        if received >= max_bytes {
+            return Ok(());
+        }
+    }
+
+    if received < max_bytes {
+        return Err(PieceDownloadError::Source(
+            "Stream error: unexpected EOF".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn read_body_prefix_blocking(resp: &mut reqwest::blocking::Response, cap: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; cap];
+    let mut filled = 0usize;
+    while filled < cap {
+        match std::io::Read::read(resp, &mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => break,
+        }
+    }
+    buf.truncate(filled);
+    buf
+}
+
+fn drain_blocking_response(resp: &mut reqwest::blocking::Response) {
+    const MAX_DRAIN_BYTES: usize = 64 * 1024;
+    let mut sink = vec![0u8; 8 * 1024];
+    let mut drained = 0usize;
+    while drained < MAX_DRAIN_BYTES {
+        match std::io::Read::read(resp, &mut sink) {
+            Ok(0) => break,
+            Ok(n) => drained += n,
+            Err(_) => break,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,5 +1628,119 @@ mod tests {
             PieceDownloadError::Changed("etag".into()),
             PieceDownloadError::Changed("etag".into())
         );
+    }
+
+    #[test]
+    fn parse_content_range_handles_star_and_bounds() {
+        assert_eq!(
+            parse_content_range("bytes 0-99/1000"),
+            Some(ContentRange {
+                start: 0,
+                end: 99,
+                total: Some(1000)
+            })
+        );
+        assert_eq!(
+            parse_content_range("BYTES 5-9/*"),
+            Some(ContentRange {
+                start: 5,
+                end: 9,
+                total: None
+            })
+        );
+        assert_eq!(parse_content_range("bytes 9-5/100"), None);
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+        assert_eq!(parse_content_range("garbage"), None);
+    }
+
+    #[test]
+    fn download_piece_stream_writes_range_at_offset() {
+        use super::super::limits::{RateLimiter, Throttle};
+        use std::sync::Arc;
+
+        // 20 字节假文件，第 5..=14 字节是 'a'..'j'
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-piece-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("file.bin");
+        fs::write(&path, vec![b'.'; 20]).unwrap();
+        let file = Arc::new(fs::OpenOptions::new().write(true).open(&path).unwrap());
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let range = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Range"))
+                .map(|h| h.value.as_str().to_string())
+                .unwrap_or_default();
+            let (start, end) = range
+                .trim_start_matches("bytes=")
+                .split_once('-')
+                .map(|(a, b)| (a.parse::<u64>().unwrap(), b.parse::<u64>().unwrap()))
+                .unwrap();
+            let body: Vec<u8> = (start..=end).map(|i| b'a' + (i - start) as u8).collect();
+            let mut resp = tiny_http::Response::from_data(body).with_status_code(206);
+            resp = resp.with_header(
+                tiny_http::Header::from_bytes(
+                    &b"Content-Range"[..],
+                    format!("bytes {start}-{end}/20").as_bytes(),
+                )
+                .unwrap(),
+            );
+            resp = resp.with_header(
+                tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..]).unwrap(),
+            );
+            req.respond(resp).unwrap();
+        });
+
+        let client = reqwest::blocking::Client::new();
+        let completed = Arc::new(AtomicU64::new(0));
+        let piece_completed = Arc::new(AtomicU32::new(0));
+        let token = super::super::mirror::CancelToken::new();
+        let throttle = Throttle::new(
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RateLimiter::unlimited()),
+        );
+        let mut final_url = None;
+        let mut headers = HeaderMap::new();
+        headers.insert("x-test", "1".parse().unwrap());
+
+        download_piece_stream(
+            &client,
+            &format!("http://127.0.0.1:{port}/file"),
+            &headers,
+            ChunkRange::new(5, 14),
+            &file,
+            &completed,
+            &token,
+            &throttle,
+            None,
+            None,
+            None,
+            &piece_completed,
+            Some(20),
+            None,
+            &mut final_url,
+        )
+        .expect("分片下载应成功");
+        handle.join().unwrap();
+
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..5], b".....");
+        assert_eq!(&bytes[5..=14], b"abcdefghij");
+        assert_eq!(&bytes[15..], b".....");
+        assert_eq!(completed.load(Ordering::Relaxed), 10);
+        assert_eq!(piece_completed.load(Ordering::Relaxed), 10);
+        assert!(final_url.unwrap().contains("/file"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
