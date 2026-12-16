@@ -761,9 +761,7 @@ pub fn build_sink_runtime(cfg: &SinkConfig) -> Result<BoxedSink, String> {
     match cfg {
         SinkConfig::Webdav(c) => Ok(Arc::new(WebdavSink::new(c.clone())?)),
         SinkConfig::S3(c) => Ok(Arc::new(S3Sink::new(c.clone())?)),
-        SinkConfig::Sftp(_) => {
-            Err("SFTP sink is not available yet (russh transport not ported)".into())
-        }
+        SinkConfig::Sftp(c) => Ok(Arc::new(super::upload_sftp::SftpSink::new(c.clone())?)),
         SinkConfig::Ftp(c) => Ok(Arc::new(FtpSink::new(c.clone())?)),
     }
 }
@@ -1041,7 +1039,7 @@ mod tests {
                 base_path: String::new()
             }
         ))
-        .is_err());
+        .is_ok());
     }
 
     #[test]

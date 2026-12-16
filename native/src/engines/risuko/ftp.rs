@@ -1,5 +1,5 @@
 //! 1:1 移植自 Risuko `crates/risuko-engine/src/engine/ftp/mod.rs`（MIT，Copyright 2018-present Dr_rOot / 2026-present YueMiyuki）。
-//! 已落 URI 判定/解析、已粘贴私钥判定、`run_ftp_download` 统一入口与 `initial_part_path`；SFTP 下载执行层待搬。
+//! 已落 URI 判定/解析、已粘贴私钥判定、`run_ftp_download` 统一入口与 `initial_part_path`；FTP/FTPS 走 `ftp_download`，SFTP 走 `sftp_download`。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64};
@@ -206,22 +206,20 @@ pub fn run_ftp_download(
             task_limiter,
             adopted_filename,
         ),
-        FtpProtocol::Sftp => {
-            let _ = (
-                dir,
-                out,
-                options,
-                total,
-                completed,
-                speed,
-                connections,
-                cancel_token,
-                global_limiter,
-                task_limiter,
-                adopted_filename,
-            );
-            Err("SFTP downloads are not available yet (russh transport not ported)".to_string())
-        }
+        FtpProtocol::Sftp => super::sftp_download::run_sftp_download(
+            &parsed,
+            dir,
+            out,
+            options,
+            total,
+            completed,
+            speed,
+            connections,
+            cancel_token,
+            global_limiter,
+            task_limiter,
+            adopted_filename,
+        ),
     }
 }
 
@@ -251,12 +249,22 @@ mod ftp_wrapper_tests {
     }
 
     #[test]
-    fn sftp_wrapper_reports_transport_not_ported() {
+    fn sftp_wrapper_uses_ssh_sftp_pipeline() {
+        let dir = std::env::temp_dir().join(format!(
+            "risuko-sftp-wrapper-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut options = Map::new();
+        options.insert("max-tries".into(), Value::from(1));
         let err = run_ftp_download(
-            "sftp://h/file.bin",
-            "/tmp",
+            "sftp://127.0.0.1:1/file.bin",
+            dir.to_str().unwrap(),
             "",
-            &Map::new(),
+            &options,
             Arc::new(AtomicU64::new(0)),
             Arc::new(AtomicU64::new(0)),
             Arc::new(AtomicU64::new(0)),
@@ -267,6 +275,7 @@ mod ftp_wrapper_tests {
             Arc::new(super::super::mirror::Mutex::new(None)),
         )
         .unwrap_err();
-        assert!(err.contains("SFTP"));
+        assert!(err.contains("SSH connect failed"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

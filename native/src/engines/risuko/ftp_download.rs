@@ -401,7 +401,7 @@ fn ftp_transfer(
     Ok(())
 }
 
-fn host_port(host: &str, port: u16) -> String {
+pub(crate) fn host_port(host: &str, port: u16) -> String {
     if host.contains(':') {
         format!("[{host}]:{port}")
     } else {
@@ -476,7 +476,7 @@ fn option_u64(options: &Map<String, Value>, key: &str) -> Option<u64> {
     }
 }
 
-fn option_str(options: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn option_str(options: &Map<String, Value>, key: &str) -> Option<String> {
     options
         .get(key)
         .and_then(|v| v.as_str())
@@ -503,7 +503,7 @@ fn is_transient_error(error: &str) -> bool {
     PREFIXES.iter().any(|prefix| error.starts_with(prefix))
 }
 
-fn retry_transient<F>(
+pub(crate) fn retry_transient<F>(
     options: &Map<String, Value>,
     cancel_token: &CancelToken,
     mut attempt: F,
@@ -552,7 +552,7 @@ where
     }
 }
 
-fn finalize_download(
+pub(crate) fn finalize_download(
     part_path: &Path,
     filename: &str,
     dir_path: &Path,
