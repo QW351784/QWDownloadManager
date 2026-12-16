@@ -242,18 +242,23 @@ fn file_identity(path: &Path) -> Option<FileIdentity> {
     use std::mem::MaybeUninit;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
+    use windows::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
     };
     let file = std::fs::OpenOptions::new()
         .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
         .open(path)
         .ok()?;
     let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
     // SAFETY: handle is valid for the duration of the call and info points to writable storage
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
-    if ok == 0 {
+    let ok = unsafe {
+        GetFileInformationByHandle(
+            windows::Win32::Foundation::HANDLE(file.as_raw_handle() as *mut core::ffi::c_void),
+            info.as_mut_ptr(),
+        )
+    };
+    if ok.is_err() {
         return None;
     }
     // SAFETY: GetFileInformationByHandle succeeded and initialized info
