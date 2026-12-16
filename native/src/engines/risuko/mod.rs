@@ -14,6 +14,7 @@ pub mod error_code;
 pub mod events;
 pub mod falloc;
 pub mod filename;
+pub mod ftp;
 pub mod hasher;
 pub mod http;
 pub mod limits;
