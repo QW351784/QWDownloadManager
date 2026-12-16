@@ -1,7 +1,11 @@
 //! 1:1 移植自 Risuko `crates/risuko-engine/src/engine/ftp/mod.rs`（MIT，Copyright 2018-present Dr_rOot / 2026-present YueMiyuki）。
-//! 当前批次落 URI 判定/解析与已粘贴私钥判定；FTP/FTPS/SFTP 下载执行层后续批次接入。
+//! 已落 URI 判定/解析、已粘贴私钥判定、`run_ftp_download` 统一入口与 `initial_part_path`；SFTP 下载执行层待搬。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FtpProtocol {
@@ -168,5 +172,101 @@ mod tests {
     fn pasted_private_key_detects_pem_begin() {
         assert!(is_pasted_private_key("----BEGIN OPENSSH PRIVATE KEY"));
         assert!(!is_pasted_private_key("plain/path/key.pem"));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_ftp_download(
+    uri: &str,
+    dir: &str,
+    out: &str,
+    options: &Map<String, Value>,
+    total: Arc<AtomicU64>,
+    completed: Arc<AtomicU64>,
+    speed: Arc<AtomicU64>,
+    connections: Arc<AtomicU32>,
+    cancel_token: super::mirror::CancelToken,
+    global_limiter: Arc<super::limits::RateLimiter>,
+    task_limiter: Arc<super::limits::RateLimiter>,
+    adopted_filename: Arc<super::mirror::Mutex<Option<String>>>,
+) -> Result<PathBuf, String> {
+    let parsed = parse_ftp_uri(uri)?;
+    match parsed.protocol {
+        FtpProtocol::Ftp | FtpProtocol::Ftps => super::ftp_download::run_ftp_ftps_download(
+            &parsed,
+            dir,
+            out,
+            options,
+            total,
+            completed,
+            speed,
+            connections,
+            cancel_token,
+            global_limiter,
+            task_limiter,
+            adopted_filename,
+        ),
+        FtpProtocol::Sftp => {
+            let _ = (
+                dir,
+                out,
+                options,
+                total,
+                completed,
+                speed,
+                connections,
+                cancel_token,
+                global_limiter,
+                task_limiter,
+                adopted_filename,
+            );
+            Err("SFTP downloads are not available yet (russh transport not ported)".to_string())
+        }
+    }
+}
+
+pub(crate) fn initial_part_path(dir: &str, out: &str, uri: &str) -> Option<PathBuf> {
+    let parsed = parse_ftp_uri(uri).ok()?;
+    Some(super::ftp_download::part_path_for(
+        std::path::Path::new(dir),
+        &super::ftp_download::output_filename(&parsed.path, out),
+    ))
+}
+
+#[cfg(test)]
+mod ftp_wrapper_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_part_path_follows_the_name_or_the_remote_path() {
+        assert_eq!(
+            initial_part_path("/d", "", "ftp://h/pub/My%20File.iso"),
+            Some(PathBuf::from("/d/My File.iso.part"))
+        );
+        assert_eq!(
+            initial_part_path("/d", "named.iso", "sftp://h/pub/file.iso"),
+            Some(PathBuf::from("/d/named.iso.part"))
+        );
+        assert_eq!(initial_part_path("/d", "", "http://h/file.iso"), None);
+    }
+
+    #[test]
+    fn sftp_wrapper_reports_transport_not_ported() {
+        let err = run_ftp_download(
+            "sftp://h/file.bin",
+            "/tmp",
+            "",
+            &Map::new(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU32::new(0)),
+            super::super::mirror::CancelToken::new(),
+            Arc::new(super::super::limits::RateLimiter::unlimited()),
+            Arc::new(super::super::limits::RateLimiter::unlimited()),
+            Arc::new(super::super::mirror::Mutex::new(None)),
+        )
+        .unwrap_err();
+        assert!(err.contains("SFTP"));
     }
 }
