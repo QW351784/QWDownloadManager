@@ -1380,6 +1380,8 @@ mod temp_dir_tests {
         assert!(!temp.exists());
     }
 
+    #[cfg(unix)]
+    #[test]
     fn clear_migration_markers_ignores_traversal_absolute_and_symlink_paths() {
         let root = TempDir::new();
         let download_dir = root.path().join("downloads");
@@ -1431,6 +1433,7 @@ mod temp_dir_tests {
         assert!(leases.try_acquire_single(later_sensitive_key).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn migrate_temp_dirs_refuses_symlink_migration_marker() {
         let root = TempDir::new();
