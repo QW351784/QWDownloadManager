@@ -1307,25 +1307,24 @@ fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
         .to_ascii_lowercase();
     let is_m3u8 = url_path.ends_with(".m3u8") || url_path.ends_with(".m3u");
     let lower_url = t.url.trim().to_ascii_lowercase();
-    let is_ftp = lower_url.starts_with("ftp://") || lower_url.starts_with("ftps://");
+    let is_ftp = lower_url.starts_with("ftp://")
+        || lower_url.starts_with("ftps://")
+        || lower_url.starts_with("sftp://");
     let result = if is_ftp {
-        match engines::risuko::ftp::parse_ftp_uri(&t.url) {
-            Ok(parsed) => engines::risuko::ftp_download::run_ftp_ftps_download(
-                &parsed,
-                &dir,
-                &out,
-                &options,
-                total.clone(),
-                completed.clone(),
-                speed.clone(),
-                connections,
-                cancel.clone(),
-                global_limiter,
-                task_limiter,
-                adopted,
-            ),
-            Err(e) => Err(e),
-        }
+        engines::risuko::ftp::run_ftp_download(
+            &t.url,
+            &dir,
+            &out,
+            &options,
+            total.clone(),
+            completed.clone(),
+            speed.clone(),
+            connections,
+            cancel.clone(),
+            global_limiter,
+            task_limiter,
+            adopted,
+        )
     } else if is_m3u8 {
         engines::risuko::m3u8::download::run_m3u8_download_with_resume(
             "risuko-task",
