@@ -1428,6 +1428,200 @@ pub(crate) fn piece_worker(
 }
 
 // ---------------------------------------------------------------------------
+// 校验和验证：1:1 移植自 Risuko 上游 `engine/http.rs`（623–835），阻塞版。
+// 差异：`tokio::task::spawn_blocking(...).await` 直接在调用线程执行。
+// ---------------------------------------------------------------------------
+
+fn parse_whole_checksum_option(
+    options: &Map<String, Value>,
+) -> Result<Option<super::hasher::WholeChecksum>, String> {
+    match options.get("checksum").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() => super::hasher::WholeChecksum::parse(s.trim()).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn parse_piece_checksums_option(
+    options: &Map<String, Value>,
+) -> Result<Option<super::hasher::PieceChecksums>, String> {
+    match options.get("piece-checksums").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() => super::hasher::PieceChecksums::parse(s.trim()).map(Some),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn verify_whole_file(
+    path: &Path,
+    expected: &super::hasher::WholeChecksum,
+) -> Result<(), String> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).map_err(|e| format!("open for verify: {e}"))?;
+    let mut hasher = super::hasher::Hasher::new(expected.algo);
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("read for verify: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let got = hasher.finalize_hex();
+    if expected.matches(&got) {
+        Ok(())
+    } else {
+        Err(format!(
+            "checksum mismatch ({}): expected {}, got {}",
+            expected.algo.name(),
+            expected.hex,
+            got
+        ))
+    }
+}
+
+pub(crate) fn verify_piece_checksums(
+    path: &Path,
+    content_length: u64,
+    expected: &super::hasher::PieceChecksums,
+) -> Result<(), String> {
+    use std::io::Read;
+    let expected_count = content_length.div_ceil(PIECE_SIZE) as usize;
+    if expected.hexes.len() != expected_count {
+        return Err(format!(
+            "piece-checksums count mismatch: got {} hashes for {} pieces",
+            expected.hexes.len(),
+            expected_count
+        ));
+    }
+    let mut f = fs::File::open(path).map_err(|e| format!("open for verify: {e}"))?;
+    let piece_size = PIECE_SIZE as usize;
+    let mut buf = vec![0u8; piece_size];
+    for (i, want) in expected.hexes.iter().enumerate() {
+        let offset = i as u64 * PIECE_SIZE;
+        let remaining = content_length.saturating_sub(offset) as usize;
+        let take = remaining.min(piece_size);
+        f.read_exact(&mut buf[..take])
+            .map_err(|e| format!("read piece {i}: {e}"))?;
+        let mut hasher = super::hasher::Hasher::new(expected.algo);
+        hasher.update(&buf[..take]);
+        let got = hasher.finalize_hex();
+        if !want.eq_ignore_ascii_case(&got) {
+            return Err(format!(
+                "piece {} checksum mismatch ({}): expected {}, got {}",
+                i,
+                expected.algo.name(),
+                want,
+                got
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_pieces_and_whole(
+    path: &Path,
+    content_length: u64,
+    piece_expected: &super::hasher::PieceChecksums,
+    whole_expected: &super::hasher::WholeChecksum,
+) -> Result<(), String> {
+    use std::io::Read;
+    let expected_count = content_length.div_ceil(PIECE_SIZE) as usize;
+    if piece_expected.hexes.len() != expected_count {
+        return Err(format!(
+            "piece-checksums count mismatch: got {} hashes for {} pieces",
+            piece_expected.hexes.len(),
+            expected_count
+        ));
+    }
+    let mut f = fs::File::open(path).map_err(|e| format!("open for verify: {e}"))?;
+    let piece_size = PIECE_SIZE as usize;
+    let mut buf = vec![0u8; piece_size];
+    let mut whole_hasher = super::hasher::Hasher::new(whole_expected.algo);
+    for (i, want) in piece_expected.hexes.iter().enumerate() {
+        let offset = i as u64 * PIECE_SIZE;
+        let remaining = content_length.saturating_sub(offset) as usize;
+        let take = remaining.min(piece_size);
+        f.read_exact(&mut buf[..take])
+            .map_err(|e| format!("read piece {i}: {e}"))?;
+        whole_hasher.update(&buf[..take]);
+        let mut hasher = super::hasher::Hasher::new(piece_expected.algo);
+        hasher.update(&buf[..take]);
+        let got = hasher.finalize_hex();
+        if !want.eq_ignore_ascii_case(&got) {
+            return Err(format!(
+                "piece {} checksum mismatch ({}): expected {}, got {}",
+                i,
+                piece_expected.algo.name(),
+                want,
+                got
+            ));
+        }
+    }
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("read for verify: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        whole_hasher.update(&buf[..n]);
+    }
+    let got = whole_hasher.finalize_hex();
+    if whole_expected.matches(&got) {
+        Ok(())
+    } else {
+        Err(format!(
+            "checksum mismatch ({}): expected {}, got {}",
+            whole_expected.algo.name(),
+            whole_expected.hex,
+            got
+        ))
+    }
+}
+
+pub(crate) fn verify_output(
+    path: &Path,
+    content_length: u64,
+    piece_checksums: &Option<super::hasher::PieceChecksums>,
+    whole_checksum: &Option<super::hasher::WholeChecksum>,
+) -> Result<(), String> {
+    if let (Some(piece_expected), Some(whole_expected)) = (piece_checksums, whole_checksum) {
+        if let Err(e) =
+            verify_pieces_and_whole(path, content_length, piece_expected, whole_expected)
+        {
+            eprintln!("integrity check failed, deleting output: {e}");
+            let _ = fs::remove_file(path);
+            return Err(e);
+        }
+        return Ok(());
+    }
+    if let Some(expected) = piece_checksums {
+        if let Err(e) = verify_piece_checksums(path, content_length, expected) {
+            eprintln!("piece checksum failed, deleting output: {e}");
+            let _ = fs::remove_file(path);
+            return Err(e);
+        }
+    }
+    if let Some(expected) = whole_checksum {
+        if let Err(e) = verify_whole_file(path, expected) {
+            eprintln!("integrity check failed, deleting output: {e}");
+            let _ = fs::remove_file(path);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_checksum_option(
+    path: &Path,
+    options: &Map<String, Value>,
+) -> Result<(), String> {
+    let whole_checksum = parse_whole_checksum_option(options)?;
+    verify_output(path, 0, &None, &whole_checksum)
+}
+
+// ---------------------------------------------------------------------------
 // 多分片主循环：1:1 移植自 Risuko 上游 `engine/http.rs`（`run_multi_chunk` 2669–3030、
 // `run_speed_tracker` 4252–4313、`finalize_download` 4316–4340、`util::dedup_path`）。
 // 差异：异步任务换为标准线程；`verify_output`（依赖尚未移植的 `hasher` 模块）
@@ -1581,6 +1775,10 @@ pub(crate) fn run_multi_chunk(
     auto_rename: bool,
     idle_timeout: Option<std::time::Duration>,
     probed_url: Option<(String, String)>,
+    integrity: (
+        &Option<super::hasher::PieceChecksums>,
+        &Option<super::hasher::WholeChecksum>,
+    ),
     tracker: &super::mirror::MirrorTracker,
 ) -> Result<PathBuf, String> {
     use std::sync::atomic::AtomicBool;
@@ -1875,7 +2073,10 @@ pub(crate) fn run_multi_chunk(
     if let Err(e) = file.sync_data() {
         return Err(format!("fsync before rename failed: {e}"));
     }
-    // 预留：待 `hasher` 模块移植后接入 `verify_output`（分片/整文件校验和）。
+    if let Err(e) = verify_output(part_path, content_length, integrity.0, integrity.1) {
+        delete_chunk_meta(part_path);
+        return Err(e);
+    }
     eprintln!("run_multi_chunk finalizing: part_path={part_path:?}, filename={filename:?}");
     let path = finalize_download(part_path, filename, dir_path, auto_rename)?;
     delete_chunk_meta(part_path);
@@ -2649,6 +2850,7 @@ mod tests {
             false,
             None,
             None,
+            (&None, &None),
             &tracker,
         )
         .expect("多分片下载应成功");
@@ -2661,6 +2863,55 @@ mod tests {
         assert_eq!(speed.load(Ordering::Relaxed), 0);
         assert!(!part.exists());
         assert!(!chunk_meta_path(&part).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_output_checks_whole_and_piece_checksums() {
+        use super::super::hasher::{PieceChecksums, WholeChecksum};
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-verify-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.bin");
+        fs::write(&path, b"hello world").unwrap();
+
+        // sha256("hello world")
+        let good = WholeChecksum::parse(
+            "sha-256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+        )
+        .unwrap();
+        verify_output(&path, 11, &None, &Some(good.clone())).expect("整文件校验应通过");
+        assert!(path.exists());
+
+        let bad = WholeChecksum::parse(
+            "sha-256:0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .unwrap();
+        let err = verify_output(&path, 11, &None, &Some(bad)).unwrap_err();
+        assert!(err.contains("checksum mismatch"));
+        assert!(!path.exists(), "校验失败应删除输出文件");
+
+        fs::write(&path, b"hello world").unwrap();
+        let pieces = PieceChecksums::parse(
+            "sha-256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+        )
+        .unwrap();
+        verify_pieces_and_whole(&path, 11, &pieces, &good).expect("分片+整文件校验应通过");
+
+        let too_many = PieceChecksums::parse(&format!(
+            "sha-256:{},{}",
+            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+        ))
+        .unwrap();
+        let err = verify_output(&path, 11, &Some(too_many), &None).unwrap_err();
+        assert!(err.contains("count mismatch"));
         let _ = fs::remove_dir_all(&dir);
     }
 }
