@@ -16,6 +16,7 @@ pub mod filename;
 pub mod hasher;
 pub mod http;
 pub mod limits;
+pub mod metalink;
 pub mod mirror;
 pub mod netrc;
 pub mod options;

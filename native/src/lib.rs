@@ -1218,6 +1218,137 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     eng.save(&t);
 }
 
+/// Risuko 执行层接入：调用 1:1 移植的 `run_http_download_multi` 跑完整 HTTP 任务。
+/// 暂停/停止通过取消令牌打断（保留 `.part`/`.resume`/`.chunk-meta` 供恢复），
+/// 进度、速度、总长由引擎内部原子量镜像回任务。
+fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
+    use engines::risuko::http::run_http_download_multi;
+    use engines::risuko::limits::RateLimiter;
+    use engines::risuko::mirror::{CancelToken, Mutex as RisukoMutex};
+
+    let profile = engines::profile_for(&t.engine);
+    let conns = t.conns.max(1) as usize;
+    let limit = eng.limit_kbps.load(Ordering::Relaxed);
+
+    let mut options = serde_json::Map::new();
+    options.insert("split".into(), serde_json::json!(conns));
+    options.insert("max-connection-per-server".into(), serde_json::json!(conns));
+    if !profile.user_agent.is_empty() {
+        options.insert("user-agent".into(), serde_json::json!(profile.user_agent));
+    }
+
+    let uris = vec![t.url.clone()];
+    let dir_path = std::path::PathBuf::from(&t.dir);
+    if let Err(e) = std::fs::create_dir_all(&dir_path) {
+        fail_task(&eng, &t, format!("创建下载目录失败: {e}"));
+        return;
+    }
+    let dir = t.dir.clone();
+    let out = t.name.clone();
+
+    let total = Arc::new(AtomicU64::new(t.total.load(Ordering::Relaxed)));
+    let completed = Arc::new(AtomicU64::new(0));
+    let speed = Arc::new(AtomicU64::new(0));
+    let connections = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let cancel = CancelToken::new();
+    let chunk_completed: Vec<Arc<AtomicU64>> =
+        (0..conns).map(|_| Arc::new(AtomicU64::new(0))).collect();
+    let adopted = Arc::new(RisukoMutex::new(None));
+    let global_limiter = Arc::new(RateLimiter::new(if limit > 0 {
+        limit.saturating_mul(1024)
+    } else {
+        0
+    }));
+    let task_limiter = Arc::new(RateLimiter::new(0));
+
+    t.status.store(1, Ordering::Relaxed);
+
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let monitor_cancel = cancel.clone();
+    let monitor_t = t.clone();
+    let monitor_done = done_flag.clone();
+    let monitor = thread::spawn(move || loop {
+        if monitor_done.load(Ordering::Relaxed) {
+            return;
+        }
+        if monitor_t.stop.load(Ordering::Relaxed) || monitor_t.pause.load(Ordering::Relaxed) {
+            monitor_cancel.cancel();
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    });
+
+    let mirror_total = total.clone();
+    let mirror_completed = completed.clone();
+    let mirror_speed = speed.clone();
+    let mirror_t = t.clone();
+    let mirror_done = done_flag.clone();
+    let mirror = thread::spawn(move || loop {
+        mirror_t
+            .total
+            .store(mirror_total.load(Ordering::Relaxed), Ordering::Relaxed);
+        mirror_t
+            .done
+            .store(mirror_completed.load(Ordering::Relaxed), Ordering::Relaxed);
+        mirror_t
+            .speed
+            .store(mirror_speed.load(Ordering::Relaxed), Ordering::Relaxed);
+        if mirror_done.load(Ordering::Relaxed) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    });
+
+    let result = run_http_download_multi(
+        &uris,
+        &dir,
+        &out,
+        &options,
+        total.clone(),
+        completed.clone(),
+        speed.clone(),
+        connections,
+        cancel.clone(),
+        global_limiter,
+        task_limiter,
+        chunk_completed,
+        adopted,
+    );
+
+    done_flag.store(true, Ordering::Relaxed);
+    let _ = monitor.join();
+    let _ = mirror.join();
+
+    t.speed.store(0, Ordering::Relaxed);
+    match result {
+        Ok(path) => {
+            t.total
+                .store(completed.load(Ordering::Relaxed), Ordering::Relaxed);
+            t.done
+                .store(completed.load(Ordering::Relaxed), Ordering::Relaxed);
+            t.status.store(3, Ordering::Relaxed);
+            let _ = path;
+            eng.save(&t);
+        }
+        Err(e) => {
+            if t.stop.load(Ordering::Relaxed) {
+                t.status.store(5, Ordering::Relaxed);
+            } else if t.pause.load(Ordering::Relaxed) {
+                t.status.store(2, Ordering::Relaxed);
+            } else {
+                let low = e.to_ascii_lowercase();
+                if low.contains("cancel") {
+                    t.status.store(2, Ordering::Relaxed);
+                } else {
+                    fail_task(&eng, &t, e);
+                    return;
+                }
+            }
+            eng.save(&t);
+        }
+    }
+}
+
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     if t.engine == "gopeed" && t.kind != "video" {
         run_gopeed_task(eng, t);
@@ -1233,6 +1364,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     }
     if t.engine == "xdm" && t.kind != "video" {
         run_xdm_task(eng, t);
+        return;
+    }
+    if t.engine == "risuko" && t.kind != "video" {
+        run_risuko_task(eng, t);
         return;
     }
     if t.kind == "video" {
