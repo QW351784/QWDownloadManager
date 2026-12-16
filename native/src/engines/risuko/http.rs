@@ -2479,6 +2479,428 @@ pub(crate) fn probe_range_support(
 }
 
 // ---------------------------------------------------------------------------
+// 单连接下载：1:1 移植自上游 `engine/http.rs`
+// （`is_transient_single_error` 3832–3854、`run_single_download` 3856–4210、
+//  `unsatisfied_range_total` 4212–4216、`verify_part` 4218–4235、`util::redact_url` 108–147）。
+// 差异：
+// - 异步 `.part` 流式读取换成阻塞 `Read` 循环（64 KiB 缓冲，每轮检查取消）；
+// - `with_idle_timeout` 换为在请求上设置 `RequestBuilder::timeout(limit)`（reqwest blocking）；
+// - `ChunkWriter` 独立写任务 → 同线程 `write_all_at` 顺序写 + `completed` 累加；
+// - `run_speed_tracker` 用 `stop` 标志线程替代 `abort()`；
+// - `tokio::task::spawn_blocking(resume_meta::save)` → 直接调用；
+// - `tracing::*` → `eprintln!`；`super::util::redact_url` 随本批搬入。
+// ---------------------------------------------------------------------------
+
+pub(crate) fn redact_url(raw: &str) -> String {
+    let trimmed = raw.trim_start();
+    if trimmed
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("ed2k:"))
+    {
+        return raw.to_string();
+    }
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return "<unparsable url>".to_string();
+    };
+    if url.scheme() == "magnet" {
+        let mut hash = None;
+        let mut trackers = 0usize;
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "xt" if hash.is_none() => hash = Some(value.into_owned()),
+                "tr" => trackers += 1,
+                _ => {}
+            }
+        }
+        return format!(
+            "magnet:?xt={} ({trackers} trackers)",
+            hash.unwrap_or_default()
+        );
+    }
+    if url.cannot_be_a_base() {
+        return format!("{}:<redacted>", url.scheme());
+    }
+    let mut out = format!("{}://{}", url.scheme(), url.host_str().unwrap_or_default());
+    if let Some(port) = url.port() {
+        out.push(':');
+        out.push_str(&port.to_string());
+    }
+    out.push_str(url.path());
+    if url.query().is_some_and(|query| !query.is_empty()) {
+        out.push_str("?<redacted>");
+    }
+    out
+}
+
+pub(crate) fn is_transient_single_error(e: &str, sole_source: bool) -> bool {
+    if e.contains("cancelled")
+        || e.contains(STALE_PART_REMOVED)
+        || e.contains("Cloudflare")
+        || e.contains("cloudflare")
+        || e.contains("checksum")
+        || e.contains("stalled")
+    {
+        return false;
+    }
+    if let Some((_, status)) = e.split_once("HTTP error: ") {
+        return status.starts_with("412")
+            || (sole_source
+                && ["408", "425", "429", "500", "502", "503", "504"]
+                    .iter()
+                    .any(|code| status.starts_with(code)));
+    }
+    e.contains("Download failed:")
+        || e.contains("Stream error")
+        || e.contains("error reading a body")
+        || e.contains("Writer task")
+        || e.contains("connection")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_single_download(
+    client: &reqwest::blocking::Client,
+    uri: &str,
+    part_path: &Path,
+    headers: &HeaderMap,
+    total: std::sync::Arc<AtomicU64>,
+    completed: std::sync::Arc<AtomicU64>,
+    speed: std::sync::Arc<AtomicU64>,
+    cancel_token: super::mirror::CancelToken,
+    filename: &str,
+    dir_path: &Path,
+    throttle: super::limits::Throttle,
+    stall: StallWatchdog,
+    filename_was_url_derived: bool,
+    force_range: bool,
+    auto_rename: bool,
+    idle_timeout: Option<std::time::Duration>,
+    integrity: (
+        &Option<super::hasher::PieceChecksums>,
+        &Option<super::hasher::WholeChecksum>,
+    ),
+) -> Result<(PathBuf, Option<String>), String> {
+    use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
+
+    let existing_size = if part_path.exists() {
+        fs::metadata(part_path).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    let saved = if existing_size > 0 {
+        super::resume_meta::load(part_path)
+    } else {
+        None
+    };
+
+    completed.store(existing_size, Ordering::Relaxed);
+
+    let mut req = client
+        .get(uri)
+        .headers(headers.clone())
+        .header(ACCEPT_ENCODING, "identity");
+    let mut sent_if_range = false;
+    if existing_size > 0 {
+        req = req.header(RANGE, format!("bytes={existing_size}-"));
+        let validator = saved.as_ref().and_then(|meta| {
+            meta.etag
+                .as_deref()
+                .filter(|tag| is_strong_etag(tag))
+                .or(meta.last_modified.as_deref())
+        });
+        if let Some(validator) = validator {
+            req = req.header(IF_RANGE, validator);
+            sent_if_range = true;
+        }
+    } else if force_range {
+        req = req.header(RANGE, "bytes=0-");
+    }
+    eprintln!(
+        "Single download request: uri={uri}, existing={existing_size}, force_range={force_range}"
+    );
+
+    if let Some(limit) = idle_timeout {
+        req = req.timeout(limit);
+    }
+    if cancel_token.is_cancelled() {
+        return Err("Download cancelled".to_string());
+    }
+    let mut resp = req.send().map_err(|e| {
+        if cancel_token.is_cancelled() {
+            "Download cancelled".to_string()
+        } else if e.is_timeout() {
+            "Download failed: read timeout".to_string()
+        } else {
+            format!("Download failed: {e}")
+        }
+    })?;
+
+    let status = resp.status().as_u16();
+
+    if looks_like_cloudflare_block(resp.headers(), status) {
+        log_cloudflare_diagnostic(client, headers, resp.headers(), uri);
+        let err = cloudflare_error(uri, status);
+        drain_blocking_response(&mut resp);
+        return Err(err);
+    }
+
+    let current = super::resume_meta::ResumeMeta {
+        etag: resp
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+        last_modified: resp
+            .headers()
+            .get(LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+        ..Default::default()
+    };
+    let remote_changed = saved
+        .as_ref()
+        .is_some_and(|saved| saved.conflicts_with(&current));
+
+    if status == 416
+        && existing_size > 0
+        && unsatisfied_range_total(resp.headers()) == Some(existing_size)
+    {
+        if remote_changed {
+            eprintln!(
+                "Got 416 for a complete .part, but the remote file changed since the partial \
+                 was started; deleting stale .part"
+            );
+            drain_blocking_response(&mut resp);
+            if let Err(e) = fs::remove_file(part_path) {
+                return Err(format!("Failed to delete stale .part: {e}"));
+            }
+            super::resume_meta::delete(part_path);
+            return Err(format!("Download will retry: {STALE_PART_REMOVED}"));
+        }
+        let last_modified = resp
+            .headers()
+            .get(LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        drain_blocking_response(&mut resp);
+        total.store(existing_size, Ordering::Relaxed);
+        verify_part(part_path, integrity)?;
+        let final_path = finalize_download(part_path, filename, dir_path, auto_rename)?;
+        super::resume_meta::delete(part_path);
+        return Ok((final_path, last_modified));
+    }
+
+    if status == 416 && existing_size > 0 {
+        eprintln!("Got 416 with existing_size={existing_size}, deleting stale .part");
+        if let Err(e) = fs::remove_file(part_path) {
+            return Err(format!("Failed to delete stale .part: {e}"));
+        }
+        super::resume_meta::delete(part_path);
+        return Err(format!("Download will retry: {STALE_PART_REMOVED}"));
+    }
+
+    if status >= 400 {
+        let safe_headers = loggable_headers(resp.headers());
+        let body = read_body_prefix_blocking(&mut resp, 512);
+        let snippet = String::from_utf8_lossy(&body);
+        eprintln!(
+            "Single download got HTTP {status} for {}; force_range={force_range}",
+            redact_url(uri)
+        );
+        eprintln!(
+            "Single download HTTP {status} details: safe_headers=[{safe_headers}]; \
+             body[..512]={snippet:?}"
+        );
+        if status == 412 && sent_if_range {
+            eprintln!(
+                "Server rejected the If-Range validator with 412; \
+                 the next attempt resumes without one"
+            );
+            super::resume_meta::delete(part_path);
+        }
+        return Err(format!("HTTP error: {status}"));
+    }
+
+    let write_offset = if existing_size > 0 && status != 206 {
+        eprintln!(
+            "Server ignored Range resume request (status {status}, existing={existing_size}); \
+             restarting download from scratch"
+        );
+        completed.store(0, Ordering::Relaxed);
+        0
+    } else if existing_size > 0 && status == 206 {
+        let range_valid = resp
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range)
+            .map(|cr| cr.start)
+            == Some(existing_size);
+
+        if !range_valid {
+            eprintln!(
+                "Server returned 206 with mismatched Content-Range (expected start={existing_size}); \
+                 deleting stale .part and retrying"
+            );
+            drain_blocking_response(&mut resp);
+            if let Err(e) = fs::remove_file(part_path) {
+                return Err(format!("Failed to delete stale .part: {e}"));
+            }
+            super::resume_meta::delete(part_path);
+            return Err(format!("Download will retry: {STALE_PART_REMOVED}"));
+        }
+        if remote_changed {
+            eprintln!(
+                "Server returned 206, but the remote file changed since the partial was started; \
+                 deleting stale .part and retrying"
+            );
+            drain_blocking_response(&mut resp);
+            if let Err(e) = fs::remove_file(part_path) {
+                return Err(format!("Failed to delete stale .part: {e}"));
+            }
+            super::resume_meta::delete(part_path);
+            return Err(format!("Download will retry: {STALE_PART_REMOVED}"));
+        }
+        existing_size
+    } else {
+        existing_size
+    };
+
+    let resp_last_modified = resp
+        .headers()
+        .get(LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let final_filename = if filename_was_url_derived {
+        filename_from_content_disposition(resp.headers())
+            .or_else(|| {
+                filename_with_content_type_extension(
+                    filename,
+                    content_type_from_headers(resp.headers()).as_deref(),
+                )
+            })
+            .unwrap_or_else(|| filename.to_string())
+    } else {
+        filename.to_string()
+    };
+
+    if let Some(cl) = resp.content_length() {
+        if cl > 0 {
+            total.store(write_offset + cl, Ordering::Relaxed);
+        }
+    }
+
+    let file = {
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(part_path)
+            .map_err(|e| format!("Failed to open file: {e}"))?;
+        if write_offset == 0 && existing_size > 0 {
+            f.set_len(0)
+                .map_err(|e| format!("Failed to truncate stale .part: {e}"))?;
+        }
+        std::sync::Arc::new(f)
+    };
+    if write_offset == 0 {
+        super::resume_meta::save(part_path, &current);
+    }
+
+    let speed_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let speed_handle = {
+        let speed_completed = std::sync::Arc::clone(&completed);
+        let speed_val = std::sync::Arc::clone(&speed);
+        let speed_total = std::sync::Arc::clone(&total);
+        let speed_cancel = cancel_token.clone();
+        let speed_stall = stall.clone();
+        let stop = std::sync::Arc::clone(&speed_stop);
+        std::thread::spawn(move || {
+            run_speed_tracker(
+                speed_completed,
+                speed_val,
+                speed_total,
+                speed_cancel,
+                speed_stall,
+                stop,
+            );
+        })
+    };
+
+    let mut pos = write_offset;
+    let mut buf = vec![0u8; 64 * 1024];
+    let result: Result<(), String> = loop {
+        if cancel_token.is_cancelled() {
+            break Err("Download cancelled".to_string());
+        }
+        let n = match std::io::Read::read(&mut resp, &mut buf) {
+            Ok(0) => break Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => break Err(format!("Download failed: {e}")),
+        };
+        throttle.acquire(n);
+        if let Err(e) = write_all_at(&file, &buf[..n], pos) {
+            break Err(format!("write failed: {e}"));
+        }
+        pos += n as u64;
+        completed.fetch_add(n as u64, Ordering::Relaxed);
+    };
+
+    let result = match result {
+        Ok(()) => file.sync_all().map_err(|e| format!("Sync failed: {e}")),
+        Err(e) => Err(e),
+    };
+
+    speed_stop.store(true, Ordering::Release);
+    let _ = speed_handle.join();
+    speed.store(0, Ordering::Relaxed);
+
+    if stall.flag.load(Ordering::Acquire) {
+        return Err(format!(
+            "Download stalled: speed below {} B/s for {}s",
+            stall.lowest_speed,
+            stall.timeout.as_secs(),
+        ));
+    }
+
+    result?;
+    verify_part(part_path, integrity)?;
+    eprintln!(
+        "run_single_download finalizing: part_path={part_path:?}, final_filename={final_filename:?}"
+    );
+    let final_path = finalize_download(part_path, &final_filename, dir_path, auto_rename)?;
+    super::resume_meta::delete(part_path);
+    Ok((final_path, resp_last_modified))
+}
+
+pub(crate) fn unsatisfied_range_total(headers: &HeaderMap) -> Option<u64> {
+    use reqwest::header::CONTENT_RANGE;
+    let v = headers.get(CONTENT_RANGE)?.to_str().ok()?.trim();
+    let rest = v.strip_prefix("bytes")?.trim_start().strip_prefix("*/")?;
+    rest.trim().parse().ok()
+}
+
+pub(crate) fn verify_part(
+    part_path: &Path,
+    integrity: (
+        &Option<super::hasher::PieceChecksums>,
+        &Option<super::hasher::WholeChecksum>,
+    ),
+) -> Result<(), String> {
+    if integrity.0.is_none() && integrity.1.is_none() {
+        return Ok(());
+    }
+    let len = match fs::metadata(part_path) {
+        Ok(meta) => meta.len(),
+        Err(e) => {
+            let _ = fs::remove_file(part_path);
+            return Err(format!("stat for verify: {e}"));
+        }
+    };
+    verify_output(part_path, len, integrity.0, integrity.1)
+}
+
+// ---------------------------------------------------------------------------
 // 远端时间戳 + 建议文件名/Content-Type 扩展名采纳：1:1 移植自上游 `engine/http.rs`
 // （`apply_remote_file_time`/`parse_http_date`/`set_file_mtime` 4341–4378、
 //  `adopt_suggested_filename` 4380–4423、`adopt_content_type_extension` 4425–4449、
@@ -3816,6 +4238,216 @@ mod tests {
         bad.insert("all-proxy".into(), Value::String("not a proxy".into()));
         let err = build_client(&bad, false, false, None).err().unwrap();
         assert!(err.contains("Invalid configured proxy"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_single_download_fresh_and_resume_end_to_end() {
+        use std::sync::Arc;
+
+        // 场景 1：全新下载（200）
+        let dir1 = test_tmp_dir("single-fresh");
+        let payload = b"hello world".to_vec();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let body = payload.clone();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let range = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Range"))
+                .map(|h| h.value.as_str().to_string());
+            assert_eq!(range, None);
+            let _ = req.respond(tiny_http::Response::from_data(body));
+        });
+        let client = build_client(&Map::new(), false, false, None).unwrap();
+        let part = dir1.join("greet.txt.part");
+        let (total, completed, speed) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let cancel = super::super::mirror::CancelToken::new();
+        let (out, lm) = run_single_download(
+            &client,
+            &format!("http://{addr}/greet.txt"),
+            &part,
+            &HeaderMap::new(),
+            total.clone(),
+            completed.clone(),
+            speed.clone(),
+            cancel,
+            "greet.txt",
+            &dir1,
+            super::super::limits::Throttle::unlimited(),
+            StallWatchdog::disabled(),
+            false,
+            false,
+            false,
+            None,
+            (&None, &None),
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(out, dir1.join("greet.txt"));
+        assert_eq!(fs::read(&out).unwrap(), payload);
+        assert_eq!(completed.load(Ordering::Relaxed), 11);
+        assert_eq!(total.load(Ordering::Relaxed), 11);
+        assert_eq!(speed.load(Ordering::Relaxed), 0);
+        assert!(lm.is_none());
+        assert!(!part.exists());
+        assert!(!super::super::resume_meta::path(&part).exists());
+        let _ = fs::remove_dir_all(&dir1);
+
+        // 场景 2：已有 .part（5 字节），服务端 206 返回剩余部分
+        let dir2 = test_tmp_dir("single-resume");
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let range = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("Range"))
+                .map(|h| h.value.as_str().to_string());
+            assert_eq!(range.as_deref(), Some("bytes=5-"));
+            let resp = tiny_http::Response::from_data(b" world".to_vec())
+                .with_status_code(206)
+                .with_header(
+                    "Content-Range: bytes 5-10/11"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                );
+            let _ = req.respond(resp);
+        });
+        let part = dir2.join("greet.txt.part");
+        fs::write(&part, b"hello").unwrap();
+        let (total, completed, speed) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(11)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let cancel = super::super::mirror::CancelToken::new();
+        let (out, _) = run_single_download(
+            &client,
+            &format!("http://{addr}/greet.txt"),
+            &part,
+            &HeaderMap::new(),
+            total.clone(),
+            completed.clone(),
+            speed,
+            cancel,
+            "greet.txt",
+            &dir2,
+            super::super::limits::Throttle::unlimited(),
+            StallWatchdog::disabled(),
+            false,
+            false,
+            false,
+            None,
+            (&None, &None),
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(out, dir2.join("greet.txt"));
+        assert_eq!(fs::read(&out).unwrap(), b"hello world");
+        assert_eq!(completed.load(Ordering::Relaxed), 11);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn run_single_download_handles_416_complete_and_restarts_when_range_ignored() {
+        use std::sync::Arc;
+
+        // 场景 A：.part 已完整，服务端 416 且 Content-Range: bytes */5 → 直接定稿
+        let dir = test_tmp_dir("single-416");
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let resp = tiny_http::Response::from_string("")
+                .with_status_code(416)
+                .with_header(
+                    "Content-Range: bytes */5"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                );
+            let _ = req.respond(resp);
+        });
+        let client = build_client(&Map::new(), false, false, None).unwrap();
+        let part = dir.join("done.bin.part");
+        fs::write(&part, b"12345").unwrap();
+        let (total, completed, speed) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(5)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let (out, _) = run_single_download(
+            &client,
+            &format!("http://{addr}/done.bin"),
+            &part,
+            &HeaderMap::new(),
+            total.clone(),
+            completed,
+            speed,
+            super::super::mirror::CancelToken::new(),
+            "done.bin",
+            &dir,
+            super::super::limits::Throttle::unlimited(),
+            StallWatchdog::disabled(),
+            false,
+            false,
+            false,
+            None,
+            (&None, &None),
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(out, dir.join("done.bin"));
+        assert_eq!(fs::read(&out).unwrap(), b"12345");
+        assert_eq!(total.load(Ordering::Relaxed), 5);
+        let _ = fs::remove_dir_all(&dir);
+
+        // 场景 B：已有 3 字节 .part，服务端忽略 Range 返回 200 全文 → 截断重写
+        let dir = test_tmp_dir("single-ignore-range");
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let _ = req.respond(tiny_http::Response::from_data(b"abcdef".to_vec()));
+        });
+        let part = dir.join("full.bin.part");
+        fs::write(&part, b"stale-bytes").unwrap();
+        let (total, completed, speed) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let (out, _) = run_single_download(
+            &client,
+            &format!("http://{addr}/full.bin"),
+            &part,
+            &HeaderMap::new(),
+            total,
+            completed.clone(),
+            speed,
+            super::super::mirror::CancelToken::new(),
+            "full.bin",
+            &dir,
+            super::super::limits::Throttle::unlimited(),
+            StallWatchdog::disabled(),
+            false,
+            false,
+            false,
+            None,
+            (&None, &None),
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(out, dir.join("full.bin"));
+        assert_eq!(fs::read(&out).unwrap(), b"abcdef");
+        assert_eq!(completed.load(Ordering::Relaxed), 6);
         let _ = fs::remove_dir_all(&dir);
     }
 }
