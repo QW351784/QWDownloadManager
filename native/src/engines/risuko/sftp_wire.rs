@@ -833,6 +833,78 @@ mod tests {
         server.join().unwrap();
     }
 
+    fn extended_reply_frame(id: u32, values: [u64; 4]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.push(SSH_FXP_EXTENDED_REPLY);
+        body.extend_from_slice(&id.to_be_bytes());
+        for v in values {
+            body.extend_from_slice(&v.to_be_bytes());
+        }
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&body);
+        frame
+    }
+
+    #[test]
+    fn limits_open_write_read_close_round_trip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (kind, _, _) = read_wire_frame(&mut stream);
+            assert_eq!(kind, SSH_FXP_INIT);
+            stream.write_all(&version_frame()).unwrap();
+
+            let (kind, id, _) = read_wire_frame(&mut stream);
+            assert_eq!(kind, SSH_FXP_EXTENDED);
+            stream
+                .write_all(&extended_reply_frame(id, [100_000, 32_000, 16_000, 8]))
+                .unwrap();
+
+            let (kind, id, _) = read_wire_frame(&mut stream);
+            assert_eq!(kind, SSH_FXP_OPEN);
+            stream.write_all(&handle_frame(id, b"h1")).unwrap();
+
+            let (kind, id, body) = read_wire_frame(&mut stream);
+            assert_eq!(kind, SSH_FXP_WRITE);
+            assert_eq!(&body[4..8], &2u32.to_be_bytes());
+            assert_eq!(&body[8..10], b"h1");
+            assert_eq!(&body[18..22], &3u32.to_be_bytes());
+            assert_eq!(&body[22..25], b"xyz");
+            stream.write_all(&status_frame(id, 0)).unwrap();
+
+            let (kind, id, _) = read_wire_frame(&mut stream);
+            assert_eq!(kind, SSH_FXP_READ);
+            stream.write_all(&data_frame(id, b"abc")).unwrap();
+
+            let (kind, id, _) = read_wire_frame(&mut stream);
+            assert_eq!(kind, SSH_FXP_CLOSE);
+            stream.write_all(&status_frame(id, 0)).unwrap();
+
+            let (kind, id, _) = read_wire_frame(&mut stream);
+            assert_eq!(kind, SSH_FXP_RENAME);
+            stream.write_all(&status_frame(id, 0)).unwrap();
+        });
+        let stream = TcpStream::connect(addr).unwrap();
+        let session = RawSftpSession::new(stream);
+        session.init().unwrap();
+        let limits = session.limits().unwrap();
+        assert_eq!(limits.max_packet_len, 100_000);
+        assert_eq!(limits.max_read_len, 32_000);
+        assert_eq!(limits.max_write_len, 16_000);
+        session.set_limits(limits.into());
+        let handle = session
+            .open("/x", OpenFlags::WRITE | OpenFlags::CREATE)
+            .unwrap()
+            .handle;
+        session.write(&handle, 0, b"xyz").unwrap();
+        assert_eq!(session.read(&handle, 0, 10).unwrap().data, b"abc");
+        session.close(&handle).unwrap();
+        session.rename("/x", "/y").unwrap();
+        server.join().unwrap();
+    }
+
     #[test]
     fn write_packet_layout_matches_protocol() {
         let packet = encode_write_packet(9, b"h", 5, b"abc");
