@@ -38,6 +38,8 @@ httpdate = "1"
 encoding_rs = "0.8"
 percent-encoding = "2"
 filetime = "0.2"
+aes = "0.9"
+cbc = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

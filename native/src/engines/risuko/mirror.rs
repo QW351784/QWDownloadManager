@@ -71,6 +71,44 @@ impl CancelToken {
     }
 }
 
+/// `tokio::sync::watch::Sender` 的最小阻塞等价实现：只保留“最新值”语义。
+pub(crate) mod watch {
+    use super::Mutex;
+    use std::sync::Arc;
+
+    pub(crate) struct Sender<T: Clone> {
+        value: Arc<Mutex<Option<T>>>,
+    }
+
+    impl<T: Clone> Clone for Sender<T> {
+        fn clone(&self) -> Self {
+            Self {
+                value: Arc::clone(&self.value),
+            }
+        }
+    }
+
+    impl<T: Clone> Sender<T> {
+        pub(crate) fn new(initial: T) -> Self {
+            Self {
+                value: Arc::new(Mutex::new(Some(initial))),
+            }
+        }
+
+        pub(crate) fn send(&self, value: T) -> Result<(), ()> {
+            *self.value.lock() = Some(value);
+            Ok(())
+        }
+
+        pub(crate) fn borrow(&self) -> T
+        where
+            T: Default,
+        {
+            self.value.lock().clone().unwrap_or_default()
+        }
+    }
+}
+
 fn same_origin(a: &str, b: &str) -> bool {
     match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
         (Ok(a), Ok(b)) => {

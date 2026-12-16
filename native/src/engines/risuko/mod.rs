@@ -18,6 +18,7 @@ pub mod hasher;
 pub mod http;
 pub mod limits;
 pub mod m3u8;
+pub mod media;
 pub mod metalink;
 pub mod mirror;
 pub mod netrc;
