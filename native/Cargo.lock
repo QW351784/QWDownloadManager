@@ -1317,6 +1317,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -1324,6 +1325,7 @@ dependencies = [
  "tiny_http",
  "url",
  "uuid",
+ "webpki-roots",
  "windows",
  "zip",
 ]
