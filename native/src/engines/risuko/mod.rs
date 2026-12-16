@@ -32,6 +32,7 @@ pub mod task;
 pub mod upload;
 pub mod uri_selector;
 pub mod util;
+pub mod ws;
 
 pub use error_code::{classify_error, ErrorCode};
 pub use stats::{
