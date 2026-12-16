@@ -476,7 +476,7 @@ pub(crate) fn percent_decode_str(value: &str) -> String {
 }
 
 /// 标准 base64（带 `=` 填充），只给代理 Basic 认证头用。
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {

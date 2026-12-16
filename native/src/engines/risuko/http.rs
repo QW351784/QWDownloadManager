@@ -2084,6 +2084,87 @@ pub(crate) fn run_multi_chunk(
 }
 
 // ---------------------------------------------------------------------------
+// 请求头构建 + Basic 认证头：1:1 移植自上游 `engine/http.rs`
+// （`build_headers` 982–1041、`insert_basic_auth` 1107–1117）。
+// 差异：`base64::engine::general_purpose::STANDARD.encode` → `super::proxy::base64_encode`。
+// ---------------------------------------------------------------------------
+
+pub(crate) fn build_headers(options: &Map<String, Value>) -> HeaderMap {
+    use reqwest::header::{HeaderName, HeaderValue, COOKIE, REFERER, USER_AGENT};
+
+    let mut headers = HeaderMap::new();
+
+    if let Some(header_val) = options.get("header") {
+        let lines: Vec<&str> = if let Some(s) = header_val.as_str() {
+            s.split('\n').collect()
+        } else if let Some(arr) = header_val.as_array() {
+            arr.iter().filter_map(|v| v.as_str()).collect()
+        } else {
+            Vec::new()
+        };
+        for h in lines {
+            let trimmed = h.trim();
+            if let Some(colon) = trimmed.find(':') {
+                let name = trimmed[..colon].trim();
+                let value = trimmed[colon + 1..].trim();
+                if let (Ok(n), Ok(v)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(value),
+                ) {
+                    headers.insert(n, v);
+                }
+            }
+        }
+    }
+
+    if let Some(referer) = options
+        .get("referer")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(v) = HeaderValue::from_str(referer) {
+            headers.insert(REFERER, v);
+        }
+    }
+
+    if !headers.contains_key(USER_AGENT) {
+        if let Some(user_agent) = options
+            .get("user-agent")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(v) = HeaderValue::from_str(user_agent) {
+                headers.insert(USER_AGENT, v);
+            }
+        }
+    }
+
+    if let Some(cookie) = options
+        .get("cookie")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(v) = HeaderValue::from_str(cookie) {
+            headers.insert(COOKIE, v);
+        }
+    }
+
+    headers
+}
+
+pub(crate) fn insert_basic_auth(headers: &mut HeaderMap, user: &str, pass: &str) -> bool {
+    use reqwest::header::{HeaderValue, AUTHORIZATION};
+    let encoded = super::proxy::base64_encode(format!("{user}:{pass}").as_bytes());
+    match HeaderValue::from_str(&format!("Basic {encoded}")) {
+        Ok(value) => {
+            headers.insert(AUTHORIZATION, value);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 远端时间戳 + 建议文件名/Content-Type 扩展名采纳：1:1 移植自上游 `engine/http.rs`
 // （`apply_remote_file_time`/`parse_http_date`/`set_file_mtime` 4341–4378、
 //  `adopt_suggested_filename` 4380–4423、`adopt_content_type_extension` 4425–4449、
