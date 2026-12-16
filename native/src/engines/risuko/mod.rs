@@ -4,6 +4,7 @@
 //! 字段名、常量、错误语义与 aria2 兼容的 RPC 输出形态，
 //! 再把异步执行层接到本项目的线程任务调度上。
 
+pub mod archive_safety;
 pub mod boot_id;
 pub mod config;
 pub(crate) mod cookie_store;
