@@ -14,6 +14,7 @@ pub mod hasher;
 pub mod http;
 pub mod limits;
 pub mod mirror;
+pub mod netrc;
 pub mod options;
 pub(crate) mod part_claim;
 pub mod proxy;

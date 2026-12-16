@@ -2485,7 +2485,7 @@ pub(crate) fn probe_range_support(
 // 差异：
 // - `effective_cookies_have_name` 的 `client.jar_cookies(&u)` 在 reqwest blocking 不可见，
 //   改为直接传入已加载的 `Option<Arc<cookies::Jar>>`；
-// - `apply_netrc_auth` 依赖尚未移植的 `netrc` 模块，`headers_for_uri` 暂留同位置调用点注释；
+// - `apply_netrc_auth` 的 `super::netrc::Netrc` 已随本批落地；
 // - `json_bool` 用 `super::options::json_bool`。
 // ---------------------------------------------------------------------------
 
@@ -2562,9 +2562,77 @@ pub(crate) fn headers_for_uri(
     primary: &str,
     options: &Map<String, Value>,
 ) -> HeaderMap {
-    let headers = static_headers_for_uri(base_headers, uri, primary, options);
-    // 上游此处调用 `apply_netrc_auth(&mut headers, uri, options)`；netrc 模块尚未移植，留待后续批次接入。
+    let mut headers = static_headers_for_uri(base_headers, uri, primary, options);
+    apply_netrc_auth(&mut headers, uri, options);
     headers
+}
+
+pub(crate) fn apply_netrc_auth(headers: &mut HeaderMap, uri: &str, options: &Map<String, Value>) {
+    apply_netrc_auth_with(headers, uri, options, |path| {
+        super::netrc::Netrc::from_path(path)
+            .ok()
+            .map(std::sync::Arc::new)
+    });
+}
+
+pub(crate) fn apply_netrc_auth_with<F>(
+    headers: &mut HeaderMap,
+    uri: &str,
+    options: &Map<String, Value>,
+    load_netrc: F,
+) where
+    F: FnOnce(&std::path::Path) -> Option<std::sync::Arc<super::netrc::Netrc>>,
+{
+    use super::options::json_bool;
+    use reqwest::header::AUTHORIZATION;
+
+    if headers.contains_key(AUTHORIZATION) {
+        return;
+    }
+    if options.get("no-netrc").and_then(json_bool).unwrap_or(false)
+        || options
+            .get("risuko-rpc-untrusted")
+            .and_then(json_bool)
+            .unwrap_or(false)
+    {
+        return;
+    }
+    let parsed = match reqwest::Url::parse(uri) {
+        Ok(u) => u,
+        Err(_) => return,
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        let user = super::proxy::percent_decode_str(parsed.username());
+        let pass = super::proxy::percent_decode_str(parsed.password().unwrap_or_default());
+        insert_basic_auth(headers, &user, &pass);
+        return;
+    }
+    let host = match parsed.host_str() {
+        Some(h) => h.to_ascii_lowercase(),
+        None => return,
+    };
+    let path = options
+        .get("netrc-path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(super::netrc::default_netrc_path);
+    let Some(path) = path else { return };
+    let Some(netrc) = load_netrc(&path) else {
+        return;
+    };
+    let allow_default = parsed.scheme().eq_ignore_ascii_case("https");
+    let Some(entry) = netrc.lookup_for_scheme(&host, allow_default) else {
+        return;
+    };
+    let user = entry.login.as_deref().unwrap_or("");
+    let pass = entry.password.as_deref().unwrap_or("");
+    if user.is_empty() && pass.is_empty() {
+        return;
+    }
+    if insert_basic_auth(headers, user, pass) {
+        eprintln!("Applied netrc credentials for {host}");
+    }
 }
 
 pub(crate) fn build_mirror_headers(
@@ -5311,6 +5379,75 @@ mod tests {
         assert_eq!(speed.load(Ordering::Relaxed), 0);
         let _ = addr;
         server_handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn netrc_auth_applies_basic_credentials_with_guards() {
+        use reqwest::header::{HeaderMap, AUTHORIZATION};
+        let dir = test_tmp_dir("netrc-auth");
+        let netrc_path = dir.join(".netrc");
+        fs::write(
+            &netrc_path,
+            "machine example.com login alice password s3cret\n",
+        )
+        .unwrap();
+
+        let mut options = Map::new();
+        options.insert(
+            "netrc-path".into(),
+            Value::String(netrc_path.display().to_string()),
+        );
+
+        let mut headers = HeaderMap::new();
+        apply_netrc_auth(&mut headers, "https://example.com/file.bin", &options);
+        let expected = format!(
+            "Basic {}",
+            super::super::proxy::base64_encode(b"alice:s3cret")
+        );
+        assert_eq!(headers.get(AUTHORIZATION).unwrap(), expected.as_str());
+
+        // 已有 Authorization 不覆盖
+        let mut existing = HeaderMap::new();
+        existing.insert(AUTHORIZATION, "Bearer keep".parse().unwrap());
+        apply_netrc_auth(&mut existing, "https://example.com/file.bin", &options);
+        assert_eq!(existing.get(AUTHORIZATION).unwrap(), "Bearer keep");
+
+        // URL 内嵌用户信息优先转 Basic
+        let mut url_auth = HeaderMap::new();
+        apply_netrc_auth(&mut url_auth, "https://bob:p%40ss@other.net/f", &options);
+        let expected = format!("Basic {}", super::super::proxy::base64_encode(b"bob:p@ss"));
+        assert_eq!(url_auth.get(AUTHORIZATION).unwrap(), expected.as_str());
+
+        // no-netrc / risuko-rpc-untrusted 禁用
+        let mut disabled = Map::new();
+        disabled.insert(
+            "netrc-path".into(),
+            Value::String(netrc_path.display().to_string()),
+        );
+        disabled.insert("no-netrc".into(), Value::Bool(true));
+        let mut h = HeaderMap::new();
+        apply_netrc_auth(&mut h, "https://example.com/f", &disabled);
+        assert!(!h.contains_key(AUTHORIZATION));
+        let mut untrusted = Map::new();
+        untrusted.insert(
+            "netrc-path".into(),
+            Value::String(netrc_path.display().to_string()),
+        );
+        untrusted.insert("risuko-rpc-untrusted".into(), Value::Bool(true));
+        let mut h = HeaderMap::new();
+        apply_netrc_auth(&mut h, "https://example.com/f", &untrusted);
+        assert!(!h.contains_key(AUTHORIZATION));
+
+        // HTTP 不采用 default 条目（仅 HTTPS 允许）
+        let mut http_only = Map::new();
+        http_only.insert(
+            "netrc-path".into(),
+            Value::String(netrc_path.display().to_string()),
+        );
+        let mut h = HeaderMap::new();
+        apply_netrc_auth(&mut h, "https://other.example.com/f", &http_only);
+        assert!(!h.contains_key(AUTHORIZATION));
         let _ = fs::remove_dir_all(&dir);
     }
 }
