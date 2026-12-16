@@ -1,0 +1,834 @@
+//! 1:1 移植自 Risuko `crates/risuko-engine/src/engine/ftp/ftp_download.rs`（MIT，Copyright 2018-present Dr_rOot / 2026-present YueMiyuki）。
+//! 阻塞版适配：tokio 文件/流 → std::fs/Read/Write + BufWriter；tokio::time::timeout 由 FtpClient 内部控制超时承担；
+//! CancellationToken → 本地 `mirror::CancelToken`；Throttle/RateLimiter → 本地 `limits`；HTTP 代理桥接（tokio tunnel）未搬，
+//! 代理选项目前直连（已在 RUST_PORT.md 记录）；saved_login 未搬，账号密码取 URL / 选项。
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value};
+
+use super::ftp::{FtpProtocol, FtpUri};
+use super::ftp_client::{DataStream, FtpClient, FtpError, Mode};
+use super::http;
+use super::limits::{RateLimiter, SpeedEma, Throttle};
+use super::mirror::{CancelToken, Mutex as RisukoMutex};
+use super::part_claim::{claim_or_rename, PartClaim};
+use super::resume_meta::{self, ResumeMeta};
+
+const PART_SUFFIX: &str = ".part";
+const BUF_SIZE: usize = 64 * 1024;
+const WRITE_BUF_SIZE: usize = 256 * 1024;
+
+fn copy_ftp_stream_to_file<R: Read, W: Write>(
+    data_stream: &mut R,
+    file: &mut BufWriter<W>,
+    resume_offset: u64,
+    completed: &AtomicU64,
+    speed: &AtomicU64,
+    cancel_token: &CancelToken,
+    throttle: &Throttle,
+) -> Result<u64, String> {
+    let mut bytes_downloaded = resume_offset;
+    let mut buf = vec![0u8; BUF_SIZE];
+    let mut last_speed_time = Instant::now();
+    let mut interval_bytes: u64 = 0;
+    let mut ema = SpeedEma::new();
+
+    let transfer_result: Result<(), String> = loop {
+        if cancel_token.is_cancelled() {
+            break Err("Download cancelled".to_string());
+        }
+        let n = match data_stream.read(&mut buf) {
+            Ok(0) => break Ok(()),
+            Ok(n) => n,
+            Err(e) => break Err(format!("FTP read error: {e}")),
+        };
+        if cancel_token.is_cancelled() {
+            break Err("Download cancelled".to_string());
+        }
+        throttle.acquire(n);
+        if let Err(e) = file.write_all(&buf[..n]) {
+            return Err(format!("Failed to write: {e}"));
+        }
+        bytes_downloaded += n as u64;
+        completed.store(bytes_downloaded, Ordering::Relaxed);
+        interval_bytes += n as u64;
+        let elapsed = last_speed_time.elapsed();
+        if elapsed.as_millis() >= 500 {
+            speed.store(
+                ema.update(interval_bytes, elapsed.as_secs_f64()),
+                Ordering::Relaxed,
+            );
+            interval_bytes = 0;
+            last_speed_time = Instant::now();
+        }
+    };
+
+    let flush_result = file.flush().map_err(|e| format!("Failed to flush: {e}"));
+
+    match (transfer_result, flush_result) {
+        (Ok(()), Ok(())) => Ok(bytes_downloaded),
+        (Ok(()), Err(flush_err)) => Err(flush_err),
+        (Err(_), Err(flush_err)) => Err(flush_err),
+        (Err(err), Ok(())) => Err(err),
+    }
+}
+
+fn non_transient_refusal(error: &FtpError) -> bool {
+    let FtpError::UnexpectedResponse(response) = error else {
+        return false;
+    };
+    response.body.first() != Some(&b'4')
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_ftp_ftps_download(
+    parsed: &FtpUri,
+    dir: &str,
+    out: &str,
+    options: &Map<String, Value>,
+    total: Arc<AtomicU64>,
+    completed: Arc<AtomicU64>,
+    speed: Arc<AtomicU64>,
+    connections: Arc<AtomicU32>,
+    cancel_token: CancelToken,
+    global_limiter: Arc<RateLimiter>,
+    task_limiter: Arc<RateLimiter>,
+    adopted_filename: Arc<RisukoMutex<Option<String>>>,
+) -> Result<PathBuf, String> {
+    eprintln!(
+        "Starting FTP{} download: host={}, path={}",
+        if parsed.protocol == FtpProtocol::Ftps {
+            "S"
+        } else {
+            ""
+        },
+        parsed.host,
+        parsed.path,
+    );
+
+    let dir_path = Path::new(dir);
+    fs::create_dir_all(dir_path).map_err(|e| format!("Failed to create dir: {e}"))?;
+
+    let output = claim_output(
+        dir_path,
+        &parsed.path,
+        out,
+        options,
+        &cancel_token,
+        &adopted_filename,
+    )?;
+
+    let user = parsed
+        .user
+        .clone()
+        .or_else(|| option_str(options, "ftp-user"))
+        .unwrap_or_else(|| "anonymous".to_string());
+    let password = parsed
+        .password
+        .clone()
+        .or_else(|| option_str(options, "ftp-passwd"))
+        .unwrap_or_else(|| "risuko@".to_string());
+
+    let throttle = Throttle::new(global_limiter, task_limiter);
+
+    let job = FtpJob {
+        parsed,
+        options,
+        part_path: &output.part_path,
+        user: &user,
+        password: &password,
+        total: &total,
+        completed: &completed,
+        speed: &speed,
+        connections: &connections,
+        cancel_token: &cancel_token,
+        throttle: &throttle,
+    };
+    retry_transient(options, &cancel_token, || ftp_attempt(&job))?;
+
+    let bytes_done = completed.load(Ordering::Relaxed);
+    if total.load(Ordering::Relaxed) == 0 {
+        total.store(bytes_done, Ordering::Relaxed);
+    }
+    speed.store(0, Ordering::Relaxed);
+    connections.store(0, Ordering::Relaxed);
+
+    http::verify_checksum_option(&output.part_path, options)?;
+    if cancel_token.is_cancelled() {
+        return Err("Download cancelled".to_string());
+    }
+
+    let final_path = finalize_download(
+        &output.part_path,
+        &output.filename,
+        dir_path,
+        output.auto_rename,
+    )?;
+    resume_meta::delete(&output.part_path);
+    eprintln!("FTP download complete: {}", final_path.display());
+    Ok(final_path)
+}
+
+struct FtpJob<'a> {
+    parsed: &'a FtpUri,
+    options: &'a Map<String, Value>,
+    part_path: &'a Path,
+    user: &'a str,
+    password: &'a str,
+    total: &'a Arc<AtomicU64>,
+    completed: &'a Arc<AtomicU64>,
+    speed: &'a Arc<AtomicU64>,
+    connections: &'a Arc<AtomicU32>,
+    cancel_token: &'a CancelToken,
+    throttle: &'a Throttle,
+}
+
+fn ftp_attempt(job: &FtpJob<'_>) -> Result<(), String> {
+    let parsed = job.parsed;
+    let options = job.options;
+    let part_path = job.part_path;
+    let total = job.total;
+    let completed = job.completed;
+    let speed = job.speed;
+    let connections = job.connections;
+    let cancel_token = job.cancel_token;
+    let throttle = job.throttle;
+    let (user, password) = (job.user, job.password);
+    let addr = host_port(&parsed.host, parsed.port);
+    let file_size = total.load(Ordering::Relaxed);
+    let ipv6 = parsed.host.contains(':');
+
+    let mut ftp = if parsed.protocol == FtpProtocol::Ftps {
+        let verify_cert = options
+            .get("check-certificate")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !verify_cert {
+            eprintln!(
+                "FTPS certificate verification disabled (check-certificate=false) for {}",
+                parsed.host
+            );
+        }
+        let mut ftp = if parsed.port == 990 {
+            FtpClient::connect_secure_implicit(&addr, &parsed.host, !verify_cert)
+                .map_err(|e| format!("FTPS implicit connect failed: {e}"))?
+        } else {
+            let control = std::net::TcpStream::connect(&addr)
+                .map_err(|e| format!("FTPS explicit connect failed: {e}"))?;
+            let plain = FtpClient::connect_with_stream(control)
+                .map_err(|e| format!("FTPS explicit connect failed: {e}"))?;
+            plain
+                .into_secure(&parsed.host, !verify_cert)
+                .map_err(|e| format!("FTPS AUTH TLS failed: {e}"))?
+        };
+        ftp.set_passive_nat_workaround(true);
+        if ipv6 {
+            ftp.set_mode(Mode::ExtendedPassive);
+        }
+        ftp.login(user, password)
+            .map_err(|e| format!("FTP login failed: {e}"))?;
+        ftp
+    } else {
+        let mut ftp = FtpClient::connect(&addr).map_err(|e| format!("FTP connect failed: {e}"))?;
+        ftp.set_passive_nat_workaround(true);
+        if ipv6 {
+            ftp.set_mode(Mode::ExtendedPassive);
+        }
+        ftp.login(user, password)
+            .map_err(|e| format!("FTP login failed: {e}"))?;
+        ftp
+    };
+
+    ftp_transfer(
+        &mut ftp,
+        parsed,
+        part_path,
+        file_size,
+        total,
+        completed,
+        speed,
+        connections,
+        cancel_token,
+        throttle,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ftp_transfer(
+    ftp: &mut FtpClient,
+    parsed: &FtpUri,
+    part_path: &Path,
+    file_size: u64,
+    total: &AtomicU64,
+    completed: &AtomicU64,
+    speed: &AtomicU64,
+    connections: &AtomicU32,
+    cancel_token: &CancelToken,
+    throttle: &Throttle,
+) -> Result<(), String> {
+    ftp.binary_mode()
+        .map_err(|e| format!("Failed to set binary mode: {e}"))?;
+
+    let remote_path = &parsed.path;
+    let remote_size = ftp.size(remote_path).unwrap_or(0);
+    if remote_size > 0 {
+        total.store(remote_size, Ordering::Relaxed);
+    }
+    let remote_mtime = ftp.mdtm(remote_path).ok();
+    let current = ResumeMeta {
+        size: (remote_size > 0).then_some(remote_size),
+        mtime: remote_mtime,
+        ..Default::default()
+    };
+
+    connections.store(1, Ordering::Relaxed);
+
+    let existing_size = if part_path.exists() {
+        fs::metadata(part_path).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    let existing_size = if resume_meta::should_restart(part_path, existing_size, &current) {
+        eprintln!("FTP remote file changed since the partial was started; restarting from 0");
+        let _ = fs::remove_file(part_path);
+        resume_meta::delete(part_path);
+        0
+    } else {
+        existing_size
+    };
+
+    let effective_size = if remote_size > 0 {
+        remote_size
+    } else {
+        file_size
+    };
+    if existing_size > 0 && effective_size > 0 && existing_size == effective_size {
+        completed.store(existing_size, Ordering::Relaxed);
+        eprintln!("FTP .part already complete ({existing_size} bytes), skipping transfer");
+        let _ = ftp.quit();
+    } else {
+        let mut resume_offset =
+            if existing_size > 0 && (effective_size == 0 || existing_size < effective_size) {
+                match ftp.resume_transfer(existing_size) {
+                    Ok(()) => existing_size,
+                    Err(e) => {
+                        eprintln!("FTP resume not supported: {e}");
+                        0
+                    }
+                }
+            } else {
+                0
+            };
+
+        let mut restart_from_zero = false;
+        let mut data_stream = match ftp.retr_as_stream(remote_path) {
+            Ok(stream) => Some(stream),
+            Err(e) if resume_offset > 0 && non_transient_refusal(&e) => {
+                eprintln!(
+                    "FTP server refused resuming at byte {resume_offset}, restarting from 0: {e}"
+                );
+                restart_from_zero = true;
+                None
+            }
+            Err(e) => return Err(format!("FTP RETR failed: {e}")),
+        };
+        if restart_from_zero {
+            resume_offset = 0;
+            let _ = ftp.resume_transfer(0);
+            data_stream = Some(
+                ftp.retr_as_stream(remote_path)
+                    .map_err(|e| format!("FTP RETR failed: {e}"))?,
+            );
+        }
+        let mut data_stream = data_stream.expect("data stream initialized");
+        if resume_offset > 0 {
+            completed.store(resume_offset, Ordering::Relaxed);
+            eprintln!("Resuming FTP download from byte {resume_offset}");
+        }
+
+        let raw_file = if resume_offset > 0 {
+            OpenOptions::new()
+                .write(true)
+                .append(true)
+                .open(part_path)
+                .map_err(|e| format!("Failed to open part file: {e}"))?
+        } else {
+            File::create(part_path).map_err(|e| format!("Failed to create part file: {e}"))?
+        };
+        let mut file = BufWriter::with_capacity(WRITE_BUF_SIZE, raw_file);
+        if resume_offset == 0 {
+            let _ = resume_meta::save(part_path, &current);
+        }
+
+        let transfer = copy_ftp_stream_to_file(
+            &mut data_stream,
+            &mut file,
+            resume_offset,
+            completed,
+            speed,
+            cancel_token,
+            throttle,
+        );
+        drop(file);
+        let bytes_downloaded = transfer?;
+
+        let finished = ftp.finish_stream(data_stream).map_err(|e| e.to_string());
+        if let Err(e) = finished {
+            if remote_size > 0 && bytes_downloaded == remote_size {
+                eprintln!("FTP finalize failed after a complete transfer: {e}");
+            } else {
+                return Err(format!("FTP finalize failed: {e}"));
+            }
+        }
+        if remote_size > 0 && bytes_downloaded != remote_size {
+            return Err(format!(
+                "FTP incomplete transfer: got {bytes_downloaded} of {remote_size} bytes"
+            ));
+        }
+        let _ = ftp.quit();
+    }
+    Ok(())
+}
+
+fn host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+pub(crate) struct ClaimedOutput {
+    pub filename: String,
+    pub part_path: PathBuf,
+    pub auto_rename: bool,
+    _claim: PartClaim,
+}
+
+pub(crate) fn part_path_for(dir_path: &Path, filename: &str) -> PathBuf {
+    if filename.ends_with(PART_SUFFIX) {
+        dir_path.join(filename)
+    } else {
+        dir_path.join(format!("{filename}{PART_SUFFIX}"))
+    }
+}
+
+pub(crate) fn claim_output(
+    dir_path: &Path,
+    remote_path: &str,
+    out: &str,
+    options: &Map<String, Value>,
+    cancel_token: &CancelToken,
+    adopted_filename: &RisukoMutex<Option<String>>,
+) -> Result<ClaimedOutput, String> {
+    let mut filename = output_filename(remote_path, out);
+    let mut part_path = part_path_for(dir_path, &filename);
+    let auto_rename = options
+        .get("auto-file-renaming")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let (claim, renamed) = claim_or_rename(
+        dir_path,
+        &filename,
+        &part_path,
+        options,
+        auto_rename,
+        cancel_token,
+    )?;
+    if let Some(renamed) = renamed {
+        *adopted_filename.lock() = Some(renamed.filename.clone());
+        filename = renamed.filename;
+        part_path = renamed.part_path;
+    }
+    Ok(ClaimedOutput {
+        filename,
+        part_path,
+        auto_rename,
+        _claim: claim,
+    })
+}
+
+pub(crate) fn output_filename(path: &str, out: &str) -> String {
+    let raw = if out.is_empty() {
+        basename_from_ftp_path(path)
+    } else {
+        out.to_string()
+    };
+    super::filename::safe_filename(&raw, "download")
+}
+
+fn option_u64(options: &Map<String, Value>, key: &str) -> Option<u64> {
+    match options.get(key)? {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn option_str(options: &Map<String, Value>, key: &str) -> Option<String> {
+    options
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+fn is_transient_error(error: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "FTP read error",
+        "FTP connect failed",
+        "FTP proxy",
+        "FTP incomplete",
+        "FTP control timed out",
+        "FTPS explicit connect failed",
+        "FTPS implicit connect failed",
+        "FTPS proxy",
+        "FTPS AUTH TLS failed",
+        "SSH connect failed",
+        "SFTP proxy connect failed",
+        "SFTP read error",
+        "SFTP incomplete",
+    ];
+    PREFIXES.iter().any(|prefix| error.starts_with(prefix))
+}
+
+fn retry_transient<F>(
+    options: &Map<String, Value>,
+    cancel_token: &CancelToken,
+    mut attempt: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Result<(), String>,
+{
+    let max_tries = option_u64(options, "max-tries").unwrap_or(5);
+    let wait = Duration::from_secs(option_u64(options, "retry-wait").unwrap_or(0).max(1));
+    let mut tries: u64 = 0;
+    loop {
+        if cancel_token.is_cancelled() {
+            return Err("Download cancelled".to_string());
+        }
+        let outcome = attempt();
+        let error = match outcome {
+            Ok(()) => {
+                if cancel_token.is_cancelled() {
+                    return Err("Download cancelled".to_string());
+                }
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        if cancel_token.is_cancelled() && !is_transient_error(&error) {
+            return Err(error);
+        }
+        if cancel_token.is_cancelled() {
+            return Err("Download cancelled".to_string());
+        }
+        tries += 1;
+        if !is_transient_error(&error) || (max_tries != 0 && tries >= max_tries) {
+            return Err(error);
+        }
+        if cancel_token.is_cancelled() {
+            return Err("Download cancelled".to_string());
+        }
+        eprintln!("Transfer attempt {tries} failed ({error}), retrying in {wait:?}");
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            if cancel_token.is_cancelled() {
+                return Err("Download cancelled".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn finalize_download(
+    part_path: &Path,
+    filename: &str,
+    dir_path: &Path,
+    auto_rename: bool,
+) -> Result<PathBuf, String> {
+    let final_name = if let Some(stripped) = filename.strip_suffix(PART_SUFFIX) {
+        stripped.to_string()
+    } else {
+        filename.to_string()
+    };
+    let final_path = if auto_rename {
+        http::dedup_path(dir_path, &final_name)
+    } else {
+        dir_path.join(&final_name)
+    };
+    if part_path != final_path {
+        if let Err(e) = fs::rename(part_path, &final_path) {
+            if auto_rename {
+                let _ = fs::remove_file(&final_path);
+            }
+            return Err(format!("Failed to rename: {e}"));
+        }
+    }
+    Ok(final_path)
+}
+
+pub(crate) fn basename_from_ftp_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(idx) if !trimmed[idx + 1..].is_empty() => trimmed[idx + 1..].to_string(),
+        _ => "download".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::risuko::part_claim::RESERVED_PARTS_OPTION;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "risuko-ftpdl-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn another_downloads_partial_is_left_alone() {
+        let dir = temp_dir("reserved");
+        let theirs = dir.join("file.bin.part");
+        fs::write(&theirs, b"paused elsewhere").unwrap();
+        let mut options = Map::new();
+        options.insert(
+            RESERVED_PARTS_OPTION.into(),
+            serde_json::json!([theirs.to_string_lossy()]),
+        );
+        let cancel = CancelToken::new();
+        let adopted = RisukoMutex::new(None);
+
+        let output = claim_output(&dir, "/pub/file.bin", "", &options, &cancel, &adopted).unwrap();
+        assert_eq!(output.filename, "file.1.bin");
+        assert_eq!(output.part_path, dir.join("file.1.bin.part"));
+        assert_eq!(adopted.lock().as_deref(), Some("file.1.bin"));
+        assert_eq!(fs::read(&theirs).unwrap(), b"paused elsewhere");
+
+        options.insert("auto-file-renaming".into(), Value::Bool(false));
+        assert!(claim_output(&dir, "/pub/file.bin", "", &options, &cancel, &adopted).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_downloads_own_partial_is_resumed_and_a_second_writer_is_renamed() {
+        let dir = temp_dir("resume");
+        fs::write(dir.join("file.bin.part"), b"mine").unwrap();
+        let cancel = CancelToken::new();
+        let adopted = RisukoMutex::new(None);
+        let none = Map::new();
+
+        let first = claim_output(&dir, "/pub/file.bin", "", &none, &cancel, &adopted).unwrap();
+        assert_eq!(first.filename, "file.bin");
+        assert!(first.auto_rename);
+        assert_eq!(*adopted.lock(), None);
+
+        let second = claim_output(&dir, "/pub/file.bin", "", &none, &cancel, &adopted).unwrap();
+        assert_eq!(second.filename, "file.1.bin");
+        drop(first);
+        let named =
+            claim_output(&dir, "/pub/file.bin", "kept.iso", &none, &cancel, &adopted).unwrap();
+        assert_eq!(named.part_path, dir.join("kept.iso.part"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_port_brackets_ipv6_literals() {
+        assert_eq!(host_port("example.com", 21), "example.com:21");
+        assert_eq!(host_port("2001:db8::1", 21), "[2001:db8::1]:21");
+    }
+
+    #[test]
+    fn output_filename_is_a_single_safe_component() {
+        let name = output_filename("/x/..\\..\\evil:name.exe", "");
+        assert!(!name.contains(['\\', '/', ':']), "{name}");
+        assert_eq!(output_filename("/a/b/file.bin", ""), "file.bin");
+        assert_eq!(output_filename("/a/b/file.bin", "../x/y.bin"), "_x_y.bin");
+        assert_eq!(output_filename("/a/CON", ""), "download");
+    }
+
+    #[test]
+    fn finalize_never_overwrites_existing_output() {
+        let dir = temp_dir("fin");
+        fs::write(dir.join("a.bin"), b"old").unwrap();
+        fs::write(dir.join("a.bin.part"), b"new").unwrap();
+        let out = finalize_download(&dir.join("a.bin.part"), "a.bin", &dir, true).unwrap();
+        assert_eq!(out, dir.join("a.1.bin"));
+        assert_eq!(fs::read(dir.join("a.bin")).unwrap(), b"old");
+        assert_eq!(fs::read(&out).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_connection_errors_are_retried() {
+        assert!(is_transient_error("FTP read error: reset"));
+        assert!(is_transient_error("FTP connect failed: refused"));
+        assert!(!is_transient_error("FTP login failed: 530"));
+        assert!(!is_transient_error("Download cancelled"));
+    }
+
+    #[test]
+    fn only_non_transient_refusals_restart_a_resumed_retr() {
+        use crate::engines::risuko::ftp_client::Response;
+        let reply = |code: u16, line: &str| {
+            FtpError::UnexpectedResponse(Response::new(code, line.as_bytes().to_vec()))
+        };
+        assert!(non_transient_refusal(&reply(
+            502,
+            "502 REST not implemented\r\n"
+        )));
+        assert!(non_transient_refusal(&reply(
+            554,
+            "554 Invalid REST parameter\r\n"
+        )));
+        assert!(non_transient_refusal(&reply(
+            550,
+            "550 Restart not allowed\r\n"
+        )));
+        assert!(non_transient_refusal(&reply(200, "200 REST ignored\r\n")));
+        assert!(!non_transient_refusal(&reply(
+            425,
+            "425 Can't open data connection\r\n"
+        )));
+        assert!(!non_transient_refusal(&reply(421, "421 Timeout\r\n")));
+        assert!(!non_transient_refusal(&FtpError::ConnectionError(
+            io::Error::from(io::ErrorKind::ConnectionReset)
+        )));
+        assert!(!non_transient_refusal(&FtpError::BadResponse));
+    }
+
+    #[test]
+    fn retry_transient_stops_on_fatal_and_exhausts_tries() {
+        let mut options = Map::new();
+        options.insert("max-tries".into(), Value::from(2));
+        options.insert("retry-wait".into(), Value::from(1));
+        let token = CancelToken::new();
+        let calls = AtomicU32::new(0);
+        let result = retry_transient(&options, &token, || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err("FTP login failed: 530".to_string())
+        });
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn retry_transient_retries_permanent_and_recovers() {
+        let mut options = Map::new();
+        options.insert("max-tries".into(), Value::from(3));
+        options.insert("retry-wait".into(), Value::from(1));
+        let token = CancelToken::new();
+        let calls = AtomicU32::new(0);
+        let result = retry_transient(&options, &token, || {
+            let n = calls.fetch_add(1, Ordering::Relaxed);
+            if n == 0 {
+                Err("FTP connect failed: reset".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    struct ChunkThenErrorReader {
+        first: Option<Vec<u8>>,
+        cancelled: Option<CancelToken>,
+    }
+
+    impl Read for ChunkThenErrorReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(chunk) = self.first.take() {
+                buf[..chunk.len()].copy_from_slice(&chunk);
+                return Ok(chunk.len());
+            }
+            if let Some(token) = &self.cancelled {
+                token.cancel();
+                return Err(io::Error::new(io::ErrorKind::Other, "interrupted"));
+            }
+            Err(io::Error::new(io::ErrorKind::ConnectionReset, "reset"))
+        }
+    }
+
+    #[test]
+    fn copy_ftp_stream_flushes_buffered_bytes_on_read_error() {
+        let dir = temp_dir("copyerr");
+        let part_path = dir.join("file.bin.part");
+        let raw = File::create(&part_path).unwrap();
+        let mut file = BufWriter::with_capacity(WRITE_BUF_SIZE, raw);
+        let mut reader = ChunkThenErrorReader {
+            first: Some(b"hello buffered ftp".to_vec()),
+            cancelled: None,
+        };
+        let completed = AtomicU64::new(0);
+        let speed = AtomicU64::new(0);
+        let cancel = CancelToken::new();
+        let throttle = Throttle::new(
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RateLimiter::unlimited()),
+        );
+        let err = copy_ftp_stream_to_file(
+            &mut reader,
+            &mut file,
+            0,
+            &completed,
+            &speed,
+            &cancel,
+            &throttle,
+        )
+        .unwrap_err();
+        drop(file);
+        assert!(err.starts_with("FTP read error:"), "{err}");
+        assert_eq!(completed.load(Ordering::Relaxed), 18);
+        assert_eq!(fs::read(&part_path).unwrap(), b"hello buffered ftp");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_ftp_stream_flushes_buffered_bytes_on_cancel() {
+        let dir = temp_dir("copycancel");
+        let part_path = dir.join("file.bin.part");
+        let raw = File::create(&part_path).unwrap();
+        let mut file = BufWriter::with_capacity(WRITE_BUF_SIZE, raw);
+        let cancel = CancelToken::new();
+        let mut reader = ChunkThenErrorReader {
+            first: Some(b"partial before cancel".to_vec()),
+            cancelled: Some(cancel.clone()),
+        };
+        let completed = AtomicU64::new(0);
+        let speed = AtomicU64::new(0);
+        let throttle = Throttle::new(
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RateLimiter::unlimited()),
+        );
+        let err = copy_ftp_stream_to_file(
+            &mut reader,
+            &mut file,
+            0,
+            &completed,
+            &speed,
+            &cancel,
+            &throttle,
+        )
+        .unwrap_err();
+        drop(file);
+        assert_eq!(err, "FTP read error: interrupted");
+        assert_eq!(completed.load(Ordering::Relaxed), 21);
+        assert_eq!(fs::read(&part_path).unwrap(), b"partial before cancel");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
