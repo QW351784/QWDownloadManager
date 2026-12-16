@@ -3,3 +3,4 @@
 pub mod decrypt;
 pub mod download;
 pub mod parser;
+pub mod segment;
