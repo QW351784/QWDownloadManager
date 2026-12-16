@@ -1115,3 +1115,263 @@ mod temp_dir_tests {
         assert!(!read_err.is_complete());
     }
 }
+
+// ---- 合并/转封装/输出预留/速度跟踪（阻塞版移植） ----
+
+pub(crate) fn check_cancelled(
+    cancel_token: &crate::engines::risuko::mirror::CancelToken,
+) -> Result<(), String> {
+    if cancel_token.is_cancelled() {
+        return Err("cancelled".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn run_speed_tracker(
+    completed: Arc<AtomicU64>,
+    speed: Arc<AtomicU64>,
+    cancel_token: crate::engines::risuko::mirror::CancelToken,
+) {
+    use crate::engines::risuko::limits::{SpeedEma, MIN_EMA_SAMPLE_SECS};
+    let mut last_bytes = completed.load(Ordering::Relaxed);
+    let mut last_time = std::time::Instant::now();
+    let mut ema = SpeedEma::new();
+    loop {
+        if cancel_token.is_cancelled() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if cancel_token.is_cancelled() {
+            break;
+        }
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(last_time).as_secs_f64();
+        let current = completed.load(Ordering::Relaxed);
+        if elapsed >= MIN_EMA_SAMPLE_SECS {
+            let delta = current.saturating_sub(last_bytes);
+            speed.store(ema.update(delta, elapsed), Ordering::Relaxed);
+            last_bytes = current;
+            last_time = now;
+        }
+    }
+}
+
+fn client_headers(options: &Map<String, Value>) -> reqwest::header::HeaderMap {
+    let mut headers = http::build_headers(options);
+    headers.remove(reqwest::header::AUTHORIZATION);
+    headers.remove(reqwest::header::COOKIE);
+    headers
+}
+
+pub(crate) fn build_client(
+    options: &Map<String, Value>,
+) -> Result<reqwest::blocking::Client, String> {
+    // 认证头/Cookie 已由 RequestHeaders 按请求源逐一条目注入，这里只保留通用客户端设置。
+    let _ = client_headers(options);
+    http::build_client(options, false, false, None)
+}
+
+fn final_path_candidate(dir: &Path, filename: &str, n: u32) -> PathBuf {
+    let sanitized = crate::engines::risuko::filename::safe_filename(filename, "download");
+    if n == 0 {
+        return dir.join(sanitized);
+    }
+
+    let (stem, ext) = match sanitized.rfind('.') {
+        Some(dot) if dot > 0 => (&sanitized[..dot], &sanitized[dot..]),
+        _ => (sanitized.as_str(), ""),
+    };
+
+    let numbered = if ext.is_empty() {
+        format!("{stem}.{n}")
+    } else {
+        format!("{stem}.{n}{ext}")
+    };
+    dir.join(numbered)
+}
+
+pub(crate) fn reserve_unique_output_path(dir: &Path, filename: &str) -> Result<PathBuf, String> {
+    for n in 0u32.. {
+        let path = final_path_candidate(dir, filename, n);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed to reserve output file: {e}")),
+        }
+    }
+    Err("Failed to reserve output filename".to_string())
+}
+
+pub(crate) fn concatenate_segments(
+    segment_paths: &[PathBuf],
+    output_path: &Path,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "linux"))]
+    use std::io::Read;
+    use std::io::Write;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(output_path)
+        .map_err(|e| format!("Failed to create output file: {e}"))?;
+    #[cfg(not(target_os = "linux"))]
+    let mut buf = vec![0u8; 2 * 1024 * 1024];
+    for path in segment_paths {
+        let mut seg_file = std::fs::File::open(path)
+            .map_err(|e| format!("Failed to open segment {}: {e}", path.display()))?;
+        #[cfg(target_os = "linux")]
+        {
+            std::io::copy(&mut seg_file, &mut output)
+                .map_err(|e| format!("Failed to write to output: {e}"))?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            loop {
+                let n = seg_file
+                    .read(&mut buf)
+                    .map_err(|e| format!("Failed to read segment {}: {e}", path.display()))?;
+                if n == 0 {
+                    break;
+                }
+                output
+                    .write_all(&buf[..n])
+                    .map_err(|e| format!("Failed to write to output: {e}"))?;
+            }
+        }
+    }
+    output
+        .flush()
+        .map_err(|e| format!("Failed to flush output: {e}"))
+}
+
+pub(crate) fn concatenate_segments_unique(
+    segment_paths: &[PathBuf],
+    output_dir: &Path,
+    filename: &str,
+) -> Result<PathBuf, String> {
+    let output_path = reserve_unique_output_path(output_dir, filename)?;
+    if let Err(e) = concatenate_segments(segment_paths, &output_path) {
+        let _ = std::fs::remove_file(&output_path);
+        return Err(e);
+    }
+    Ok(output_path)
+}
+
+pub(crate) fn remux_to_mp4(
+    ts_path: &Path,
+    cancel_token: &crate::engines::risuko::mirror::CancelToken,
+) -> Result<PathBuf, String> {
+    let ffmpeg = crate::engines::risuko::media::find_ffmpeg()
+        .ok_or_else(|| "ffmpeg is not available in PATH".to_string())?;
+    let parent = ts_path
+        .parent()
+        .ok_or_else(|| "M3U8 output path has no parent directory".to_string())?;
+    let mp4_name = ts_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            let mut name = name.to_string();
+            if let Some(dot) = name.rfind('.') {
+                name.replace_range(dot.., ".mp4");
+                name
+            } else {
+                format!("{name}.mp4")
+            }
+        })
+        .ok_or_else(|| "M3U8 output filename is not valid UTF-8".to_string())?;
+    let mp4_path = reserve_unique_output_path(parent, &mp4_name)?;
+
+    let mut command = std::process::Command::new(ffmpeg);
+    command
+        .arg("-i")
+        .arg(ts_path)
+        .arg("-c")
+        .arg("copy")
+        .arg("-movflags")
+        .arg("+faststart")
+        .arg("-y")
+        .arg(&mp4_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_file(&mp4_path);
+            return Err(format!("ffmpeg execution failed: {e}"));
+        }
+    };
+    loop {
+        if cancel_token.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&mp4_path);
+            return Err("cancelled".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&mp4_path);
+                return Err(format!("ffmpeg execution failed: {e}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("ffmpeg execution failed: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&mp4_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("ffmpeg remux failed: {stderr}"));
+    }
+    Ok(mp4_path)
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn final_path_candidate_deduplicates_stem_and_extension() {
+        let dir = Path::new("/tmp/out");
+        assert_eq!(
+            final_path_candidate(dir, "video.ts", 0),
+            dir.join("video.ts")
+        );
+        assert_eq!(
+            final_path_candidate(dir, "video.ts", 1),
+            dir.join("video.1.ts")
+        );
+        assert_eq!(
+            final_path_candidate(dir, "video.ts", 12),
+            dir.join("video.12.ts")
+        );
+        assert_eq!(final_path_candidate(dir, "video", 2), dir.join("video.2"));
+    }
+
+    #[test]
+    fn concatenate_segments_joins_in_order() {
+        let dir = std::env::temp_dir().join(format!(
+            "risuko-concat-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.ts");
+        let b = dir.join("b.ts");
+        let out = reserve_unique_output_path(&dir, "out.ts").unwrap();
+        std::fs::write(&a, b"AAA").unwrap();
+        std::fs::write(&b, b"BBBB").unwrap();
+        concatenate_segments(&[a, b], &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"AAABBBB");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
