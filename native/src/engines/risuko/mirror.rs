@@ -539,7 +539,7 @@ impl MirrorTracker {
         MirrorTrackerAttachment(self)
     }
 
-    fn clear(&self) {
+    pub(crate) fn clear(&self) {
         *self.pool.lock() = None;
         *self.sample.lock() = None;
         self.last.lock().clear();

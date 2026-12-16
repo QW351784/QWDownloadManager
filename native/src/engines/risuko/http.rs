@@ -3021,6 +3021,606 @@ pub(crate) fn verify_part(
 }
 
 // ---------------------------------------------------------------------------
+// 单 URI 完整下载流程：1:1 移植自上游 `engine/http.rs`
+// （`CHUNK_MAX_RETRIES` 26、`parse_size_option` 3565–3581、`run_single_uri_download` 1328–1785）。
+// 差异：
+// - 异步函数 → 阻塞版；`with_idle_timeout(probe_range_support)` 直接同步调用
+//   （reqwest blocking 超时由客户端 connect_timeout 控制）；
+// - `part_claim::claim_or_rename` 改阻塞版；`run_multi_chunk`/`run_single_download` 同步调用；
+// - `cancellable_sleep(...,).await` → 阻塞 `cancellable_sleep`；
+// - 陈旧 `.part` 重试的 `Box::pin(run_single_uri_download(...)).await` → 普通递归调用；
+// - `tracing::*` → `eprintln!`；`risuko_util::sync::Mutex` → 本地 `super::mirror::Mutex`。
+// ---------------------------------------------------------------------------
+
+const CHUNK_MAX_RETRIES: u32 = 5;
+
+pub(crate) fn is_http_scheme(uri: &str) -> bool {
+    let lower = uri.get(..8).unwrap_or(uri).to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+pub(crate) fn parse_size_option(value: Option<&Value>) -> Option<u64> {
+    let v = value?;
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    let s = v.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (num, mult): (&str, u64) = match s.as_bytes().last() {
+        Some(b'K') | Some(b'k') => (&s[..s.len() - 1], 1024),
+        Some(b'M') | Some(b'm') => (&s[..s.len() - 1], 1024 * 1024),
+        Some(b'G') | Some(b'g') => (&s[..s.len() - 1], 1024 * 1024 * 1024),
+        _ => (s, 1),
+    };
+    num.trim().parse::<u64>().ok()?.checked_mul(mult)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_single_uri_download(
+    uri: &str,
+    all_uris: &[String],
+    dir: &str,
+    out: &str,
+    options: &Map<String, Value>,
+    total: std::sync::Arc<AtomicU64>,
+    completed: std::sync::Arc<AtomicU64>,
+    speed: std::sync::Arc<AtomicU64>,
+    connections: std::sync::Arc<AtomicU32>,
+    cancel_token: super::mirror::CancelToken,
+    throttle: super::limits::Throttle,
+    chunk_completed: Vec<std::sync::Arc<AtomicU64>>,
+    adopted_filename: std::sync::Arc<super::mirror::Mutex<Option<String>>>,
+    is_stale_retry: bool,
+    tracker: &super::mirror::MirrorTracker,
+) -> Result<PathBuf, String> {
+    use super::options::json_bool;
+
+    eprintln!(
+        "Starting download: uri={}, dir={dir}, out={out}",
+        redact_url(uri)
+    );
+    let dir_path = Path::new(dir);
+    fs::create_dir_all(dir_path).map_err(|e| format!("Failed to create dir: {e}"))?;
+
+    let out_was_empty = out.is_empty();
+    let mut filename = if out_was_empty {
+        infer_filename_from_uri(uri)
+    } else {
+        out.to_string()
+    };
+    filename = sanitize_filename(&filename);
+
+    let url_inferred = sanitize_filename(&infer_filename_from_uri(uri));
+    let url_inferred_part = format!("{url_inferred}{PART_SUFFIX}");
+    let filename_was_url_derived = out_was_empty
+        || filename == url_inferred
+        || filename == url_inferred_part
+        || filename.trim_end_matches(PART_SUFFIX) == url_inferred
+        || is_placeholder_download_name(&filename)
+        || is_placeholder_download_name(filename.trim_end_matches(PART_SUFFIX));
+
+    let part_name = if filename.ends_with(PART_SUFFIX) {
+        filename.clone()
+    } else {
+        format!("{filename}{PART_SUFFIX}")
+    };
+    let mut part_path = dir_path.join(&part_name);
+
+    let split = options
+        .get("split")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+        .unwrap_or(8)
+        .max(1) as usize;
+    let max_worker_retries = options
+        .get("max-worker-retries")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+        .map(|v| v.max(1).min(u64::from(u32::MAX)) as u32)
+        .unwrap_or(CHUNK_MAX_RETRIES);
+
+    let max_conn_per_server = options
+        .get("max-connection-per-server")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+        .map(|v| v.max(1).min(u64::from(u32::MAX)) as usize)
+        .unwrap_or(split);
+    let mirror_strategy = super::uri_selector::strategy_from_options(options);
+
+    let min_split_size = parse_size_option(options.get("min-split-size"))
+        .unwrap_or(DEFAULT_MIN_SPLIT_SIZE)
+        .max(1);
+
+    let cookie_jar = load_cookie_jar(options);
+    let client = build_client(options, false, false, cookie_jar.clone())?;
+    let range_client = if split > 1 {
+        build_client(options, false, true, cookie_jar.clone())?
+    } else {
+        client.clone()
+    };
+    let base_headers = build_headers(options);
+    let headers = headers_for_uri(&base_headers, uri, primary_uri(all_uris, uri), options);
+    let stall = StallWatchdog::from_options(options);
+    let falloc_mode = {
+        let mode = super::falloc::Mode::from_option(options.get("file-allocation"));
+        if cfg!(target_os = "android") && mode == super::falloc::Mode::Falloc {
+            super::falloc::Mode::None
+        } else {
+            mode
+        }
+    };
+
+    let whole_checksum = parse_whole_checksum_option(options)?;
+    let piece_checksums = parse_piece_checksums_option(options)?;
+
+    let use_remote_time = options
+        .get("remote-time")
+        .and_then(json_bool)
+        .unwrap_or(false);
+
+    let auto_rename = options
+        .get("auto-file-renaming")
+        .and_then(json_bool)
+        .unwrap_or(true);
+
+    let existing_size = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+
+    let mut last_modified_header: Option<String> = None;
+
+    let is_http = is_http_scheme(uri);
+
+    let has_cf_clearance =
+        effective_cookies_have_name(cookie_jar.as_ref(), &headers, uri, "cf_clearance");
+    let wants_range_probe = split > 1 || filename_was_url_derived;
+
+    let idle_timeout = Some(parse_duration_secs_option(
+        options.get("timeout"),
+        DEFAULT_IDLE_TIMEOUT_SECS,
+    ))
+    .filter(|d| !d.is_zero());
+
+    let has_sidecar = existing_size > 0 && chunk_meta_path(&part_path).exists();
+    let mut probe_error: Option<String> = None;
+    let probe_for_name: Option<ProbeResult> = if is_http && wants_range_probe && !has_cf_clearance {
+        let mut attempt: u32 = 0;
+        loop {
+            if cancel_token.is_cancelled() {
+                return Err("Download cancelled".to_string());
+            }
+            let probed = probe_range_support(&range_client, uri, &headers);
+            match probed {
+                Ok(p) => break Some(p),
+                Err(e)
+                    if has_sidecar
+                        && !e.contains(CLOUDFLARE_MARKER)
+                        && attempt < max_worker_retries
+                        && !cancel_token.is_cancelled() =>
+                {
+                    attempt += 1;
+                    eprintln!("Range probe attempt {attempt}/{max_worker_retries} failed: {e}");
+                    if !cancellable_sleep(
+                        &cancel_token,
+                        std::time::Duration::from_secs(u64::from(attempt)),
+                    ) {
+                        return Err("Download cancelled".to_string());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Range probe failed, falling back to single: {e}");
+                    if has_sidecar {
+                        probe_error = Some(e);
+                    }
+                    break None;
+                }
+            }
+        }
+    } else {
+        if is_http && wants_range_probe && has_cf_clearance {
+            eprintln!("Skipping range probe because cf_clearance is present");
+        }
+        None
+    };
+
+    if filename_was_url_derived {
+        if let Some(suggested) = probe_for_name
+            .as_ref()
+            .and_then(|p| p.suggested_filename.as_ref())
+        {
+            if let Some((new_name, new_part)) =
+                adopt_suggested_filename(suggested, &filename, &part_path, dir_path)
+            {
+                eprintln!("Adopting Content-Disposition filename: {filename:?} -> {new_name:?}");
+                *adopted_filename.lock() = Some(new_name.clone());
+                filename = new_name;
+                part_path = new_part;
+            }
+        } else if is_http {
+            eprintln!(
+                "No Content-Disposition filename available, keeping URL-derived name {filename:?}"
+            );
+        }
+    }
+
+    if filename_was_url_derived {
+        if let Some(content_type) = probe_for_name
+            .as_ref()
+            .and_then(|p| p.content_type.as_deref())
+        {
+            if let Some((new_name, new_part)) =
+                adopt_content_type_extension(&filename, content_type, &part_path, dir_path)
+            {
+                eprintln!("Adding Content-Type extension: {filename:?} -> {new_name:?}");
+                *adopted_filename.lock() = Some(new_name.clone());
+                filename = new_name;
+                part_path = new_part;
+            }
+        }
+    }
+    let mut existing_size = existing_size;
+    let (part_claim, renamed) = super::part_claim::claim_or_rename(
+        dir_path,
+        &filename,
+        &part_path,
+        options,
+        auto_rename,
+        &cancel_token,
+    )?;
+    if let Some(renamed) = renamed {
+        *adopted_filename.lock() = Some(renamed.filename.clone());
+        filename = renamed.filename;
+        part_path = renamed.part_path;
+        existing_size = 0;
+    }
+
+    if let Some(e) = probe_error {
+        return Err(if e.contains(CLOUDFLARE_MARKER) {
+            e
+        } else {
+            format!("Range probe failed, partial progress kept: {e}")
+        });
+    }
+
+    let resume_multi = existing_size > 0 && chunk_meta_path(&part_path).exists();
+    let sidecar_probe = if is_http && probe_for_name.is_none() && resume_multi {
+        probe_from_sidecar(&part_path)
+    } else {
+        None
+    };
+    let mut stale_from_multi: Option<String> = None;
+    if is_http && (split > 1 || sidecar_probe.is_some()) {
+        match probe_for_name.as_ref().or(sidecar_probe.as_ref()) {
+            Some(probe) if multi_chunk_eligible(probe, resume_multi, min_split_size) => {
+                if use_remote_time {
+                    last_modified_header = probe.last_modified.clone();
+                }
+                let workers = if resume_multi {
+                    split
+                } else {
+                    (probe.content_length / min_split_size).min(split as u64) as usize
+                };
+                connections.store(workers as u32, Ordering::Relaxed);
+                eprintln!(
+                    "run_single_uri_download calling run_multi_chunk: part_path={part_path:?}, filename={filename:?}"
+                );
+                super::resume_meta::delete(&part_path);
+                let mirror_headers = build_mirror_headers(all_uris, &base_headers, options);
+                let result = run_multi_chunk(
+                    &range_client,
+                    all_uris,
+                    mirror_strategy,
+                    max_conn_per_server,
+                    &part_path,
+                    probe.content_length,
+                    workers,
+                    &mirror_headers,
+                    std::sync::Arc::clone(&total),
+                    std::sync::Arc::clone(&completed),
+                    std::sync::Arc::clone(&speed),
+                    cancel_token.clone(),
+                    &filename,
+                    dir_path,
+                    throttle.clone(),
+                    probe.etag.clone(),
+                    probe.last_modified.clone(),
+                    url_origin(uri),
+                    &chunk_completed,
+                    stall.clone(),
+                    falloc_mode,
+                    max_worker_retries,
+                    auto_rename,
+                    idle_timeout,
+                    probe
+                        .final_url
+                        .as_ref()
+                        .map(|f| (uri.to_string(), f.clone())),
+                    (&piece_checksums, &whole_checksum),
+                    tracker,
+                );
+                match result {
+                    Err(ref e) if e.contains(STALE_PART_REMOVED) && !is_stale_retry => {
+                        stale_from_multi = result.err();
+                    }
+                    other => {
+                        if let Ok(ref path) = other {
+                            if let Some(ref lm) = last_modified_header {
+                                apply_remote_file_time(path, lm);
+                            }
+                        }
+                        return other;
+                    }
+                }
+            }
+            Some(_) => {
+                eprintln!("File too small for multi-chunk, using single connection");
+            }
+            None => {
+                if has_cf_clearance {
+                    eprintln!(
+                        "Range probe skipped (cf_clearance present), using single connection"
+                    );
+                } else {
+                    eprintln!("Server does not support ranges, using single connection");
+                }
+            }
+        }
+    }
+
+    if stale_from_multi.is_none() && chunk_meta_path(&part_path).exists() && existing_size > 0 {
+        eprintln!("Removing pre-allocated .part before single-connection fallback");
+        let _ = fs::remove_file(&part_path);
+        delete_chunk_meta(&part_path);
+        super::resume_meta::delete(&part_path);
+    }
+    connections.store(1, Ordering::Relaxed);
+    tracker.clear();
+
+    // Reuse the probe's Range shape; some signed-URL CDNs (e.g. Quark) reject a plain GET with 412
+    let probe_confirmed_range = is_http
+        && split > 1
+        && probe_for_name
+            .as_ref()
+            .map(|p| p.range_supported)
+            .unwrap_or(false);
+    let single_client = if probe_confirmed_range {
+        &range_client
+    } else {
+        &client
+    };
+
+    let mut single_attempt: u32 = 0;
+    let result = if let Some(e) = stale_from_multi {
+        Err(e)
+    } else {
+        loop {
+            let attempt = run_single_download(
+                single_client,
+                uri,
+                &part_path,
+                &headers,
+                std::sync::Arc::clone(&total),
+                std::sync::Arc::clone(&completed),
+                std::sync::Arc::clone(&speed),
+                cancel_token.clone(),
+                &filename,
+                dir_path,
+                throttle.clone(),
+                stall.clone(),
+                filename_was_url_derived,
+                probe_confirmed_range,
+                auto_rename,
+                idle_timeout,
+                (&piece_checksums, &whole_checksum),
+            );
+
+            match attempt {
+                Err(ref e)
+                    if single_attempt < max_worker_retries
+                        && !cancel_token.is_cancelled()
+                        && is_transient_single_error(e, all_uris.len() <= 1) =>
+                {
+                    single_attempt += 1;
+                    let resumed = completed.load(Ordering::Relaxed);
+                    eprintln!(
+                        "Single-connection attempt {single_attempt}/{max_worker_retries} failed \
+                         ({e}); resuming from {resumed} bytes"
+                    );
+                    speed.store(0, Ordering::Relaxed);
+                    if !cancellable_sleep(
+                        &cancel_token,
+                        std::time::Duration::from_secs(single_attempt as u64),
+                    ) {
+                        break Err("Download cancelled".to_string());
+                    }
+                    continue;
+                }
+                other => break other,
+            }
+        }
+    };
+
+    if let Err(ref e) = result {
+        if e.contains(STALE_PART_REMOVED) && !is_stale_retry {
+            eprintln!("Retrying download after stale .part removal");
+            delete_chunk_meta(&part_path);
+            super::resume_meta::delete(&part_path);
+            completed.store(0, Ordering::Relaxed);
+            total.store(0, Ordering::Relaxed);
+            speed.store(0, Ordering::Relaxed);
+            for cc in &chunk_completed {
+                cc.store(0, Ordering::Relaxed);
+            }
+            drop(part_claim);
+            return run_single_uri_download(
+                uri,
+                all_uris,
+                dir,
+                out,
+                options,
+                total,
+                completed,
+                speed,
+                connections,
+                cancel_token,
+                throttle,
+                chunk_completed,
+                adopted_filename,
+                true,
+                tracker,
+            );
+        }
+    }
+
+    match result {
+        Ok((path, lm)) => {
+            if use_remote_time {
+                if let Some(ref lm_str) = lm {
+                    apply_remote_file_time(&path, lm_str);
+                }
+            }
+            Ok(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 对外 HTTP 下载入口：1:1 移植自上游 `engine/http.rs`
+// （`run_http_download_multi` 1206–1240、`run_http_download_tracked` 1242–1326）。
+// 差异：
+// - 异步 → 阻塞；`SpeedLimiter` → 本地 `super::limits::RateLimiter`；
+// - `risuko_util::sync::Mutex` → 本地 `super::mirror::Mutex`；
+// - `tracing::info!|warn!` → `eprintln!`。
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_http_download_multi(
+    uris: &[String],
+    dir: &str,
+    out: &str,
+    options: &Map<String, Value>,
+    total: std::sync::Arc<AtomicU64>,
+    completed: std::sync::Arc<AtomicU64>,
+    speed: std::sync::Arc<AtomicU64>,
+    connections: std::sync::Arc<AtomicU32>,
+    cancel_token: super::mirror::CancelToken,
+    global_limiter: std::sync::Arc<super::limits::RateLimiter>,
+    task_limiter: std::sync::Arc<super::limits::RateLimiter>,
+    chunk_completed: Vec<std::sync::Arc<AtomicU64>>,
+    adopted_filename: std::sync::Arc<super::mirror::Mutex<Option<String>>>,
+) -> Result<PathBuf, String> {
+    let tracker = super::mirror::MirrorTracker::default();
+    run_http_download_tracked(
+        uris,
+        dir,
+        out,
+        options,
+        total,
+        completed,
+        speed,
+        connections,
+        cancel_token,
+        global_limiter,
+        task_limiter,
+        chunk_completed,
+        adopted_filename,
+        &tracker,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_http_download_tracked(
+    uris: &[String],
+    dir: &str,
+    out: &str,
+    options: &Map<String, Value>,
+    total: std::sync::Arc<AtomicU64>,
+    completed: std::sync::Arc<AtomicU64>,
+    speed: std::sync::Arc<AtomicU64>,
+    connections: std::sync::Arc<AtomicU32>,
+    cancel_token: super::mirror::CancelToken,
+    global_limiter: std::sync::Arc<super::limits::RateLimiter>,
+    task_limiter: std::sync::Arc<super::limits::RateLimiter>,
+    chunk_completed: Vec<std::sync::Arc<AtomicU64>>,
+    adopted_filename: std::sync::Arc<super::mirror::Mutex<Option<String>>>,
+    tracker: &super::mirror::MirrorTracker,
+) -> Result<PathBuf, String> {
+    if uris.is_empty() {
+        return Err("no URIs provided".to_string());
+    }
+    let throttle = super::limits::Throttle::new(global_limiter, task_limiter);
+    let strategy = super::uri_selector::strategy_from_options(options);
+    let mut stats = super::uri_selector::ServerStats::default();
+    let mut tried: Vec<usize> = Vec::new();
+    let mut last_err: Option<String> = None;
+
+    loop {
+        let idx = match super::uri_selector::pick(strategy, uris, &stats, &tried) {
+            Some(i) => i,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    "all mirrors exhausted with no successful download".to_string()
+                }))
+            }
+        };
+        tried.push(idx);
+        let uri = &uris[idx];
+        if uris.len() > 1 {
+            eprintln!(
+                "Mirror {}/{}: {}",
+                tried.len(),
+                uris.len(),
+                super::uri_selector::host_of(uri)
+            );
+        }
+
+        let attempt_token = cancel_token.child_token();
+        let result = run_single_uri_download(
+            uri,
+            uris,
+            dir,
+            out,
+            options,
+            std::sync::Arc::clone(&total),
+            std::sync::Arc::clone(&completed),
+            std::sync::Arc::clone(&speed),
+            std::sync::Arc::clone(&connections),
+            attempt_token,
+            throttle.clone(),
+            chunk_completed.clone(),
+            std::sync::Arc::clone(&adopted_filename),
+            false,
+            tracker,
+        );
+
+        match result {
+            Ok(path) => return Ok(path),
+            Err(e) => {
+                if cancel_token.is_cancelled() {
+                    return Err(e);
+                }
+                stats.record_failure(&super::uri_selector::host_of(uri));
+                eprintln!("Mirror {} failed: {e}", super::uri_selector::host_of(uri));
+                last_err = Some(e);
+                completed.store(0, Ordering::Relaxed);
+                total.store(0, Ordering::Relaxed);
+                speed.store(0, Ordering::Relaxed);
+                for cc in &chunk_completed {
+                    cc.store(0, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 远端时间戳 + 建议文件名/Content-Type 扩展名采纳：1:1 移植自上游 `engine/http.rs`
 // （`apply_remote_file_time`/`parse_http_date`/`set_file_mtime` 4341–4378、
 //  `adopt_suggested_filename` 4380–4423、`adopt_content_type_extension` 4425–4449、
@@ -4629,5 +5229,88 @@ mod tests {
         let list = build_mirror_headers(&uris, &base, &Map::new());
         assert!(list[0].contains_key(AUTHORIZATION));
         assert!(!list[1].contains_key(AUTHORIZATION));
+    }
+
+    #[test]
+    fn run_http_download_multi_probes_falls_back_to_single_and_uses_next_mirror() {
+        use std::sync::Arc;
+
+        let payload = b"hello world from mirror".to_vec();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let body = payload.clone();
+        let server_handle = std::thread::spawn(move || {
+            let mut served = 0usize;
+            while served < 4 {
+                let req = match server.recv() {
+                    Ok(r) => r,
+                    Err(_) => break,
+                };
+                served += 1;
+                if req.url().starts_with("/bad") {
+                    let _ =
+                        req.respond(tiny_http::Response::from_string("nope").with_status_code(404));
+                    continue;
+                }
+                let range = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Range"))
+                    .map(|h| h.value.as_str().to_string());
+                match range.as_deref() {
+                    Some("bytes=0-0") => {
+                        // 探测：声称不支持 Range（返回 200 全文）
+                        let _ = req.respond(tiny_http::Response::from_data(body.clone()));
+                    }
+                    None => {
+                        let _ = req.respond(tiny_http::Response::from_data(body.clone()));
+                    }
+                    _ => {
+                        let _ = req.respond(
+                            tiny_http::Response::from_string("range?").with_status_code(416),
+                        );
+                    }
+                }
+                // 收到两次成功响应后退出（探测 + 单流）
+                // 用简单计数不可行，交给外层线程结束前 drop
+            }
+        });
+        let dir = test_tmp_dir("multi-entry");
+        let uris = vec![
+            format!("http://{addr}/bad/file.bin"),
+            format!("http://{addr}/good/file.bin"),
+        ];
+        let mut options = Map::new();
+        options.insert("split".into(), Value::from(2));
+        let (total, completed, speed) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let adopted = Arc::new(super::super::mirror::Mutex::new(None));
+        let out = run_http_download_multi(
+            &uris,
+            dir.to_str().unwrap(),
+            "",
+            &options,
+            total.clone(),
+            completed.clone(),
+            speed.clone(),
+            Arc::new(AtomicU32::new(0)),
+            super::super::mirror::CancelToken::new(),
+            Arc::new(super::super::limits::RateLimiter::new(0)),
+            Arc::new(super::super::limits::RateLimiter::new(0)),
+            Vec::new(),
+            adopted,
+        )
+        .unwrap();
+        assert_eq!(out, dir.join("file.bin"));
+        assert_eq!(fs::read(&out).unwrap(), payload);
+        assert_eq!(completed.load(Ordering::Relaxed), payload.len() as u64);
+        assert_eq!(total.load(Ordering::Relaxed), payload.len() as u64);
+        assert_eq!(speed.load(Ordering::Relaxed), 0);
+        let _ = addr;
+        server_handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }
