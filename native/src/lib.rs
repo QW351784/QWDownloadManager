@@ -1299,21 +1299,46 @@ fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
         thread::sleep(Duration::from_millis(100));
     });
 
-    let result = run_http_download_multi(
-        &uris,
-        &dir,
-        &out,
-        &options,
-        total.clone(),
-        completed.clone(),
-        speed.clone(),
-        connections,
-        cancel.clone(),
-        global_limiter,
-        task_limiter,
-        chunk_completed,
-        adopted,
-    );
+    let url_path = t
+        .url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&t.url)
+        .to_ascii_lowercase();
+    let is_m3u8 = url_path.ends_with(".m3u8") || url_path.ends_with(".m3u");
+    let result = if is_m3u8 {
+        engines::risuko::m3u8::download::run_m3u8_download_with_resume(
+            "risuko-task",
+            &t.url,
+            &dir,
+            &out,
+            &options,
+            total.clone(),
+            completed.clone(),
+            speed.clone(),
+            connections,
+            cancel.clone(),
+            global_limiter,
+            task_limiter,
+            None,
+        )
+    } else {
+        run_http_download_multi(
+            &uris,
+            &dir,
+            &out,
+            &options,
+            total.clone(),
+            completed.clone(),
+            speed.clone(),
+            connections,
+            cancel.clone(),
+            global_limiter,
+            task_limiter,
+            chunk_completed,
+            adopted,
+        )
+    };
 
     done_flag.store(true, Ordering::Relaxed);
     let _ = monitor.join();

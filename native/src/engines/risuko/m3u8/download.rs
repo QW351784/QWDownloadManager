@@ -10,8 +10,9 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::parser;
-use super::parser::Variant;
+use super::parser::{ParsedPlaylist, Variant};
 use crate::engines::risuko::http;
+use crate::engines::risuko::limits::RateLimiter;
 use crate::engines::risuko::mirror::Mutex;
 use crate::engines::risuko::netrc::Netrc;
 
@@ -841,6 +842,407 @@ pub fn remove_temp_dirs(gid: &str, dir: &str, uri: &str, out: &str) {
     remove_temp_dirs_for(dir, uri, out, &[gid.to_string()], None, true);
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct M3u8StagingResume {
+    pub source_gid: Option<String>,
+    pub blocked_dirs: Vec<String>,
+    pub can_adopt_source: bool,
+    pub leases: Option<Arc<M3u8StagingLeases>>,
+    pub resolved_dir:
+        Option<Arc<crate::engines::risuko::mirror::Mutex<Option<ResolvedM3u8TempDir>>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedM3u8TempDir {
+    pub dir_name: String,
+    pub adopted_from_source: bool,
+    pub used_own_gid: bool,
+}
+
+fn adopt_temp_dir(dir: &Path, old_name: &str, new_name: &str) -> bool {
+    let old = dir.join(old_name);
+    let new = dir.join(new_name);
+    if !is_real_dir(&old) || !path_is_absent(&new) {
+        return false;
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => {
+            eprintln!("[m3u8] Adopted temp dir {old_name} as {new_name}");
+            true
+        }
+        Err(e) => {
+            eprintln!("[m3u8] Failed to adopt temp dir {old_name}: {e}");
+            false
+        }
+    }
+}
+
+fn adopt_legacy_temp_dir(dir: &Path, legacy_name: &str, new_name: &str) {
+    let _ = adopt_temp_dir(dir, legacy_name, new_name);
+}
+
+pub(crate) fn resolve_m3u8_temp_dir(
+    dir_path: &Path,
+    gid: &str,
+    filename: &str,
+    media_playlist_url: &str,
+    segments: &[parser::Segment],
+    media_sequence: u64,
+    resume: Option<&M3u8StagingResume>,
+) -> Result<(PathBuf, ResolvedM3u8TempDir, Option<M3u8StagingLeaseGuard>), String> {
+    let new_name = temp_dir_name_for(gid, filename, media_playlist_url, segments, media_sequence);
+    let legacy_name =
+        legacy_temp_dir_name_for(filename, media_playlist_url, segments, media_sequence);
+    let source_gid = resume.and_then(|r| r.source_gid.as_deref());
+    let source_name = source_gid
+        .map(|old| temp_dir_name_for(old, filename, media_playlist_url, segments, media_sequence))
+        .filter(|src| src != &new_name);
+    let case_insensitive = dir_case_insensitivity(dir_path) != Some(false);
+    let new_name_lower = case_insensitive.then(|| new_name.to_lowercase());
+    let new_path = dir_path.join(&new_name);
+    let new_owned_by_marker = source_gid.is_some_and(|old| {
+        is_real_dir(&new_path) && has_migration_marker(&new_path, &migration_marker_value(old, gid))
+    });
+    let new_is_blocked = !new_owned_by_marker
+        && resume.is_some_and(|r| {
+            r.blocked_dirs.iter().any(|blocked| {
+                blocked == &new_name
+                    || new_name_lower
+                        .as_deref()
+                        .is_some_and(|lower| blocked.to_lowercase() == lower)
+            })
+        });
+    let can_adopt = resume.is_none_or(|r| r.can_adopt_source);
+    let leases = resume.and_then(|r| r.leases.as_ref());
+
+    let new_key = canonical_lease_key(dir_path, &new_name);
+
+    if new_is_blocked && !path_is_absent(&new_path) {
+        if !can_adopt {
+            return Err(format!(
+                "M3U8 staging directory conflict for {gid}: target {new_name} is occupied and source staging directory is owned by another task"
+            ));
+        }
+        let Some(src_name) = source_name else {
+            return Err(format!(
+                "M3U8 staging directory conflict for {gid}: target {new_name} is occupied"
+            ));
+        };
+        let src_path = dir_path.join(&src_name);
+        if !path_is_absent(&src_path) && !is_real_dir(&src_path) {
+            return Err(format!(
+                "M3U8 staging directory conflict for {gid}: target {new_name} is occupied and source directory {src_name} is not a real directory"
+            ));
+        }
+        let src_key = canonical_lease_key(dir_path, &src_name);
+        let guard = match leases {
+            Some(leases) => Some(leases.try_acquire_single(src_key).ok_or_else(|| {
+                format!(
+                    "M3U8 staging directory conflict for {gid}: target {new_name} is occupied and source directory {src_name} is in use"
+                )
+            })?),
+            None => None,
+        };
+        return Ok((
+            src_path,
+            ResolvedM3u8TempDir {
+                dir_name: src_name,
+                adopted_from_source: false,
+                used_own_gid: false,
+            },
+            guard,
+        ));
+    }
+
+    if let Some(src_name) = source_name.as_deref() {
+        let src_path = dir_path.join(src_name);
+        if can_adopt
+            && is_real_dir(&src_path)
+            && (path_is_absent(&new_path) || (is_real_dir(&new_path) && dir_is_empty(&new_path)))
+        {
+            let src_key = canonical_lease_key(dir_path, src_name);
+            let pair_guard = match leases {
+                Some(leases) => leases.try_acquire_pair(new_key.clone(), src_key.clone()),
+                None => None,
+            };
+            if leases.is_none() || pair_guard.is_some() {
+                let mut guard = pair_guard;
+                let can_try_adopt = if is_real_dir(&new_path) {
+                    std::fs::remove_dir(&new_path).is_ok()
+                } else {
+                    path_is_absent(&new_path)
+                };
+                if can_try_adopt && is_real_dir(&src_path) {
+                    let marker_state = source_gid.map(|old| {
+                        let expected = migration_marker_value(old, gid);
+                        write_migration_marker(&src_path, &expected)
+                    });
+                    let marker_ok = match &marker_state {
+                        Some(Ok(_)) | None => true,
+                        Some(Err(e)) => {
+                            eprintln!(
+                                "[m3u8] Failed to write migration marker before adopting {}: {e}",
+                                src_path.display()
+                            );
+                            false
+                        }
+                    };
+                    if marker_ok && adopt_temp_dir(dir_path, src_name, &new_name) {
+                        if let Some(g) = guard.as_mut() {
+                            g.release_key(&src_key);
+                        }
+                        return Ok((
+                            new_path,
+                            ResolvedM3u8TempDir {
+                                dir_name: new_name,
+                                adopted_from_source: true,
+                                used_own_gid: true,
+                            },
+                            guard,
+                        ));
+                    }
+                    if matches!(marker_state, Some(Ok(true))) {
+                        remove_migration_marker_if_regular(&src_path);
+                    }
+                    if is_real_dir(&src_path) && path_is_absent(&new_path) {
+                        if let Some(g) = guard.as_mut() {
+                            g.release_key(&new_key);
+                        }
+                        return Ok((
+                            src_path,
+                            ResolvedM3u8TempDir {
+                                dir_name: src_name.to_string(),
+                                adopted_from_source: false,
+                                used_own_gid: false,
+                            },
+                            guard,
+                        ));
+                    }
+                }
+                if let Some(g) = guard.as_mut() {
+                    g.release_key(&src_key);
+                }
+                if path_is_absent(&new_path) {
+                    adopt_legacy_temp_dir(dir_path, &legacy_name, &new_name);
+                }
+                return Ok((
+                    new_path,
+                    ResolvedM3u8TempDir {
+                        dir_name: new_name,
+                        adopted_from_source: false,
+                        used_own_gid: true,
+                    },
+                    guard,
+                ));
+            }
+        }
+    }
+
+    let guard = match leases {
+        Some(leases) => Some(leases.try_acquire_single(new_key).ok_or_else(|| {
+            format!("M3U8 staging directory {new_name} is already in use by another worker")
+        })?),
+        None => None,
+    };
+    if path_is_absent(&new_path) {
+        adopt_legacy_temp_dir(dir_path, &legacy_name, &new_name);
+    }
+
+    Ok((
+        new_path,
+        ResolvedM3u8TempDir {
+            dir_name: new_name,
+            adopted_from_source: false,
+            used_own_gid: true,
+        },
+        guard,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_m3u8_download_with_resume(
+    gid: &str,
+    uri: &str,
+    dir: &str,
+    out: &str,
+    options: &Map<String, Value>,
+    total: Arc<AtomicU64>,
+    completed: Arc<AtomicU64>,
+    speed: Arc<AtomicU64>,
+    connections: Arc<AtomicU32>,
+    cancel_token: crate::engines::risuko::mirror::CancelToken,
+    global_limiter: Arc<RateLimiter>,
+    task_limiter: Arc<RateLimiter>,
+    staging_resume: Option<M3u8StagingResume>,
+) -> Result<PathBuf, String> {
+    eprintln!(
+        "[m3u8] Starting download: uri={}, dir={dir}, out={out}",
+        crate::engines::risuko::util::redact_url(uri)
+    );
+
+    let dir_path = Path::new(dir);
+    std::fs::create_dir_all(dir_path).map_err(|e| format!("Failed to create dir: {e}"))?;
+
+    let headers = RequestHeaders::new(options, uri);
+    let client = build_client(options)?;
+
+    let playlist = parser::fetch_and_parse_playlist(uri, &client, &headers)?;
+
+    let (media_playlist_url, media_playlist) = match playlist {
+        ParsedPlaylist::Master { variants } => {
+            if variants.is_empty() {
+                return Err("Master playlist has no variants".to_string());
+            }
+            let variant = select_variant(&variants, options);
+            if variant.separate_audio {
+                eprintln!(
+                    "[m3u8] Variant uses a separate audio rendition, which is not downloaded; the output has no audio"
+                );
+            }
+            eprintln!(
+                "[m3u8] Selected variant: bandwidth={}, url={}",
+                variant.bandwidth,
+                crate::engines::risuko::util::redact_url(&variant.url)
+            );
+            let media = parser::fetch_and_parse_playlist(&variant.url, &client, &headers)?;
+            (variant.url.clone(), media)
+        }
+        media @ ParsedPlaylist::Media { .. } => (uri.to_string(), media),
+    };
+
+    let ParsedPlaylist::Media {
+        segments,
+        media_sequence,
+        end_list,
+    } = media_playlist
+    else {
+        return Err("Expected media playlist after variant resolution".to_string());
+    };
+
+    if !end_list {
+        return Err("Live streams (no #EXT-X-ENDLIST) are not supported".to_string());
+    }
+
+    if segments.is_empty() {
+        return Err("Media playlist has no segments".to_string());
+    }
+
+    check_cancelled(&cancel_token)?;
+
+    let total_segments = segments.len();
+    eprintln!(
+        "[m3u8] Downloading {total_segments} segments from {}",
+        crate::engines::risuko::util::redact_url(&media_playlist_url)
+    );
+
+    let split = options
+        .get("split")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+        .unwrap_or(5)
+        .max(1) as usize;
+
+    let filename = if out.is_empty() {
+        infer_filename_from_uri(uri)
+    } else {
+        out.to_string()
+    };
+    let (temp_dir, resolved, _staging_lease) = resolve_m3u8_temp_dir(
+        dir_path,
+        gid,
+        &filename,
+        &media_playlist_url,
+        &segments,
+        media_sequence,
+        staging_resume.as_ref(),
+    )?;
+    if let Some(slot) = staging_resume
+        .as_ref()
+        .and_then(|r| r.resolved_dir.as_ref())
+    {
+        *slot.lock() = Some(resolved);
+    }
+
+    let speed_completed = completed.clone();
+    let speed_val = speed.clone();
+    let speed_cancel = cancel_token.clone();
+    let speed_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let speed_stop_thread = speed_stop.clone();
+    let speed_tracker = std::thread::spawn(move || {
+        run_speed_tracker(speed_completed, speed_val, speed_cancel, speed_stop_thread);
+    });
+
+    let segments_result = super::segment::download_segments(
+        &segments,
+        media_sequence,
+        &temp_dir,
+        &client,
+        &headers,
+        total.clone(),
+        completed.clone(),
+        connections.clone(),
+        cancel_token.clone(),
+        global_limiter,
+        task_limiter,
+        split,
+    );
+
+    let (seg_paths, progress) = match segments_result {
+        Ok(result) => result,
+        Err(e) => {
+            cancel_token.cancel();
+            speed_stop.store(true, Ordering::Relaxed);
+            speed.store(0, Ordering::Relaxed);
+            let _ = speed_tracker.join();
+            return Err(e);
+        }
+    };
+
+    speed.store(0, Ordering::Relaxed);
+    speed_stop.store(true, Ordering::Relaxed);
+    let _ = speed_tracker.join();
+
+    check_cancelled(&cancel_token)?;
+
+    let final_ts_path = concatenate_segments_unique(&seg_paths, dir_path, &filename)?;
+
+    if let Ok(meta) = std::fs::metadata(&final_ts_path) {
+        let file_size = meta.len();
+        total.store(file_size, Ordering::Relaxed);
+        completed.store(file_size, Ordering::Relaxed);
+    }
+
+    let output_format = options
+        .get("m3u8-output-format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ts");
+
+    let final_path = if output_format == "mp4" {
+        match remux_to_mp4(&final_ts_path, &cancel_token) {
+            Ok(mp4_path) => {
+                let _ = std::fs::remove_file(&final_ts_path);
+                mp4_path
+            }
+            Err(e) if e == "cancelled" => return Err(e),
+            Err(e) => {
+                eprintln!("[m3u8] ffmpeg remux failed, keeping .ts output: {e}");
+                final_ts_path
+            }
+        }
+    } else {
+        final_ts_path
+    };
+
+    super::segment::cleanup_progress(&progress);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    speed.store(0, Ordering::Relaxed);
+
+    eprintln!("[m3u8] Download complete: {}", final_path.display());
+    Ok(final_path)
+}
+
 #[cfg(test)]
 mod temp_dir_tests {
     use super::*;
@@ -1131,17 +1533,18 @@ pub(crate) fn run_speed_tracker(
     completed: Arc<AtomicU64>,
     speed: Arc<AtomicU64>,
     cancel_token: crate::engines::risuko::mirror::CancelToken,
+    stop: Arc<std::sync::atomic::AtomicBool>,
 ) {
     use crate::engines::risuko::limits::{SpeedEma, MIN_EMA_SAMPLE_SECS};
     let mut last_bytes = completed.load(Ordering::Relaxed);
     let mut last_time = std::time::Instant::now();
     let mut ema = SpeedEma::new();
     loop {
-        if cancel_token.is_cancelled() {
+        if stop.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if cancel_token.is_cancelled() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if stop.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
             break;
         }
         let now = std::time::Instant::now();
@@ -1352,6 +1755,70 @@ mod output_tests {
             dir.join("video.12.ts")
         );
         assert_eq!(final_path_candidate(dir, "video", 2), dir.join("video.2"));
+    }
+
+    #[test]
+    fn end_to_end_m3u8_download_writes_merged_ts() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { return };
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                let line = String::from_utf8_lossy(&head);
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body: &[u8] = if path.contains("seg.ts") {
+                    b"SEGMENT-BYTES"
+                } else {
+                    b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg.ts\n#EXT-X-ENDLIST\n"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "risuko-e2e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let uri = format!("http://127.0.0.1:{port}/index.m3u8");
+        let out = run_m3u8_download_with_resume(
+            "gid1",
+            &uri,
+            dir.to_str().unwrap(),
+            "video.ts",
+            &Map::new(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU32::new(0)),
+            crate::engines::risuko::mirror::CancelToken::new(),
+            Arc::new(RateLimiter::new(0)),
+            Arc::new(RateLimiter::new(0)),
+            None,
+        )
+        .unwrap();
+        let _ = server.join();
+        assert_eq!(out, dir.join("video.ts"));
+        assert_eq!(std::fs::read(&out).unwrap(), b"SEGMENT-BYTES");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
