@@ -1,6 +1,13 @@
 //! 逐行移植自 Risuko `crates/risuko-engine/src/engine/upload/mod.rs` 的分类函数
 //! （v1.6，commit 5e2c66c）。上传管线本身（FTP/SFTP/S3/WebDAV sink）后续再搬。
 
+#[derive(Debug, Clone)]
+pub struct UploadFileSnapshot {
+    pub local_path: std::path::PathBuf,
+    pub remote_relative: String,
+    pub category: Option<String>,
+}
+
 pub fn resolve_category(name: &str) -> Option<String> {
     if name.is_empty() {
         return None;
