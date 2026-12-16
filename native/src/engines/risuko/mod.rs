@@ -33,6 +33,7 @@ pub mod stats;
 pub mod task;
 pub mod upload;
 pub mod upload_rules;
+pub mod upload_sink;
 pub mod uri_selector;
 pub mod util;
 pub mod ws;

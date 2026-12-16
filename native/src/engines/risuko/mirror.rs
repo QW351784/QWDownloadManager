@@ -71,19 +71,39 @@ impl CancelToken {
     }
 }
 
-/// `tokio::sync::watch::Sender` 的最小阻塞等价实现：只保留“最新值”语义。
+/// `tokio::sync::watch` 的最小阻塞等价实现：保留“最新值”与变更等待语义。
 pub(crate) mod watch {
     use super::Mutex;
-    use std::sync::Arc;
+    use std::sync::{Arc, Condvar};
+    use std::time::Duration;
+
+    struct Inner<T> {
+        state: Mutex<(u64, T)>,
+        signal: Condvar,
+    }
 
     pub(crate) struct Sender<T: Clone> {
-        value: Arc<Mutex<Option<T>>>,
+        inner: Arc<Inner<T>>,
     }
 
     impl<T: Clone> Clone for Sender<T> {
         fn clone(&self) -> Self {
             Self {
-                value: Arc::clone(&self.value),
+                inner: Arc::clone(&self.inner),
+            }
+        }
+    }
+
+    pub(crate) struct Receiver<T: Clone> {
+        inner: Arc<Inner<T>>,
+        seen: u64,
+    }
+
+    impl<T: Clone> Clone for Receiver<T> {
+        fn clone(&self) -> Self {
+            Self {
+                inner: Arc::clone(&self.inner),
+                seen: self.seen,
             }
         }
     }
@@ -91,20 +111,63 @@ pub(crate) mod watch {
     impl<T: Clone> Sender<T> {
         pub(crate) fn new(initial: T) -> Self {
             Self {
-                value: Arc::new(Mutex::new(Some(initial))),
+                inner: Arc::new(Inner {
+                    state: Mutex::new((0, initial)),
+                    signal: Condvar::new(),
+                }),
             }
         }
 
         pub(crate) fn send(&self, value: T) -> Result<(), ()> {
-            *self.value.lock() = Some(value);
+            let mut guard = self.inner.state.lock();
+            let version = guard.0.wrapping_add(1);
+            *guard = (version, value);
+            drop(guard);
+            self.inner.signal.notify_all();
             Ok(())
         }
 
-        pub(crate) fn borrow(&self) -> T
-        where
-            T: Default,
-        {
-            self.value.lock().clone().unwrap_or_default()
+        pub(crate) fn borrow(&self) -> T {
+            self.inner.state.lock().1.clone()
+        }
+
+        pub(crate) fn subscribe(&self) -> Receiver<T> {
+            let guard = self.inner.state.lock();
+            Receiver {
+                inner: Arc::clone(&self.inner),
+                seen: guard.0,
+            }
+        }
+    }
+
+    impl<T: Clone> Receiver<T> {
+        pub(crate) fn borrow(&self) -> T {
+            self.inner.state.lock().1.clone()
+        }
+
+        pub(crate) fn wait_for_change(&mut self, limit: Duration) -> bool {
+            let deadline = std::time::Instant::now() + limit;
+            let mut guard = self.inner.state.lock();
+            loop {
+                if guard.0 != self.seen {
+                    self.seen = guard.0;
+                    return true;
+                }
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let remaining = deadline - now;
+                let (next, timeout) = self
+                    .inner
+                    .signal
+                    .wait_timeout(guard, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+                guard = next;
+                if timeout.timed_out() && guard.0 == self.seen {
+                    return false;
+                }
+            }
         }
     }
 }
