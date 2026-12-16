@@ -14,6 +14,7 @@ pub mod http;
 pub mod limits;
 pub mod mirror;
 pub mod options;
+pub(crate) mod part_claim;
 pub mod proxy;
 pub mod resume_meta;
 pub mod routing;
