@@ -33,6 +33,7 @@ pub mod routing;
 pub mod rpc_paths;
 pub mod saved_login;
 pub mod session;
+pub mod sftp_wire;
 pub mod stats;
 pub mod task;
 pub mod upload;
