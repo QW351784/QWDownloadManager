@@ -10,8 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use std::future::Future;
-use std::pin::Pin;
 
 use super::mirror::watch;
 use super::mirror::CancelToken;
@@ -304,13 +302,10 @@ pub struct UploadSinkRecord {
     pub last_used_at: Option<u64>,
 }
 
-pub type UploadFuture<'a> = Pin<Box<dyn Future<Output = Result<String, UploadError>> + Send + 'a>>;
-pub type TestFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
-
 pub trait UploadSink: Send + Sync {
-    fn upload<'a>(&'a self, file: &'a UploadFile, ctl: &'a UploadControl) -> UploadFuture<'a>;
+    fn upload(&self, file: &UploadFile, ctl: &UploadControl) -> Result<String, UploadError>;
 
-    fn test<'a>(&'a self) -> TestFuture<'a>;
+    fn test(&self) -> Result<(), String>;
 }
 
 pub type BoxedSink = Arc<dyn UploadSink>;
