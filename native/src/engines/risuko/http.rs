@@ -2083,6 +2083,245 @@ pub(crate) fn run_multi_chunk(
     Ok(path)
 }
 
+// ---------------------------------------------------------------------------
+// 远端时间戳 + 建议文件名/Content-Type 扩展名采纳：1:1 移植自上游 `engine/http.rs`
+// （`apply_remote_file_time`/`parse_http_date`/`set_file_mtime` 4341–4378、
+//  `adopt_suggested_filename` 4380–4423、`adopt_content_type_extension` 4425–4449、
+//  `filename_with_content_type_extension`/`filename_has_extension`/`content_type_from_headers`/
+//  `extension_from_content_type` 4451–4516、`is_placeholder_download_name` 4529–4537、
+//  `filename_from_content_disposition` 4539–4578）。
+// 差异：`tracing::warn!|info!|debug!` → `eprintln!`。
+// ---------------------------------------------------------------------------
+
+pub(crate) fn apply_remote_file_time(path: &Path, last_modified_str: &str) {
+    if let Some(time) = parse_http_date(last_modified_str) {
+        if let Err(e) = set_file_mtime(path, time) {
+            eprintln!("Failed to set remote file time on {}: {e}", path.display());
+        } else {
+            eprintln!(
+                "Set remote file time on {}: {last_modified_str}",
+                path.display()
+            );
+        }
+    } else {
+        eprintln!("Could not parse Last-Modified header: {last_modified_str}");
+    }
+}
+
+pub(crate) fn parse_http_date(s: &str) -> Option<std::time::SystemTime> {
+    httpdate::parse_http_date(s.trim()).ok()
+}
+
+pub(crate) fn set_file_mtime(path: &Path, time: std::time::SystemTime) -> std::io::Result<()> {
+    let times = fs::FileTimes::new().set_modified(time);
+
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+        fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+
+    #[cfg(not(windows))]
+    let file = fs::File::open(path).or_else(|_| fs::OpenOptions::new().write(true).open(path))?;
+
+    file.set_times(times)
+}
+
+pub(crate) fn adopt_suggested_filename(
+    suggested: &str,
+    current_filename: &str,
+    current_part_path: &Path,
+    dir_path: &Path,
+) -> Option<(String, std::path::PathBuf)> {
+    let candidate = sanitize_filename(suggested);
+    eprintln!(
+        "adopt_suggested_filename: candidate={candidate:?}, current={current_filename:?}, \
+         current_part={current_part_path:?}"
+    );
+    if candidate.is_empty() || candidate == current_filename {
+        eprintln!("adopt_suggested_filename: rejected (empty or same name)");
+        return None;
+    }
+    let current_has_bytes = current_part_path.exists()
+        && fs::metadata(current_part_path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+    eprintln!("adopt_suggested_filename: current_has_bytes={current_has_bytes}");
+    if current_has_bytes {
+        eprintln!("adopt_suggested_filename: rejected (current .part has bytes)");
+        return None;
+    }
+    let new_part = if candidate.ends_with(PART_SUFFIX) {
+        dir_path.join(&candidate)
+    } else {
+        dir_path.join(format!("{candidate}{PART_SUFFIX}"))
+    };
+    let new_part_has_bytes = new_part != current_part_path
+        && new_part.exists()
+        && fs::metadata(&new_part)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+    eprintln!(
+        "adopt_suggested_filename: new_part={new_part:?}, new_part_has_bytes={new_part_has_bytes}"
+    );
+    if new_part_has_bytes {
+        eprintln!("adopt_suggested_filename: rejected (target .part has bytes)");
+        return None;
+    }
+    eprintln!("adopt_suggested_filename: accepted -> {candidate:?}, {new_part:?}");
+    Some((candidate, new_part))
+}
+
+pub(crate) fn adopt_content_type_extension(
+    current_filename: &str,
+    content_type: &str,
+    current_part_path: &Path,
+    dir_path: &Path,
+) -> Option<(String, std::path::PathBuf)> {
+    let candidate = filename_with_content_type_extension(current_filename, Some(content_type))?;
+    let new_part = dir_path.join(format!("{candidate}{PART_SUFFIX}"));
+    if current_part_path.exists()
+        && fs::metadata(current_part_path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    {
+        return Some((candidate, current_part_path.to_path_buf()));
+    }
+    if new_part != current_part_path
+        && new_part.exists()
+        && fs::metadata(&new_part)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    Some((candidate, new_part))
+}
+
+pub(crate) fn filename_with_content_type_extension(
+    filename: &str,
+    content_type: Option<&str>,
+) -> Option<String> {
+    if filename_has_extension(filename) {
+        return None;
+    }
+    let ext = extension_from_content_type(content_type?)?;
+    let base = filename.strip_suffix(PART_SUFFIX).unwrap_or(filename);
+    Some(format!("{base}.{ext}"))
+}
+
+pub(crate) fn filename_has_extension(filename: &str) -> bool {
+    let base = filename.strip_suffix(PART_SUFFIX).unwrap_or(filename);
+    Path::new(base)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| !ext.trim().is_empty())
+        .unwrap_or(false)
+}
+
+pub(crate) fn content_type_from_headers(headers: &HeaderMap) -> Option<String> {
+    use reqwest::header::CONTENT_TYPE;
+    let value = headers.get(CONTENT_TYPE)?.to_str().ok()?;
+    let mime = value.split(';').next()?.trim().to_ascii_lowercase();
+    if mime.is_empty() {
+        None
+    } else {
+        Some(mime)
+    }
+}
+
+pub(crate) fn extension_from_content_type(content_type: &str) -> Option<&'static str> {
+    match content_type {
+        "image/png" => Some("png"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/bmp" => Some("bmp"),
+        "image/svg+xml" => Some("svg"),
+        "image/avif" => Some("avif"),
+        "video/mp4" => Some("mp4"),
+        "video/x-matroska" => Some("mkv"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "video/x-msvideo" => Some("avi"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/aac" => Some("aac"),
+        "audio/ogg" => Some("ogg"),
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        "audio/flac" => Some("flac"),
+        "application/pdf" => Some("pdf"),
+        "application/zip" => Some("zip"),
+        "application/gzip" => Some("gz"),
+        "application/x-7z-compressed" => Some("7z"),
+        "application/vnd.rar" => Some("rar"),
+        "application/json" => Some("json"),
+        "application/xml" | "text/xml" => Some("xml"),
+        "application/x-bittorrent" => Some("torrent"),
+        "text/plain" => Some("txt"),
+        "text/html" => Some("html"),
+        "text/css" => Some("css"),
+        "text/csv" => Some("csv"),
+        "text/vtt" => Some("vtt"),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_placeholder_download_name(name: &str) -> bool {
+    if name == "download" {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix("download-") else {
+        return false;
+    };
+    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub(crate) fn filename_from_content_disposition(headers: &HeaderMap) -> Option<String> {
+    let raw_bytes = headers.get("content-disposition")?.as_bytes();
+    let raw = String::from_utf8_lossy(raw_bytes);
+
+    let mut star_value: Option<String> = None;
+    let mut plain_value: Option<String> = None;
+
+    for part in raw.split(';') {
+        let part = part.trim();
+        if let Some(rest) = part
+            .strip_prefix("filename*=")
+            .or_else(|| part.strip_prefix("FILENAME*="))
+        {
+            if let Some(encoded) = rest
+                .split_once('\'')
+                .and_then(|(_charset, remainder)| remainder.split_once('\''))
+                .map(|(_lang, encoded)| encoded)
+            {
+                star_value = Some(url_decode(encoded.trim_matches('"')));
+            }
+        } else if let Some(rest) = part
+            .strip_prefix("filename=")
+            .or_else(|| part.strip_prefix("FILENAME="))
+            .or_else(|| part.strip_prefix("Filename="))
+        {
+            let val = rest.trim().trim_matches('"').trim_matches('\'');
+            if !val.is_empty() {
+                plain_value = Some(url_decode(val));
+            }
+        }
+    }
+
+    let candidate = star_value.or(plain_value)?;
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(sanitize_filename(trimmed))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2912,6 +3151,154 @@ mod tests {
         .unwrap();
         let err = verify_output(&path, 11, &Some(too_many), &None).unwrap_err();
         assert!(err.contains("count mismatch"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn test_headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                reqwest::header::HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        h
+    }
+
+    fn test_tmp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn filename_from_rfc5987_utf8_multibyte() {
+        let headers = test_headers(&[(
+            "content-disposition",
+            "attachment; filename*=UTF-8''%E4%B8%AD.txt",
+        )]);
+        assert_eq!(
+            filename_from_content_disposition(&headers).as_deref(),
+            Some("\u{4e2d}.txt")
+        );
+    }
+
+    #[test]
+    fn filename_strips_path_traversal() {
+        let headers = test_headers(&[(
+            "content-disposition",
+            "attachment; filename=\"../../etc/passwd\"",
+        )]);
+        let got = filename_from_content_disposition(&headers).unwrap();
+        assert!(!got.contains('/'));
+        assert!(!got.contains('\\'));
+    }
+
+    #[test]
+    fn filename_absent_returns_none() {
+        let headers = test_headers(&[("content-type", "application/zip")]);
+        assert_eq!(filename_from_content_disposition(&headers), None);
+    }
+
+    #[test]
+    fn content_type_adds_extension_to_extensionless_filename() {
+        assert_eq!(
+            filename_with_content_type_extension("download", Some("image/png")).as_deref(),
+            Some("download.png")
+        );
+        assert_eq!(
+            filename_with_content_type_extension("download.part", Some("image/png")).as_deref(),
+            Some("download.png")
+        );
+    }
+
+    #[test]
+    fn content_type_does_not_replace_existing_extension() {
+        assert_eq!(
+            filename_with_content_type_extension("photo.jpg", Some("image/png")),
+            None
+        );
+    }
+
+    #[test]
+    fn content_type_ignores_unknown_mime() {
+        assert_eq!(
+            filename_with_content_type_extension("download", Some("application/octet-stream")),
+            None
+        );
+    }
+
+    #[test]
+    fn adopt_suggested_filename_proceeds_when_finalized_target_exists() {
+        let dir = test_tmp_dir("adopt-exists");
+        let current_part = dir.join("download.part");
+        fs::write(&current_part, b"").unwrap();
+        fs::write(dir.join("Report.pdf"), b"existing").unwrap();
+        let (name, new_part) =
+            adopt_suggested_filename("Report.pdf", "download", &current_part, &dir).unwrap();
+        assert_eq!(name, "Report.pdf");
+        assert_eq!(new_part, dir.join("Report.pdf.part"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopt_suggested_filename_skips_when_other_part_in_progress() {
+        let dir = test_tmp_dir("adopt-inflight");
+        let current_part = dir.join("download.part");
+        fs::write(&current_part, b"").unwrap();
+        fs::write(dir.join("Report.pdf.part"), b"halfway").unwrap();
+        let result = adopt_suggested_filename("Report.pdf", "download", &current_part, &dir);
+        assert!(
+            result.is_none(),
+            "must not adopt when another .part is mid-flight"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopt_suggested_filename_proceeds_when_target_clear() {
+        let dir = test_tmp_dir("adopt-clear");
+        let current_part = dir.join("download.part");
+        fs::write(&current_part, b"").unwrap();
+        let (name, new_part) =
+            adopt_suggested_filename("Report.pdf", "download", &current_part, &dir).unwrap();
+        assert_eq!(name, "Report.pdf");
+        assert_eq!(new_part, dir.join("Report.pdf.part"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_remote_file_time_sets_last_modified() {
+        let dir = test_tmp_dir("mtime");
+        let path = dir.join("download.bin");
+        fs::write(&path, b"content").unwrap();
+        let last_modified = "Sun, 06 Nov 1994 08:49:37 GMT";
+        let expected = parse_http_date(last_modified).unwrap();
+        apply_remote_file_time(&path, last_modified);
+        let actual = fs::metadata(&path).unwrap().modified().unwrap();
+        let difference = actual
+            .duration_since(expected)
+            .unwrap_or_else(|error| error.duration());
+        assert!(
+            difference <= std::time::Duration::from_secs(2),
+            "expected mtime {expected:?}, got {actual:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_remote_file_time_ignores_set_time_errors() {
+        let dir = test_tmp_dir("mtime-missing");
+        let missing_path = dir.join("missing.bin");
+        apply_remote_file_time(&missing_path, "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert!(!missing_path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
