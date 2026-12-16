@@ -196,6 +196,16 @@ impl Jar {
     }
 }
 
+impl reqwest::cookie::CookieStore for Jar {
+    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        Jar::set_cookies(self, cookie_headers, url)
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        Jar::cookies(self, url)
+    }
+}
+
 fn upsert_cookie(store: &mut Vec<StoredCookie>, cookie: StoredCookie) {
     if let Some(existing) = store
         .iter_mut()

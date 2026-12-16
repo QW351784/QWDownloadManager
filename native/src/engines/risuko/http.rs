@@ -377,6 +377,7 @@ fn truncate_oversized_part(file: &fs::File, content_length: u64) -> std::io::Res
     Ok(())
 }
 
+#[derive(Debug)]
 struct ProbeResult {
     content_length: u64,
     etag: Option<String>,
@@ -2165,6 +2166,319 @@ pub(crate) fn insert_basic_auth(headers: &mut HeaderMap, user: &str, pass: &str)
 }
 
 // ---------------------------------------------------------------------------
+// 客户端构建 + Cookie 文件加载 + Range 探测：1:1 移植自上游 `engine/http.rs`
+// （`build_client` 895–953、`load_cookie_jar` 955–980、`same_origin` 2025–2035、
+//  `cross_origin_headers` 2037–2048、`probe_range_support` 2050–2160、
+//  `log_cloudflare_diagnostic` 1868–1944）。
+// 差异：
+// - `risuko_http::Client/Proxy/redirect::Policy` → `reqwest::blocking::Client/reqwest::Proxy`；
+// - `risuko_http::NoProxy` 挂在 `reqwest::Proxy::no_proxy(Some(reqwest::NoProxy::from_string(..)))`；
+// - 阻塞响应无 `bytes_limited`，改 `read_body_prefix_blocking(resp, 1024)`；`drain_response_body` 改
+//   `drain_blocking_response`；
+// - `client.jar_cookies` 在 blocking 客户端不可见，Cloudflare 诊断只统计手写 `Cookie` 头；
+// - `tracing::debug!|info!|warn!` → `eprintln!`。
+// ---------------------------------------------------------------------------
+
+pub(crate) fn build_client(
+    options: &Map<String, Value>,
+    decompress: bool,
+    http1_only: bool,
+    cookie_jar: Option<std::sync::Arc<super::cookies::Jar>>,
+) -> Result<reqwest::blocking::Client, String> {
+    let ua = options
+        .get("user-agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Mozilla/5.0");
+
+    let connect_timeout =
+        parse_duration_secs_option(options.get("connect-timeout"), DEFAULT_CONNECT_TIMEOUT_SECS);
+
+    let mut builder = reqwest::blocking::Client::builder()
+        .user_agent(ua)
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .connect_timeout(connect_timeout)
+        .tcp_nodelay(true)
+        .tcp_keepalive(std::time::Duration::from_secs(60))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .pool_max_idle_per_host(64);
+
+    if http1_only {
+        builder = builder.http1_only();
+    }
+
+    if decompress {
+        builder = builder.gzip(true).deflate(true);
+    }
+
+    let no_proxy_raw = options
+        .get("no-proxy")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let no_proxy = no_proxy_raw.and_then(reqwest::NoProxy::from_string);
+
+    if let Some(proxy_url) = options
+        .get("all-proxy")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut proxy =
+            reqwest::Proxy::all(proxy_url).map_err(|e| format!("Invalid configured proxy: {e}"))?;
+        if let Some(matcher) = no_proxy.clone() {
+            proxy = proxy.no_proxy(Some(matcher));
+        }
+        builder = builder.proxy(proxy);
+    }
+
+    if let Some(jar) = cookie_jar {
+        builder = builder.cookie_provider(jar);
+    }
+
+    builder
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+pub(crate) fn load_cookie_jar(
+    options: &Map<String, Value>,
+) -> Option<std::sync::Arc<super::cookies::Jar>> {
+    let cookies_path = options
+        .get("load-cookies")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())?;
+    let f = match std::fs::File::open(cookies_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("Failed to open cookie file {cookies_path}: {e}");
+            return None;
+        }
+    };
+    let jar = std::sync::Arc::new(super::cookies::Jar::new());
+    match jar.load_netscape(f) {
+        Ok(n) => {
+            eprintln!("Loaded {n} cookies from {cookies_path}");
+            Some(jar)
+        }
+        Err(e) => {
+            eprintln!("Failed to parse cookie file {cookies_path}: {e}");
+            None
+        }
+    }
+}
+
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
+        (Ok(a), Ok(b)) => {
+            a.scheme() == b.scheme()
+                && a.host_str().map(str::to_ascii_lowercase)
+                    == b.host_str().map(str::to_ascii_lowercase)
+                && a.port_or_known_default() == b.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn cross_origin_headers(headers: &HeaderMap) -> HeaderMap {
+    use reqwest::header::{REFERER, USER_AGENT};
+    let mut out = HeaderMap::new();
+    for name in [USER_AGENT, REFERER] {
+        if let Some(v) = headers.get(&name) {
+            out.insert(name, v.clone());
+        }
+    }
+    out
+}
+
+pub(crate) fn log_cloudflare_diagnostic(
+    _client: &reqwest::blocking::Client,
+    req_headers: &HeaderMap,
+    resp_headers: &HeaderMap,
+    uri: &str,
+) {
+    use reqwest::header::{COOKIE, USER_AGENT};
+
+    let sanitized_uri = match reqwest::Url::parse(uri) {
+        Ok(mut u) => {
+            u.set_query(None);
+            u.set_fragment(None);
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.to_string()
+        }
+        Err(_) => {
+            let mut s = uri;
+            if let Some(pos) = s.find('?') {
+                s = &s[..pos];
+            }
+            if let Some(pos) = s.find('#') {
+                s = &s[..pos];
+            }
+            s.to_string()
+        }
+    };
+
+    let effective_cookie = req_headers
+        .get(COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    let (cookie_names, cookie_len, has_cf_clearance) = match effective_cookie {
+        Some(raw) => {
+            let names: Vec<&str> = raw
+                .split(';')
+                .filter_map(|kv| kv.split('=').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let has_clearance = names.iter().any(|n| n.eq_ignore_ascii_case("cf_clearance"));
+            (names.join(","), raw.len(), has_clearance)
+        }
+        None => ("<none>".to_string(), 0, false),
+    };
+
+    let sent_ua = req_headers
+        .get(USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("<client-level>");
+
+    let resp_str = |name: &str| -> String {
+        resp_headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("<absent>")
+            .to_string()
+    };
+
+    eprintln!(
+        "cloudflare-diagnostic uri={sanitized_uri} \
+         sent[cf_clearance={has_cf_clearance} cookie_names={cookie_names} \
+         cookie_len={cookie_len} req_ua={sent_ua}] \
+         resp[cf-ray={} cf-mitigated={} cf-cache-status={} server={}]",
+        resp_str("cf-ray"),
+        resp_str("cf-mitigated"),
+        resp_str("cf-cache-status"),
+        resp_str("server"),
+    );
+}
+
+pub(crate) fn probe_range_support(
+    client: &reqwest::blocking::Client,
+    uri: &str,
+    headers: &HeaderMap,
+) -> Result<ProbeResult, String> {
+    use reqwest::header::{
+        ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG,
+        LAST_MODIFIED, RANGE, TRANSFER_ENCODING,
+    };
+
+    let mut resp = client
+        .get(uri)
+        .headers(headers.clone())
+        .header(RANGE, "bytes=0-0")
+        .header(ACCEPT_ENCODING, "identity")
+        .send()
+        .map_err(|e| format!("Range probe request failed: {e}"))?;
+
+    let status = resp.status().as_u16();
+
+    if looks_like_cloudflare_block(resp.headers(), status) {
+        log_cloudflare_diagnostic(client, headers, resp.headers(), uri);
+        let err = cloudflare_error(uri, status);
+        drain_blocking_response(&mut resp);
+        return Err(err);
+    }
+
+    if status >= 400 {
+        drain_blocking_response(&mut resp);
+        return Err(format!("Range probe HTTP error: {status}"));
+    }
+
+    eprintln!(
+        "Range probe: uri={uri}, status={status}, accept-ranges={:?}, content-range={:?}, \
+         content-length={:?}, content-encoding={:?}",
+        resp.headers().get(ACCEPT_RANGES),
+        resp.headers().get(CONTENT_RANGE),
+        resp.headers().get(CONTENT_LENGTH),
+        resp.headers().get(CONTENT_ENCODING),
+    );
+
+    let etag = resp
+        .headers()
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let last_modified = resp
+        .headers()
+        .get(LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let suggested_filename = filename_from_content_disposition(resp.headers());
+    let content_type = content_type_from_headers(resp.headers());
+
+    let no_range = ProbeResult {
+        content_length: 0,
+        etag: etag.clone(),
+        last_modified: last_modified.clone(),
+        suggested_filename: suggested_filename.clone(),
+        content_type: content_type.clone(),
+        range_supported: false,
+        final_url: None,
+    };
+
+    let content_encoding = resp
+        .headers()
+        .get(CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !content_encoding.is_empty() && !content_encoding.eq_ignore_ascii_case("identity") {
+        eprintln!(
+            "Range probe: Content-Encoding={content_encoding}; falling back to single connection"
+        );
+        return Ok(no_range);
+    }
+    let transfer_encoding = resp
+        .headers()
+        .get(TRANSFER_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if transfer_encoding
+        .split(',')
+        .any(|t| t.trim().eq_ignore_ascii_case("chunked"))
+    {
+        eprintln!("Range probe: Transfer-Encoding=chunked; falling back to single connection");
+        return Ok(no_range);
+    }
+
+    if status == 206 {
+        let total = resp
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range)
+            .and_then(|cr| cr.total);
+        if let Some(total) = total {
+            let final_url = Some(resp.url().to_string());
+            if resp.content_length().is_some_and(|n| n <= 1024) {
+                let _ = read_body_prefix_blocking(&mut resp, 1024);
+            }
+            return Ok(ProbeResult {
+                content_length: total,
+                etag,
+                last_modified,
+                suggested_filename,
+                content_type,
+                range_supported: true,
+                final_url,
+            });
+        }
+        return Ok(no_range);
+    }
+
+    Ok(no_range)
+}
+
+// ---------------------------------------------------------------------------
 // 远端时间戳 + 建议文件名/Content-Type 扩展名采纳：1:1 移植自上游 `engine/http.rs`
 // （`apply_remote_file_time`/`parse_http_date`/`set_file_mtime` 4341–4378、
 //  `adopt_suggested_filename` 4380–4423、`adopt_content_type_extension` 4425–4449、
@@ -3380,6 +3694,128 @@ mod tests {
         let missing_path = dir.join("missing.bin");
         apply_remote_file_time(&missing_path, "Sun, 06 Nov 1994 08:49:37 GMT");
         assert!(!missing_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_range_support_detects_partial_content_and_metadata() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let uri = format!("http://{addr}/file.bin");
+        let uri_for_thread = uri.clone();
+        let handle = std::thread::spawn(move || {
+            for i in 0..3 {
+                let req = server.recv().unwrap();
+                assert_eq!(req.url(), "/file.bin");
+                let range = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Range"))
+                    .map(|h| h.value.as_str().to_string());
+                assert_eq!(range.as_deref(), Some("bytes=0-0"));
+                let resp = match i {
+                    0 => tiny_http::Response::from_string("a")
+                        .with_status_code(206)
+                        .with_header(
+                            "Content-Range: bytes 0-0/1234"
+                                .parse::<tiny_http::Header>()
+                                .unwrap(),
+                        )
+                        .with_header("ETag: \"abc\"".parse::<tiny_http::Header>().unwrap())
+                        .with_header(
+                            "Last-Modified: Sun, 06 Nov 1994 08:49:37 GMT"
+                                .parse::<tiny_http::Header>()
+                                .unwrap(),
+                        )
+                        .with_header(
+                            "Content-Disposition: attachment; filename=\"report.pdf\""
+                                .parse::<tiny_http::Header>()
+                                .unwrap(),
+                        )
+                        .with_header(
+                            "Content-Type: application/pdf"
+                                .parse::<tiny_http::Header>()
+                                .unwrap(),
+                        ),
+                    1 => tiny_http::Response::from_string("x")
+                        .with_status_code(200)
+                        .with_header(
+                            "Content-Encoding: gzip"
+                                .parse::<tiny_http::Header>()
+                                .unwrap(),
+                        ),
+                    _ => tiny_http::Response::from_string("no").with_status_code(403),
+                };
+                req.respond(resp).unwrap();
+            }
+        });
+        let client = build_client(&Map::new(), false, false, None).unwrap();
+        let headers = HeaderMap::new();
+
+        let probe = probe_range_support(&client, &uri_for_thread, &headers).unwrap();
+        assert!(probe.range_supported);
+        assert_eq!(probe.content_length, 1234);
+        assert_eq!(probe.etag.as_deref(), Some("\"abc\""));
+        assert_eq!(
+            probe.last_modified.as_deref(),
+            Some("Sun, 06 Nov 1994 08:49:37 GMT")
+        );
+        assert_eq!(probe.suggested_filename.as_deref(), Some("report.pdf"));
+        assert_eq!(probe.content_type.as_deref(), Some("application/pdf"));
+        assert_eq!(probe.final_url.as_deref(), Some(uri_for_thread.as_str()));
+
+        let probe2 = probe_range_support(&client, &uri_for_thread, &headers).unwrap();
+        assert!(!probe2.range_supported);
+        assert_eq!(probe2.content_length, 0);
+
+        let err = probe_range_support(&client, &uri_for_thread, &headers).unwrap_err();
+        assert!(err.contains("403"), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn build_client_applies_options_and_loads_netscape_cookies() {
+        let dir = test_tmp_dir("client-opts");
+        let cookies = dir.join("cookies.txt");
+        fs::write(
+            &cookies,
+            "# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tFALSE\t0\tsid\tabc\n",
+        )
+        .unwrap();
+        let mut options = Map::new();
+        options.insert(
+            "load-cookies".into(),
+            Value::String(cookies.display().to_string()),
+        );
+        options.insert("user-agent".into(), Value::String("qwget-test/1.0".into()));
+        let jar = load_cookie_jar(&options).expect("cookies.txt 应加载成功");
+        let client = build_client(&options, true, true, Some(jar)).unwrap();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || {
+            let req = server.recv().unwrap();
+            let ua = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("User-Agent"))
+                .map(|h| h.value.as_str().to_string());
+            let _ = req.respond(tiny_http::Response::from_string("ok"));
+            ua
+        });
+        let resp = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .unwrap()
+            .text()
+            .unwrap();
+        assert_eq!(resp, "ok");
+        assert_eq!(handle.join().unwrap().as_deref(), Some("qwget-test/1.0"));
+
+        let mut bad = Map::new();
+        bad.insert("all-proxy".into(), Value::String("not a proxy".into()));
+        let err = build_client(&bad, false, false, None).err().unwrap();
+        assert!(err.contains("Invalid configured proxy"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 }
