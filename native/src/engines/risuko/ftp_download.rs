@@ -804,6 +804,209 @@ mod tests {
     }
 
     #[test]
+    fn downloads_over_local_ftp_server_e2e() {
+        use std::io::BufRead;
+        use std::net::TcpListener;
+        let payload: &'static [u8] = b"hello ftp download payload";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 ready\r\n").unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut data_listener: Option<TcpListener> = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let cmd = line.trim().to_string();
+                let upper = cmd.to_ascii_uppercase();
+                if upper.starts_with("USER ") {
+                    stream.write_all(b"331 password\r\n").unwrap();
+                } else if upper.starts_with("PASS ") {
+                    stream.write_all(b"230 logged in\r\n").unwrap();
+                } else if upper.starts_with("TYPE ") {
+                    stream.write_all(b"200 binary\r\n").unwrap();
+                } else if upper.starts_with("SIZE ") {
+                    stream
+                        .write_all(format!("213 {}\r\n", payload.len()).as_bytes())
+                        .unwrap();
+                } else if upper.starts_with("MDTM ") {
+                    stream.write_all(b"213 20240102030405\r\n").unwrap();
+                } else if upper.starts_with("EPSV") {
+                    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = l.local_addr().unwrap().port();
+                    data_listener = Some(l);
+                    stream
+                        .write_all(
+                            format!("229 Entering Extended Passive Mode (|||{port}|)\r\n")
+                                .as_bytes(),
+                        )
+                        .unwrap();
+                } else if upper.starts_with("PASV") {
+                    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = l.local_addr().unwrap().port();
+                    data_listener = Some(l);
+                    stream
+                        .write_all(
+                            format!(
+                                "227 Entering Passive Mode (127,0,0,1,{},{})\r\n",
+                                port / 256,
+                                port % 256
+                            )
+                            .as_bytes(),
+                        )
+                        .unwrap();
+                } else if upper.starts_with("RETR ") {
+                    stream.write_all(b"150 opening data\r\n").unwrap();
+                    if let Some(l) = data_listener.take() {
+                        let (mut data, _) = l.accept().unwrap();
+                        data.write_all(payload).unwrap();
+                    }
+                    stream.write_all(b"226 transfer complete\r\n").unwrap();
+                } else if upper.starts_with("REST ") {
+                    stream.write_all(b"350 restart ok\r\n").unwrap();
+                } else if upper.starts_with("QUIT") {
+                    stream.write_all(b"221 bye\r\n").unwrap();
+                    break;
+                } else {
+                    stream.write_all(b"500 unknown\r\n").unwrap();
+                }
+            }
+        });
+        let dir = temp_dir("e2e");
+        let uri = format!("ftp://127.0.0.1:{}/pub/file.bin", addr.port());
+        let parsed = crate::engines::risuko::ftp::parse_ftp_uri(&uri).unwrap();
+        let total = Arc::new(AtomicU64::new(0));
+        let completed = Arc::new(AtomicU64::new(0));
+        let speed = Arc::new(AtomicU64::new(0));
+        let connections = Arc::new(AtomicU32::new(0));
+        let adopted = Arc::new(RisukoMutex::new(None));
+        let out = run_ftp_ftps_download(
+            &parsed,
+            dir.to_str().unwrap(),
+            "",
+            &Map::new(),
+            total.clone(),
+            completed.clone(),
+            speed.clone(),
+            connections.clone(),
+            CancelToken::new(),
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RateLimiter::unlimited()),
+            adopted,
+        )
+        .unwrap();
+        assert_eq!(out, dir.join("file.bin"));
+        assert_eq!(fs::read(&out).unwrap(), payload);
+        assert!(!dir.join("file.bin.part").exists());
+        assert_eq!(completed.load(Ordering::Relaxed), payload.len() as u64);
+        assert_eq!(total.load(Ordering::Relaxed), payload.len() as u64);
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resumes_existing_partial_with_rest_and_appends() {
+        use std::io::BufRead;
+        use std::net::TcpListener;
+        let payload: &'static [u8] = b"hello resumed ftp payload";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"220 ready\r\n").unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut data_listener: Option<TcpListener> = None;
+            let mut offset = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let upper = line.trim().to_ascii_uppercase();
+                if upper.starts_with("USER ") {
+                    stream.write_all(b"331 password\r\n").unwrap();
+                } else if upper.starts_with("PASS ") {
+                    stream.write_all(b"230 logged in\r\n").unwrap();
+                } else if upper.starts_with("TYPE ") {
+                    stream.write_all(b"200 binary\r\n").unwrap();
+                } else if upper.starts_with("SIZE ") {
+                    stream
+                        .write_all(format!("213 {}\r\n", payload.len()).as_bytes())
+                        .unwrap();
+                } else if upper.starts_with("MDTM ") {
+                    stream.write_all(b"213 20240102030405\r\n").unwrap();
+                } else if upper.starts_with("REST ") {
+                    offset = upper.trim_start_matches("REST ").trim().parse().unwrap();
+                    stream.write_all(b"350 restart ok\r\n").unwrap();
+                } else if upper.starts_with("PASV") {
+                    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = l.local_addr().unwrap().port();
+                    data_listener = Some(l);
+                    stream
+                        .write_all(
+                            format!(
+                                "227 Entering Passive Mode (127,0,0,1,{},{})\r\n",
+                                port / 256,
+                                port % 256
+                            )
+                            .as_bytes(),
+                        )
+                        .unwrap();
+                } else if upper.starts_with("RETR ") {
+                    stream.write_all(b"150 opening data\r\n").unwrap();
+                    if let Some(l) = data_listener.take() {
+                        let (mut data, _) = l.accept().unwrap();
+                        data.write_all(&payload[offset..]).unwrap();
+                    }
+                    stream.write_all(b"226 transfer complete\r\n").unwrap();
+                } else if upper.starts_with("QUIT") {
+                    stream.write_all(b"221 bye\r\n").unwrap();
+                    break;
+                } else {
+                    stream.write_all(b"500 unknown\r\n").unwrap();
+                }
+            }
+        });
+        let dir = temp_dir("resume-e2e");
+        let part = dir.join("file.bin.part");
+        fs::write(&part, &payload[..6]).unwrap();
+        let meta = ResumeMeta {
+            size: Some(payload.len() as u64),
+            mtime: Some(1_704_164_645),
+            ..Default::default()
+        };
+        resume_meta::save(&part, &meta);
+        let uri = format!("ftp://127.0.0.1:{}/pub/file.bin", addr.port());
+        let parsed = crate::engines::risuko::ftp::parse_ftp_uri(&uri).unwrap();
+        let total = Arc::new(AtomicU64::new(0));
+        let completed = Arc::new(AtomicU64::new(0));
+        let out = run_ftp_ftps_download(
+            &parsed,
+            dir.to_str().unwrap(),
+            "",
+            &Map::new(),
+            total.clone(),
+            completed.clone(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU32::new(0)),
+            CancelToken::new(),
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RisukoMutex::new(None)),
+        )
+        .unwrap();
+        assert_eq!(out, dir.join("file.bin"));
+        assert_eq!(fs::read(&out).unwrap(), payload);
+        assert_eq!(completed.load(Ordering::Relaxed), payload.len() as u64);
+        assert!(!resume_meta::path(&part).exists());
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn copy_ftp_stream_flushes_buffered_bytes_on_cancel() {
         let dir = temp_dir("copycancel");
         let part_path = dir.join("file.bin.part");
