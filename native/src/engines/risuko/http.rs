@@ -1427,6 +1427,461 @@ pub(crate) fn piece_worker(
     }
 }
 
+// ---------------------------------------------------------------------------
+// 多分片主循环：1:1 移植自 Risuko 上游 `engine/http.rs`（`run_multi_chunk` 2669–3030、
+// `run_speed_tracker` 4252–4313、`finalize_download` 4316–4340、`util::dedup_path`）。
+// 差异：异步任务换为标准线程；`verify_output`（依赖尚未移植的 `hasher` 模块）
+// 暂未接入，预留调用点。
+// ---------------------------------------------------------------------------
+
+const META_SAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+const RECLAIM_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+const STALE_PART_REMOVED: &str = "stale partial file removed";
+
+/// 阻塞版 `run_speed_tracker`：每 250ms 采样已下载字节，更新 EMA 速度并驱动
+/// `StallWatchdog`（低于阈值持续超时即置位并取消任务）。
+pub(crate) fn run_speed_tracker(
+    completed: std::sync::Arc<AtomicU64>,
+    speed: std::sync::Arc<AtomicU64>,
+    total: std::sync::Arc<AtomicU64>,
+    cancel_token: super::mirror::CancelToken,
+    stall: StallWatchdog,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let started_at = std::time::Instant::now();
+    let mut last_bytes = completed.load(Ordering::Relaxed);
+    let mut last_time = started_at;
+    let mut ema = super::limits::SpeedEma::new();
+
+    let mut below_since: Option<std::time::Instant> = None;
+    let watchdog_active = stall.lowest_speed > 0;
+    let unknown_len_grace = stall.timeout;
+
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if stop.load(Ordering::Acquire) || cancel_token.is_cancelled() {
+            break;
+        }
+
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(last_time).as_secs_f64();
+        let current = completed.load(Ordering::Relaxed);
+
+        if elapsed >= super::limits::MIN_EMA_SAMPLE_SECS {
+            let delta = current.saturating_sub(last_bytes);
+            speed.store(ema.update(delta, elapsed), Ordering::Relaxed);
+            last_bytes = current;
+            last_time = now;
+        }
+
+        let t = total.load(Ordering::Relaxed);
+        let armed =
+            watchdog_active && (t > 0 || now.duration_since(started_at) >= unknown_len_grace);
+        if armed {
+            if ema.get() < stall.lowest_speed {
+                let started = below_since.get_or_insert(now);
+                if now.duration_since(*started) >= stall.timeout {
+                    eprintln!(
+                        "Download stalled: EMA {} B/s below {} B/s for {}s",
+                        ema.get(),
+                        stall.lowest_speed,
+                        stall.timeout.as_secs(),
+                    );
+                    stall.flag.store(true, Ordering::Release);
+                    cancel_token.cancel();
+                    break;
+                }
+            } else {
+                below_since = None;
+            }
+        }
+
+        if t > 0 && current >= t {
+            break;
+        }
+    }
+}
+
+/// 1:1 移植自上游 `engine/util.rs::dedup_path`：重名时追加 `.1`、`.2`…
+pub(crate) fn dedup_path(dir: &Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    };
+    for n in 1u32.. {
+        let numbered = if ext.is_empty() {
+            format!("{stem}.{n}")
+        } else {
+            format!("{stem}.{n}{ext}")
+        };
+        let path = dir.join(&numbered);
+        if !path.exists() {
+            return path;
+        }
+    }
+    candidate
+}
+
+/// 1:1 移植自上游 `finalize_download`：去掉 `.part` 后缀，必要时自动改名，落最终文件。
+pub(crate) fn finalize_download(
+    part_path: &Path,
+    filename: &str,
+    dir_path: &Path,
+    auto_rename: bool,
+) -> Result<PathBuf, String> {
+    let final_name = if let Some(stripped) = filename.strip_suffix(PART_SUFFIX) {
+        stripped.to_string()
+    } else {
+        filename.to_string()
+    };
+    let final_path = if auto_rename {
+        dedup_path(dir_path, &final_name)
+    } else {
+        dir_path.join(&final_name)
+    };
+    eprintln!(
+        "finalize_download: part_path={part_path:?}, filename={filename:?}, final_path={final_path:?}"
+    );
+    if part_path != final_path {
+        fs::rename(part_path, &final_path).map_err(|e| format!("Failed to rename: {e}"))?;
+    }
+    Ok(final_path)
+}
+
+/// 阻塞版 `run_multi_chunk`：续传元数据 → 建分片队列 → 预分配 → 启动速度/保存/
+/// 均衡线程 → 多 worker 并行 → 汇总错误/停滞/变更 → fsync → 定稿改名。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_multi_chunk(
+    client: &reqwest::blocking::Client,
+    uris: &[String],
+    strategy: super::uri_selector::Strategy,
+    max_conn_per_server: usize,
+    part_path: &Path,
+    content_length: u64,
+    split: usize,
+    mirror_headers: &[HeaderMap],
+    total: std::sync::Arc<AtomicU64>,
+    completed: std::sync::Arc<AtomicU64>,
+    speed: std::sync::Arc<AtomicU64>,
+    cancel_token: super::mirror::CancelToken,
+    filename: &str,
+    dir_path: &Path,
+    throttle: super::limits::Throttle,
+    expected_etag: Option<String>,
+    expected_last_modified: Option<String>,
+    validator_origin: Option<String>,
+    chunk_completed: &[std::sync::Arc<AtomicU64>],
+    stall: StallWatchdog,
+    falloc_mode: super::falloc::Mode,
+    max_retries: u32,
+    auto_rename: bool,
+    idle_timeout: Option<std::time::Duration>,
+    probed_url: Option<(String, String)>,
+    tracker: &super::mirror::MirrorTracker,
+) -> Result<PathBuf, String> {
+    use std::sync::atomic::AtomicBool;
+
+    total.store(content_length, Ordering::Relaxed);
+
+    let resumed_meta = load_piece_meta(
+        part_path,
+        content_length,
+        &expected_etag,
+        &expected_last_modified,
+        &validator_origin,
+    );
+    let (meta_etag, meta_last_modified, meta_origin) = match &resumed_meta {
+        Some(meta) if meta.validated_elsewhere(&validator_origin) => (
+            meta.etag.clone(),
+            meta.last_modified.clone(),
+            meta.origin.clone(),
+        ),
+        _ => (
+            expected_etag.clone(),
+            expected_last_modified.clone(),
+            validator_origin,
+        ),
+    };
+    let piece_size = resumed_meta
+        .as_ref()
+        .map(|m| u64::from(m.piece_size))
+        .unwrap_or_else(|| choose_piece_size(content_length, split));
+    let queue = std::sync::Arc::new(PieceQueue::with_piece_size(content_length, piece_size));
+    eprintln!(
+        "Multi-piece download: {} pieces ({} KiB each), {} workers, {} bytes total",
+        queue.pieces.len(),
+        piece_size / 1024,
+        split,
+        content_length
+    );
+
+    if let Some(meta) = resumed_meta {
+        let mut total_resumed: u64 = 0;
+        for pp in &meta.pieces {
+            if let Some(p) = queue.pieces.get(pp.i as usize) {
+                let c = std::cmp::min(pp.c, p.length);
+                p.completed.store(c, Ordering::Relaxed);
+                total_resumed += c as u64;
+                if c == p.length {
+                    queue.complete(pp.i as usize);
+                }
+            }
+        }
+        completed.store(total_resumed, Ordering::Relaxed);
+        eprintln!("Resuming multi-piece download: {total_resumed}/{content_length} bytes");
+    }
+
+    let file = {
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(part_path)
+            .map_err(|e| format!("Failed to create file: {e}"))?;
+        truncate_oversized_part(&f, content_length)
+            .map_err(|e| format!("Failed to prepare file: {e}"))?;
+        super::falloc::allocate(&f, content_length, falloc_mode)
+            .map_err(|e| format!("Failed to pre-allocate file: {e}"))?;
+        std::sync::Arc::new(f)
+    };
+    {
+        let meta = snapshot_piece_meta(
+            &queue,
+            content_length,
+            &meta_etag,
+            &meta_last_modified,
+            &meta_origin,
+        );
+        write_piece_meta(part_path, &meta);
+    }
+
+    // 速度采样 + 停滞看门狗线程
+    let speed_cancel = cancel_token.clone();
+    let speed_completed = std::sync::Arc::clone(&completed);
+    let speed_val = std::sync::Arc::clone(&speed);
+    let speed_total = std::sync::Arc::clone(&total);
+    let speed_stall = stall.clone();
+    let speed_stop = std::sync::Arc::new(AtomicBool::new(false));
+    let speed_stop_t = std::sync::Arc::clone(&speed_stop);
+    let speed_thread = std::thread::spawn(move || {
+        run_speed_tracker(
+            speed_completed,
+            speed_val,
+            speed_total,
+            speed_cancel,
+            speed_stall,
+            speed_stop_t,
+        );
+    });
+
+    // 每 10 秒落盘一次 `.chunk-meta` 快照
+    let save_stop = std::sync::Arc::new(AtomicBool::new(false));
+    let save_stop_t = std::sync::Arc::clone(&save_stop);
+    let save_part = part_path.to_path_buf();
+    let save_file = std::sync::Arc::clone(&file);
+    let save_queue = std::sync::Arc::clone(&queue);
+    let save_etag = meta_etag.clone();
+    let save_lm = meta_last_modified.clone();
+    let save_origin = meta_origin.clone();
+    let save_cancel = cancel_token.clone();
+    let save_completed = std::sync::Arc::clone(&completed);
+    let save_thread = std::thread::spawn(move || {
+        let mut last_saved = save_completed.load(Ordering::Relaxed);
+        let tick = std::time::Duration::from_millis(100);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            std::thread::sleep(tick);
+            if save_stop_t.load(Ordering::Acquire) || save_cancel.is_cancelled() {
+                break;
+            }
+            waited += tick;
+            if waited < META_SAVE_INTERVAL {
+                continue;
+            }
+            waited = std::time::Duration::ZERO;
+            let now = save_completed.load(Ordering::Relaxed);
+            if now == last_saved {
+                continue;
+            }
+            last_saved = now;
+            let meta = snapshot_piece_meta(
+                &save_queue,
+                content_length,
+                &save_etag,
+                &save_lm,
+                &save_origin,
+            );
+            if save_file.sync_data().is_err() {
+                continue;
+            }
+            write_piece_meta(&save_part, &meta);
+        }
+    });
+
+    let multi_mirror = uris.len() > 1;
+    let pool = std::sync::Arc::new(super::mirror::MirrorPool::new(
+        uris.to_vec(),
+        strategy,
+        max_conn_per_server,
+        probed_url,
+    ));
+    let worker_token = cancel_token.child_token();
+    let _tracked = tracker.attach(std::sync::Arc::clone(&pool));
+    let mirror_headers_arc = std::sync::Arc::new(mirror_headers.to_vec());
+    let piece_etag = if multi_mirror {
+        None
+    } else {
+        expected_etag.clone()
+    };
+    let piece_last_modified = if multi_mirror {
+        None
+    } else {
+        expected_last_modified.clone()
+    };
+    let expected_total = Some(content_length);
+    let effective_workers = split
+        .min(max_conn_per_server.saturating_mul(pool.distinct_endpoints()))
+        .max(1);
+
+    // 慢镜像均衡线程（仅多 endpoint 且非 Inorder 策略时启用）
+    let balancer_stop = std::sync::Arc::new(AtomicBool::new(false));
+    let balancer = if pool.rebalance_enabled() {
+        let stop = std::sync::Arc::clone(&balancer_stop);
+        let pool = std::sync::Arc::clone(&pool);
+        Some(std::thread::spawn(move || loop {
+            std::thread::sleep(RECLAIM_CHECK_INTERVAL);
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            pool.rebalance_tick();
+        }))
+    } else {
+        None
+    };
+
+    let mut workers = Vec::new();
+    for w in 0..effective_workers {
+        let client = client.clone();
+        let pool = std::sync::Arc::clone(&pool);
+        let mirror_headers = std::sync::Arc::clone(&mirror_headers_arc);
+        let file = std::sync::Arc::clone(&file);
+        let queue = std::sync::Arc::clone(&queue);
+        let completed = std::sync::Arc::clone(&completed);
+        let cancel_token = worker_token.clone();
+        let throttle = throttle.clone();
+        let etag = piece_etag.clone();
+        let lm = piece_last_modified.clone();
+        let wc = chunk_completed.get(w).cloned();
+        workers.push(std::thread::spawn(move || {
+            piece_worker(
+                w,
+                &client,
+                pool,
+                &mirror_headers,
+                file,
+                queue,
+                completed,
+                cancel_token,
+                throttle,
+                etag,
+                lm,
+                expected_total,
+                wc,
+                max_retries,
+                idle_timeout,
+            )
+        }));
+    }
+
+    let mut errors = Vec::new();
+    for handle in workers {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => errors.push(e),
+            Err(_) => errors.push("Worker task panicked".to_string()),
+        }
+    }
+
+    // 先停均衡线程，再停保存线程，保证不会在删除 `.chunk-meta` 后还有写盘
+    balancer_stop.store(true, Ordering::Release);
+    if let Some(balancer) = balancer {
+        let _ = balancer.join();
+    }
+    speed_stop.store(true, Ordering::Release);
+    save_stop.store(true, Ordering::Release);
+    let _ = save_thread.join();
+    let _ = speed_thread.join();
+    speed.store(0, Ordering::Relaxed);
+
+    if pool.is_changed() {
+        let _ = fs::remove_file(part_path);
+        delete_chunk_meta(part_path);
+        return Err(format!(
+            "Download will retry: {STALE_PART_REMOVED} (server file changed)"
+        ));
+    }
+
+    if stall.flag.load(Ordering::Acquire) {
+        let meta = snapshot_piece_meta(
+            &queue,
+            content_length,
+            &meta_etag,
+            &meta_last_modified,
+            &meta_origin,
+        );
+        if file.sync_data().is_ok() {
+            write_piece_meta(part_path, &meta);
+        }
+        return Err(format!(
+            "Download stalled: speed below {} B/s for {}s",
+            stall.lowest_speed,
+            stall.timeout.as_secs(),
+        ));
+    }
+
+    if !errors.is_empty() {
+        let meta = snapshot_piece_meta(
+            &queue,
+            content_length,
+            &meta_etag,
+            &meta_last_modified,
+            &meta_origin,
+        );
+        if file.sync_data().is_ok() {
+            write_piece_meta(part_path, &meta);
+        }
+
+        if errors.iter().all(|e| e.contains("cancelled")) {
+            return Err("Download cancelled".to_string());
+        }
+        if !queue.is_finished() {
+            let real_errors: Vec<&String> =
+                errors.iter().filter(|e| !e.contains("cancelled")).collect();
+            if !real_errors.is_empty() {
+                return Err(real_errors
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "));
+            }
+        }
+    }
+
+    // 先 fsync 再删侧车；失败则中止让侧车保留
+    if let Err(e) = file.sync_data() {
+        return Err(format!("fsync before rename failed: {e}"));
+    }
+    // 预留：待 `hasher` 模块移植后接入 `verify_output`（分片/整文件校验和）。
+    eprintln!("run_multi_chunk finalizing: part_path={part_path:?}, filename={filename:?}");
+    let path = finalize_download(part_path, filename, dir_path, auto_rename)?;
+    delete_chunk_meta(part_path);
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2095,6 +2550,117 @@ mod tests {
         assert!(queue.is_finished());
         assert!(!pool.is_changed());
         assert_eq!(served.load(Ordering::Relaxed), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_multi_chunk_downloads_and_finalizes() {
+        use super::super::falloc::Mode;
+        use super::super::limits::Throttle;
+        use super::super::mirror::{CancelToken, MirrorTracker};
+        use super::super::uri_selector::Strategy;
+        use std::sync::Arc;
+
+        const PIECE: usize = 1024 * 1024;
+        const PIECES: usize = 3;
+        const TOTAL: usize = PIECE * PIECES;
+        let payload: Vec<u8> = (0..TOTAL).map(|i| (i % 251) as u8).collect();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let payload_srv = Arc::new(payload.clone());
+        let handle = std::thread::spawn(move || {
+            for _ in 0..PIECES {
+                let req = match server.recv() {
+                    Ok(r) => r,
+                    Err(_) => break,
+                };
+                let range = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Range"))
+                    .map(|h| h.value.as_str().to_string())
+                    .unwrap_or_default();
+                let (start, end) = range
+                    .trim_start_matches("bytes=")
+                    .split_once('-')
+                    .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))
+                    .unwrap();
+                let body = payload_srv[start..=end].to_vec();
+                let mut resp = tiny_http::Response::from_data(body).with_status_code(206);
+                resp = resp.with_header(
+                    tiny_http::Header::from_bytes(
+                        &b"Content-Range"[..],
+                        format!("bytes {start}-{end}/{TOTAL}").as_bytes(),
+                    )
+                    .unwrap(),
+                );
+                resp = resp.with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..])
+                        .unwrap(),
+                );
+                let _ = req.respond(resp);
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-multichunk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("big.bin.part");
+        let uri = format!("http://127.0.0.1:{port}/big.bin");
+        let total = Arc::new(AtomicU64::new(0));
+        let completed = Arc::new(AtomicU64::new(0));
+        let speed = Arc::new(AtomicU64::new(0));
+        let cancel = CancelToken::new();
+        let chunk_completed: Vec<Arc<AtomicU64>> =
+            (0..2).map(|_| Arc::new(AtomicU64::new(0))).collect();
+        let tracker = MirrorTracker::default();
+        let client = reqwest::blocking::Client::new();
+
+        let out = run_multi_chunk(
+            &client,
+            std::slice::from_ref(&uri),
+            Strategy::Inorder,
+            4,
+            &part,
+            TOTAL as u64,
+            2,
+            &[HeaderMap::new()],
+            Arc::clone(&total),
+            Arc::clone(&completed),
+            Arc::clone(&speed),
+            cancel.clone(),
+            "big.bin",
+            &dir,
+            Throttle::unlimited(),
+            None,
+            None,
+            None,
+            &chunk_completed,
+            StallWatchdog::disabled(),
+            Mode::Trunc,
+            3,
+            false,
+            None,
+            None,
+            &tracker,
+        )
+        .expect("多分片下载应成功");
+        let _ = handle.join();
+
+        assert_eq!(out, dir.join("big.bin"));
+        assert_eq!(fs::read(&out).unwrap(), payload);
+        assert_eq!(completed.load(Ordering::Relaxed), TOTAL as u64);
+        assert_eq!(total.load(Ordering::Relaxed), TOTAL as u64);
+        assert_eq!(speed.load(Ordering::Relaxed), 0);
+        assert!(!part.exists());
+        assert!(!chunk_meta_path(&part).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

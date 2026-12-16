@@ -193,12 +193,16 @@ impl MirrorPool {
         }
     }
 
-    fn distinct_endpoints(&self) -> usize {
+    pub(crate) fn distinct_endpoints(&self) -> usize {
         let mut s = std::collections::HashSet::new();
         for k in &self.keys {
             s.insert(k.as_str());
         }
         s.len().max(1)
+    }
+
+    pub(crate) fn rebalance_enabled(&self) -> bool {
+        self.rebalance
     }
 
     pub(crate) fn begin_endgame(&self) {
@@ -410,7 +414,7 @@ impl MirrorPool {
             && active.get(key).copied().unwrap_or(0) < self.max_conn_per_server
     }
 
-    fn rebalance_tick(&self) -> bool {
+    pub(crate) fn rebalance_tick(&self) -> bool {
         if !self.rebalance {
             return false;
         }
@@ -512,7 +516,7 @@ pub struct MirrorTracker {
     sample: Mutex<Option<(std::time::Instant, Vec<u64>)>>,
 }
 
-struct MirrorTrackerAttachment<'a>(&'a MirrorTracker);
+pub(crate) struct MirrorTrackerAttachment<'a>(&'a MirrorTracker);
 
 impl Drop for MirrorTrackerAttachment<'_> {
     fn drop(&mut self) {
@@ -529,7 +533,7 @@ impl MirrorTracker {
         }
     }
 
-    fn attach(&self, pool: Arc<MirrorPool>) -> MirrorTrackerAttachment<'_> {
+    pub(crate) fn attach(&self, pool: Arc<MirrorPool>) -> MirrorTrackerAttachment<'_> {
         *self.sample.lock() = None;
         *self.pool.lock() = Some(pool);
         MirrorTrackerAttachment(self)

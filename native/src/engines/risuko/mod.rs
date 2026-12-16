@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod error_code;
+pub mod falloc;
 pub mod filename;
 pub mod http;
 pub mod limits;
