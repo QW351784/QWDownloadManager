@@ -2479,6 +2479,126 @@ pub(crate) fn probe_range_support(
 }
 
 // ---------------------------------------------------------------------------
+// 按 URI 生成请求头：1:1 移植自上游 `engine/http.rs`
+// （`COOKIE_*_OPTION`/`primary_uri`/`is_https_uri` 1130–1141、`static_headers_for_uri` 1143–1197、
+//  `headers_for_uri` 1199–1204、`build_mirror_headers` 1119–1128、`effective_cookies_have_name` 1852–1866）。
+// 差异：
+// - `effective_cookies_have_name` 的 `client.jar_cookies(&u)` 在 reqwest blocking 不可见，
+//   改为直接传入已加载的 `Option<Arc<cookies::Jar>>`；
+// - `apply_netrc_auth` 依赖尚未移植的 `netrc` 模块，`headers_for_uri` 暂留同位置调用点注释；
+// - `json_bool` 用 `super::options::json_bool`。
+// ---------------------------------------------------------------------------
+
+pub(crate) const COOKIE_HOST_OPTION: &str = "risuko-cookie-host";
+pub(crate) const COOKIE_HTTP_OPTION: &str = "risuko-cookie-http";
+pub(crate) const COOKIE_MIRRORS_OPTION: &str = "risuko-cookie-mirrors";
+
+pub(crate) fn primary_uri<'a>(all_uris: &'a [String], fallback: &'a str) -> &'a str {
+    all_uris.first().map_or(fallback, String::as_str)
+}
+
+pub(crate) fn is_https_uri(uri: &str) -> bool {
+    uri.split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
+}
+
+pub(crate) fn static_headers_for_uri(
+    base_headers: &HeaderMap,
+    uri: &str,
+    primary: &str,
+    options: &Map<String, Value>,
+) -> HeaderMap {
+    use super::options::json_bool;
+    use reqwest::header::{HeaderValue, AUTHORIZATION, COOKIE};
+
+    let mut headers = base_headers.clone();
+    let shared_auth = options
+        .get("send-auth-to-all-mirrors")
+        .and_then(json_bool)
+        .unwrap_or(false);
+    if uri != primary && !same_origin(uri, primary) && !(shared_auth && is_https_uri(uri)) {
+        headers.remove(AUTHORIZATION);
+    }
+    if let Some(mirrors) = options
+        .get(COOKIE_MIRRORS_OPTION)
+        .and_then(Value::as_object)
+    {
+        if let Some(cookie_str) = mirrors.get(uri).and_then(Value::as_str) {
+            match HeaderValue::from_str(cookie_str) {
+                Ok(value) if !cookie_str.is_empty() => {
+                    headers.insert(COOKIE, value);
+                }
+                _ => {
+                    headers.remove(COOKIE);
+                }
+            }
+            return headers;
+        }
+    }
+    if let Some(scope) = options.get(COOKIE_HOST_OPTION).and_then(Value::as_str) {
+        let in_scope = super::cookie_store::host_of(uri)
+            .is_some_and(|host| super::cookie_store::host_matches(&host, scope));
+        if !in_scope {
+            headers.remove(COOKIE);
+        } else if !is_https_uri(uri) {
+            if let Some(plain) = options.get(COOKIE_HTTP_OPTION).and_then(Value::as_str) {
+                match HeaderValue::from_str(plain) {
+                    Ok(value) if !plain.is_empty() => {
+                        headers.insert(COOKIE, value);
+                    }
+                    _ => {
+                        headers.remove(COOKIE);
+                    }
+                }
+            }
+        }
+    }
+    headers
+}
+
+pub(crate) fn headers_for_uri(
+    base_headers: &HeaderMap,
+    uri: &str,
+    primary: &str,
+    options: &Map<String, Value>,
+) -> HeaderMap {
+    let headers = static_headers_for_uri(base_headers, uri, primary, options);
+    // 上游此处调用 `apply_netrc_auth(&mut headers, uri, options)`；netrc 模块尚未移植，留待后续批次接入。
+    headers
+}
+
+pub(crate) fn build_mirror_headers(
+    all_uris: &[String],
+    base_headers: &HeaderMap,
+    options: &Map<String, Value>,
+) -> Vec<HeaderMap> {
+    all_uris
+        .iter()
+        .map(|u| headers_for_uri(base_headers, u, primary_uri(all_uris, u), options))
+        .collect()
+}
+
+pub(crate) fn effective_cookies_have_name(
+    cookie_jar: Option<&std::sync::Arc<super::cookies::Jar>>,
+    headers: &HeaderMap,
+    uri: &str,
+    name: &str,
+) -> bool {
+    use reqwest::header::COOKIE;
+    if headers.contains_key(COOKIE) {
+        return headers_have_cookie_name(headers, name);
+    }
+    cookie_jar
+        .and_then(|jar| {
+            reqwest::Url::parse(uri)
+                .ok()
+                .and_then(|u| jar.cookies(&u))
+                .and_then(|v| v.to_str().ok().map(|raw| cookie_header_has_name(raw, name)))
+        })
+        .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------------
 // 单连接下载：1:1 移植自上游 `engine/http.rs`
 // （`is_transient_single_error` 3832–3854、`run_single_download` 3856–4210、
 //  `unsatisfied_range_total` 4212–4216、`verify_part` 4218–4235、`util::redact_url` 108–147）。
@@ -4449,5 +4569,65 @@ mod tests {
         assert_eq!(fs::read(&out).unwrap(), b"abcdef");
         assert_eq!(completed.load(Ordering::Relaxed), 6);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uri_headers_scope_auth_and_cookies_per_mirror() {
+        use reqwest::header::{HeaderValue, AUTHORIZATION, COOKIE};
+        let mut base = HeaderMap::new();
+        base.insert(AUTHORIZATION, HeaderValue::from_static("Bearer secret"));
+        base.insert(COOKIE, HeaderValue::from_static("sid=1"));
+        let primary = "https://a.example.com/file";
+        let mut options = Map::new();
+
+        // 同源保留 Authorization；跨源去掉
+        let cross =
+            static_headers_for_uri(&base, "https://mirror.other.net/file", primary, &options);
+        assert!(!cross.contains_key(AUTHORIZATION));
+        assert!(cross.contains_key(COOKIE));
+
+        // send-auth-to-all-mirrors + https 镜像保留 Authorization
+        options.insert("send-auth-to-all-mirrors".into(), Value::Bool(true));
+        let shared =
+            static_headers_for_uri(&base, "https://mirror.other.net/file", primary, &options);
+        assert!(shared.contains_key(AUTHORIZATION));
+        let insecure =
+            static_headers_for_uri(&base, "http://mirror.other.net/file", primary, &options);
+        assert!(!insecure.contains_key(AUTHORIZATION));
+
+        // risuko-cookie-host 作用域外去掉 Cookie，作用域内明文 http 用 risuko-cookie-http 替换
+        let mut scoped = Map::new();
+        scoped.insert(
+            COOKIE_HOST_OPTION.into(),
+            Value::String("example.com".into()),
+        );
+        scoped.insert(
+            COOKIE_HTTP_OPTION.into(),
+            Value::String("sid=http-fallback".into()),
+        );
+        let ok_http =
+            static_headers_for_uri(&base, "http://sub.example.com/file", primary, &scoped);
+        assert_eq!(ok_http.get(COOKIE).unwrap(), "sid=http-fallback");
+        let out_of_scope = static_headers_for_uri(&base, "https://evil.net/file", primary, &scoped);
+        assert!(!out_of_scope.contains_key(COOKIE));
+
+        // 每镜像 Cookie 覆盖表优先
+        let mut per_mirror = Map::new();
+        per_mirror.insert(
+            COOKIE_MIRRORS_OPTION.into(),
+            serde_json::json!({"https://m2.example.com/f": "m=2"}),
+        );
+        let overridden =
+            static_headers_for_uri(&base, "https://m2.example.com/f", primary, &per_mirror);
+        assert_eq!(overridden.get(COOKIE).unwrap(), "m=2");
+
+        // mirror headers 批量：首镜像 auth 保留，第二个跨源去掉
+        let uris = vec![
+            "https://a.example.com/file".to_string(),
+            "https://b.example.com/file".to_string(),
+        ];
+        let list = build_mirror_headers(&uris, &base, &Map::new());
+        assert!(list[0].contains_key(AUTHORIZATION));
+        assert!(!list[1].contains_key(AUTHORIZATION));
     }
 }

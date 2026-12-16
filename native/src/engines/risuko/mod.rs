@@ -5,6 +5,7 @@
 //! 再把异步执行层接到本项目的线程任务调度上。
 
 pub mod config;
+pub(crate) mod cookie_store;
 pub mod cookies;
 pub mod error_code;
 pub mod falloc;
