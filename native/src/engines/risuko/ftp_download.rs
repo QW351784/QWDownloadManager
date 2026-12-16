@@ -124,16 +124,21 @@ pub fn run_ftp_ftps_download(
         &adopted_filename,
     )?;
 
-    let user = parsed
-        .user
-        .clone()
-        .or_else(|| option_str(options, "ftp-user"))
-        .unwrap_or_else(|| "anonymous".to_string());
-    let password = parsed
-        .password
-        .clone()
-        .or_else(|| option_str(options, "ftp-passwd"))
-        .unwrap_or_else(|| "risuko@".to_string());
+    let (user, password) = match super::saved_login::for_download(options, parsed)? {
+        Some(login) => (login.user, login.password.unwrap_or_default()),
+        None => (
+            parsed
+                .user
+                .clone()
+                .or_else(|| option_str(options, "ftp-user"))
+                .unwrap_or_else(|| "anonymous".to_string()),
+            parsed
+                .password
+                .clone()
+                .or_else(|| option_str(options, "ftp-passwd"))
+                .unwrap_or_else(|| "risuko@".to_string()),
+        ),
+    };
 
     let throttle = Throttle::new(global_limiter, task_limiter);
 

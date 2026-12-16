@@ -31,6 +31,7 @@ pub mod proxy;
 pub mod resume_meta;
 pub mod routing;
 pub mod rpc_paths;
+pub mod saved_login;
 pub mod session;
 pub mod stats;
 pub mod task;
