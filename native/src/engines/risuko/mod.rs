@@ -4,6 +4,7 @@
 //! 字段名、常量、错误语义与 aria2 兼容的 RPC 输出形态，
 //! 再把异步执行层接到本项目的线程任务调度上。
 
+pub mod archive_pipeline;
 pub mod archive_safety;
 pub mod boot_id;
 pub mod config;
@@ -24,11 +25,13 @@ pub(crate) mod part_claim;
 pub mod proxy;
 pub mod resume_meta;
 pub mod routing;
+pub mod rpc_paths;
 pub mod session;
 pub mod stats;
 pub mod task;
 pub mod upload;
 pub mod uri_selector;
+pub mod util;
 
 pub use error_code::{classify_error, ErrorCode};
 pub use stats::{
