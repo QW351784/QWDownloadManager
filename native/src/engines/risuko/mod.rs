@@ -20,6 +20,7 @@ pub(crate) mod part_claim;
 pub mod proxy;
 pub mod resume_meta;
 pub mod routing;
+pub mod session;
 pub mod stats;
 pub mod task;
 pub mod upload;
