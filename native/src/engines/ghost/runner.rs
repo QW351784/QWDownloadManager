@@ -199,6 +199,7 @@ struct Ctx {
     handles: Mutex<Vec<JoinHandle<()>>>,
     hooks: RunHooks,
     offset: i64,
+    is_range_step: bool,
     subworker_count: u16,
     record_path: PathBuf,
 }
@@ -377,7 +378,7 @@ fn run_unknown_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
                     if !ctx.contains(cell) {
                         return Ok(());
                     }
-                    let write_at = ctx.offset + cell.position();
+                    let write_at = cell.position();
                     if let Err(error) = ctx.writer.write(write_at, &buffer[..n]) {
                         return Err(if is_fatal_io(&error) {
                             Failure::Task(TaskError::new("磁盘空间不足"))
@@ -533,7 +534,7 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
 
         // 先取 cell 再取 subs，避免与 split_slowest 的 subs→cell 顺序形成死锁。
         let position = cell.position();
-        let sole = ctx.subs.lock().unwrap().len() == 1 && position == 0;
+        let sole = !ctx.is_range_step && ctx.subs.lock().unwrap().len() == 1 && position == 0;
         let http_position = ctx.offset + position;
         let file_size = ctx.file_size.load(Ordering::SeqCst);
         let http_end = ctx.offset + file_size - 1;
@@ -594,14 +595,14 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
                 inner.end = i64::MAX;
             }
         } else {
-            let total = file_size;
+            // 与上游一致：只有顶层 HttpTask 才校验总长度；rangeStep 子区间不知道远端总长度。
+            let total = if ctx.is_range_step {
+                None
+            } else {
+                Some(file_size)
+            };
             let confirmed = status == 206
-                && match_range(
-                    &content_range(&response),
-                    http_position,
-                    http_end,
-                    Some(total),
-                );
+                && match_range(&content_range(&response), http_position, http_end, total);
             if status == 206 && confirmed {
                 ctx.range_confirmed.store(true, Ordering::SeqCst);
             } else if status == 200 || status == 206 {
@@ -689,7 +690,7 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
                         break;
                     }
                     let take = (n as i64).min(remaining) as usize;
-                    let write_at = ctx.offset + pos;
+                    let write_at = pos;
                     if let Err(error) = ctx.writer.write(write_at, &buffer[..take]) {
                         return Err(if is_fatal_io(&error) {
                             Failure::Task(TaskError::new("磁盘空间不足"))
@@ -1019,6 +1020,7 @@ impl HttpTaskStep {
                 handles: Mutex::new(Vec::new()),
                 hooks: hooks.clone(),
                 offset: self.http_byte_offset,
+                is_range_step: self.is_range_step,
                 subworker_count: self.subworker_count,
                 record_path: self.record_path(),
             });
@@ -1179,6 +1181,7 @@ mod tests {
             handles: Mutex::new(Vec::new()),
             hooks: RunHooks::default(),
             offset: 0,
+            is_range_step: false,
             subworker_count: 8,
             record_path: dir.join("split.bin.ghd"),
         };

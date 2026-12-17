@@ -583,7 +583,9 @@ impl Task {
             if step.status == TaskStatus::Completed {
                 continue;
             }
-            if status == TaskStatus::Running && step.status == TaskStatus::Failed {
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
+                && step.status == TaskStatus::Failed
+            {
                 step.status = TaskStatus::Waiting;
                 step.progress = 0.0;
                 step.received_bytes = 0;

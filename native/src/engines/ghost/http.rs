@@ -119,6 +119,8 @@ pub struct HttpTaskStep {
     pub subworker_count: u16,
     pub can_use_range_requests: bool,
     pub http_byte_offset: i64,
+    /// 对应上游 `rangeStep` 生成的子区间步骤（所属任务不是 `HttpTask`）。
+    pub is_range_step: bool,
     pub last_modified: String,
     pub file_path: String,
     pub is_accelerated: bool,
@@ -142,6 +144,7 @@ impl HttpTaskStep {
             subworker_count: 8,
             can_use_range_requests: false,
             http_byte_offset: 0,
+            is_range_step: false,
             last_modified: String::new(),
             file_path: String::new(),
             is_accelerated: false,
@@ -211,6 +214,7 @@ impl HttpTaskStep {
         step.subworker_count = if is_small { 1 } else { self.subworker_count };
         step.can_use_range_requests = true;
         step.http_byte_offset = start;
+        step.is_range_step = true;
         step.file_size = end - start;
         step.file_path = path.to_string_lossy().to_string();
         step.task_output_path = self.task_output_path.clone();

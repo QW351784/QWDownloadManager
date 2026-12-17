@@ -13,7 +13,7 @@
 
 运行时依赖：
 
-- Rust crates：reqwest、rusqlite、serde、serde_json、regex、once_cell、arboard、tiny_http（各自 MIT/Apache-2.0）
+- Rust crates：reqwest、rusqlite、serde、serde_json、regex、once_cell、arboard、tiny_http、zip、bzip2（`libbz2-rs-sys` 纯 Rust 后端）、lzma-rs（各自 MIT/Apache-2.0）
 - Flutter 及插件：flutter_acrylic、window_manager、shared_preferences、path_provider、ffi
 - yt-dlp（Unlicense）— 安装包内置，用于视频站点解析
 - Inno Setup（修改版自由许可）— 仅用于生成安装包
@@ -45,5 +45,5 @@
 - **Ghost Downloader 3** — https://github.com/XiaoYouChR/Ghost-Downloader-3
   - Copyright © 2023-2026 XiaoYouChR
   - 许可证：GPL-3.0
-  - 移植文件：`native/src/engines/ghost/filesystem.rs`、`native/src/engines/ghost/task.rs`、`native/src/engines/ghost/http.rs`、`native/src/engines/ghost/runner.rs`、`native/src/engines/ghost/pack.rs`、`native/src/engines/ghost/arxiv.rs`、`native/src/engines/ghost/github.rs`
-  - 说明：按 GPL-3.0 与 AGPL-3.0 兼容方式并入本项目；修改后的版本仍受 AGPL-3.0 约束。
+  - 移植文件：`native/src/engines/ghost/filesystem.rs`、`native/src/engines/ghost/task.rs`、`native/src/engines/ghost/http.rs`、`native/src/engines/ghost/runner.rs`、`native/src/engines/ghost/pack.rs`、`native/src/engines/ghost/arxiv.rs`、`native/src/engines/ghost/github.rs`、`native/src/engines/ghost/zip.rs`
+  - 说明：按 GPL-3.0 与 AGPL-3.0 兼容方式并入本项目；`zip_pack` 的 `pack.py`/`task.py`/`sparse.py` 逐行移植，LZMA 解压在 zip 2.x 不兼容 ZIP 头时改由纯 Rust `lzma-rs` 按 APPNOTE 重组 `.lzma` 头解码；修改后的版本仍受 AGPL-3.0 约束。

@@ -11,6 +11,7 @@ pub mod http;
 pub mod pack;
 pub mod runner;
 pub mod task;
+pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
 pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTask};
@@ -21,4 +22,8 @@ pub use pack::{build_step, build_task, probe, HttpParser};
 pub use runner::{RunHooks, RunOutcome};
 pub use task::{
     RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep,
+};
+pub use zip::{
+    build_entries, build_zip_task, parse_central_offset, to_spans, SparseSource, SparseView,
+    ZipEntry, ZipExtractStep, ZipInfo, ZipParser, ZipTask,
 };
