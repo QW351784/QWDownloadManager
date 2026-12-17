@@ -462,12 +462,19 @@ mod tests {
     use std::thread;
 
     fn serve_once(response: &'static str) -> u16 {
+        serve_once_delayed(response, Duration::ZERO)
+    }
+
+    fn serve_once_delayed(response: &'static str, delay: Duration) -> u16 {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf);
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             }
@@ -541,7 +548,8 @@ mod tests {
         let bad =
             serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let good_body = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-1/321\r\nContent-Disposition: attachment; filename=app.bin\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n";
-        let good = serve_once(good_body);
+        // 让失败候选先返回错误，避免并行探测下成功返回更早导致 fallback 列表非确定性。
+        let good = serve_once_delayed(good_body, Duration::from_millis(300));
         let options = TaskOptions::new("https://github.com/a/b/releases/download/v1/app.bin");
         let urls = vec![
             format!("http://127.0.0.1:{bad}/app.bin"),
