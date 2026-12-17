@@ -4,12 +4,14 @@
 //! 许可证：GPL-3.0；本模块按 GPL/AGPL 兼容方式移植。
 //! 当前批次：任务模型、状态机、文件名处理；HTTP 分段任务随后接入。
 
+pub mod arxiv;
 pub mod filesystem;
 pub mod http;
 pub mod pack;
 pub mod runner;
 pub mod task;
 
+pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
 pub use http::{
     match_range, HttpSubworker, HttpTaskStep, PermanentDownloadError, RangeNotSupportedError,
 };
