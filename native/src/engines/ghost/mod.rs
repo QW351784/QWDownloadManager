@@ -12,7 +12,11 @@ pub mod ftp;
 pub mod github;
 pub mod http;
 pub mod huggingface;
+pub mod m3u8_config;
 pub mod m3u8_manifest;
+pub mod m3u8_pack;
+pub mod m3u8_task;
+pub mod m3u8_vimeo;
 pub mod pack;
 pub mod runner;
 pub mod task;
@@ -45,10 +49,22 @@ pub use huggingface::{
     to_auth_error, to_mirror_site, to_site_url, validate_mirror_site, HuggingFaceConfig,
     HuggingFaceFile, HuggingFaceParser, HuggingFaceStep, HuggingFaceTask,
 };
+pub use m3u8_config::{M3U8Config, M3U8Runtime, M3U8_BINARY_NAME, M3U8_MIRROR_REPO, M3U8_REPO};
 pub use m3u8_manifest::{
     is_hls_text, parse_manifest, update_manifest, AudioCandidate, DrmInfo, Manifest, MediaTrack,
     SubtitleTrack, VideoCandidate,
 };
+pub use m3u8_pack::{
+    file_type_for, local_manifest_path, match_options as match_m3u8_options,
+    parse_options as parse_m3u8_options, M3U8_CAPTURED_LINKS, M3U8_PACK_ID, M3U8_PARSER_PRIORITY,
+};
+pub use m3u8_task::{
+    decode_text, find_output_file, format_cue_millis, is_valid_decryption_key,
+    match_default_subtitles, parse_cue_millis, parse_diagnostic, parse_error, parse_logs, to_hms,
+    to_legacy_media_track, trim_subtitle, M3U8ProcessRunner, M3U8SubtitleStep, M3U8Task,
+    M3U8TaskStep,
+};
+pub use m3u8_vimeo::{build_vimeo_files, match_vimeo_playlist, write_vimeo_files};
 pub use pack::{build_step, build_task, probe, HttpParser};
 pub use runner::{RunHooks, RunOutcome};
 pub use task::{

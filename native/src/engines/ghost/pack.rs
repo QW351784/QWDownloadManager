@@ -170,7 +170,7 @@ fn parse_content_disposition(header: &str) -> HashMap<String, String> {
 
 /// 对应 Python `email.utils.collapse_rfc2231_value` 的常见形态：
 /// `UTF-8''percent-encoded` / `charset'lang'value`。
-fn collapse_rfc2231_value(value: &str) -> String {
+pub(crate) fn collapse_rfc2231_value(value: &str) -> String {
     let parts: Vec<&str> = value.splitn(3, '\'').collect();
     if parts.len() == 3 {
         let charset = parts[0].to_ascii_lowercase();
@@ -187,7 +187,7 @@ fn collapse_rfc2231_value(value: &str) -> String {
     percent_decode(value)
 }
 
-fn disposition_filename(header: &str) -> String {
+pub(crate) fn disposition_filename(header: &str) -> String {
     let params = parse_content_disposition(header);
     let raw = params
         .get("filename")
