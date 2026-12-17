@@ -45,5 +45,5 @@
 - **Ghost Downloader 3** — https://github.com/XiaoYouChR/Ghost-Downloader-3
   - Copyright © 2023-2026 XiaoYouChR
   - 许可证：GPL-3.0
-  - 移植文件：`native/src/engines/ghost/filesystem.rs`、`native/src/engines/ghost/task.rs`、`native/src/engines/ghost/http.rs`、`native/src/engines/ghost/runner.rs`、`native/src/engines/ghost/pack.rs`、`native/src/engines/ghost/arxiv.rs`
+  - 移植文件：`native/src/engines/ghost/filesystem.rs`、`native/src/engines/ghost/task.rs`、`native/src/engines/ghost/http.rs`、`native/src/engines/ghost/runner.rs`、`native/src/engines/ghost/pack.rs`、`native/src/engines/ghost/arxiv.rs`、`native/src/engines/ghost/github.rs`
   - 说明：按 GPL-3.0 与 AGPL-3.0 兼容方式并入本项目；修改后的版本仍受 AGPL-3.0 约束。

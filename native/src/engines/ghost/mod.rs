@@ -6,12 +6,14 @@
 
 pub mod arxiv;
 pub mod filesystem;
+pub mod github;
 pub mod http;
 pub mod pack;
 pub mod runner;
 pub mod task;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
+pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTask};
 pub use http::{
     match_range, HttpSubworker, HttpTaskStep, PermanentDownloadError, RangeNotSupportedError,
 };
