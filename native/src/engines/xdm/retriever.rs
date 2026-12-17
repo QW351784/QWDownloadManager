@@ -698,7 +698,17 @@ mod tests {
     }
 
     fn context(body_len: i64) -> (Arc<HttpTaskContext>, Arc<Chunk>, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("qw-xdm-{}", now_millis()));
+        use std::sync::atomic::AtomicU64;
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+        // 并行测试不能共用毫秒级目录，否则一个用例清理目录会让另一个用例
+        // 打开分片文件失败，导致偶发 DiskError。
+        let unique = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "qw-xdm-{}-{}-{}",
+            std::process::id(),
+            now_millis(),
+            unique
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let ctx = Arc::new(HttpTaskContext::new(
             1,
