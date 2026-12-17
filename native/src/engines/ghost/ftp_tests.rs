@@ -68,6 +68,7 @@ impl TestFtpServer {
             while !stop_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let config = Arc::clone(&config);
                         thread::spawn(move || {
                             let _ = handle_client(stream, config);
@@ -172,7 +173,10 @@ fn accept_data(listener: TcpListener) -> io::Result<TcpStream> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         match listener.accept() {
-            Ok((stream, _)) => return Ok(stream),
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false)?;
+                return Ok(stream);
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5));
             }
@@ -733,8 +737,8 @@ fn task_status_and_selection_match_upstream() {
     assert_eq!(task.count_selected(), 2);
     assert_eq!(task.task.file_size, 300);
     assert_eq!(
-        task.steps[0].base.output_path,
-        dir.path().join("pub/a.bin").to_string_lossy()
+        std::path::Path::new(&task.steps[0].base.output_path),
+        dir.path().join("pub").join("a.bin")
     );
     assert!(task.is_output_folder());
 

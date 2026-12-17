@@ -100,13 +100,28 @@ impl SpeedLimiter {
     }
 
     fn sleep(&self, interval_ms: u64) {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.disabled {
             return;
         }
-        let _ = self
-            .wake
-            .wait_timeout(state, Duration::from_millis(interval_ms));
+        let deadline = Instant::now() + Duration::from_millis(interval_ms);
+        loop {
+            if state.disabled {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            let (guard, result) = self
+                .wake
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = guard;
+            if result.timed_out() {
+                return;
+            }
+        }
     }
 
     /// 上游 `getSpeedLimit()`。
