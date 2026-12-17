@@ -677,13 +677,28 @@ fn fail_task(eng: &Arc<Engine>, t: &Arc<Task>, message: impl Into<String>) {
 /// Ghost 执行层接入：按上游 `HttpTask.run()` 的分片/断点/自动加速跑完整任务。
 fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
     let profile = engines::profile_for(&t.engine);
-    let client = build_client(profile);
     let known = t.total.load(Ordering::Relaxed);
+    let mut last_modified = String::new();
     let (mut total, ranges) = if known == 0 {
-        match probe(&client, &t.url) {
-            Ok(value) => value,
+        // 对应 Ghost `features/http_pack/pack.py::probe`：bytes=1-1 偏移探测、
+        // 206/Content-Range 判定、bytes=0-0 回退与文件名校验。
+        let options = engines::ghost::TaskOptions {
+            url: t.url.clone(),
+            output_folder: PathBuf::from(&t.dir),
+            headers: std::collections::HashMap::new(),
+            client_profile: "auto".to_string(),
+            user_agent: profile.user_agent.to_string(),
+            source_user_agent: String::new(),
+            subworker_count: t.conns.min(profile.max_conns).max(1),
+            file: None,
+        };
+        match engines::ghost::probe(&options) {
+            Ok(remote) => {
+                last_modified = remote.last_modified;
+                (remote.file_size, remote.can_use_range_requests)
+            }
             Err(error) => {
-                fail_task(&eng, &t, error);
+                fail_task(&eng, &t, error.to_string());
                 return;
             }
         }
@@ -697,6 +712,7 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
     step.can_use_range_requests = ranges && total > 0;
     step.subworker_count = t.conns.min(profile.max_conns).max(1);
     step.user_agent = profile.user_agent.to_string();
+    step.last_modified = last_modified;
     step.task_output_path = PathBuf::from(&t.dir).join(&t.name);
     t.total.store(total, Ordering::Relaxed);
     t.status.store(1, Ordering::Relaxed);
