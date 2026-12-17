@@ -16,6 +16,32 @@ use super::filesystem::{delete_path, delete_placeholder, split_stem_ext, to_safe
 
 const WEB_PAGE_SUFFIXES: &[&str] = &[".asp", ".aspx", ".cgi", ".jsp", ".php"];
 
+/// 对应 `app/models/task.py::toScheme`：协议头至少两个字符（避免把 Windows 盘符当成协议）。
+pub fn to_scheme(url: &str) -> String {
+    let text = url.trim();
+    let mut chars = text.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return String::new();
+    };
+    if !first.is_ascii_alphabetic() {
+        return String::new();
+    }
+    let mut end = first.len_utf8();
+    let mut had_second = false;
+    for (index, ch) in chars {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-') {
+            end = index + ch.len_utf8();
+            had_second = true;
+        } else {
+            break;
+        }
+    }
+    if !had_second || text[end..].chars().next() != Some(':') {
+        return String::new();
+    }
+    text[..end].to_ascii_lowercase()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskStatus {
     Waiting,

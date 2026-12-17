@@ -8,9 +8,11 @@ pub mod arxiv;
 pub mod filesystem;
 pub mod github;
 pub mod http;
+pub mod huggingface;
 pub mod pack;
 pub mod runner;
 pub mod task;
+pub mod wrapped_link;
 pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
@@ -18,11 +20,17 @@ pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTas
 pub use http::{
     match_range, HttpSubworker, HttpTaskStep, PermanentDownloadError, RangeNotSupportedError,
 };
+pub use huggingface::{
+    build_auth_headers, build_repo_url, correct_mirror_site, parse_huggingface_url, probe_site,
+    to_auth_error, to_mirror_site, to_site_url, validate_mirror_site, HuggingFaceConfig,
+    HuggingFaceFile, HuggingFaceParser, HuggingFaceStep, HuggingFaceTask,
+};
 pub use pack::{build_step, build_task, probe, HttpParser};
 pub use runner::{RunHooks, RunOutcome};
 pub use task::{
     RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep,
 };
+pub use wrapped_link::{to_inner_url, WrappedLinkParser};
 pub use zip::{
     build_entries, build_zip_task, parse_central_offset, to_spans, SparseSource, SparseView,
     ZipEntry, ZipExtractStep, ZipInfo, ZipParser, ZipTask,
