@@ -4,6 +4,8 @@
 //! Kotlin 的 `DownloadHost : FileProvider` 接口在 Rust 里落成一个 trait：宿主负责
 //! 目录可写检测、FAT32/exFAT 空洞检测、距里发布（rename）与所有进度回调。
 
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use super::models::HeaderMap;
@@ -169,18 +171,57 @@ pub fn fills_gaps_for(folder: &Path) -> bool {
             }
         }
         match best {
-            Some((_, fstype)) => matches!(
-                fstype.as_str(),
-                "vfat" | "msdos" | "exfat" | "fat" | "fat32"
-            ),
+            Some((_, fstype)) => is_fills_gaps_fs(&fstype),
             None => false,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+        let wide: Vec<u16> = folder
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut root = [0u16; 260];
+        if unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut root) }.is_err() {
+            return false;
+        }
+        let mut fs_name = [0u16; 64];
+        if unsafe {
+            GetVolumeInformationW(
+                PCWSTR(root.as_ptr()),
+                None,
+                None,
+                None,
+                None,
+                Some(&mut fs_name),
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+        let len = fs_name
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(fs_name.len());
+        is_fills_gaps_fs(&String::from_utf16_lossy(&fs_name[..len]))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = folder;
         false
     }
+}
+
+/// FAT32/FAT/exFAT 不支持稀疏空洞，写入必须显式填零。
+pub(crate) fn is_fills_gaps_fs(file_system: &str) -> bool {
+    matches!(
+        file_system.to_ascii_lowercase().as_str(),
+        "vfat" | "msdos" | "exfat" | "fat" | "fat32"
+    )
 }
 
 #[cfg(test)]
@@ -191,6 +232,16 @@ mod tests {
     fn part_file_name_is_id_based_hex() {
         assert_eq!(part_file_name(255), ".ff.xdm-part");
         assert_eq!(part_file_name(1), ".1.xdm-part");
+    }
+
+    #[test]
+    fn fills_gaps_fs_names_match_upstream_platform_checks() {
+        for name in ["FAT32", "exFAT", "vfat", "msdos", "fat"] {
+            assert!(is_fills_gaps_fs(name), "{name}");
+        }
+        for name in ["NTFS", "ext4", "apfs", "tmpfs"] {
+            assert!(!is_fills_gaps_fs(name), "{name}");
+        }
     }
 
     #[test]
