@@ -6,12 +6,14 @@
 
 pub mod filesystem;
 pub mod http;
+pub mod pack;
 pub mod runner;
 pub mod task;
 
 pub use http::{
     match_range, HttpSubworker, HttpTaskStep, PermanentDownloadError, RangeNotSupportedError,
 };
+pub use pack::{build_step, build_task, probe, HttpParser};
 pub use runner::{RunHooks, RunOutcome};
 pub use task::{
     RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep,
