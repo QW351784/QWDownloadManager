@@ -6,6 +6,7 @@
 
 pub mod arxiv;
 pub mod filesystem;
+pub mod ftp;
 pub mod github;
 pub mod http;
 pub mod huggingface;
@@ -16,6 +17,11 @@ pub mod wrapped_link;
 pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
+pub use ftp::{
+    FtpConnectionInfo, FtpEncoding, FtpFile, FtpParser, FtpStep, FtpSubworker, FtpTask,
+    FtpTimeouts, FTPS_DEFAULT_PORT, FTP_CONNECTION_TIMEOUT, FTP_DEFAULT_PORT, FTP_PATH_TIMEOUT,
+    FTP_RETRY_DELAY, FTP_SOCKET_TIMEOUT, MAX_REASSIGN_SIZE_KB, PROXY_SCHEMES,
+};
 pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTask};
 pub use http::{
     match_range, HttpSubworker, HttpTaskStep, PermanentDownloadError, RangeNotSupportedError,

@@ -195,6 +195,8 @@ pub(crate) struct FtpClient {
     mode: Mode,
     nat_workaround: bool,
     data_open: bool,
+    connect_timeout: Duration,
+    io_timeout: Duration,
 }
 
 pub(crate) struct DataStream {
@@ -229,14 +231,18 @@ impl Write for DataStream {
     }
 }
 
-fn tcp_connect(addr: &str, timeout: Duration) -> io::Result<TcpStream> {
+fn tcp_connect(
+    addr: &str,
+    connect_timeout: Duration,
+    io_timeout: Duration,
+) -> io::Result<TcpStream> {
     let mut last_err = None;
     let addrs = addr.to_socket_addrs()?;
     for sock in addrs {
-        match TcpStream::connect_timeout(&sock, timeout) {
+        match TcpStream::connect_timeout(&sock, connect_timeout) {
             Ok(s) => {
-                let _ = s.set_read_timeout(Some(IO_TIMEOUT));
-                let _ = s.set_write_timeout(Some(IO_TIMEOUT));
+                let _ = s.set_read_timeout(Some(io_timeout));
+                let _ = s.set_write_timeout(Some(io_timeout));
                 let _ = s.set_nodelay(true);
                 return Ok(s);
             }
@@ -252,7 +258,11 @@ fn tcp_connect(addr: &str, timeout: Duration) -> io::Result<TcpStream> {
 }
 
 fn check_clean_arg(arg: &str) -> FtpResult<()> {
-    if arg.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+    check_clean_line(arg.as_bytes())
+}
+
+fn check_clean_line(line: &[u8]) -> FtpResult<()> {
+    if line.iter().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
         return Err(FtpError::InvalidAddress(
             "FTP command argument contains control characters".into(),
         ));
@@ -262,17 +272,35 @@ fn check_clean_arg(arg: &str) -> FtpResult<()> {
 
 impl FtpClient {
     pub(crate) fn connect(addr: &str) -> FtpResult<Self> {
-        let tcp = tcp_connect(addr, CONNECT_TIMEOUT)?;
-        Self::connect_with_stream(tcp)
+        Self::connect_with_timeouts(addr, CONNECT_TIMEOUT, IO_TIMEOUT)
+    }
+
+    pub(crate) fn connect_with_timeouts(
+        addr: &str,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> FtpResult<Self> {
+        let tcp = tcp_connect(addr, connect_timeout, io_timeout)?;
+        Self::connect_with_stream_timeouts(tcp, connect_timeout, io_timeout)
     }
 
     pub(crate) fn connect_with_stream(tcp: TcpStream) -> FtpResult<Self> {
+        Self::connect_with_stream_timeouts(tcp, CONNECT_TIMEOUT, IO_TIMEOUT)
+    }
+
+    fn connect_with_stream_timeouts(
+        tcp: TcpStream,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> FtpResult<Self> {
         let mut client = Self {
             reader: BufReader::new(InnerStream::Plain(tcp)),
             tls: None,
             mode: Mode::Passive,
             nat_workaround: false,
             data_open: false,
+            connect_timeout,
+            io_timeout,
         };
         client.expect_reply(&[220])?;
         Ok(client)
@@ -283,8 +311,24 @@ impl FtpClient {
         domain: &str,
         insecure: bool,
     ) -> FtpResult<Self> {
+        Self::connect_secure_implicit_with_timeouts(
+            addr,
+            domain,
+            insecure,
+            CONNECT_TIMEOUT,
+            IO_TIMEOUT,
+        )
+    }
+
+    pub(crate) fn connect_secure_implicit_with_timeouts(
+        addr: &str,
+        domain: &str,
+        insecure: bool,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> FtpResult<Self> {
         let config = tls_config(insecure);
-        let tcp = tcp_connect(addr, CONNECT_TIMEOUT)?;
+        let tcp = tcp_connect(addr, connect_timeout, io_timeout)?;
         let tls_stream = wrap_tls(tcp, domain, config.clone())?;
         let mut client = Self {
             reader: BufReader::new(tls_stream),
@@ -295,6 +339,8 @@ impl FtpClient {
             mode: Mode::Passive,
             nat_workaround: false,
             data_open: false,
+            connect_timeout,
+            io_timeout,
         };
         client.expect_reply(&[220])?;
         client.command("PBSZ 0", &[200])?;
@@ -333,14 +379,26 @@ impl FtpClient {
     }
 
     pub(crate) fn login(&mut self, user: &str, password: &str) -> FtpResult<()> {
-        check_clean_arg(user)?;
-        check_clean_arg(password)?;
-        let resp = self.send_command(&format!("USER {user}"))?;
+        self.login_bytes(user.as_bytes(), password.as_bytes())
+    }
+
+    pub(crate) fn login_bytes(&mut self, user: &[u8], password: &[u8]) -> FtpResult<()> {
+        check_clean_line(user)?;
+        check_clean_line(password)?;
+        let mut user_line = b"USER ".to_vec();
+        user_line.extend_from_slice(user);
+        let resp = self.send_raw_line(&user_line)?;
         match resp.code {
             230 => Ok(()),
             331 => {
-                self.command(&format!("PASS {password}"), &[230])?;
-                Ok(())
+                let mut pass_line = b"PASS ".to_vec();
+                pass_line.extend_from_slice(password);
+                let resp = self.send_raw_line(&pass_line)?;
+                if resp.code == 230 {
+                    Ok(())
+                } else {
+                    Err(FtpError::UnexpectedResponse(resp))
+                }
             }
             _ => Err(FtpError::UnexpectedResponse(resp)),
         }
@@ -430,19 +488,35 @@ impl FtpClient {
     }
 
     fn open_data_transfer(&mut self, cmd: &str) -> FtpResult<DataStream> {
+        // 既有 Risuko 下载/上传路径历史上给数据流 180 秒读写超时，保持不变。
+        self.open_data_line_with_timeout(cmd.as_bytes(), Duration::from_secs(180))
+    }
+
+    /// 发送原始命令字节并返回数据流；对应 aioftp 的下载命令流程。
+    pub(crate) fn open_data_line(&mut self, line: &[u8]) -> FtpResult<DataStream> {
+        self.open_data_line_with_timeout(line, self.io_timeout)
+    }
+
+    fn open_data_line_with_timeout(
+        &mut self,
+        line: &[u8],
+        data_timeout: Duration,
+    ) -> FtpResult<DataStream> {
         if self.data_open {
             return Err(FtpError::DataConnectionAlreadyOpen);
         }
+        check_clean_line(line)?;
         let target = self.negotiate_passive()?;
-        let tcp = tcp_connect(&target.to_string(), CONNECT_TIMEOUT)?;
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(180)));
-        let _ = tcp.set_write_timeout(Some(Duration::from_secs(180)));
-        self.command(cmd, &[125, 150])?;
-        let data = if let Some(ref tls) = self.tls {
-            wrap_tls(tcp, &tls.domain, tls.config.clone()).map_err(|e| match e {
-                FtpError::SecureError(m) => FtpError::SecureError(m),
-                other => other,
-            })?
+        let tcp = tcp_connect(&target.to_string(), self.connect_timeout, self.io_timeout)?;
+        let _ = tcp.set_read_timeout(Some(data_timeout));
+        let _ = tcp.set_write_timeout(Some(data_timeout));
+        let resp = self.send_raw_line(line)?;
+        if !matches!(resp.code, 125 | 150) {
+            return Err(FtpError::UnexpectedResponse(resp));
+        }
+        let tls = self.tls.clone();
+        let data = if let Some(tls) = tls {
+            wrap_tls(tcp, &tls.domain, tls.config)?
         } else {
             InnerStream::Plain(tcp)
         };
@@ -477,8 +551,16 @@ impl FtpClient {
     }
 
     fn send_command(&mut self, cmd: &str) -> FtpResult<Response> {
-        let line = format!("{cmd}\r\n");
-        self.reader.get_mut().write_all(line.as_bytes())?;
+        self.send_raw_line(cmd.as_bytes())
+    }
+
+    /// 按原样发送一行命令（自动追加 CRLF），用于按连接编码发送非 ASCII 参数。
+    pub(crate) fn send_raw_line(&mut self, line: &[u8]) -> FtpResult<Response> {
+        check_clean_line(line)?;
+        let mut data = Vec::with_capacity(line.len() + 2);
+        data.extend_from_slice(line);
+        data.extend_from_slice(b"\r\n");
+        self.reader.get_mut().write_all(&data)?;
         self.reader.get_mut().flush()?;
         self.read_reply()
     }
