@@ -12,6 +12,7 @@ pub mod ftp;
 pub mod github;
 pub mod http;
 pub mod huggingface;
+pub mod m3u8_manifest;
 pub mod pack;
 pub mod runner;
 pub mod task;
@@ -43,6 +44,10 @@ pub use huggingface::{
     build_auth_headers, build_repo_url, correct_mirror_site, parse_huggingface_url, probe_site,
     to_auth_error, to_mirror_site, to_site_url, validate_mirror_site, HuggingFaceConfig,
     HuggingFaceFile, HuggingFaceParser, HuggingFaceStep, HuggingFaceTask,
+};
+pub use m3u8_manifest::{
+    is_hls_text, parse_manifest, update_manifest, AudioCandidate, DrmInfo, Manifest, MediaTrack,
+    SubtitleTrack, VideoCandidate,
 };
 pub use pack::{build_step, build_task, probe, HttpParser};
 pub use runner::{RunHooks, RunOutcome};
