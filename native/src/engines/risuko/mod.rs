@@ -51,6 +51,8 @@ pub mod uri_selector;
 pub mod usenet;
 pub mod usenet_par2;
 pub mod usenet_pipeline;
+pub mod usenet_transport;
+pub mod usenet_worker;
 pub mod util;
 pub mod ws;
 

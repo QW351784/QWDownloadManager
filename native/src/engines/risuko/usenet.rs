@@ -965,3 +965,13 @@ mod tests {
         assert!(validate_provider_profile(&profile).is_ok());
     }
 }
+
+/// 上游 `engine/mod.rs` 的空凭据解析器（测试及无密钥库时使用）。
+#[derive(Debug, Default)]
+pub(crate) struct EmptyUsenetCredentialResolver;
+
+impl UsenetCredentialResolver for EmptyUsenetCredentialResolver {
+    fn resolve<'a>(&'a self, _profile_id: &'a str) -> ResolveFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+}

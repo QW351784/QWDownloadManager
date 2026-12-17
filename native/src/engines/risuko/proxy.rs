@@ -592,6 +592,405 @@ impl ProxyConnector {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 上游 `risuko-http::connector` 的 TCP 隧道部分（`connect_tcp` / `BoxedIo`）：
+// 供 NNTP/Usenet 等非 HTTP 客户端复用代理拨号与统一异步流。
+// ---------------------------------------------------------------------------
+
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::TcpStream;
+
+/// 上游 `risuko_http::BoxedIo`：任意异步读写流的类型擦除包装。
+pub struct BoxedIo {
+    inner: Box<dyn AsyncReadWrite + Send + Unpin>,
+}
+
+trait AsyncReadWrite: AsyncRead + AsyncWrite {}
+impl<T: AsyncRead + AsyncWrite> AsyncReadWrite for T {}
+
+impl BoxedIo {
+    pub fn new<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(t: T) -> Self {
+        Self { inner: Box::new(t) }
+    }
+}
+
+impl AsyncRead for BoxedIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for BoxedIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_shutdown(cx)
+    }
+}
+
+struct PrefixedIo<T> {
+    prefix: io::Cursor<Vec<u8>>,
+    inner: T,
+}
+
+impl<T> PrefixedIo<T> {
+    fn new(prefix: Vec<u8>, inner: T) -> Self {
+        Self {
+            prefix: io::Cursor::new(prefix),
+            inner,
+        }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for PrefixedIo<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.prefix.position() < self.prefix.get_ref().len() as u64 {
+            let position = self.prefix.position();
+            let remaining = &self.prefix.get_ref()[position as usize..];
+            let n = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..n]);
+            self.prefix.set_position(position + n as u64);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for PrefixedIo<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// 上游 `risuko_http::Error` 中拨号会命中的两类结果。
+#[derive(Debug)]
+pub(crate) enum ProxyConnectError {
+    ProxyAuthentication(String),
+    Other(String),
+}
+
+impl std::fmt::Display for ProxyConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProxyAuthentication(m) | Self::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for ProxyConnectError {}
+
+fn connect_error(message: impl Into<String>) -> ProxyConnectError {
+    ProxyConnectError::Other(message.into())
+}
+
+fn normalize_target_host(host: &str) -> &str {
+    host.trim().trim_start_matches('[').trim_end_matches(']')
+}
+
+fn format_socket_endpoint(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+}
+
+async fn direct_tcp(host: &str, port: u16) -> Result<TcpStream, ProxyConnectError> {
+    let stream = TcpStream::connect((host, port))
+        .await
+        .map_err(|e| connect_error(format!("connect {host}:{port}: {e}")))?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+async fn http_connect(
+    mut stream: TcpStream,
+    host: &str,
+    port: u16,
+    proxy: &Proxy,
+) -> Result<BoxedIo, ProxyConnectError> {
+    let authority = format_socket_endpoint(host, port);
+    let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if let Some(auth) = proxy.http_basic_authorization() {
+        req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| connect_error(format!("CONNECT write: {e}")))?;
+
+    let mut buf = Vec::with_capacity(1024);
+    loop {
+        let mut chunk = [0u8; 1024];
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| connect_error(format!("CONNECT read: {e}")))?;
+        if n == 0 {
+            return Err(connect_error("proxy closed during CONNECT"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if find_header_end(&buf).is_some() {
+            break;
+        }
+        if buf.len() > 16 * 1024 {
+            return Err(connect_error("CONNECT response too large"));
+        }
+    }
+    let header_end = find_header_end(&buf)
+        .ok_or_else(|| connect_error("CONNECT response missing header terminator"))?;
+    let leftover = buf.split_off(header_end);
+    let head = String::from_utf8_lossy(&buf).to_string();
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status == 407 {
+        return Err(ProxyConnectError::ProxyAuthentication(
+            "proxy CONNECT requires authentication".into(),
+        ));
+    }
+    if status != 200 {
+        return Err(connect_error(format!(
+            "proxy CONNECT rejected with status {status}"
+        )));
+    }
+    if leftover.is_empty() {
+        Ok(BoxedIo::new(stream))
+    } else {
+        Ok(BoxedIo::new(PrefixedIo::new(leftover, stream)))
+    }
+}
+
+async fn socks5_connect(
+    mut stream: TcpStream,
+    host: &str,
+    port: u16,
+    proxy: &Proxy,
+    resolve_locally: bool,
+) -> Result<BoxedIo, ProxyConnectError> {
+    let user = percent_decode_str(proxy.url().username());
+    let pass = percent_decode_str(proxy.url().password().unwrap_or(""));
+    let auth = (!user.is_empty()).then_some((user.as_str(), pass.as_str()));
+
+    let mut greeting = vec![0x05u8];
+    if let Some(_) = auth {
+        greeting.extend_from_slice(&[0x02, 0x00, 0x02]);
+    } else {
+        greeting.extend_from_slice(&[0x01, 0x00]);
+    }
+    stream
+        .write_all(&greeting)
+        .await
+        .map_err(|e| connect_error(format!("SOCKS5 greeting write: {e}")))?;
+    let mut reply = [0u8; 2];
+    stream
+        .read_exact(&mut reply)
+        .await
+        .map_err(|e| connect_error(format!("SOCKS5 greeting read: {e}")))?;
+    if reply[0] != 0x05 {
+        return Err(connect_error("SOCKS5 invalid version"));
+    }
+    match reply[1] {
+        0x00 => {}
+        0x02 => {
+            let (u, p) = auth.ok_or_else(|| {
+                ProxyConnectError::ProxyAuthentication(
+                    "SOCKS5 server requires authentication".into(),
+                )
+            })?;
+            if u.len() > 255 || p.len() > 255 {
+                return Err(connect_error("SOCKS5 credentials too long"));
+            }
+            let mut auth_req = vec![0x01u8, u.len() as u8];
+            auth_req.extend_from_slice(u.as_bytes());
+            auth_req.push(p.len() as u8);
+            auth_req.extend_from_slice(p.as_bytes());
+            stream
+                .write_all(&auth_req)
+                .await
+                .map_err(|e| connect_error(format!("SOCKS5 auth write: {e}")))?;
+            let mut auth_reply = [0u8; 2];
+            stream
+                .read_exact(&mut auth_reply)
+                .await
+                .map_err(|e| connect_error(format!("SOCKS5 auth read: {e}")))?;
+            if auth_reply[1] != 0x00 {
+                return Err(ProxyConnectError::ProxyAuthentication(
+                    "SOCKS5 authentication failed".into(),
+                ));
+            }
+        }
+        0xff => {
+            return Err(ProxyConnectError::ProxyAuthentication(
+                "SOCKS5 no acceptable authentication method".into(),
+            ))
+        }
+        other => return Err(connect_error(format!("SOCKS5 unsupported method {other}"))),
+    }
+
+    let mut req = vec![0x05u8, 0x01, 0x00];
+    let target_ip = if resolve_locally {
+        match host.parse::<IpAddr>() {
+            Ok(ip) => Some(ip),
+            Err(_) => tokio::net::lookup_host((host, port))
+                .await
+                .ok()
+                .and_then(|mut it| it.next())
+                .map(|addr| addr.ip()),
+        }
+    } else {
+        None
+    };
+    if let Some(ip) = target_ip {
+        match ip {
+            IpAddr::V4(v4) => {
+                req.push(0x01);
+                req.extend_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                req.push(0x04);
+                req.extend_from_slice(&v6.octets());
+            }
+        }
+    } else if let Ok(ip) = host.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                req.push(0x01);
+                req.extend_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                req.push(0x04);
+                req.extend_from_slice(&v6.octets());
+            }
+        }
+    } else {
+        let bytes = host.as_bytes();
+        if bytes.len() > 255 {
+            return Err(connect_error("SOCKS5 target host too long"));
+        }
+        req.push(0x03);
+        req.push(bytes.len() as u8);
+        req.extend_from_slice(bytes);
+    }
+    req.extend_from_slice(&port.to_be_bytes());
+    stream
+        .write_all(&req)
+        .await
+        .map_err(|e| connect_error(format!("SOCKS5 connect write: {e}")))?;
+    let mut head = [0u8; 4];
+    stream
+        .read_exact(&mut head)
+        .await
+        .map_err(|e| connect_error(format!("SOCKS5 connect read: {e}")))?;
+    if head[0] != 0x05 {
+        return Err(connect_error("SOCKS5 invalid reply version"));
+    }
+    if head[1] != 0x00 {
+        return Err(connect_error(format!(
+            "SOCKS5 connect failed with code {}",
+            head[1]
+        )));
+    }
+    let addr_len = match head[3] {
+        0x01 => 4,
+        0x04 => 16,
+        0x03 => {
+            let mut len = [0u8; 1];
+            stream
+                .read_exact(&mut len)
+                .await
+                .map_err(|e| connect_error(format!("SOCKS5 reply read: {e}")))?;
+            len[0] as usize
+        }
+        other => {
+            return Err(connect_error(format!(
+                "SOCKS5 invalid address type {other}"
+            )))
+        }
+    };
+    let mut rest = vec![0u8; addr_len + 2];
+    stream
+        .read_exact(&mut rest)
+        .await
+        .map_err(|e| connect_error(format!("SOCKS5 reply read: {e}")))?;
+    Ok(BoxedIo::new(stream))
+}
+
+impl ProxyConnector {
+    /// 上游 `ProxyConnector::connect_tcp`：按 bypass 规则直连或经 HTTP CONNECT / SOCKS5 隧道拨号。
+    pub async fn connect_tcp(&self, host: &str, port: u16) -> Result<BoxedIo, ProxyConnectError> {
+        let host = normalize_target_host(host);
+        let bypass = self
+            .proxy
+            .as_ref()
+            .and_then(|proxy| proxy.no_proxy.as_deref())
+            .is_some_and(|matcher| matcher.matches_host_port(host, Some(port)));
+        let Some(proxy) = self.proxy.as_ref().filter(|_| !bypass) else {
+            return Ok(BoxedIo::new(direct_tcp(host, port).await?));
+        };
+        let phost = normalize_target_host(
+            proxy
+                .url()
+                .host_str()
+                .ok_or_else(|| connect_error("proxy missing host"))?,
+        );
+        match proxy.scheme() {
+            ProxyScheme::Http => {
+                let pport = proxy.url().port().unwrap_or(80);
+                let stream = direct_tcp(phost, pport).await?;
+                http_connect(stream, host, port, proxy).await
+            }
+            ProxyScheme::Socks5 { resolve_locally } => {
+                let pport = proxy.url().port().unwrap_or(1080);
+                let stream = direct_tcp(phost, pport).await?;
+                socks5_connect(stream, host, port, proxy, *resolve_locally).await
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
