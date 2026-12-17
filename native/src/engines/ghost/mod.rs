@@ -5,6 +5,8 @@
 //! 当前批次：任务模型、状态机、文件名处理；HTTP 分段任务随后接入。
 
 pub mod arxiv;
+pub mod ffmpeg;
+pub mod ffmpeg_container;
 pub mod filesystem;
 pub mod ftp;
 pub mod github;
@@ -17,6 +19,17 @@ pub mod wrapped_link;
 pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
+pub use ffmpeg::{
+    build_asset_target, fetch_range, probe_container_index, to_resource_path, FFmpegConfig,
+    FFmpegPack, FFmpegRelinkSource, FFmpegResourceStep, FFmpegRuntime, FFmpegStep, FFmpegTask,
+    MergeParser, VideoParser, FFMPEG_REPO, FORMAT_BY_EXT, HEAD_PROBE_SIZE, ISOBMFF_BOX_TYPES,
+    VIDEO_CONTENT_TYPES, VIDEO_EXTENSIONS,
+};
+pub use ffmpeg_container::{
+    build_box, build_patched_moov, build_segment_range, build_time_suffix, find_moov_range,
+    find_webm_index_range, parse_box_list, parse_container_index, parse_mp4_boxes, parse_webm_cues,
+    parse_webm_header, ContainerIndex, Mp4Box, SegmentRange, TrackTable,
+};
 pub use ftp::{
     FtpConnectionInfo, FtpEncoding, FtpFile, FtpParser, FtpStep, FtpSubworker, FtpTask,
     FtpTimeouts, FTPS_DEFAULT_PORT, FTP_CONNECTION_TIMEOUT, FTP_DEFAULT_PORT, FTP_PATH_TIMEOUT,
@@ -34,7 +47,8 @@ pub use huggingface::{
 pub use pack::{build_step, build_task, probe, HttpParser};
 pub use runner::{RunHooks, RunOutcome};
 pub use task::{
-    RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep,
+    MergeTaskOptions, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions,
+    TaskStatus, TaskStep,
 };
 pub use wrapped_link::{to_inner_url, WrappedLinkParser};
 pub use zip::{
