@@ -1,7 +1,7 @@
 //! 上游 `features/m3u8_pack/task.py` 的逐行移植。
 //!
 //! 阻塞子进程替代 asyncio 子进程；纯解析/命令构建/进度解析/字幕裁切与上游保持同一语义。
-//! 需要 MITM 的 `proxy.py` 字节转发尚未接入，`run` 入口暂未接通网络代理。
+//! 已在 `run_main_step` / `run_subtitle_step` 接入 `m3u8_proxy` 与阻塞子进程执行。
 
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -16,7 +16,6 @@ use super::ffmpeg_container::build_time_suffix;
 use super::filesystem::{delete_placeholder, split_stem_ext, to_safe_filename};
 use super::m3u8_config::M3U8Config;
 use super::m3u8_manifest::{eq_selector, DrmInfo, MediaTrack};
-use super::m3u8_vimeo::match_vimeo_playlist;
 use super::task::{TaskError, TaskStatus};
 
 pub const MANIFEST_SUFFIXES: &[&str] = &[".m3u8", ".m3u", ".mpd", ".ismc"];
@@ -987,10 +986,13 @@ impl M3U8SubtitleStep {
         }
         let stem = to_safe_filename(&key, "subtitle", 200);
         let suffix = format!("{}.{}", stem, self.base.subtitle_format.to_lowercase());
+        let out_stem = Path::new(&self.base.task_name)
+            .file_stem()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.base.task_name.clone());
         format!(
-            "{}.{}",
-            to_posix_path(&self.output_folder.join(&self.base.task_name)),
-            suffix
+            "{}",
+            to_posix_path(&self.output_folder.join(format!("{out_stem}.{suffix}")))
         )
     }
 
@@ -1034,17 +1036,17 @@ impl M3U8SubtitleStep {
         let key = self.key();
         let target = if self.subtitle_languages.contains(&key) {
             let stem = to_safe_filename(&key, "subtitle", 200);
+            let out_stem = Path::new(task_name)
+                .file_stem()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_else(|| task_name.to_string());
             output_folder.join(format!(
-                "{stem}.{}",
+                "{out_stem}.{stem}.{}",
                 self.base.subtitle_format.to_lowercase()
             ))
         } else {
             PathBuf::new()
         };
-        let _ = task_name;
-        let _ = is_trimmed;
-        let _ = start_time;
-        let _ = end_time;
         if target.as_os_str().is_empty() {
             delete_placeholder(&target);
             return true;
@@ -1073,9 +1075,180 @@ impl M3U8SubtitleStep {
         if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::rename(&found, &target);
+        if std::fs::rename(&found, &target).is_err() {
+            let _ = std::fs::remove_file(&target);
+            let _ = std::fs::rename(&found, &target);
+        }
         true
     }
+}
+
+/// 对应上游 `M3U8SubtitleStep.run`（继承自 `M3U8TaskStep.run`）的字幕步骤执行。
+pub fn run_subtitle_step(
+    task: &mut M3U8Task,
+    subtitle_index: usize,
+    runtime: &super::m3u8_config::M3U8Runtime,
+    config: &M3U8Config,
+    ffmpeg_path: &str,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), TaskError> {
+    let Some(mut step) = task.subtitle_steps.get(subtitle_index).cloned() else {
+        return Ok(());
+    };
+    if !task.subtitle_languages.contains(&step.key()) {
+        return Ok(());
+    }
+    step.base.set_status(TaskStatus::Running);
+    task.subtitle_steps[subtitle_index] = step.clone();
+    let exec_path = runtime.path();
+    if exec_path.is_empty() {
+        let error = TaskError::new("{name} 未安装，请在设置中安装")
+            .with_param("name", super::m3u8_config::M3U8_BINARY_NAME);
+        step.base.set_error(error.clone());
+        task.subtitle_steps[subtitle_index] = step;
+        task.update_status();
+        return Err(error);
+    }
+    let _ = std::fs::create_dir_all(step.save_folder());
+    let env = step.base.build_process_env(config);
+    let proxy_handle = match super::m3u8_proxy::ProxyHandle::start(
+        Some(&step.base.headers),
+        Some(config.request_timeout.max(1) as u64),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    ) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let error = TaskError::new("代理启动失败：{detail}").with_param("detail", error);
+            step.base.set_error(error.clone());
+            task.subtitle_steps[subtitle_index] = step;
+            task.update_status();
+            return Err(error);
+        }
+    };
+    let source = if super::m3u8_vimeo::match_vimeo_playlist(&task.url) {
+        match write_vimeo_source(task, config) {
+            Ok(path) => path,
+            Err(error) => {
+                step.base.set_error(error.clone());
+                task.subtitle_steps[subtitle_index] = step;
+                task.update_status();
+                return Err(error);
+            }
+        }
+    } else {
+        task.url.clone()
+    };
+    let command = step.build_command(&source, &proxy_handle.url, config, ffmpeg_path);
+    let exec_file = PathBuf::from(&exec_path);
+    let mut cmd = Command::new(&exec_file);
+    cmd.args(&command)
+        .current_dir(exec_file.parent().unwrap_or_else(|| Path::new(".")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(env_map) = env {
+        cmd.env_clear();
+        cmd.envs(env_map);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let error = TaskError::new("启动进程失败：{detail}").with_param("detail", error);
+            step.base.set_error(error.clone());
+            task.subtitle_steps[subtitle_index] = step;
+            task.update_status();
+            return Err(error);
+        }
+    };
+
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    let (sender, receiver) = mpsc::channel::<String>();
+    let mut readers = Vec::new();
+    let mut streams: Vec<Box<dyn std::io::Read + Send>> = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        streams.push(Box::new(out));
+    }
+    if let Some(err) = child.stderr.take() {
+        streams.push(Box::new(err));
+    }
+    for stream in streams {
+        let sender = sender.clone();
+        readers.push(thread::spawn(move || {
+            let reader = BufReader::new(stream);
+            for line in reader.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    drop(sender);
+
+    let mut output = String::new();
+    let mut exit_code: Option<i32> = None;
+    let mut channel_closed = false;
+    let mut cancelled = false;
+    let mut task_file_size = task.file_size;
+    loop {
+        if cancel.load(Ordering::SeqCst) && !cancelled {
+            cancelled = true;
+            let _ = child.kill();
+        }
+        if exit_code.is_none() {
+            if let Ok(Some(status)) = child.try_wait() {
+                exit_code = Some(status.code().unwrap_or(-1));
+            }
+        }
+        if !channel_closed {
+            match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(line) => {
+                    step.base
+                        .parse_output_line(&line, &mut task_file_size, false);
+                    output.push_str(&line);
+                    output.push('\n');
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => channel_closed = true,
+            }
+        } else if exit_code.is_none() {
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if exit_code.is_some() && channel_closed {
+            break;
+        }
+    }
+    for reader in readers {
+        let _ = reader.join();
+    }
+    drop(proxy_handle);
+
+    if cancelled {
+        step.base.set_status(TaskStatus::Paused);
+        task.subtitle_steps[subtitle_index] = step;
+        task.update_status();
+        return Ok(());
+    }
+    let returncode = exit_code.unwrap_or(-1);
+    if let Some(error) = parse_error(&output, returncode, task.has_decryption_key()) {
+        step.base.set_error(error.clone());
+        task.subtitle_steps[subtitle_index] = step;
+        task.update_status();
+        return Err(error);
+    }
+    let trimmed = task.is_trimmed();
+    step.move_output(
+        &task.name,
+        &task.output_folder,
+        trimmed,
+        task.start_time,
+        task.end_time,
+    );
+    step.base.set_status(TaskStatus::Completed);
+    task.subtitle_steps[subtitle_index] = step;
+    task.update_status();
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -1505,41 +1678,37 @@ impl M3U8ProcessRunner {
         let stderr = child.stderr.take();
         let child_handle = Arc::new(std::sync::Mutex::new(Some(child)));
         let stopping = Arc::new(AtomicBool::new(false));
-        let stopper = stopping.clone();
+        let callback = Arc::new(std::sync::Mutex::new(on_line));
+        let output = Arc::new(std::sync::Mutex::new(String::new()));
+        let mut readers: Vec<thread::JoinHandle<()>> = Vec::new();
+        for stream in [
+            stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let callback = callback.clone();
+            let output = output.clone();
+            readers.push(thread::spawn(move || {
+                use std::io::{BufRead, BufReader};
+                let reader = BufReader::new(stream);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(mut buffer) = output.lock() {
+                        buffer.push_str(&line);
+                        buffer.push('\n');
+                    }
+                    if let Ok(mut cb) = callback.lock() {
+                        (*cb)(&line);
+                    }
+                }
+            }));
+        }
         let handle = thread::spawn(move || {
-            use std::io::{BufRead, BufReader};
-            let mut output = String::new();
-            let mut on_line = on_line;
-            let stdout_reader = stdout.map(|stream| {
-                thread::spawn(move || {
-                    let reader = BufReader::new(stream);
-                    reader.lines().map_while(Result::ok).collect::<Vec<_>>()
-                })
-            });
-            let stderr_reader = stderr.map(|stream| {
-                thread::spawn(move || {
-                    let reader = BufReader::new(stream);
-                    reader.lines().map_while(Result::ok).collect::<Vec<_>>()
-                })
-            });
-            let mut lines_out: Vec<String> = Vec::new();
-            if let Some(handle) = stdout_reader {
-                if let Ok(lines) = handle.join() {
-                    lines_out.extend(lines);
-                }
+            for reader in readers {
+                let _ = reader.join();
             }
-            if let Some(handle) = stderr_reader {
-                if let Ok(lines) = handle.join() {
-                    lines_out.extend(lines);
-                }
-            }
-            for line in &lines_out {
-                on_line(line);
-                output.push_str(line);
-                output.push('\n');
-            }
-            let _ = stopper;
-            output
+            output.lock().map(|s| s.clone()).unwrap_or_default()
         });
         Ok((
             Self {
@@ -1573,6 +1742,231 @@ impl M3U8ProcessRunner {
             }
         }
     }
+}
+
+/// 对应上游 `M3U8TaskStep.run` 的主步骤执行入口（阻塞版）。
+///
+/// 返回 `Ok(())` 时步骤状态已更新为 Completed/Paused（取消时按上游置 Paused，
+/// 直播取消先尝试移动输出后置 Completed）；失败时步骤带入 `TaskError`。
+pub fn run_main_step(
+    task: &mut M3U8Task,
+    runtime: &super::m3u8_config::M3U8Runtime,
+    config: &M3U8Config,
+    ffmpeg_path: &str,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), TaskError> {
+    let mut step = task.main_step.clone();
+    step.set_status(TaskStatus::Running);
+    step.task_is_live = task.is_live;
+    step.output_folder = task.output_folder.clone();
+    step.task_name = task.name.clone();
+    step.part_path = task.part_path();
+
+    let exec_path = runtime.path();
+    if exec_path.is_empty() {
+        let error = TaskError::new("{name} 未安装，请在设置中安装")
+            .with_param("name", crate::engines::ghost::m3u8_config::M3U8_BINARY_NAME);
+        step.set_error(error.clone());
+        task.main_step = step;
+        task.update_status();
+        return Err(error);
+    }
+    let _ = std::fs::create_dir_all(step.temp_folder());
+    let env = step.build_process_env(config);
+
+    let proxy_handle = match super::m3u8_proxy::ProxyHandle::start(
+        Some(&step.headers),
+        Some(config.request_timeout.max(1) as u64),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    ) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let error = TaskError::new("代理启动失败：{detail}").with_param("detail", error);
+            step.set_error(error.clone());
+            task.main_step = step;
+            task.update_status();
+            return Err(error);
+        }
+    };
+
+    let source = if super::m3u8_vimeo::match_vimeo_playlist(&task.url) {
+        match write_vimeo_source(task, config) {
+            Ok(path) => path,
+            Err(error) => {
+                step.set_error(error.clone());
+                task.main_step = step;
+                task.update_status();
+                return Err(error);
+            }
+        }
+    } else {
+        task.url.clone()
+    };
+    let command = step.build_command(
+        &source,
+        &proxy_handle.url,
+        config,
+        ffmpeg_path,
+        task.start_time,
+        task.end_time,
+        task.duration,
+    );
+    let exec_file = PathBuf::from(&exec_path);
+    let mut cmd = Command::new(&exec_file);
+    cmd.args(&command)
+        .current_dir(exec_file.parent().unwrap_or_else(|| Path::new(".")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(env_map) = env {
+        cmd.env_clear();
+        cmd.envs(env_map);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let error = TaskError::new("启动进程失败：{detail}").with_param("detail", error);
+            step.set_error(error.clone());
+            task.main_step = step;
+            task.update_status();
+            return Err(error);
+        }
+    };
+
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    let (sender, receiver) = mpsc::channel::<String>();
+    let mut readers = Vec::new();
+    let mut streams: Vec<Box<dyn std::io::Read + Send>> = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        streams.push(Box::new(out));
+    }
+    if let Some(err) = child.stderr.take() {
+        streams.push(Box::new(err));
+    }
+    for stream in streams {
+        let sender = sender.clone();
+        readers.push(thread::spawn(move || {
+            let reader = BufReader::new(stream);
+            for line in reader.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    drop(sender);
+
+    let mut output = String::new();
+    let mut exit_code: Option<i32> = None;
+    let mut channel_closed = false;
+    let mut cancelled = false;
+    let mut task_file_size = task.file_size;
+    loop {
+        if cancel.load(Ordering::SeqCst) && !cancelled {
+            cancelled = true;
+            let _ = child.kill();
+        }
+        if exit_code.is_none() {
+            if let Ok(Some(status)) = child.try_wait() {
+                exit_code = Some(status.code().unwrap_or(-1));
+            }
+        }
+        if !channel_closed {
+            match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(line) => {
+                    step.parse_output_line(&line, &mut task_file_size, true);
+                    output.push_str(&line);
+                    output.push('\n');
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => channel_closed = true,
+            }
+        } else if exit_code.is_none() {
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if exit_code.is_some() && channel_closed {
+            break;
+        }
+    }
+    for reader in readers {
+        let _ = reader.join();
+    }
+    drop(proxy_handle);
+    task.file_size = task_file_size;
+
+    if cancelled {
+        if task.is_live {
+            let _ = step.move_output(&mut task.file_size);
+            step.set_status(TaskStatus::Completed);
+        } else {
+            step.set_status(TaskStatus::Paused);
+        }
+        task.main_step = step;
+        task.sync_steps();
+        task.update_status();
+        return Ok(());
+    }
+
+    let returncode = exit_code.unwrap_or(-1);
+    if let Some(error) = parse_error(&output, returncode, task.has_decryption_key()) {
+        step.set_error(error.clone());
+        task.main_step = step;
+        task.sync_steps();
+        task.update_status();
+        return Err(error);
+    }
+    if !step.move_output(&mut task.file_size) {
+        let detail = {
+            let diag = parse_diagnostic(&output);
+            if diag.is_empty() {
+                "N_m3u8DL-RE".to_string()
+            } else {
+                diag
+            }
+        };
+        let error = TaskError::new("未找到输出文件：{detail}").with_param("detail", detail);
+        step.set_error(error.clone());
+        task.main_step = step;
+        task.sync_steps();
+        task.update_status();
+        return Err(error);
+    }
+    step.set_status(TaskStatus::Completed);
+    task.main_step = step;
+    task.sync_steps();
+    task.update_status();
+    Ok(())
+}
+
+fn write_vimeo_source(task: &M3U8Task, config: &M3U8Config) -> Result<String, TaskError> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(
+            config.request_timeout.clamp(5, 600) as u64,
+        ))
+        .build()
+        .map_err(|error| TaskError::new(error.to_string()))?;
+    let mut request = client.get(&task.url);
+    for (key, value) in &task.main_step.headers {
+        request = request.header(key, value);
+    }
+    let response = request
+        .send()
+        .map_err(|error| TaskError::new(error.to_string()))?
+        .error_for_status()
+        .map_err(|error| TaskError::new(error.to_string()))?;
+    let playlist_url = response.url().to_string();
+    let body = response
+        .text()
+        .map_err(|error| TaskError::new(error.to_string()))?;
+    let files = super::m3u8_vimeo::build_vimeo_files(&body, &playlist_url)?;
+    let folder = task.part_path().join("vimeo");
+    super::m3u8_vimeo::write_vimeo_files(&folder, &files)
+        .map_err(|error| TaskError::new(error.to_string()))?;
+    Ok(crate::engines::ghost::m3u8_task::to_posix_path(
+        &folder.join("master.m3u8"),
+    ))
 }
 
 #[cfg(test)]
@@ -1917,5 +2311,177 @@ mod tests {
         assert!(!task.has_decryption_key());
         task.main_step.decryption_keys = vec!["kid:key".to_string()];
         assert!(task.has_decryption_key());
+    }
+
+    #[cfg(unix)]
+    fn write_fake_binary(dir: &Path, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("N_m3u8DL-RE");
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_main_step_reports_missing_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut task = M3U8Task::new(
+            "video.mp4".to_string(),
+            "https://example/a.m3u8".to_string(),
+            dir.path().to_path_buf(),
+            false,
+            10,
+            vec![],
+            vec![],
+            DrmInfo::default(),
+        );
+        let runtime = super::super::m3u8_config::M3U8Runtime::new(dir.path()).with_path("");
+        let error = run_main_step(
+            &mut task,
+            &runtime,
+            &M3U8Config::default(),
+            "",
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("N_m3u8DL-RE 未安装"));
+        assert_eq!(task.main_step.status, TaskStatus::Failed);
+        assert_eq!(task.status, TaskStatus::Failed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_main_step_parses_progress_moves_output_and_marks_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    --save-dir=*) dir="${a#--save-dir=}" ;;
+  esac
+done
+mkdir -p "$dir"
+echo "12:00:00.000 INFO : 5/10 50.0% 2.00MB/4.00MB 1.00MBps"
+printf 'finished-video' > "$dir/output.mp4"
+echo "12:00:01.000 INFO : Done"
+exit 0
+"#;
+        let binary = write_fake_binary(dir.path(), script);
+        let mut task = M3U8Task::new(
+            "video.mp4".to_string(),
+            "https://example/a.m3u8".to_string(),
+            dir.path().to_path_buf(),
+            false,
+            10,
+            vec![],
+            vec![],
+            DrmInfo::default(),
+        );
+        let runtime = super::super::m3u8_config::M3U8Runtime::new(dir.path()).with_path(binary);
+        run_main_step(
+            &mut task,
+            &runtime,
+            &M3U8Config::default(),
+            "",
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(task.main_step.status, TaskStatus::Completed);
+        assert_eq!(task.status, TaskStatus::Completed);
+        assert_eq!(task.main_step.progress, 100.0);
+        assert_eq!(task.main_step.received_bytes, 2 * 1024 * 1024);
+        assert_eq!(
+            std::fs::read(task.output_folder.join("video.mp4")).unwrap(),
+            b"finished-video"
+        );
+        assert!(task.file_size >= 14);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_main_step_maps_zero_exit_mux_failure_to_failed_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+echo "12:00:00.000 WARN : Segment count mismatch"
+echo "12:00:01.000 ERROR: Mux failed"
+exit 0
+"#;
+        let binary = write_fake_binary(dir.path(), script);
+        let mut task = M3U8Task::new(
+            "video.mp4".to_string(),
+            "https://example/a.m3u8".to_string(),
+            dir.path().to_path_buf(),
+            false,
+            10,
+            vec![],
+            vec![],
+            DrmInfo::default(),
+        );
+        let runtime = super::super::m3u8_config::M3U8Runtime::new(dir.path()).with_path(binary);
+        let error = run_main_step(
+            &mut task,
+            &runtime,
+            &M3U8Config::default(),
+            "",
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("合并音视频失败"));
+        assert_eq!(task.main_step.status, TaskStatus::Failed);
+        assert_eq!(task.status, TaskStatus::Failed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_main_step_cancel_sets_paused_for_vod_and_completed_for_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+exec sleep 30
+"#;
+        let binary = write_fake_binary(dir.path(), script);
+        let runtime = super::super::m3u8_config::M3U8Runtime::new(dir.path()).with_path(binary);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_thread = cancel.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(250));
+            cancel_thread.store(true, Ordering::SeqCst);
+        });
+        let mut task = M3U8Task::new(
+            "video.mp4".to_string(),
+            "https://example/a.m3u8".to_string(),
+            dir.path().to_path_buf(),
+            false,
+            10,
+            vec![],
+            vec![],
+            DrmInfo::default(),
+        );
+        let started = std::time::Instant::now();
+        run_main_step(&mut task, &runtime, &M3U8Config::default(), "", cancel).unwrap();
+        canceller.join().unwrap();
+        assert!(started.elapsed().as_secs() < 5);
+        assert_eq!(task.main_step.status, TaskStatus::Paused);
+        assert_eq!(task.status, TaskStatus::Paused);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_thread = cancel.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(250));
+            cancel_thread.store(true, Ordering::SeqCst);
+        });
+        let mut live = M3U8Task::new(
+            "rec.ts".to_string(),
+            "https://example/live.m3u8".to_string(),
+            dir.path().to_path_buf(),
+            true,
+            0,
+            vec![],
+            vec![],
+            DrmInfo::default(),
+        );
+        run_main_step(&mut live, &runtime, &M3U8Config::default(), "", cancel).unwrap();
+        canceller.join().unwrap();
+        assert_eq!(live.main_step.status, TaskStatus::Completed);
+        assert_eq!(live.status, TaskStatus::Completed);
     }
 }

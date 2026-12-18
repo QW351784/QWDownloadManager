@@ -10,9 +10,9 @@ use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use url::Url;
 
-use super::filesystem::{split_stem_ext, to_safe_filename};
+use super::filesystem::to_safe_filename;
 use super::m3u8_config::M3U8Config;
-use super::m3u8_manifest::{parse_manifest, update_manifest, DrmInfo, Manifest};
+use super::m3u8_manifest::{parse_manifest, update_manifest, Manifest};
 use super::m3u8_task::{
     match_default_subtitles, strip_xml_namespace_attrs, M3U8SubtitleStep, M3U8Task, M3U8TaskStep,
     MANIFEST_SUFFIXES,
@@ -399,6 +399,7 @@ pub fn options_with_file(mut options: TaskOptions, file: RemoteFile) -> TaskOpti
 
 #[cfg(test)]
 mod tests {
+    use super::super::m3u8_manifest::DrmInfo;
     use super::*;
 
     #[test]

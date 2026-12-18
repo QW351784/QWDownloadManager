@@ -15,6 +15,7 @@ pub mod huggingface;
 pub mod m3u8_config;
 pub mod m3u8_manifest;
 pub mod m3u8_pack;
+pub mod m3u8_proxy;
 pub mod m3u8_task;
 pub mod m3u8_vimeo;
 pub mod pack;
@@ -58,6 +59,7 @@ pub use m3u8_pack::{
     file_type_for, local_manifest_path, match_options as match_m3u8_options,
     parse_options as parse_m3u8_options, M3U8_CAPTURED_LINKS, M3U8_PACK_ID, M3U8_PARSER_PRIORITY,
 };
+pub use m3u8_proxy::ProxyHandle as M3U8ProxyHandle;
 pub use m3u8_task::{
     decode_text, find_output_file, format_cue_millis, is_valid_decryption_key,
     match_default_subtitles, parse_cue_millis, parse_diagnostic, parse_error, parse_logs, to_hms,
