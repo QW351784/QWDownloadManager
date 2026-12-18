@@ -63,8 +63,10 @@ pub use m3u8_cards::{
     to_trim_time_text as m3u8_trim_time_text,
 };
 pub use m3u8_config::{
-    install_archive, parse_version, M3U8Config, M3U8Runtime, Release, ReleaseAsset,
-    M3U8_BINARY_NAME, M3U8_MIRROR_REPO, M3U8_REPO,
+    config_to_json, current_config as current_m3u8_config, install_archive, parse_config_json,
+    parse_version, read_config_file, set_config_store_path, update_config as update_m3u8_config,
+    write_config_file, M3U8Config, M3U8Runtime, Release, ReleaseAsset, M3U8_BINARY_NAME,
+    M3U8_MIRROR_REPO, M3U8_REPO,
 };
 pub use m3u8_manifest::{
     is_hls_text, parse_manifest, update_manifest, AudioCandidate, DrmInfo, Manifest, MediaTrack,

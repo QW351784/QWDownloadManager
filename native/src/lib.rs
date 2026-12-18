@@ -693,7 +693,7 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
         return false;
     }
     t.status.store(1, Ordering::Relaxed);
-    let config = engines::ghost::M3U8Config::default().normalized();
+    let config = engines::ghost::current_m3u8_config();
     let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
     let mut task = match engines::ghost::parse_m3u8_options(
         &options,
@@ -1968,6 +1968,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
     let dir = cstr(download_dir);
     match Engine::open(&db, &dir) {
         Ok(e) => {
+            let config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_m3u8_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_m3u8_config.json"));
+            engines::ghost::set_config_store_path(config_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -2113,6 +2118,150 @@ pub extern "C" fn qw_stats() -> *mut c_char {
 }
 
 // ---------------- 本地 REST API ----------------
+
+// ---------------- Ghost m3u8_pack 设置与运行时安装 FFI ----------------
+
+#[derive(Clone)]
+struct M3U8InstallState {
+    running: bool,
+    progress: f64,
+    finished: bool,
+    ok: Option<bool>,
+    message: String,
+}
+
+impl Default for M3U8InstallState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            progress: 0.0,
+            finished: false,
+            ok: None,
+            message: String::new(),
+        }
+    }
+}
+
+static M3U8_INSTALL_STATE: OnceLock<Mutex<M3U8InstallState>> = OnceLock::new();
+
+fn m3u8_install_slot() -> &'static Mutex<M3U8InstallState> {
+    M3U8_INSTALL_STATE.get_or_init(|| Mutex::new(M3U8InstallState::default()))
+}
+
+fn m3u8_runtime_payload() -> Value {
+    let config = engines::ghost::current_m3u8_config();
+    let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
+    let path = runtime.path();
+    json!({
+        "installed": !path.trim().is_empty(),
+        "path": path,
+        "install_folder": runtime.install_folder.to_string_lossy().to_string(),
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_config_get() -> *mut c_char {
+    let config = engines::ghost::current_m3u8_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_config_json(&text) {
+        Ok(config) => match engines::ghost::update_m3u8_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_runtime_status() -> *mut c_char {
+    let mut payload = m3u8_runtime_payload();
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("success".into(), Value::Bool(true));
+    }
+    to_c(payload.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_install() -> *mut c_char {
+    {
+        let mut state = match m3u8_install_slot().lock() {
+            Ok(state) => state,
+            Err(_) => {
+                return to_c(json!({"success": false, "message": "安装状态不可用"}).to_string())
+            }
+        };
+        if state.running {
+            return to_c(
+                json!({"success": false, "message": "N_m3u8DL-RE 正在安装中"}).to_string(),
+            );
+        }
+        *state = M3U8InstallState {
+            running: true,
+            progress: 0.0,
+            finished: false,
+            ok: None,
+            message: "正在获取最新版本...".to_string(),
+        };
+    }
+    thread::spawn(|| {
+        let config = engines::ghost::current_m3u8_config();
+        let runtime = engines::ghost::M3U8Runtime::new(config.install_folder);
+        let mut on_progress = |progress: f64| {
+            if let Ok(mut state) = m3u8_install_slot().lock() {
+                state.progress = progress.clamp(0.0, 100.0);
+                state.message = format!("正在下载安装包 {:.0}%", state.progress);
+            }
+        };
+        let result = runtime.install("", &mut on_progress);
+        if let Ok(mut state) = m3u8_install_slot().lock() {
+            state.running = false;
+            state.finished = true;
+            match result {
+                Ok(()) => {
+                    state.progress = 100.0;
+                    state.ok = Some(true);
+                    state.message = "N_m3u8DL-RE 安装完成".to_string();
+                }
+                Err(error) => {
+                    state.ok = Some(false);
+                    state.message = format!("安装失败：{error}");
+                }
+            }
+        }
+    });
+    to_c(json!({"success": true, "running": true}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_install_status() -> *mut c_char {
+    let snapshot = m3u8_install_slot()
+        .lock()
+        .map(|state| state.clone())
+        .unwrap_or_default();
+    let runtime = m3u8_runtime_payload();
+    to_c(
+        json!({
+            "success": true,
+            "running": snapshot.running,
+            "progress": snapshot.progress,
+            "finished": snapshot.finished,
+            "ok": snapshot.ok,
+            "message": snapshot.message,
+            "installed": runtime.get("installed").cloned().unwrap_or(Value::Bool(false)),
+            "path": runtime.get("path").cloned().unwrap_or(Value::String(String::new())),
+        })
+        .to_string(),
+    )
+}
 
 fn start_api(e: Arc<Engine>) {
     thread::spawn(move || {
@@ -2476,6 +2625,47 @@ mod tests {
         let got = std::fs::read(download_dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ffi_m3u8_config_roundtrip_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("qwget-m3u8-ffi-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ghost_m3u8_config.json");
+        engines::ghost::set_config_store_path(path.clone());
+
+        let payload = CString::new(
+            r#"{"output_format":"mkv","thread_count":999,"subtitle_languages":"zh,en"}"#,
+        )
+        .unwrap();
+        let set_raw = qw_ghost_m3u8_config_set(payload.as_ptr());
+        let set_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(set_raw);
+        assert_eq!(set_json["success"], true);
+        assert_eq!(set_json["config"]["output_format"], "mkv");
+        assert_eq!(set_json["config"]["thread_count"], 64);
+
+        let get_raw = qw_ghost_m3u8_config_get();
+        let get_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(get_raw);
+        assert_eq!(get_json["config"]["subtitle_languages"], "zh,en");
+        assert_eq!(engines::ghost::read_config_file(&path).output_format, "mkv");
+
+        let default_payload = CString::new(engines::ghost::config_to_json(
+            &engines::ghost::M3U8Config::default(),
+        ))
+        .unwrap();
+        let reset_raw = qw_ghost_m3u8_config_set(default_payload.as_ptr());
+        qw_free_string(reset_raw);
+        let status_raw = qw_ghost_m3u8_runtime_status();
+        let status_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(status_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(status_raw);
+        assert_eq!(status_json["success"], true);
+        assert!(status_json["install_folder"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

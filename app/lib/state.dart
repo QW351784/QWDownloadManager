@@ -69,7 +69,7 @@ class Ui {
         caps: ['HTTP/HTTPS', '动态分段', '断点续传', 'yt-dlp'], ready: true, builtin: true),
     EngineDef('B', 'mdm', 'MDM', 'Rust · Tauri · 近似 HTTP',
         caps: ['HTTP', '多连接', 'Rust'], approx: true),
-    EngineDef('C', 'ghost', 'Ghost Downloader 3', 'HTTP 逐行 1:1 · BT/eD2k/FTP 待移植',
+    EngineDef('C', 'ghost', 'Ghost Downloader 3', 'HTTP/HLS 逐行 1:1 · BT/eD2k/其余待移植',
         caps: ['HTTP', 'BT', 'eD2k', 'FTP', 'HLS'], approx: true),
     EngineDef('D', 'gopeed', 'Gopeed', 'Go · HTTP 分段/单流降级已移植 · BT/磁力待移植',
         caps: ['HTTP', 'BT', '磁力'], approx: true),

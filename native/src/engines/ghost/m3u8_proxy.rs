@@ -168,7 +168,9 @@ impl ProxyState {
             .redirect(Policy::none())
             .http1_only()
             .gzip(decompress)
-            .deflate(decompress);
+            .deflate(decompress)
+            .brotli(decompress)
+            .zstd(decompress);
         if let Some(seconds) = self.read_timeout {
             if seconds > 0 {
                 builder = builder.timeout(Duration::from_secs(seconds));

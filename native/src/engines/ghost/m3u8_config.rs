@@ -5,7 +5,10 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use super::task::TaskError;
 
@@ -18,7 +21,8 @@ pub const M3U8_AUDIO_SELECTIONS: &[&str] = &["all", "best"];
 pub const M3U8_DECRYPTION_ENGINES: &[&str] = &["FFmpeg", "MP4Decrypt", "Shaka Packager"];
 
 /// 对应 `config.py::M3U8Config` 的全部配置项与默认值。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct M3U8Config {
     pub install_folder: PathBuf,
     pub associate_file_types: bool,
@@ -118,6 +122,79 @@ impl M3U8Config {
             _ => "FFMPEG",
         }
     }
+}
+
+/// 解析设置页传入的 JSON；缺省字段走默认值，非法/越界值按上游校验器归一化。
+pub fn parse_config_json(text: &str) -> Result<M3U8Config, serde_json::Error> {
+    serde_json::from_str::<M3U8Config>(text).map(M3U8Config::normalized)
+}
+
+pub fn config_to_json(config: &M3U8Config) -> String {
+    serde_json::to_string(config).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// 读取持久化配置文件；文件缺失或损坏时回落默认配置。
+pub fn read_config_file(path: &Path) -> M3U8Config {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| parse_config_json(&text).ok())
+        .unwrap_or_default()
+}
+
+/// 原子写回配置；Windows 上 rename 不能覆盖已有文件，先删旧文件再换入。
+pub fn write_config_file(path: &Path, config: &M3U8Config) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, config_to_json(&config.clone().normalized()))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&temp, path)
+}
+
+static CONFIG_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static CURRENT_CONFIG: OnceLock<Mutex<M3U8Config>> = OnceLock::new();
+
+fn config_path_slot() -> &'static Mutex<Option<PathBuf>> {
+    CONFIG_PATH.get_or_init(|| Mutex::new(None))
+}
+
+fn current_config_slot() -> &'static Mutex<M3U8Config> {
+    CURRENT_CONFIG.get_or_init(|| Mutex::new(M3U8Config::default()))
+}
+
+/// 由 `qw_init` 在数据库旁初始化配置存储路径，并立即加载已有设置。
+pub fn set_config_store_path(path: PathBuf) {
+    let loaded = read_config_file(&path);
+    if let Ok(mut slot) = current_config_slot().lock() {
+        *slot = loaded;
+    }
+    if let Ok(mut slot) = config_path_slot().lock() {
+        *slot = Some(path);
+    }
+}
+
+pub fn current_config() -> M3U8Config {
+    current_config_slot()
+        .lock()
+        .map(|value| value.clone().normalized())
+        .unwrap_or_default()
+}
+
+pub fn update_config(config: M3U8Config) -> Result<M3U8Config, String> {
+    let normalized = config.normalized();
+    let path = config_path_slot().lock().ok().and_then(|slot| slot.clone());
+    if let Some(path) = path {
+        write_config_file(&path, &normalized).map_err(|error| error.to_string())?;
+    }
+    if let Ok(mut slot) = current_config_slot().lock() {
+        *slot = normalized.clone();
+    }
+    Ok(normalized)
 }
 
 /// 对应 `config.py::M3U8Runtime`。
@@ -792,5 +869,62 @@ mod tests {
             std::fs::metadata(&installed).unwrap().permissions().mode() & 0o111,
             0
         );
+    }
+}
+
+#[cfg(test)]
+mod config_json_tests {
+    use super::*;
+
+    #[test]
+    fn config_json_roundtrip_and_normalization() {
+        let mut config = M3U8Config::default();
+        config.output_format = "mkv".into();
+        config.thread_count = 999;
+        config.retry_count = -3;
+        config.live_wait_time = 200_000;
+        config.live_take_count = 1001;
+        config.decryption_engine = "MP4Decrypt".into();
+        config.subtitle_languages = "zh,en".into();
+        let text = config_to_json(&config);
+        let parsed = parse_config_json(&text).unwrap();
+        let mut expected = config.normalized();
+        assert_eq!(parsed, expected);
+
+        let partial =
+            parse_config_json(r#"{"output_format":"avi","thread_count":0,"request_timeout":1}"#)
+                .unwrap();
+        assert_eq!(partial.output_format, "mp4");
+        assert_eq!(partial.thread_count, 1);
+        assert_eq!(partial.request_timeout, 5);
+        assert_eq!(partial.subtitle_format, "SRT");
+        assert!(partial.should_concurrent_download);
+
+        expected.thread_count = 64;
+        assert_eq!(
+            parse_config_json(&config_to_json(&expected)).unwrap(),
+            expected
+        );
+        assert!(parse_config_json("{bad").is_err());
+    }
+
+    #[test]
+    fn config_file_roundtrip_and_fallback() {
+        let dir = std::env::temp_dir().join(format!("qw-m3u8-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ghost_m3u8_config.json");
+        assert_eq!(read_config_file(&path), M3U8Config::default());
+
+        let mut config = M3U8Config::default();
+        config.output_format = "mkv".into();
+        config.thread_count = 12;
+        config.should_omit_date_info = true;
+        config.decryption_binary_path = dir.join("mp4decrypt");
+        write_config_file(&path, &config).unwrap();
+        assert_eq!(read_config_file(&path), config);
+
+        std::fs::write(&path, "not-json").unwrap();
+        assert_eq!(read_config_file(&path), M3U8Config::default());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

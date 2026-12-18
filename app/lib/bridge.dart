@@ -122,6 +122,11 @@ class QwBridge {
   _Str2D? _downloadUpdate;
   _StrD? _autoupdateGet;
   _AutoSetD? _autoupdateSet;
+  _StrD? _m3u8ConfigGet;
+  _Str1D? _m3u8ConfigSet;
+  _StrD? _m3u8RuntimeStatus;
+  _StrD? _m3u8Install;
+  _StrD? _m3u8InstallStatus;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -147,6 +152,11 @@ class QwBridge {
     _downloadUpdate = lib.lookupFunction<_Str2C, _Str2D>('qw_download_update');
     _autoupdateGet = lib.lookupFunction<_StrC, _StrD>('qw_autoupdate_get');
     _autoupdateSet = lib.lookupFunction<_AutoSetC, _AutoSetD>('qw_autoupdate_set');
+    _m3u8ConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_config_get');
+    _m3u8ConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_m3u8_config_set');
+    _m3u8RuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_runtime_status');
+    _m3u8Install = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install');
+    _m3u8InstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install_status');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -308,6 +318,28 @@ class QwBridge {
       return false;
     }
   }
+
+  Map<String, dynamic> m3u8ConfigGet() =>
+      open() && _m3u8ConfigGet != null ? _json(_m3u8ConfigGet!()) : {'success': false};
+
+  Map<String, dynamic> m3u8ConfigSet(Map<String, dynamic> config) {
+    if (!open() || _m3u8ConfigSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_m3u8ConfigSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> m3u8RuntimeStatus() =>
+      open() && _m3u8RuntimeStatus != null ? _json(_m3u8RuntimeStatus!()) : {'success': false};
+
+  Map<String, dynamic> m3u8Install() =>
+      open() && _m3u8Install != null ? _json(_m3u8Install!()) : {'success': false};
+
+  Map<String, dynamic> m3u8InstallStatus() =>
+      open() && _m3u8InstallStatus != null ? _json(_m3u8InstallStatus!()) : {'success': false};
 
   String version() => open() ? _take(_version!()) : '1.1.0';
 }

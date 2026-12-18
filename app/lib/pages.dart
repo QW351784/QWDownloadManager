@@ -576,6 +576,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 12),
+        const _M3u8Section(),
+        const SizedBox(height: 12),
         _Section(
           title: '安全',
           children: [
@@ -606,6 +608,363 @@ class _SettingsPageState extends State<SettingsPage> {
               style: TextStyle(fontSize: 11.5, height: 1.6, color: dark ? Colors.white54 : Colors.black45)),
           ],
         ),
+      ],
+    );
+  }
+}
+
+class _M3u8Section extends StatefulWidget {
+  const _M3u8Section();
+  @override
+  State<_M3u8Section> createState() => _M3u8SectionState();
+}
+
+class _M3u8SectionState extends State<_M3u8Section> {
+  Map<String, dynamic> _cfg = {};
+  Map<String, dynamic> _runtime = {};
+  bool _loaded = false;
+  bool _available = true;
+  bool _installing = false;
+  double _progress = 0;
+  String _installMsg = '';
+  Timer? _poll;
+
+  final TextEditingController _folder = TextEditingController();
+  final TextEditingController _languages = TextEditingController();
+  final TextEditingController _adKeyword = TextEditingController();
+  final TextEditingController _decryptBin = TextEditingController();
+  final TextEditingController _decryptKey = TextEditingController();
+  final TextEditingController _timeout = TextEditingController();
+  final TextEditingController _liveWait = TextEditingController();
+  final TextEditingController _liveTake = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    for (final c in [_folder, _languages, _adKeyword, _decryptBin, _decryptKey, _timeout, _liveWait, _liveTake]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _load() {
+    final r = QwBridge.instance.m3u8ConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    final rs = QwBridge.instance.m3u8RuntimeStatus();
+    if (rs['success'] == true) {
+      _runtime = Map<String, dynamic>.from(rs);
+    }
+    _syncTextControllers();
+    final st = QwBridge.instance.m3u8InstallStatus();
+    if (st['success'] == true) {
+      if (st['installed'] != null) {
+        _runtime = {'installed': st['installed'] == true, 'path': st['path']?.toString() ?? ''};
+      }
+      _progress = ((st['progress'] as num?)?.toDouble() ?? 0).clamp(0, 100);
+      _installMsg = st['message']?.toString() ?? '';
+      if (st['running'] == true) {
+        _installing = true;
+        _pollInstall();
+      }
+    }
+    _loaded = true;
+  }
+
+  String _s(String key, [String fallback = '']) => _cfg[key]?.toString() ?? fallback;
+  bool _b(String key, [bool fallback = false]) => _cfg[key] is bool ? _cfg[key] as bool : fallback;
+  int _i(String key, [int fallback = 0]) => _cfg[key] is num ? (_cfg[key] as num).toInt() : fallback;
+
+  void _syncTextControllers() {
+    _folder.text = _s('install_folder');
+    _languages.text = _s('subtitle_languages');
+    _adKeyword.text = _s('ad_keyword');
+    _decryptBin.text = _s('decryption_binary_path');
+    _decryptKey.text = _s('decryption_key_file');
+    _timeout.text = '${_i('request_timeout', 100)}';
+    _liveWait.text = '${_i('live_wait_time', 0)}';
+    _liveTake.text = '${_i('live_take_count', 0)}';
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _applyConfig(Map<String, dynamic> next, {bool syncText = false, bool refreshRuntime = false}) {
+    final r = QwBridge.instance.m3u8ConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() {
+        _cfg = Map<String, dynamic>.from(r['config'] as Map);
+      });
+      if (syncText) _syncTextControllers();
+      if (refreshRuntime) _refreshRuntime();
+    } else {
+      _toast(r['message']?.toString() ?? '保存 M3U8 配置失败');
+      if (syncText) _syncTextControllers();
+    }
+  }
+
+  void _refreshRuntime() {
+    final rs = QwBridge.instance.m3u8RuntimeStatus();
+    if (rs['success'] == true && mounted) {
+      setState(() {
+        _runtime = Map<String, dynamic>.from(rs);
+      });
+    }
+  }
+
+  void _setValue(String key, dynamic value, {bool refreshRuntime = false}) {
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value;
+    _applyConfig(next, refreshRuntime: refreshRuntime);
+  }
+
+  void _submitText(String key, TextEditingController controller, {bool numeric = false, bool refreshRuntime = false}) {
+    final next = Map<String, dynamic>.from(_cfg);
+    if (numeric) {
+      final parsed = int.tryParse(controller.text.trim());
+      if (parsed == null) {
+        _syncTextControllers();
+        return;
+      }
+      next[key] = parsed;
+    } else {
+      next[key] = controller.text.trim();
+    }
+    _applyConfig(next, syncText: true, refreshRuntime: refreshRuntime);
+  }
+
+  void _installRuntime() {
+    final r = QwBridge.instance.m3u8Install();
+    if (r['success'] != true) {
+      _toast(r['message']?.toString() ?? '无法启动 N_m3u8DL-RE 安装');
+      return;
+    }
+    setState(() {
+      _installing = true;
+      _progress = 0;
+      _installMsg = '正在获取最新版本...';
+    });
+    _pollInstall();
+  }
+
+  void _pollInstall() {
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(milliseconds: 450), (_) {
+      final st = QwBridge.instance.m3u8InstallStatus();
+      if (!mounted || st['success'] != true) return;
+      setState(() {
+        _progress = ((st['progress'] as num?)?.toDouble() ?? _progress).clamp(0, 100);
+        _installMsg = st['message']?.toString() ?? _installMsg;
+        if (st['installed'] != null) {
+          _runtime = {'installed': st['installed'] == true, 'path': st['path']?.toString() ?? ''};
+        }
+        if (st['running'] != true) {
+          _installing = false;
+          if (st['finished'] == true && st['ok'] == true && _installMsg.isEmpty) {
+            _installMsg = 'N_m3u8DL-RE 安装完成';
+          }
+        }
+      });
+      if (st['running'] != true) {
+        _poll?.cancel();
+        _poll = null;
+        if (st['ok'] == false) _toast(_installMsg.isEmpty ? 'N_m3u8DL-RE 安装失败' : _installMsg);
+      }
+    });
+  }
+
+  Widget _textRow(String title, String sub, String key, TextEditingController controller,
+      {bool numeric = false, bool refreshRuntime = false, String? hint}) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 3),
+          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: controller,
+            keyboardType: numeric ? TextInputType.number : TextInputType.text,
+            onSubmitted: (_) => _submitText(key, controller, numeric: numeric, refreshRuntime: refreshRuntime),
+            style: const TextStyle(fontSize: 11.5),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: hint ?? sub,
+              hintStyle: TextStyle(fontSize: 11, color: dark ? Colors.white24 : Colors.black26),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _optionRow(String title, String sub, String key, List<List<String>> options) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final current = _s(key);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 3),
+          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8, runSpacing: 8,
+            children: [
+              for (final option in options)
+                _Chip(
+                  text: option[1],
+                  selected: current == option[0],
+                  onTap: () => _setValue(key, option[0]),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_available) {
+      return const _Section(
+        title: 'M3U8 / 直播下载（Ghost m3u8_pack）',
+        children: [Text('M3U8 核心未加载', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    if (!_loaded || _cfg.isEmpty) {
+      return const _Section(
+        title: 'M3U8 / 直播下载（Ghost m3u8_pack）',
+        children: [Text('正在读取 M3U8 配置...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    final installed = _runtime['installed'] == true;
+    final runtimePath = _runtime['path']?.toString() ?? '';
+    final isMp4DecryptEngine = _s('decryption_engine', 'FFmpeg') != 'FFmpeg';
+    return _Section(
+      title: 'M3U8 / 直播下载（Ghost m3u8_pack）',
+      children: [
+        Row(
+          children: [
+            Icon(installed ? Icons.check_circle_rounded : Icons.download_rounded,
+                size: 18, color: installed ? const Color(0xFF33C47A) : const Color(0xFF4B96FF)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(installed ? 'N_m3u8DL-RE 已就绪' : 'N_m3u8DL-RE 未安装',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                  Text(installed && runtimePath.isNotEmpty ? runtimePath : 'HLS/DASH 与直播录制需要 N_m3u8DL-RE 运行时',
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: _installing ? null : _installRuntime,
+              child: Text(_installing ? '安装中 ${_progress.toStringAsFixed(0)}%' : (installed ? '重新安装' : '一键安装')),
+            ),
+          ],
+        ),
+        if (_installing) ...[
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: _progress > 0 ? _progress / 100 : null,
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+        if (_installMsg.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(_installMsg, style: TextStyle(fontSize: 10.5, color: dark ? Colors.white54 : Colors.black45)),
+        ],
+        const SizedBox(height: 14),
+        _optionRow('输出容器', '点播下载完成后优先用 ffmpeg 混流为指定容器', 'output_format', const [
+          ['mp4', 'MP4'],
+          ['mkv', 'MKV'],
+        ]),
+        _optionRow('字幕格式', '字幕输出格式', 'subtitle_format', const [
+          ['SRT', 'SRT'],
+          ['VTT', 'VTT'],
+        ]),
+        _optionRow('默认音轨', '存在独立音轨时的默认选择策略', 'default_audio_selection', const [
+          ['all', '全部音轨'],
+          ['best', '最佳音轨'],
+        ]),
+        _optionRow('解密引擎', '调用的第三方解密程序', 'decryption_engine', const [
+          ['FFmpeg', 'FFmpeg'],
+          ['MP4Decrypt', 'MP4Decrypt'],
+          ['Shaka Packager', 'Shaka Packager'],
+        ]),
+        if (isMp4DecryptEngine)
+          _textRow('解密引擎二进制路径', 'MP4Decrypt / Shaka Packager 可执行文件路径，留空则从 PATH 查找', 'decryption_binary_path', _decryptBin),
+        _textRow('安装目录', 'N_m3u8DL-RE 的安装位置（回车保存）', 'install_folder', _folder, refreshRuntime: true),
+        _textRow('默认密钥文件', '每行一条 KID:KEY 的文本文件，留空则不默认加载', 'decryption_key_file', _decryptKey),
+        _textRow('默认字幕语言', '逗号分隔的语言代码前缀，留空则不勾选字幕，例如 zh,en', 'subtitle_languages', _languages, hint: 'zh,en'),
+        _textRow('广告过滤', '匹配广告分片 URL 的正则表达式', 'ad_keyword', _adKeyword, hint: '正则表达式'),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8, runSpacing: 8,
+          children: [
+            _SwitchChip(text: '不写入日期信息', on: _b('should_omit_date_info'), onTap: () => _setValue('should_omit_date_info', !_b('should_omit_date_info'))),
+            _SwitchChip(text: '允许 HLS 多初始化分片', on: _b('should_allow_hls_multi_ext_map'), onTap: () => _setValue('should_allow_hls_multi_ext_map', !_b('should_allow_hls_multi_ext_map'))),
+            _SwitchChip(text: '并发下载音视频', on: _b('should_concurrent_download', true), onTap: () => _setValue('should_concurrent_download', !_b('should_concurrent_download', true))),
+            _SwitchChip(text: '校验分片数量', on: _b('should_check_segments_count', true), onTap: () => _setValue('should_check_segments_count', !_b('should_check_segments_count', true))),
+            _SwitchChip(text: '追加 URL 参数', on: _b('should_append_url_params'), onTap: () => _setValue('should_append_url_params', !_b('should_append_url_params'))),
+            _SwitchChip(text: 'MP4 实时解密', on: _b('should_use_mp4_real_time_decryption'), onTap: () => _setValue('should_use_mp4_real_time_decryption', !_b('should_use_mp4_real_time_decryption'))),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _SliderRow(
+          label: '分片线程数',
+          value: '${_i('thread_count', 8)}',
+          min: 1, max: 64, divisions: 63,
+          current: _i('thread_count', 8).clamp(1, 64).toDouble(),
+          onChanged: (v) => setState(() => _cfg['thread_count'] = v.round()),
+          onChangeEnd: (_) => _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
+        ),
+        _SliderRow(
+          label: '分片重试次数',
+          value: '${_i('retry_count', 3)}',
+          min: 0, max: 20, divisions: 20,
+          current: _i('retry_count', 3).clamp(0, 20).toDouble(),
+          onChanged: (v) => setState(() => _cfg['retry_count'] = v.round()),
+          onChangeEnd: (_) => _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
+        ),
+        _SliderRow(
+          label: '请求超时',
+          value: '${_i('request_timeout', 100)} s',
+          min: 5, max: 600, divisions: 119,
+          current: _i('request_timeout', 100).clamp(5, 600).toDouble(),
+          onChanged: (v) => setState(() => _cfg['request_timeout'] = v.round()),
+          onChangeEnd: (_) => _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
+        ),
+        _textRow('请求超时', 'HTTP 请求超时时间（秒），范围 5–600', 'request_timeout', _timeout, numeric: true, hint: '100'),
+        _textRow('直播刷新等待时间', '两次拉取直播清单之间的等待秒数，0 为自动', 'live_wait_time', _liveWait, numeric: true, hint: '0'),
+        _textRow('直播开录首次取片数', '首次开始录制时从直播窗口取走的分片数量，0 为自动', 'live_take_count', _liveTake, numeric: true, hint: '0'),
+        Text('拖动线程/重试/超时滑块后，移开手指或点击空白处即自动保存。路径与数字输入框按回车保存。',
+          style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
       ],
     );
   }
@@ -948,7 +1307,8 @@ class _SliderRow extends StatelessWidget {
   final double min, max, current;
   final int divisions;
   final ValueChanged<double> onChanged;
-  const _SliderRow({required this.label, required this.value, required this.min, required this.max, required this.divisions, required this.current, required this.onChanged});
+  final ValueChanged<double>? onChangeEnd;
+  const _SliderRow({required this.label, required this.value, required this.min, required this.max, required this.divisions, required this.current, required this.onChanged, this.onChangeEnd});
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -960,7 +1320,7 @@ class _SliderRow extends StatelessWidget {
           const Spacer(),
           Text(value, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: dark ? Colors.white70 : Colors.black54)),
         ]),
-        Slider(value: current, min: min, max: max, divisions: divisions, onChanged: onChanged),
+        Slider(value: current, min: min, max: max, divisions: divisions, onChanged: onChanged, onChangeEnd: onChangeEnd),
       ],
     );
   }
