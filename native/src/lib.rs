@@ -675,6 +675,147 @@ fn fail_task(eng: &Arc<Engine>, t: &Arc<Task>, message: impl Into<String>) {
 }
 
 /// Ghost 执行层接入：按上游 `HttpTask.run()` 的分片/断点/自动加速跑完整任务。
+/// Ghost `features/m3u8_pack` 统一任务入口：URL 匹配 m3u8/Vimeo 时调用逐行移植的解析与执行。
+/// 返回 `false` 表示当前 URL 不归 m3u8_pack，继续走原有 HTTP 管线。
+fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
+    let profile = engines::profile_for(&t.engine);
+    let options = engines::ghost::TaskOptions {
+        url: t.url.clone(),
+        output_folder: PathBuf::from(&t.dir),
+        headers: std::collections::HashMap::new(),
+        client_profile: "auto".to_string(),
+        user_agent: profile.user_agent.to_string(),
+        source_user_agent: String::new(),
+        subworker_count: t.conns.min(profile.max_conns).max(1),
+        file: None,
+    };
+    if !engines::ghost::match_m3u8_options(&options, false) {
+        return false;
+    }
+    t.status.store(1, Ordering::Relaxed);
+    let config = engines::ghost::M3U8Config::default().normalized();
+    let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
+    let mut task = match engines::ghost::parse_m3u8_options(
+        &options,
+        &config,
+        &runtime,
+        Some(t.name.as_str()),
+    ) {
+        Ok(task) => task,
+        Err(error) => {
+            fail_task(&eng, &t, error.to_string());
+            return true;
+        }
+    };
+    let ffmpeg_path = engines::ghost::FFmpegRuntime::default().path();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    {
+        let watch_task = t.clone();
+        let watch_cancel = cancel.clone();
+        let watch_finished = finished.clone();
+        thread::spawn(move || {
+            while !watch_finished.load(Ordering::Relaxed) {
+                if watch_task.stop.load(Ordering::Relaxed)
+                    || watch_task.pause.load(Ordering::Relaxed)
+                {
+                    watch_cancel.store(true, Ordering::Relaxed);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
+
+    let progress_task = t.clone();
+    let progress_eng = eng.clone();
+    let mut last_save = Instant::now();
+    let mut on_step = |step: &engines::ghost::M3U8TaskStep, file_size: u64| {
+        let total = if file_size > 0 { file_size } else { 100 };
+        let done = if file_size > 0 {
+            step.received_bytes.min(file_size)
+        } else {
+            step.progress.clamp(0.0, 100.0) as u64
+        };
+        progress_task.total.store(total, Ordering::Relaxed);
+        progress_task.done.store(done, Ordering::Relaxed);
+        progress_task.speed.store(step.speed, Ordering::Relaxed);
+        if last_save.elapsed() >= Duration::from_millis(400) {
+            last_save = Instant::now();
+            progress_eng.save(&progress_task);
+        }
+    };
+    let main_result = engines::ghost::run_main_step_with_progress(
+        &mut task,
+        &runtime,
+        &config,
+        &ffmpeg_path,
+        cancel.clone(),
+        Some(&mut on_step),
+    );
+    if let Err(error) = main_result {
+        finished.store(true, Ordering::Relaxed);
+        fail_task(&eng, &t, error.to_string());
+        return true;
+    }
+
+    let main_completed = task.main_step.status == engines::ghost::TaskStatus::Completed;
+    let mut subtitle_error: Option<String> = None;
+    if main_completed {
+        for index in 0..task.subtitle_steps.len() {
+            let key = task.subtitle_steps[index].key();
+            if !task.subtitle_languages.contains(&key) {
+                continue;
+            }
+            if let Err(error) = engines::ghost::run_subtitle_step(
+                &mut task,
+                index,
+                &runtime,
+                &config,
+                &ffmpeg_path,
+                cancel.clone(),
+            ) {
+                subtitle_error = Some(error.to_string());
+                break;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+    }
+    finished.store(true, Ordering::Relaxed);
+
+    if let Some(error) = subtitle_error {
+        fail_task(&eng, &t, error);
+        return true;
+    }
+    t.speed.store(0, Ordering::Relaxed);
+    if cancel.load(Ordering::Relaxed)
+        || task.status == engines::ghost::TaskStatus::Paused
+        || task.status == engines::ghost::TaskStatus::Waiting
+    {
+        let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+        t.status.store(status, Ordering::Relaxed);
+    } else if task.status == engines::ghost::TaskStatus::Failed {
+        let message = task
+            .main_step
+            .error
+            .as_ref()
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "M3U8 下载失败".to_string());
+        fail_task(&eng, &t, message);
+        return true;
+    } else {
+        let size = task.file_size.max(1);
+        t.total.store(size, Ordering::Relaxed);
+        t.done.store(size, Ordering::Relaxed);
+        t.status.store(3, Ordering::Relaxed);
+    }
+    eng.save(&t);
+    true
+}
+
 fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
     let profile = engines::profile_for(&t.engine);
     let known = t.total.load(Ordering::Relaxed);
@@ -1507,6 +1648,9 @@ fn run_risuko_media_task(eng: Arc<Engine>, t: Arc<Task>) {
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     if t.engine == "gopeed" && t.kind != "video" {
         run_gopeed_task(eng, t);
+        return;
+    }
+    if t.engine == "ghost" && run_ghost_m3u8_task(eng.clone(), t.clone()) {
         return;
     }
     if t.engine == "ghost" && t.kind != "video" {

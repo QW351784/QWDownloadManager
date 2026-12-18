@@ -1755,6 +1755,18 @@ pub fn run_main_step(
     ffmpeg_path: &str,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), TaskError> {
+    run_main_step_with_progress(task, runtime, config, ffmpeg_path, cancel, None)
+}
+
+/// 带逐行进度钩子的主步骤执行；`on_step(step, file_size)` 在每行输出解析后回调。
+pub fn run_main_step_with_progress(
+    task: &mut M3U8Task,
+    runtime: &super::m3u8_config::M3U8Runtime,
+    config: &M3U8Config,
+    ffmpeg_path: &str,
+    cancel: Arc<AtomicBool>,
+    mut on_step: Option<&mut dyn FnMut(&M3U8TaskStep, u64)>,
+) -> Result<(), TaskError> {
     let mut step = task.main_step.clone();
     step.set_status(TaskStatus::Running);
     step.task_is_live = task.is_live;
@@ -1877,6 +1889,9 @@ pub fn run_main_step(
             match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(line) => {
                     step.parse_output_line(&line, &mut task_file_size, true);
+                    if let Some(hook) = on_step.as_deref_mut() {
+                        hook(&step, task_file_size);
+                    }
                     output.push_str(&line);
                     output.push('\n');
                 }
@@ -2378,14 +2393,23 @@ exit 0
             DrmInfo::default(),
         );
         let runtime = super::super::m3u8_config::M3U8Runtime::new(dir.path()).with_path(binary);
-        run_main_step(
+        let mut hook_calls = 0usize;
+        let mut hook_total = 0u64;
+        let mut hook = |_step: &M3U8TaskStep, size: u64| {
+            hook_calls += 1;
+            hook_total = size;
+        };
+        run_main_step_with_progress(
             &mut task,
             &runtime,
             &M3U8Config::default(),
             "",
             Arc::new(AtomicBool::new(false)),
+            Some(&mut hook),
         )
         .unwrap();
+        assert!(hook_calls >= 1);
+        assert_eq!(hook_total, 4 * 1024 * 1024);
         assert_eq!(task.main_step.status, TaskStatus::Completed);
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(task.main_step.progress, 100.0);

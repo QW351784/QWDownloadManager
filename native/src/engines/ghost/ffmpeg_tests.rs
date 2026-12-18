@@ -532,12 +532,21 @@ fn relink_accepts_http_task_with_same_size() {
 fn canceling_ffmpeg_process_marks_task_paused() {
     use std::os::unix::fs::PermissionsExt;
     let mp4 = build_progressive_mp4(true, 0);
-    let server = RangeServer::start(mp4, "video/mp4", "v.mp4");
+    let server = RangeServer::start(mp4.clone(), "video/mp4", "v.mp4");
     let dir = tempfile::tempdir().unwrap();
     let mut task = parse_video(&server.url("/media"), dir.path()).unwrap();
     task.set_time_range(2, 6);
+    // 预先落好视频资源并标记完成，让测试只覆盖 FFmpeg 子进程取消路径，
+    // 避免本地 HTTP 资源下载偶发阻塞吞掉 300ms 取消窗口。
+    let video_path = task.video_step.output_path();
+    if let Some(parent) = video_path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&video_path, &mp4).unwrap();
+    task.video_step.http.base.set_status(TaskStatus::Completed);
     let script = dir.path().join("slow_ffmpeg");
-    fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    // 纯 shell 内建死循环：被 SIGKILL 后不会留下继承 stdout/stderr 的子进程。
+    fs::write(&script, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
     let mut permissions = fs::metadata(&script).unwrap().permissions();
     permissions.set_mode(0o755);
     fs::set_permissions(&script, permissions).unwrap();
