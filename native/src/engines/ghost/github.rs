@@ -363,6 +363,8 @@ impl Default for GitHubParser {
 }
 
 impl GitHubParser {
+    pub const PRIORITY: i32 = 75;
+
     pub fn new() -> Self {
         Self::default()
     }

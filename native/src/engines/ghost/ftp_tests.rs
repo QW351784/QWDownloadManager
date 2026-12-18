@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ServerEncoding {
+pub(crate) enum ServerEncoding {
     Utf8,
     Gbk,
 }
@@ -20,17 +20,17 @@ impl Default for ServerEncoding {
 }
 
 #[derive(Clone)]
-struct FtpServerConfig {
-    files: BTreeMap<String, Vec<u8>>,
-    banner: String,
-    encoding: ServerEncoding,
-    supports_utf8: bool,
-    supports_mlst: bool,
-    supports_list: bool,
-    supports_size: bool,
-    supports_rest: bool,
-    credentials: Option<(String, String)>,
-    stall_banner: bool,
+pub(crate) struct FtpServerConfig {
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
+    pub(crate) banner: String,
+    pub(crate) encoding: ServerEncoding,
+    pub(crate) supports_utf8: bool,
+    pub(crate) supports_mlst: bool,
+    pub(crate) supports_list: bool,
+    pub(crate) supports_size: bool,
+    pub(crate) supports_rest: bool,
+    pub(crate) credentials: Option<(String, String)>,
+    pub(crate) stall_banner: bool,
 }
 
 impl Default for FtpServerConfig {
@@ -50,14 +50,14 @@ impl Default for FtpServerConfig {
     }
 }
 
-struct TestFtpServer {
+pub(crate) struct TestFtpServer {
     port: u16,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl TestFtpServer {
-    fn start(config: FtpServerConfig) -> Self {
+    pub(crate) fn start(config: FtpServerConfig) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -88,7 +88,7 @@ impl TestFtpServer {
         }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("ftp://127.0.0.1:{}{}", self.port, path)
     }
 }
@@ -406,7 +406,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<FtpServerConfig>) -> io::Res
     Ok(())
 }
 
-fn files_map(entries: &[(&str, &[u8])]) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn files_map(entries: &[(&str, &[u8])]) -> BTreeMap<String, Vec<u8>> {
     entries
         .iter()
         .map(|(path, data)| (path.to_string(), data.to_vec()))

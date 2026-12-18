@@ -2149,3 +2149,8 @@ impl FtpParser {
 #[cfg(test)]
 #[path = "ftp_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::{
+    files_map as test_files_map, FtpServerConfig as TestFtpServerConfig, TestFtpServer,
+};

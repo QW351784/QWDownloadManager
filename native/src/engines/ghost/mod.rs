@@ -21,6 +21,7 @@ pub mod m3u8_proxy;
 pub mod m3u8_task;
 pub mod m3u8_vimeo;
 pub mod pack;
+pub mod parser_chain;
 pub mod runner;
 pub mod task;
 pub mod wrapped_link;
@@ -87,6 +88,9 @@ pub use m3u8_task::{
 };
 pub use m3u8_vimeo::{build_vimeo_files, match_vimeo_playlist, write_vimeo_files};
 pub use pack::{build_step, build_task, probe, HttpParser};
+pub use parser_chain::{
+    matched_parsers, plan_parse, GhostParserId, ParserChainConfig, PARSER_CHAIN_ORDER,
+};
 pub use runner::{RunHooks, RunOutcome};
 pub use task::{
     MergeTaskOptions, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions,

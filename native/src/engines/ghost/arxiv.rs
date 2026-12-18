@@ -380,6 +380,8 @@ impl ArxivTask {
 pub struct ArxivParser;
 
 impl ArxivParser {
+    pub const PRIORITY: i32 = 80;
+
     pub fn new() -> Self {
         Self
     }

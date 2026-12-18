@@ -721,35 +721,24 @@ fn fail_task(eng: &Arc<Engine>, t: &Arc<Task>, message: impl Into<String>) {
     eng.save(t);
 }
 
-/// Ghost 执行层接入：按上游 `HttpTask.run()` 的分片/断点/自动加速跑完整任务。
-/// Ghost `features/m3u8_pack` 统一任务入口：URL 匹配 m3u8/Vimeo 时调用逐行移植的解析与执行。
-/// 返回 `false` 表示当前 URL 不归 m3u8_pack，继续走原有 HTTP 管线。
-/// 对应上游 `m3u8_pack` 的执行段：options 已由 pack 链匹配（必要时带 probe 结果）。
-fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>, options: engines::ghost::TaskOptions) {
+/// 对应 `features/m3u8_pack` 的执行段：`M3U8Parser.parse(options)` 已在解析器链里完成，
+/// 这里把任务选项（保存的轨道/字幕/密钥等）应用到任务上，并跑主步骤与字幕步骤。
+fn execute_ghost_m3u8_task(
+    eng: Arc<Engine>,
+    t: Arc<Task>,
+    mut task: engines::ghost::M3U8Task,
+    config: engines::ghost::M3U8Config,
+) {
+    let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
     let saved_options = t
         .options
         .lock()
         .map(|value| value.clone())
         .unwrap_or_default();
-    let saved_value = serde_json::from_str::<Value>(&saved_options).ok();
-    t.status.store(1, Ordering::Relaxed);
-    let config = engines::ghost::current_m3u8_config();
-    let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
-    let mut task = match engines::ghost::parse_m3u8_options(
-        &options,
-        &config,
-        &runtime,
-        Some(t.name.as_str()),
-    ) {
-        Ok(task) => task,
-        Err(error) => {
-            fail_task(&eng, &t, error.to_string());
-            return;
-        }
-    };
-    if let Some(value) = saved_value {
+    if let Ok(value) = serde_json::from_str::<Value>(&saved_options) {
         engines::ghost::apply_m3u8_options(&mut task, &value);
     }
+    t.status.store(1, Ordering::Relaxed);
     let ffmpeg_path = engines::ghost::FFmpegRuntime::default().path();
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -858,8 +847,31 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>, options: engines::ghost::
     eng.save(&t);
 }
 
-/// Ghost 任务分发：先按 URL 匹配 m3u8，否则 probe 一次后按文件类型再匹配
-/// （对应上游 `feature_service._parse` 的 isProbed 二段式），最后落 HTTP。
+/// Ghost 解析器链配置（对应上游各 pack 的 `config.py` 开关；配置页尚未接入，
+/// 先取上游默认值：`githubConfig.enabled = false`、`arxivConfig.isEnabled = true`）。
+fn ghost_parser_chain_config() -> engines::ghost::ParserChainConfig {
+    engines::ghost::ParserChainConfig::default()
+}
+
+/// 该解析器是否已在 Rust 侧接入执行层（`run_ghost_parse_chain` 能真正把它跑起来）。
+fn ghost_parser_wired(parser: engines::ghost::GhostParserId) -> bool {
+    use engines::ghost::GhostParserId as Id;
+    matches!(
+        parser,
+        Id::WrappedLink | Id::GitHub | Id::M3U8 | Id::Ftp | Id::Http
+    )
+}
+
+/// 解析器链运行结果：`Done` 表示任务已走到终态；`Retry` 表示解析阶段失败、可按链回落。
+enum GhostParserRun {
+    Done,
+    Retry(String),
+}
+
+/// Ghost 统一任务入口，对应上游 `feature_service._parse(options)`：
+/// 先按 `priority` 稳定排序匹配全部解析器；未 probe 只跑 `matched[0]`，
+/// 已 probe 依次尝试并在解析失败时记「无法按内容解析，按普通文件下载」回落，
+/// 最后一个解析器的失败才让任务失败。
 fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
     let profile = engines::profile_for(&t.engine);
     let saved_options = t
@@ -877,7 +889,7 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
                 .collect()
         })
         .unwrap_or_default();
-    let mut options = engines::ghost::TaskOptions {
+    let options = engines::ghost::TaskOptions {
         url: t.url.clone(),
         output_folder: PathBuf::from(&t.dir),
         headers,
@@ -887,56 +899,178 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
         subworker_count: t.conns.min(profile.max_conns).max(1),
         file: None,
     };
-    if engines::ghost::match_m3u8_options(&options, false) {
-        run_ghost_m3u8_task(eng, t, options);
+    let config = ghost_parser_chain_config();
+    run_ghost_parse_chain(eng, t, options, &config);
+}
+
+fn run_ghost_parse_chain(
+    eng: Arc<Engine>,
+    t: Arc<Task>,
+    options: engines::ghost::TaskOptions,
+    config: &engines::ghost::ParserChainConfig,
+) {
+    let matched = engines::ghost::matched_parsers(&options, config);
+    if matched.is_empty() {
+        fail_task(&eng, &t, "不支持该链接");
         return;
     }
-    if t.total.load(Ordering::Relaxed) > 0 {
-        run_ghost_http_task(eng, t, None);
-        return;
-    }
-    // 对应 Ghost `features/http_pack/pack.py::probe`：bytes=1-1 偏移探测、
-    // 206/Content-Range 判定、bytes=0-0 回退与文件名校验；probe 结果同时用于二段匹配。
-    match engines::ghost::probe(&options) {
-        Ok(remote) => {
-            options.file = Some(remote.clone());
-            if engines::ghost::match_m3u8_options(&options, true) {
-                run_ghost_m3u8_task(eng, t, options);
-                return;
+    // 未 probe 时上游只允许 matched[0]；如果它尚未接入执行层（arxiv/huggingface/zip/video），
+    // 按“解析失败回落”处理，继续尝试 matched 里后续的解析器（通常是 http）。
+    let end = if !options.is_probed() && ghost_parser_wired(matched[0]) {
+        1
+    } else {
+        matched.len()
+    };
+    let last = end - 1;
+    for (index, parser) in matched[..end].iter().enumerate() {
+        match ghost_run_parser(&eng, &t, *parser, &options, config) {
+            GhostParserRun::Done => return,
+            GhostParserRun::Retry(reason) => {
+                if index == last {
+                    fail_task(&eng, &t, reason);
+                    return;
+                }
+                eprintln!(
+                    "无法按内容解析，按普通文件下载 {}（{}）：{}",
+                    options.url,
+                    parser.parser_id(),
+                    reason
+                );
             }
-            run_ghost_http_task(eng, t, Some(remote));
         }
-        Err(error) => fail_task(&eng, &t, error.to_string()),
     }
 }
 
-fn run_ghost_http_task(eng: Arc<Engine>, t: Arc<Task>, probed: Option<engines::ghost::RemoteFile>) {
-    let profile = engines::profile_for(&t.engine);
-    let known = t.total.load(Ordering::Relaxed);
-    let mut last_modified = String::new();
-    let (mut total, ranges) = if known == 0 {
-        match probed {
-            Some(remote) => {
-                last_modified = remote.last_modified;
-                (remote.file_size, remote.can_use_range_requests)
+fn ghost_run_parser(
+    eng: &Arc<Engine>,
+    t: &Arc<Task>,
+    parser: engines::ghost::GhostParserId,
+    options: &engines::ghost::TaskOptions,
+    config: &engines::ghost::ParserChainConfig,
+) -> GhostParserRun {
+    use engines::ghost::GhostParserId as Id;
+    match parser {
+        Id::WrappedLink => {
+            // 对应上游 `WrappedLinkParser.parse`：解包后 `self.pack.parse` 重新走整条链。
+            match engines::ghost::WrappedLinkParser::new().unwrap_options(options) {
+                Ok(inner) => run_ghost_parse_chain(eng.clone(), t.clone(), inner, config),
+                Err(error) => return GhostParserRun::Retry(error.to_string()),
             }
-            None => (known, true),
+            GhostParserRun::Done
         }
-    } else {
-        (known, true)
-    };
+        Id::M3U8 => {
+            let m3u8_config = engines::ghost::current_m3u8_config();
+            let runtime = engines::ghost::M3U8Runtime::new(m3u8_config.install_folder.clone());
+            match engines::ghost::parse_m3u8_options(
+                options,
+                &m3u8_config,
+                &runtime,
+                Some(t.name.as_str()),
+            ) {
+                Ok(task) => {
+                    execute_ghost_m3u8_task(eng.clone(), t.clone(), task, m3u8_config);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::Http => {
+            if !options.is_probed() {
+                // 对应上游 `HttpParser.parse`：未 probe → probe → `self.pack.parse(已 probe)` 回到链上。
+                if t.total.load(Ordering::Relaxed) > 0 {
+                    // 续传路径：任务表已有总大小，沿用原行为不再探测。
+                    run_ghost_http_task(eng.clone(), t.clone(), None, &options.url);
+                    return GhostParserRun::Done;
+                }
+                match engines::ghost::probe(options) {
+                    Ok(remote) => {
+                        let mut probed = options.clone();
+                        probed.file = Some(remote);
+                        run_ghost_parse_chain(eng.clone(), t.clone(), probed, config);
+                        return GhostParserRun::Done;
+                    }
+                    Err(error) => fail_task(eng, t, error.to_string()),
+                }
+                return GhostParserRun::Done;
+            }
+            run_ghost_http_task(eng.clone(), t.clone(), options.file.clone(), &options.url);
+            GhostParserRun::Done
+        }
+        Id::GitHub => {
+            let mut github = config.github.clone();
+            match github.parse(options) {
+                Ok(mut task) => {
+                    let total = task.task.file_size;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    match task.step.run(hooks) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            t.done
+                                .store(task.step.step.base.received_bytes, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::Ftp => {
+            let parser = engines::ghost::FtpParser::new();
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    let total = task.task.file_size;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    // 对应上游 `setStatus(Running)`：FtpTask::run 只执行 Running 状态下的待办步骤。
+                    task.set_status(engines::ghost::TaskStatus::Running);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    match task.run(hooks) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            let received: u64 =
+                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            t.done.store(received, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        other => GhostParserRun::Retry(format!("{} 尚未接入执行层", other.parser_id())),
+    }
+}
 
-    let mut step = engines::ghost::HttpTaskStep::new(0);
-    step.url = t.url.clone();
-    step.file_size = total as i64;
-    step.can_use_range_requests = ranges && total > 0;
-    step.subworker_count = t.conns.min(profile.max_conns).max(1);
-    step.user_agent = profile.user_agent.to_string();
-    step.last_modified = last_modified;
-    step.task_output_path = PathBuf::from(&t.dir).join(&t.name);
-    t.total.store(total, Ordering::Relaxed);
-    t.status.store(1, Ordering::Relaxed);
-
+/// 把 Ghost 执行层的 `RunHooks` 映射到任务表：限速、暂停/取消、每秒进度与落库。
+fn ghost_run_hooks(eng: Arc<Engine>, t: Arc<Task>) -> engines::ghost::RunHooks {
     let chunk = Arc::new(AtomicU64::new(0));
     let report_chunk = chunk.clone();
     let report_speed: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |bytes: u64| {
@@ -962,26 +1096,61 @@ fn run_ghost_http_task(eng: Arc<Engine>, t: Arc<Task>, probed: Option<engines::g
     });
 
     let progress_task = t.clone();
-    let progress_eng = eng.clone();
-    let progress_total = total;
+    let progress_eng = eng;
     let progress: Arc<dyn Fn(u64, u64, f64) + Send + Sync> =
         Arc::new(move |received: u64, speed: u64, percent: f64| {
             progress_task.done.store(received, Ordering::Relaxed);
             progress_task.speed.store(speed, Ordering::Relaxed);
-            if percent >= 100.0 && progress_total > 0 {
-                progress_task.done.store(progress_total, Ordering::Relaxed);
+            let total = progress_task.total.load(Ordering::Relaxed);
+            if percent >= 100.0 && total > 0 {
+                progress_task.done.store(total, Ordering::Relaxed);
             }
             progress_eng.save(&progress_task);
         });
 
-    let hooks = engines::ghost::RunHooks {
+    engines::ghost::RunHooks {
         report_speed,
         wait_speed_limit,
         cancelled,
         progress,
         auto_speed_up: true,
+    }
+}
+
+fn run_ghost_http_task(
+    eng: Arc<Engine>,
+    t: Arc<Task>,
+    probed: Option<engines::ghost::RemoteFile>,
+    url: &str,
+) {
+    let profile = engines::profile_for(&t.engine);
+    let known = t.total.load(Ordering::Relaxed);
+    let mut last_modified = String::new();
+    let (mut total, ranges) = if known == 0 {
+        match probed {
+            Some(remote) => {
+                last_modified = remote.last_modified;
+                (remote.file_size, remote.can_use_range_requests)
+            }
+            None => (known, true),
+        }
+    } else {
+        (known, true)
     };
 
+    let mut step = engines::ghost::HttpTaskStep::new(0);
+    // 包裹链接/重定向后实际下载地址是解析链里的 options.url，不一定是任务表里的原始 URL。
+    step.url = url.to_string();
+    step.file_size = total as i64;
+    step.can_use_range_requests = ranges && total > 0;
+    step.subworker_count = t.conns.min(profile.max_conns).max(1);
+    step.user_agent = profile.user_agent.to_string();
+    step.last_modified = last_modified;
+    step.task_output_path = PathBuf::from(&t.dir).join(&t.name);
+    t.total.store(total, Ordering::Relaxed);
+    t.status.store(1, Ordering::Relaxed);
+
+    let hooks = ghost_run_hooks(eng.clone(), t.clone());
     let outcome = step.run(hooks);
     match outcome {
         Ok(engines::ghost::RunOutcome::Completed) => {
@@ -3324,5 +3493,177 @@ mod tests {
         let got = std::fs::read(download_dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 本地 Range 测试源：探测（bytes=1-1）与分片下载共用。
+    fn serve_ghost_range_body(
+        body: Vec<u8>,
+    ) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let mut start = 0usize;
+                    let mut end = body.len() - 1;
+                    let mut partial = false;
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            let mut it = spec.split('-');
+                            start = it.next().unwrap_or("0").parse().unwrap_or(0);
+                            end = it
+                                .next()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(body.len() - 1);
+                            end = end.min(body.len() - 1);
+                            partial = true;
+                        }
+                    }
+                    if start > end || start >= body.len() {
+                        let _ = req.respond(tiny_http::Response::empty(416));
+                        continue;
+                    }
+                    let slice = body[start..=end].to_vec();
+                    let mut resp = tiny_http::Response::from_data(slice)
+                        .with_header(
+                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                                .unwrap(),
+                        )
+                        .with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Type"[..],
+                                &b"application/octet-stream"[..],
+                            )
+                            .unwrap(),
+                        );
+                    if partial {
+                        resp = resp.with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {}-{}/{}", start, end, body.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+        (addr, stop, th)
+    }
+
+    #[test]
+    fn ghost_chain_unwraps_thunder_link_and_downloads_http() {
+        use base64::Engine as _;
+        let body: Vec<u8> = (0..40_000u32).map(|i| (i % 241) as u8).collect();
+        let (addr, stop, th) = serve_ghost_range_body(body.clone());
+        let inner = format!("{addr}/inner.bin");
+        let wrapped = format!(
+            "thunder://{}",
+            base64::engine::general_purpose::STANDARD.encode(format!("AA{inner}ZZ").as_bytes())
+        );
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-chain-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &wrapped,
+            dir.to_str().unwrap(),
+            "inner.bin",
+            4,
+            "http",
+            "ghost",
+        );
+        eng.start(id);
+        let mut done = false;
+        for _ in 0..120 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            if t.status.load(Ordering::Relaxed) == 3 {
+                done = true;
+                break;
+            }
+            if t.status.load(Ordering::Relaxed) == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert!(done, "thunder task did not finish: {:?}", eng.list());
+        assert_eq!(std::fs::read(dir.join("inner.bin")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_chain_rejects_unsupported_scheme() {
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-chain-bad-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567",
+            dir.to_str().unwrap(),
+            "magnet.bin",
+            4,
+            "http",
+            "ghost",
+        );
+        eng.start(id);
+        let mut status = 1;
+        for _ in 0..60 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            if status == 4 {
+                assert_eq!(*t.error.lock().unwrap(), "不支持该链接");
+                break;
+            }
+        }
+        assert_eq!(status, 4, "magnet link should fail as unsupported");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_chain_runs_ftp_task() {
+        use engines::ghost::ftp::{test_files_map, TestFtpServer, TestFtpServerConfig};
+        let content: Vec<u8> = (0..120_000u32).map(|i| (i % 239) as u8).collect();
+        let server = TestFtpServer::start(TestFtpServerConfig {
+            files: test_files_map(&[("/pub/data.bin", &content)]),
+            ..TestFtpServerConfig::default()
+        });
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-ftp-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &server.url("/pub/data.bin"),
+            dir.to_str().unwrap(),
+            "data.bin",
+            4,
+            "http",
+            "ghost",
+        );
+        eng.start(id);
+        let mut status = 1;
+        let mut error = String::new();
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            error = t.error.lock().unwrap().clone();
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        assert_eq!(status, 3, "ftp chain task failed: {error}");
+        assert_eq!(std::fs::read(dir.join("data.bin")).unwrap(), content);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

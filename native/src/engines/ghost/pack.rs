@@ -512,6 +512,8 @@ pub fn build_resource_task(options: &ResourceTaskOptions) -> Result<BuiltHttpTas
 pub struct HttpParser;
 
 impl HttpParser {
+    pub const PRIORITY: i32 = 100;
+
     pub fn new() -> Self {
         Self
     }
