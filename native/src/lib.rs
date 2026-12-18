@@ -719,40 +719,14 @@ fn fail_task(eng: &Arc<Engine>, t: &Arc<Task>, message: impl Into<String>) {
 /// Ghost 执行层接入：按上游 `HttpTask.run()` 的分片/断点/自动加速跑完整任务。
 /// Ghost `features/m3u8_pack` 统一任务入口：URL 匹配 m3u8/Vimeo 时调用逐行移植的解析与执行。
 /// 返回 `false` 表示当前 URL 不归 m3u8_pack，继续走原有 HTTP 管线。
-fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
-    let profile = engines::profile_for(&t.engine);
+/// 对应上游 `m3u8_pack` 的执行段：options 已由 pack 链匹配（必要时带 probe 结果）。
+fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>, options: engines::ghost::TaskOptions) {
     let saved_options = t
         .options
         .lock()
         .map(|value| value.clone())
         .unwrap_or_default();
     let saved_value = serde_json::from_str::<Value>(&saved_options).ok();
-    let saved_headers: HashMap<String, String> = saved_value
-        .as_ref()
-        .and_then(|value| value.get("headers").and_then(|v| v.as_object()))
-        .map(|map| {
-            map.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut options = engines::ghost::TaskOptions {
-        url: t.url.clone(),
-        output_folder: PathBuf::from(&t.dir),
-        headers: saved_headers,
-        client_profile: "auto".to_string(),
-        user_agent: profile.user_agent.to_string(),
-        source_user_agent: String::new(),
-        subworker_count: t.conns.min(profile.max_conns).max(1),
-        file: None,
-    };
-    if !engines::ghost::match_m3u8_options(&options, false) {
-        // 上游先 probe 再匹配；这里只对无扩展名链接补探测，普通直链不多发请求。
-        match engines::ghost::probe_manifest_file(&options) {
-            Some(file) => options.file = Some(file),
-            None => return false,
-        }
-    }
     t.status.store(1, Ordering::Relaxed);
     let config = engines::ghost::current_m3u8_config();
     let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
@@ -765,7 +739,7 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
         Ok(task) => task,
         Err(error) => {
             fail_task(&eng, &t, error.to_string());
-            return true;
+            return;
         }
     };
     if let Some(value) = saved_value {
@@ -821,7 +795,7 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
     if let Err(error) = main_result {
         finished.store(true, Ordering::Relaxed);
         fail_task(&eng, &t, error.to_string());
-        return true;
+        return;
     }
 
     let main_completed = task.main_step.status == engines::ghost::TaskStatus::Completed;
@@ -852,7 +826,7 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
 
     if let Some(error) = subtitle_error {
         fail_task(&eng, &t, error);
-        return true;
+        return;
     }
     t.speed.store(0, Ordering::Relaxed);
     if cancel.load(Ordering::Relaxed)
@@ -869,7 +843,7 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
             .map(|error| error.to_string())
             .unwrap_or_else(|| "M3U8 下载失败".to_string());
         fail_task(&eng, &t, message);
-        return true;
+        return;
     } else {
         let size = task.file_size.max(1);
         t.total.store(size, Ordering::Relaxed);
@@ -877,35 +851,71 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
         t.status.store(3, Ordering::Relaxed);
     }
     eng.save(&t);
-    true
 }
 
+/// Ghost 任务分发：先按 URL 匹配 m3u8，否则 probe 一次后按文件类型再匹配
+/// （对应上游 `feature_service._parse` 的 isProbed 二段式），最后落 HTTP。
 fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
+    let profile = engines::profile_for(&t.engine);
+    let saved_options = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let saved_value = serde_json::from_str::<Value>(&saved_options).ok();
+    let headers: HashMap<String, String> = saved_value
+        .as_ref()
+        .and_then(|value| value.get("headers").and_then(|v| v.as_object()))
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut options = engines::ghost::TaskOptions {
+        url: t.url.clone(),
+        output_folder: PathBuf::from(&t.dir),
+        headers,
+        client_profile: "auto".to_string(),
+        user_agent: profile.user_agent.to_string(),
+        source_user_agent: String::new(),
+        subworker_count: t.conns.min(profile.max_conns).max(1),
+        file: None,
+    };
+    if engines::ghost::match_m3u8_options(&options, false) {
+        run_ghost_m3u8_task(eng, t, options);
+        return;
+    }
+    if t.total.load(Ordering::Relaxed) > 0 {
+        run_ghost_http_task(eng, t, None);
+        return;
+    }
+    // 对应 Ghost `features/http_pack/pack.py::probe`：bytes=1-1 偏移探测、
+    // 206/Content-Range 判定、bytes=0-0 回退与文件名校验；probe 结果同时用于二段匹配。
+    match engines::ghost::probe(&options) {
+        Ok(remote) => {
+            options.file = Some(remote.clone());
+            if engines::ghost::match_m3u8_options(&options, true) {
+                run_ghost_m3u8_task(eng, t, options);
+                return;
+            }
+            run_ghost_http_task(eng, t, Some(remote));
+        }
+        Err(error) => fail_task(&eng, &t, error.to_string()),
+    }
+}
+
+fn run_ghost_http_task(eng: Arc<Engine>, t: Arc<Task>, probed: Option<engines::ghost::RemoteFile>) {
     let profile = engines::profile_for(&t.engine);
     let known = t.total.load(Ordering::Relaxed);
     let mut last_modified = String::new();
     let (mut total, ranges) = if known == 0 {
-        // 对应 Ghost `features/http_pack/pack.py::probe`：bytes=1-1 偏移探测、
-        // 206/Content-Range 判定、bytes=0-0 回退与文件名校验。
-        let options = engines::ghost::TaskOptions {
-            url: t.url.clone(),
-            output_folder: PathBuf::from(&t.dir),
-            headers: std::collections::HashMap::new(),
-            client_profile: "auto".to_string(),
-            user_agent: profile.user_agent.to_string(),
-            source_user_agent: String::new(),
-            subworker_count: t.conns.min(profile.max_conns).max(1),
-            file: None,
-        };
-        match engines::ghost::probe(&options) {
-            Ok(remote) => {
+        match probed {
+            Some(remote) => {
                 last_modified = remote.last_modified;
                 (remote.file_size, remote.can_use_range_requests)
             }
-            Err(error) => {
-                fail_task(&eng, &t, error.to_string());
-                return;
-            }
+            None => (known, true),
         }
     } else {
         (known, true)
@@ -1712,9 +1722,6 @@ fn run_risuko_media_task(eng: Arc<Engine>, t: Arc<Task>) {
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     if t.engine == "gopeed" && t.kind != "video" {
         run_gopeed_task(eng, t);
-        return;
-    }
-    if t.engine == "ghost" && run_ghost_m3u8_task(eng.clone(), t.clone()) {
         return;
     }
     if t.engine == "ghost" && t.kind != "video" {

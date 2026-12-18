@@ -312,17 +312,36 @@ impl M3U8Runtime {
             .map(|asset| asset.name.clone())
             .collect();
         let asset_name = self.select_asset(&names)?.to_string();
-        std::fs::create_dir_all(&self.install_folder)
-            .map_err(|error| TaskError::new(error.to_string()))?;
-        let archive = self.install_folder.join(&asset_name);
-        fetch_release_asset(
-            M3U8_REPO,
-            Some(M3U8_MIRROR_REPO),
+        self.install_release(
             &release.version,
             &asset_name,
-            &archive,
             on_progress,
-        )?;
+            &mut |tag, asset, path, progress| {
+                fetch_release_asset(
+                    M3U8_REPO,
+                    Some(M3U8_MIRROR_REPO),
+                    tag,
+                    asset,
+                    path,
+                    progress,
+                )
+                .map(|_| ())
+            },
+        )
+    }
+
+    /// 安装流程本体：下载实现可注入，测试用本地压缩包替换网络。
+    pub fn install_release(
+        &self,
+        tag: &str,
+        asset_name: &str,
+        on_progress: &mut dyn FnMut(f64),
+        fetch: &mut dyn FnMut(&str, &str, &Path, &mut dyn FnMut(f64)) -> Result<(), TaskError>,
+    ) -> Result<(), TaskError> {
+        std::fs::create_dir_all(&self.install_folder)
+            .map_err(|error| TaskError::new(error.to_string()))?;
+        let archive = self.install_folder.join(asset_name);
+        fetch(tag, asset_name, &archive, on_progress)?;
         install_archive(&archive, &self.install_folder)
     }
 }
@@ -837,6 +856,65 @@ mod tests {
             safe_member_path(Path::new("/safe"), "bin/tool").unwrap(),
             Some(PathBuf::from("/safe/bin/tool"))
         );
+    }
+
+    #[test]
+    fn install_release_extracts_zip_and_reports_progress() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("release.zip");
+        {
+            let file = File::create(&source).unwrap();
+            let mut writer = ZipWriter::new(file);
+            writer
+                .start_file(M3U8_BINARY_NAME, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"nm3u8dlre-binary").unwrap();
+            writer.finish().unwrap();
+        }
+        let runtime = M3U8Runtime::new(dir.path().join("install"));
+        let mut progress = Vec::new();
+        let payload = source.clone();
+        let mut fetch =
+            |tag: &str, asset: &str, target: &Path, on_progress: &mut dyn FnMut(f64)| {
+                assert_eq!(tag, "v9.9.9");
+                assert_eq!(asset, "release.zip");
+                on_progress(0.25);
+                std::fs::copy(&payload, target)
+                    .map_err(|error| TaskError::new(error.to_string()))?;
+                on_progress(1.0);
+                Ok(())
+            };
+        runtime
+            .install_release(
+                "v9.9.9",
+                "release.zip",
+                &mut |value| progress.push(value),
+                &mut fetch,
+            )
+            .unwrap();
+        assert_eq!(progress, vec![0.25, 1.0]);
+        let binary = runtime.installed_paths().pop().unwrap();
+        assert_eq!(std::fs::read(&binary).unwrap(), b"nm3u8dlre-binary");
+        assert!(!runtime.install_folder.join("release.zip").exists());
+    }
+
+    #[test]
+    fn install_release_propagates_fetch_error_and_stops_before_extract() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = M3U8Runtime::new(dir.path().join("install"));
+        let mut fetch =
+            |_tag: &str, _asset: &str, _target: &Path, _on_progress: &mut dyn FnMut(f64)| {
+                Err(TaskError::new("网络不可用"))
+            };
+        let error = runtime
+            .install_release("v1", "x.zip", &mut |_| {}, &mut fetch)
+            .unwrap_err();
+        assert!(error.to_string().contains("网络不可用"));
+        assert!(!runtime.installed_paths().pop().unwrap().exists());
     }
 
     #[cfg(unix)]
