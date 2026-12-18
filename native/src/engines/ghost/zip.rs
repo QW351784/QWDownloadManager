@@ -808,6 +808,13 @@ impl ZipTask {
         self.update_status();
     }
 
+    /// 任务名覆盖（应用侧新建任务时填写的文件名）：同步归档/解压输出路径。
+    pub fn set_name(&mut self, name: &str) {
+        self.task.set_name(name);
+        self.sync_base();
+        self.update_status();
+    }
+
     pub fn to_display_path(&self, entry: &ZipEntry) -> String {
         entry.relative_path.clone()
     }

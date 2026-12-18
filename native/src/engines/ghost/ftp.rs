@@ -1920,6 +1920,13 @@ impl FtpTask {
         self.update_status();
     }
 
+    /// 任务名覆盖（应用侧新建任务时填写的文件名）：同步各步骤输出路径。
+    pub fn set_name(&mut self, name: &str) {
+        self.task.set_name(name);
+        self.sync_base();
+        self.update_status();
+    }
+
     pub fn to_file_path(&self, file_index: Option<i32>) -> PathBuf {
         self.task.to_file_path(file_index)
     }

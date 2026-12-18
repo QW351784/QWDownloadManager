@@ -347,6 +347,17 @@ pub struct GitHubTask {
     pub step: GitHubHttpTaskStep,
 }
 
+impl GitHubTask {
+    /// 任务名覆盖（应用侧新建任务时填写的文件名）：同步步骤输出路径。
+    pub fn set_name(&mut self, name: &str) {
+        self.task.set_name(name);
+        let output = self.task.output_path();
+        self.step.step.task_output_path = output.clone();
+        self.step.step.base.output_path = output.to_string_lossy().to_string();
+        self.task.steps = vec![self.step.step.base.clone()];
+    }
+}
+
 /// 对应 `pack.py::GitHubParser`。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

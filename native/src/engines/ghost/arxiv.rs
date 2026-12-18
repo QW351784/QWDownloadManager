@@ -376,6 +376,12 @@ impl ArxivTask {
         self.task.update_status();
     }
 
+    /// 任务名覆盖（应用侧新建任务时填写的文件名）：同步主步骤与侧车输出路径。
+    pub fn set_name(&mut self, name: &str) {
+        self.task.set_name(name);
+        self.sync_output_paths();
+    }
+
     /// 把运行中步骤的状态同步回模型层（与 FtpTask/HuggingFaceTask 的 `sync_base` 一致）。
     pub fn sync_base(&mut self) {
         for index in 0..self.steps.len() {

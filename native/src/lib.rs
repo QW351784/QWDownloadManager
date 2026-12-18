@@ -1008,6 +1008,11 @@ fn ghost_run_parser(
             let mut github = config.github.clone();
             match github.parse(options) {
                 Ok(mut task) => {
+                    // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
+                    // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
                     let total = task.task.file_size;
                     t.total.store(total, Ordering::Relaxed);
                     t.status.store(1, Ordering::Relaxed);
@@ -1041,6 +1046,11 @@ fn ghost_run_parser(
             let parser = engines::ghost::FtpParser::new();
             match parser.parse(options) {
                 Ok(mut task) => {
+                    // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
+                    // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
                     let total = task.task.file_size;
                     t.total.store(total, Ordering::Relaxed);
                     t.status.store(1, Ordering::Relaxed);
@@ -1077,6 +1087,11 @@ fn ghost_run_parser(
             let parser = engines::ghost::HuggingFaceParser::new(config.huggingface.clone());
             match parser.parse(options) {
                 Ok(mut task) => {
+                    // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
+                    // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
                     let total = task.task.file_size;
                     t.total.store(total, Ordering::Relaxed);
                     t.status.store(1, Ordering::Relaxed);
@@ -1112,6 +1127,11 @@ fn ghost_run_parser(
             let parser = engines::ghost::ArxivParser::new();
             match parser.parse(options) {
                 Ok(mut task) => {
+                    // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
+                    // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
                     // 保存的源码/BibTeX 勾选对应上游 `ArxivTask.setOptions`。
                     let saved = t
                         .options
@@ -1158,6 +1178,11 @@ fn ghost_run_parser(
             let parser = engines::ghost::ZipParser::new();
             match parser.parse(options) {
                 Ok(mut task) => {
+                    // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
+                    // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
                     let total = task.task.file_size;
                     t.total.store(total, Ordering::Relaxed);
                     t.status.store(1, Ordering::Relaxed);
@@ -1194,6 +1219,11 @@ fn ghost_run_parser(
             let parser = engines::ghost::VideoParser::new();
             match parser.parse(options) {
                 Ok(mut task) => {
+                    // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
+                    // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
                     let total = task.task.file_size;
                     t.total.store(total, Ordering::Relaxed);
                     t.status.store(1, Ordering::Relaxed);
@@ -4010,6 +4040,15 @@ mod tests {
         file_name: &str,
         dir_name: &str,
     ) -> (u8, String, std::path::PathBuf) {
+        run_ghost_chain_local_named(body, file_name, file_name, dir_name)
+    }
+
+    fn run_ghost_chain_local_named(
+        body: Vec<u8>,
+        file_name: &str,
+        task_name: &str,
+        dir_name: &str,
+    ) -> (u8, String, std::path::PathBuf) {
         let (addr, stop, th) = serve_ghost_range_body(body);
         let dir = std::env::temp_dir().join(format!("qwget-{dir_name}-{}", now_ms()));
         let _ = std::fs::create_dir_all(&dir);
@@ -4018,7 +4057,7 @@ mod tests {
         let id = eng.add(
             &format!("{addr}/{file_name}"),
             dir.to_str().unwrap(),
-            file_name,
+            task_name,
             4,
             "http",
             "ghost",
@@ -4038,6 +4077,46 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         let _ = th.join();
         (status, error, dir)
+    }
+
+    #[test]
+    fn ghost_chain_respects_custom_task_name() {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+        // 压缩包：探测名 archive.zip，但应用侧填写了 custom.zip，应落盘 custom.zip。
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            writer
+                .start_file("readme.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"custom name zip").unwrap();
+            writer.finish().unwrap();
+        }
+        let archive = cursor.into_inner();
+        let (status, error, dir) = run_ghost_chain_local_named(
+            archive.clone(),
+            "archive.zip",
+            "custom.zip",
+            "ghost-name-zip",
+        );
+        assert_eq!(status, 3, "custom-name zip failed: {error}");
+        assert_eq!(std::fs::read(dir.join("custom.zip")).unwrap(), archive);
+        assert!(!dir.join("archive.zip").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 视频：探测名 clip.mp4，任务名 renamed.mp4，应落盘 renamed.mp4。
+        let body = engines::ghost::ffmpeg::build_progressive_mp4(true, 0);
+        let (status, error, dir) = run_ghost_chain_local_named(
+            body.clone(),
+            "clip.mp4",
+            "renamed.mp4",
+            "ghost-name-video",
+        );
+        assert_eq!(status, 3, "custom-name video failed: {error}");
+        assert_eq!(std::fs::read(dir.join("renamed.mp4")).unwrap(), body);
+        assert!(!dir.join("clip.mp4").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

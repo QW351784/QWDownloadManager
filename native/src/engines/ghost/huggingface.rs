@@ -592,6 +592,13 @@ impl HuggingFaceTask {
         self.update_status()
     }
 
+    /// 任务名覆盖（应用侧新建任务时填写的文件名）：同步各文件输出路径。
+    pub fn set_name(&mut self, name: &str) {
+        self.task.set_name(name);
+        self.sync_base();
+        self.update_status();
+    }
+
     pub fn pending_steps(&self) -> Vec<usize> {
         if self.task.status != TaskStatus::Running {
             return Vec::new();
