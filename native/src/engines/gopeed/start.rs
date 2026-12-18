@@ -309,6 +309,24 @@ fn start_inner(
     progress.downloaded.store(0, Ordering::SeqCst);
 
     if meta.resource.range || meta.range_pending {
+        // 跨进程续传：目标文件旁有校验器一致的 `.gopeed` 快照时按剩余区间恢复。
+        // 必须在 `prefetch.finish` 之前判断——它会 truncate 目标文件，覆盖已下字节。
+        // 对应上游 Restore 后带着 saved connections 重新 Start。
+        let resume = if size > 0 {
+            crate::engines::gopeed::resume::load_resumable(target, size, &meta.if_range)
+        } else {
+            None
+        };
+        if let Some(snapshot) = resume {
+            drop(prefetch);
+            drop(response);
+            progress.set_prefetched(snapshot.downloaded());
+            return crate::engines::gopeed::range::start_ranges_resume(
+                &meta.req, &meta, config, target, progress, cancelled, options, snapshot,
+            );
+        }
+        // 没有可恢复快照：清掉可能残留的旧快照，再按预取前缀正常开始。
+        crate::engines::gopeed::resume::remove_snapshot(target);
         // Range 路径：先把 Resolve 预取到的前缀拷进目标文件，再从该偏移分段。
         // 对应上游 `stopPrefetchAndCopyData` + `resolveDataPos`。
         let mut start_offset = 0i64;
@@ -332,6 +350,8 @@ fn start_inner(
         );
     }
 
+    // 非 Range 服务无法按区间续传：丢弃可能残留的快照。
+    crate::engines::gopeed::resume::remove_snapshot(target);
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)

@@ -404,7 +404,10 @@ impl Engine {
     }
 
     pub fn pause(&self, id: i64) {
-        if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
+        // 注意：不能把取锁写在 `if let` 条件里——临时 MutexGuard 会活到整个 if 块结束，
+        // 块内再碰 self.tasks 就会自锁。下面几个方法都在独立语句里克隆出任务。
+        let task = self.tasks.lock().unwrap().get(&id).cloned();
+        if let Some(t) = task {
             if t.status.load(Ordering::Relaxed) == 1 {
                 t.pause.store(true, Ordering::Relaxed);
             }
@@ -412,7 +415,8 @@ impl Engine {
     }
 
     pub fn resume(self: &Arc<Self>, id: i64) {
-        if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
+        let task = self.tasks.lock().unwrap().get(&id).cloned();
+        if let Some(t) = task {
             if t.status.load(Ordering::Relaxed) == 0
                 || t.status.load(Ordering::Relaxed) == 2
                 || t.status.load(Ordering::Relaxed) == 4
@@ -423,13 +427,16 @@ impl Engine {
     }
 
     pub fn cancel(&self, id: i64, delete_file: bool) {
-        if let Some(t) = self.tasks.lock().unwrap().get(&id).cloned() {
+        let task = self.tasks.lock().unwrap().get(&id).cloned();
+        if let Some(t) = task {
             t.stop.store(true, Ordering::Relaxed);
             t.pause.store(false, Ordering::Relaxed);
+            let p = PathBuf::from(&t.dir).join(&t.name);
             if delete_file {
-                let p = PathBuf::from(&t.dir).join(&t.name);
-                let _ = std::fs::remove_file(p);
+                let _ = std::fs::remove_file(&p);
             }
+            // 取消后不再保留续传快照（无论是否删除文件）。
+            engines::gopeed::remove_snapshot(&p);
             t.status.store(5, Ordering::Relaxed);
             let _ = self
                 .db
@@ -442,8 +449,10 @@ impl Engine {
     }
 
     pub fn remove(&self, id: i64) {
-        if let Some(t) = self.tasks.lock().unwrap().remove(&id) {
+        let task = self.tasks.lock().unwrap().remove(&id);
+        if let Some(t) = task {
             t.stop.store(true, Ordering::Relaxed);
+            engines::gopeed::remove_snapshot(&PathBuf::from(&t.dir).join(&t.name));
             let _ = self
                 .db
                 .lock()
@@ -1501,7 +1510,12 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
         }
         Err(error) => {
             if error.cancelled {
-                let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                let stopped = t.stop.load(Ordering::Relaxed);
+                let status = if stopped { 5 } else { 2 };
+                if stopped {
+                    // 用户取消：清掉暂停/中断时留下的续传快照。
+                    engines::gopeed::remove_snapshot(&target);
+                }
                 t.status.store(status, Ordering::Relaxed);
             } else {
                 fail_task(&eng, &t, error.to_string());
@@ -3565,6 +3579,201 @@ mod tests {
         );
         let got = std::fs::read(download_dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_gopeed_pause_and_resume_keeps_partial() {
+        use std::io::Read as _;
+        use std::sync::atomic::AtomicBool;
+
+        struct SlowBody {
+            data: Vec<u8>,
+            pos: usize,
+            chunk: usize,
+            delay: Duration,
+        }
+        impl std::io::Read for SlowBody {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                std::thread::sleep(self.delay);
+                let want = buf.len().min(self.chunk).min(self.data.len() - self.pos);
+                buf[..want].copy_from_slice(&self.data[self.pos..self.pos + want]);
+                self.pos += want;
+                Ok(want)
+            }
+        }
+
+        let body: Vec<u8> = (0..2_000_000u32).map(|i| (i % 249) as u8).collect();
+        let etag = "\"gopeed-http-etag\"";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let body2 = body.clone();
+        let seen2 = seen.clone();
+        let server_thread = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(100)) else {
+                    continue;
+                };
+                let body = body2.clone();
+                let seen = seen2.clone();
+                thread::spawn(move || {
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let total = body.len();
+                    let (start, end, partial) = match range
+                        .as_deref()
+                        .and_then(|value| value.strip_prefix("bytes="))
+                        .and_then(|spec| {
+                            let (a, b) = spec.split_once('-')?;
+                            let start: usize = a.parse().ok()?;
+                            let end: usize = if b.is_empty() {
+                                total - 1
+                            } else {
+                                b.parse().ok()?
+                            };
+                            Some((start, end.min(total - 1)))
+                        }) {
+                        Some((start, end)) => (start, end, true),
+                        None => (0, total - 1, false),
+                    };
+                    if let Some(value) = &range {
+                        seen.lock().unwrap().push(value.clone());
+                    }
+                    let slice = body[start..=end].to_vec();
+                    let len = slice.len();
+                    let mut headers = vec![
+                        tiny_http::Header::from_bytes("ETag", etag.as_bytes()).unwrap(),
+                        tiny_http::Header::from_bytes("Accept-Ranges", &b"bytes"[..]).unwrap(),
+                    ];
+                    if partial {
+                        headers.push(
+                            tiny_http::Header::from_bytes(
+                                "Content-Range",
+                                format!("bytes {start}-{end}/{}", body.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    let reader = SlowBody {
+                        data: slice,
+                        pos: 0,
+                        chunk: 8 * 1024,
+                        delay: Duration::from_millis(25),
+                    };
+                    let status = if partial { 206 } else { 200 };
+                    let resp = tiny_http::Response::new(
+                        tiny_http::StatusCode(status),
+                        headers,
+                        reader,
+                        Some(len),
+                        None,
+                    )
+                    .with_chunked_threshold(usize::MAX);
+                    let _ = req.respond(resp);
+                });
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("qwget-gopeed-pause-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{addr}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file.bin",
+            2,
+            "http",
+            "gopeed",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        let target = download_dir.join("file.bin");
+
+        // 第一趟：下到一部分后暂停，等 run_gopeed_task 收尾并留下快照。
+        let runner = {
+            let eng = eng.clone();
+            let task = task.clone();
+            thread::spawn(move || run_gopeed_task(eng, task))
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while task.done.load(Ordering::Relaxed) < 150_000 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            task.done.load(Ordering::Relaxed) >= 150_000,
+            "下载进度没有推进: {}",
+            task.done.load(Ordering::Relaxed)
+        );
+        thread::sleep(Duration::from_millis(550));
+        assert!(
+            engines::gopeed::read_snapshot(&target).is_some(),
+            "下载中应写出 .gopeed 续传快照"
+        );
+        eng.pause(id);
+        runner.join().unwrap();
+        assert_eq!(
+            task.status.load(Ordering::Relaxed),
+            2,
+            "暂停后状态应为 paused"
+        );
+        let saved = engines::gopeed::read_snapshot(&target).expect("暂停后应保留快照");
+        assert_eq!(saved.size, body.len() as i64);
+        assert_eq!(saved.validator, etag);
+        assert!(
+            saved.downloaded() > 0 && saved.downloaded() < body.len() as i64,
+            "快照进度应处于中间态: {}",
+            saved.downloaded()
+        );
+
+        // 第二趟：从暂停恢复，应只下剩余区间，不再从 0 开始。
+        seen.lock().unwrap().clear();
+        let resume_deadline = Instant::now() + Duration::from_secs(8);
+        eng.resume(id);
+        assert!(
+            Instant::now() < resume_deadline,
+            "eng.resume 不应阻塞调用线程"
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while task.status.load(Ordering::Relaxed) != 3 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            if task.status.load(Ordering::Relaxed) == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
+        assert_eq!(
+            task.status.load(Ordering::Relaxed),
+            3,
+            "恢复失败: {:?}",
+            task.error.lock().unwrap()
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(
+            engines::gopeed::read_snapshot(&target).is_none(),
+            "完成后应删除 .gopeed 快照"
+        );
+        let ranges = seen.lock().unwrap().clone();
+        assert!(!ranges.is_empty(), "恢复后应发出 Range 请求");
+        assert!(
+            !ranges.iter().any(|range| range == "bytes=0-"),
+            "恢复后不应从字节 0 重下: {ranges:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

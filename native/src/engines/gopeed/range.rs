@@ -27,6 +27,9 @@ use crate::engines::gopeed::fetcher::{
 use crate::engines::gopeed::helper::validate_range_response;
 use crate::engines::gopeed::http::{format_range_header, Config, RequestError};
 use crate::engines::gopeed::resolve::{build_client, send_once};
+use crate::engines::gopeed::resume::{
+    remove_snapshot, save_snapshot, RangeSpan, ResumeSnapshot, SNAPSHOT_VERSION,
+};
 use crate::engines::gopeed::start::{
     Progress, StartError, StartOptions, StartOutcome, ERR_INCOMPLETE_RESPONSE,
 };
@@ -229,12 +232,42 @@ pub fn start_ranges_at(
         cancelled,
         options,
         start_offset,
+        None,
     );
     // 上游 downloadLoop 的 defer：结束时按 UseServerCtime 回写文件时间。
     crate::engines::gopeed::start::apply_server_ctime(config, meta, target);
     result
 }
 
+/// 跨进程续传入口：按 `.gopeed` 快照里的剩余区间恢复连接，对应上游
+/// `Restore` 后重新 `Start`（校验器已由调用方核对一致）。
+#[allow(clippy::too_many_arguments)]
+pub fn start_ranges_resume(
+    req: &Request,
+    meta: &crate::engines::gopeed::resolve::ResolveMeta,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: Arc<AtomicBool>,
+    options: &StartOptions,
+    snapshot: ResumeSnapshot,
+) -> Result<StartOutcome, StartError> {
+    let result = start_ranges_inner(
+        req,
+        meta,
+        config,
+        target,
+        progress,
+        cancelled,
+        options,
+        0,
+        Some(snapshot),
+    );
+    crate::engines::gopeed::start::apply_server_ctime(config, meta, target);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
 fn start_ranges_inner(
     req: &Request,
     meta: &crate::engines::gopeed::resolve::ResolveMeta,
@@ -244,11 +277,41 @@ fn start_ranges_inner(
     cancelled: Arc<AtomicBool>,
     options: &StartOptions,
     start_offset: i64,
+    resume: Option<ResumeSnapshot>,
 ) -> Result<StartOutcome, StartError> {
     let size = meta.resource.size.max(0);
     let start_offset = start_offset.max(0);
+    let resume = resume.filter(|snapshot| {
+        snapshot.is_valid()
+            && snapshot.size == size
+            && !snapshot.validator.is_empty()
+            && snapshot.validator == meta.if_range
+            && start_offset == 0
+    });
     progress.total.store(size, Ordering::SeqCst);
-    progress.downloaded.store(start_offset, Ordering::SeqCst);
+    let initial_downloaded = match &resume {
+        Some(snapshot) => snapshot.downloaded(),
+        None => start_offset,
+    };
+    progress
+        .downloaded
+        .store(initial_downloaded, Ordering::SeqCst);
+
+    if let Some(snapshot) = &resume {
+        if snapshot.ranges.is_empty() && size > 0 {
+            // 剩余区间为空：文件已经完整，直接校验收尾。
+            progress.downloaded.store(size, Ordering::SeqCst);
+            verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
+            remove_snapshot(target);
+            progress.finish();
+            return Ok(StartOutcome {
+                downloaded: size,
+                size,
+                attempts: 1,
+                connections: 0,
+            });
+        }
+    }
 
     if size > 0 && start_offset >= size {
         // 预取已经把整份文件写完：无需再开连接，直接收尾校验。
@@ -272,7 +335,7 @@ fn start_ranges_inner(
         .create(true)
         .read(true)
         .write(true)
-        .truncate(start_offset == 0)
+        .truncate(start_offset == 0 && resume.is_none())
         .open(target)
         .map_err(|error| StartError::retryable(format!("open target file: {error}")))?;
     // 已知大小先按上游 `Touch` 预分配，避免多线程写尾部时反复扩文件。
@@ -296,10 +359,11 @@ fn start_ranges_inner(
         progress,
         cancelled,
         user_agent: config.user_agent.clone(),
-        if_range: if start_offset > 0 {
-            meta.if_range.clone()
-        } else {
-            String::new()
+        // 校验器来自 Resolve（强 ETag 优先，其次 Date+Last-Modified）：
+        // 既给 Range 请求钉 If-Range，也写进 `.gopeed` 快照供跨进程续传核对。
+        if_range: match &resume {
+            Some(snapshot) => snapshot.validator.clone(),
+            None => meta.if_range.clone(),
         },
         stop: AtomicBool::new(false),
         range_mode: AtomicBool::new(true),
@@ -311,6 +375,46 @@ fn start_ranges_inner(
         finished_cv: Condvar::new(),
         max_retries: config.max_retries as i64,
     });
+
+    // 上游 Restore：把快照里的剩余区间还原成连接，首批直接启动这些连接，
+    // 之后仍按慢启动策略从最大的剩余区间继续切分。
+    let mut restored_pending: Vec<Arc<Conn>> = Vec::new();
+    if let Some(snapshot) = &resume {
+        let mut conns = job.conns.lock().unwrap();
+        for (index, span) in snapshot.ranges.iter().enumerate() {
+            let conn = Arc::new(Conn {
+                id: index,
+                chunk: Mutex::new(ChunkState {
+                    begin: span.begin,
+                    end: Some(span.end),
+                    downloaded: 0,
+                }),
+                done: AtomicBool::new(false),
+            });
+            job.progress.register_connection(0);
+            conns.push(conn.clone());
+            restored_pending.push(conn);
+        }
+    }
+
+    // 定时把最新剩余区间写进 `.gopeed` 快照，供暂停/中断后跨进程续传。
+    let saver_stop = Arc::new(AtomicBool::new(false));
+    let saver = if size > 0 {
+        let save_job = job.clone();
+        let save_target = target.to_path_buf();
+        let save_stop = saver_stop.clone();
+        Some(std::thread::spawn(move || loop {
+            if save_stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some(snapshot) = build_snapshot(&save_job) {
+                let _ = save_snapshot(&save_target, &snapshot);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }))
+    } else {
+        None
+    };
 
     let slow = SlowStartController::new(connections);
     let (tx, rx) = mpsc::channel();
@@ -325,7 +429,11 @@ fn start_ranges_inner(
         if batch == 0 {
             break;
         }
-        let new_conns = allocate_connections(&job, batch);
+        let new_conns = if restored_pending.is_empty() {
+            allocate_connections(&job, batch)
+        } else {
+            std::mem::take(&mut restored_pending)
+        };
         if new_conns.is_empty() {
             // 没有可分片的工作，进入稳态。
             break;
@@ -363,17 +471,24 @@ fn start_ranges_inner(
     for handle in handles {
         let _ = handle.join();
     }
+    saver_stop.store(true, Ordering::SeqCst);
+    if let Some(saver) = saver {
+        let _ = saver.join();
+    }
 
     if let Some(message) = job.take_error() {
+        save_partial_snapshot(&job, target);
         return Err(StartError::retryable(message));
     }
     if job.cancelled.load(Ordering::SeqCst) {
+        save_partial_snapshot(&job, target);
         return Err(StartError::cancelled());
     }
 
     let downloaded = job.progress.downloaded();
     let total = job.size();
     if total > 0 && downloaded < total {
+        save_partial_snapshot(&job, target);
         return Err(StartError::retryable(format!(
             "{ERR_INCOMPLETE_RESPONSE}: downloaded {downloaded} of {total}"
         )));
@@ -381,7 +496,11 @@ fn start_ranges_inner(
     let final_size = if total > 0 { total } else { downloaded };
     job.progress.total.store(final_size, Ordering::SeqCst);
     // 上游在 downloadLoop 收尾时校验整份文件；失败即 stateError 且不自动重试。
-    verify_checksum(target, options.checksum.as_ref()).map_err(StartError::checksum)?;
+    if let Err(error) = verify_checksum(target, options.checksum.as_ref()) {
+        remove_snapshot(target);
+        return Err(StartError::checksum(error));
+    }
+    remove_snapshot(target);
     job.progress.finish();
     Ok(StartOutcome {
         downloaded,
@@ -389,6 +508,46 @@ fn start_ranges_inner(
         attempts: 1,
         connections: job.conn_count(),
     })
+}
+
+/// 由当前各连接的已写进度推导剩余区间，对应上游 `Store` 里的
+/// `snapshotConnectionsLocked`：`downloaded` 在 `write_at` 之后才自增，
+/// 所以 `begin + downloaded` 精确指向下一个未写字节。
+fn build_snapshot(job: &Job) -> Option<ResumeSnapshot> {
+    let size = job.size();
+    if size <= 0
+        || job.if_range.is_empty()
+        || job.sequential.load(Ordering::SeqCst)
+        || !job.range_mode.load(Ordering::SeqCst)
+    {
+        return None;
+    }
+    let conns = job.conns.lock().unwrap();
+    let mut ranges = Vec::new();
+    for conn in conns.iter() {
+        let chunk = conn.snapshot();
+        let start = chunk.begin + chunk.downloaded;
+        let end = chunk.end?;
+        if start <= end {
+            ranges.push(RangeSpan { begin: start, end });
+        }
+    }
+    ranges.sort_by_key(|span| span.begin);
+    Some(ResumeSnapshot {
+        version: SNAPSHOT_VERSION,
+        size,
+        validator: job.if_range.clone(),
+        ranges,
+    })
+}
+
+/// 失败/暂停/取消收尾时保存最后一次剩余区间；已降级为顺序流则不留快照。
+fn save_partial_snapshot(job: &Job, target: &Path) {
+    if let Some(snapshot) = build_snapshot(job) {
+        let _ = save_snapshot(target, &snapshot);
+    } else {
+        remove_snapshot(target);
+    }
 }
 
 /// 上游 `expandConnections`：首批开一条主连接，后续每批从剩余工作量最大的
@@ -1198,5 +1357,367 @@ mod tests {
         for window in ranges.windows(2) {
             assert_eq!(window[0].1 + 1, window[1].0, "分片之间不能有缝隙或重叠");
         }
+    }
+
+    #[derive(Default)]
+    struct ResumeServerLog {
+        if_ranges: Vec<String>,
+        ranges: Vec<String>,
+    }
+
+    struct SlowReader {
+        data: Vec<u8>,
+        pos: usize,
+        chunk: usize,
+        delay: Duration,
+    }
+
+    impl Read for SlowReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            let want = buf.len().min(self.chunk).min(self.data.len() - self.pos);
+            buf[..want].copy_from_slice(&self.data[self.pos..self.pos + want]);
+            self.pos += want;
+            Ok(want)
+        }
+    }
+
+    /// 带 ETag 与 Range 的测试服务器：记录 If-Range/Range；每个请求独立线程
+    /// 响应，可选慢速吐字节，用来观察暂停与恢复。
+    fn serve_resume_test(
+        body: Vec<u8>,
+        validator: &'static str,
+        slow: Option<(usize, Duration)>,
+        log: Arc<Mutex<ResumeServerLog>>,
+    ) -> String {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let log = log.clone();
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let if_range = request
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.equiv("If-Range"))
+                        .map(|header| header.value.to_string())
+                        .unwrap_or_default();
+                    let range = request
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.equiv("Range"))
+                        .map(|header| header.value.to_string());
+                    {
+                        let mut entry = log.lock().unwrap();
+                        entry.if_ranges.push(if_range);
+                        entry.ranges.push(range.clone().unwrap_or_default());
+                    }
+                    let total = body.len() as i64;
+                    let (chunk, delay) = slow.unwrap_or((usize::MAX, Duration::ZERO));
+                    if let Some((start, end)) =
+                        range.and_then(|value| parse_test_range(&value, total))
+                    {
+                        let slice = body[start as usize..=end as usize].to_vec();
+                        let len = slice.len();
+                        let headers = vec![
+                            Header::from_bytes(
+                                "Content-Range",
+                                format!("bytes {start}-{end}/{total}").as_bytes(),
+                            )
+                            .unwrap(),
+                            Header::from_bytes("ETag", validator.as_bytes()).unwrap(),
+                            Header::from_bytes("Accept-Ranges", &b"bytes"[..]).unwrap(),
+                        ];
+                        let reader = SlowReader {
+                            data: slice,
+                            pos: 0,
+                            chunk,
+                            delay,
+                        };
+                        let response = TinyResponse::new(
+                            tiny_http::StatusCode(206),
+                            headers,
+                            reader,
+                            Some(len),
+                            None,
+                        );
+                        let _ = request.respond(response);
+                        return;
+                    }
+                    let headers = vec![
+                        Header::from_bytes("ETag", validator.as_bytes()).unwrap(),
+                        Header::from_bytes("Accept-Ranges", &b"bytes"[..]).unwrap(),
+                    ];
+                    let len = body.len();
+                    let reader = SlowReader {
+                        data: body,
+                        pos: 0,
+                        chunk,
+                        delay,
+                    };
+                    let response = TinyResponse::new(
+                        tiny_http::StatusCode(200),
+                        headers,
+                        reader,
+                        Some(len),
+                        None,
+                    );
+                    let _ = request.respond(response);
+                });
+            }
+        });
+        address
+    }
+
+    fn resume_meta(
+        url: &str,
+        total: i64,
+        validator: &str,
+    ) -> crate::engines::gopeed::resolve::ResolveMeta {
+        let req = Request {
+            raw_url: url.to_string(),
+            url: url.to_string(),
+            ..Request::default()
+        };
+        crate::engines::gopeed::resolve::ResolveMeta {
+            req,
+            resource: crate::engines::gopeed::base::Resource {
+                size: total,
+                range: true,
+                ..Default::default()
+            },
+            redirect_url: url.to_string(),
+            status: 206,
+            if_range: validator.to_string(),
+            last_modified: None,
+            size_known: true,
+            sequential_size_unknown: false,
+            range_pending: false,
+            reuse_resolve_body: false,
+        }
+    }
+
+    fn resume_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "qwget-gopeed-resume-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resume_snapshot_continues_remaining_ranges_with_if_range() {
+        let payload = body(2 * 1024 * 1024 + 333);
+        let total = payload.len() as i64;
+        let validator = "\"v1\"";
+        let log = Arc::new(Mutex::new(ResumeServerLog::default()));
+        let url = serve_resume_test(payload.clone(), validator, None, log.clone());
+        let meta = resume_meta(&url, total, validator);
+        let dir = resume_dir("remaining");
+        let target = dir.join("resume.bin");
+        let prefix = 300 * 1024i64;
+        std::fs::write(&target, &payload[..prefix as usize]).unwrap();
+        let mid = prefix + (total - prefix) / 2;
+        let snapshot = ResumeSnapshot {
+            version: SNAPSHOT_VERSION,
+            size: total,
+            validator: validator.to_string(),
+            ranges: vec![
+                RangeSpan {
+                    begin: prefix,
+                    end: mid,
+                },
+                RangeSpan {
+                    begin: mid + 1,
+                    end: total - 1,
+                },
+            ],
+        };
+        save_snapshot(&target, &snapshot).unwrap();
+        let config = Config {
+            connections: 2,
+            ..Config::default()
+        };
+        let outcome = start_ranges_resume(
+            &meta.req,
+            &meta,
+            &config,
+            &target,
+            Arc::new(Progress::default()),
+            Arc::new(AtomicBool::new(false)),
+            &StartOptions::default(),
+            snapshot,
+        )
+        .unwrap();
+        assert_eq!(outcome.downloaded, total);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        assert!(
+            crate::engines::gopeed::resume::read_snapshot(&target).is_none(),
+            "完成后应删除快照"
+        );
+        let log = log.lock().unwrap();
+        assert!(!log.ranges.is_empty());
+        assert!(
+            log.if_ranges.iter().all(|value| value == validator),
+            "恢复后的 Range 请求必须钉住校验器: {:?}",
+            log.if_ranges
+        );
+        assert!(
+            log.ranges
+                .iter()
+                .all(|value| !value.starts_with("bytes=0-")),
+            "恢复后不应从字节 0 重下: {:?}",
+            log.ranges
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_rejected_when_validator_changes() {
+        let payload = body(700 * 1024);
+        let total = payload.len() as i64;
+        let log = Arc::new(Mutex::new(ResumeServerLog::default()));
+        let url = serve_resume_test(payload.clone(), "\"v2\"", None, log.clone());
+        let meta = resume_meta(&url, total, "\"v2\"");
+        let dir = resume_dir("validator");
+        let target = dir.join("resume.bin");
+        let prefix = 128 * 1024usize;
+        std::fs::write(&target, &payload[..prefix]).unwrap();
+        let old = ResumeSnapshot {
+            version: SNAPSHOT_VERSION,
+            size: total,
+            validator: "\"v1\"".to_string(),
+            ranges: vec![RangeSpan {
+                begin: prefix as i64,
+                end: total - 1,
+            }],
+        };
+        save_snapshot(&target, &old).unwrap();
+        let outcome = start_ranges_resume(
+            &meta.req,
+            &meta,
+            &Config {
+                connections: 2,
+                ..Config::default()
+            },
+            &target,
+            Arc::new(Progress::default()),
+            Arc::new(AtomicBool::new(false)),
+            &StartOptions::default(),
+            old,
+        )
+        .unwrap();
+        assert_eq!(outcome.downloaded, total);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        assert!(crate::engines::gopeed::resume::read_snapshot(&target).is_none());
+        let log = log.lock().unwrap();
+        assert!(
+            log.ranges.iter().any(|value| value.starts_with("bytes=0-")),
+            "校验器变化时必须从头重下: {:?}",
+            log.ranges
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_saves_snapshot_and_resume_finishes() {
+        let payload = body(1024 * 1024);
+        let total = payload.len() as i64;
+        let validator = "\"v1\"";
+        let log = Arc::new(Mutex::new(ResumeServerLog::default()));
+        let url = serve_resume_test(
+            payload.clone(),
+            validator,
+            Some((16 * 1024, Duration::from_millis(20))),
+            log.clone(),
+        );
+        let meta = resume_meta(&url, total, validator);
+        let config = Config {
+            connections: 1,
+            ..Config::default()
+        };
+        let dir = resume_dir("pause");
+        let target = dir.join("resume.bin");
+        let progress = Arc::new(Progress::default());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let handle = {
+            let req = meta.req.clone();
+            let meta = meta.clone();
+            let config = config.clone();
+            let target = target.clone();
+            let progress = progress.clone();
+            let cancelled = cancelled.clone();
+            std::thread::spawn(move || {
+                start_ranges_with_options(
+                    &req,
+                    &meta,
+                    &config,
+                    &target,
+                    progress,
+                    cancelled,
+                    &StartOptions::default(),
+                )
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while progress.downloaded() < 100_000 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            progress.downloaded() >= 100_000,
+            "下载进度没有推进: {}",
+            progress.downloaded()
+        );
+        cancelled.store(true, Ordering::SeqCst);
+        let result = handle.join().unwrap();
+        let error = result.expect_err("暂停应返回 cancelled 错误");
+        assert!(error.cancelled, "错误应为 cancelled: {}", error.message);
+        let snapshot = crate::engines::gopeed::resume::read_snapshot(&target)
+            .expect("暂停后应写出 .gopeed 续传快照");
+        assert_eq!(snapshot.size, total);
+        assert_eq!(snapshot.validator, validator);
+        assert!(
+            snapshot.downloaded() > 0 && snapshot.downloaded() < total,
+            "快照进度应处于中间态: {}",
+            snapshot.downloaded()
+        );
+
+        let requests_before = log.lock().unwrap().ranges.len();
+        let outcome = start_ranges_resume(
+            &meta.req,
+            &meta,
+            &config,
+            &target,
+            Arc::new(Progress::default()),
+            Arc::new(AtomicBool::new(false)),
+            &StartOptions::default(),
+            snapshot,
+        )
+        .unwrap();
+        assert_eq!(outcome.downloaded, total);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        assert!(crate::engines::gopeed::resume::read_snapshot(&target).is_none());
+        let log = log.lock().unwrap();
+        let resumed = &log.ranges[requests_before..];
+        assert!(!resumed.is_empty(), "恢复后应发出 Range 请求");
+        assert!(
+            resumed
+                .iter()
+                .all(|value| value.starts_with("bytes=") && !value.starts_with("bytes=0-")),
+            "恢复后不应从字节 0 重下: {resumed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

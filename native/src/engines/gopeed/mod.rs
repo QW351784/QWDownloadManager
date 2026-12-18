@@ -13,6 +13,7 @@ pub mod http;
 pub mod prefetch;
 pub mod range;
 pub mod resolve;
+pub mod resume;
 pub mod retry;
 pub mod start;
 
@@ -28,6 +29,9 @@ pub use http::{
 pub use prefetch::Prefetch;
 pub use range::{start_ranges, start_ranges_with_options};
 pub use resolve::{resolve, ResolveError, ResolveMeta, ResolveOutcome};
+pub use resume::{
+    load_resumable, read_snapshot, remove_snapshot, save_snapshot, RangeSpan, ResumeSnapshot,
+};
 pub use retry::{RetryOutcome, RetryPolicy, RetryState};
 pub use start::{
     start as start_gopeed, start_with_options as start_gopeed_with_options,
