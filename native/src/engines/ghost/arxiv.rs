@@ -12,6 +12,7 @@
 //! `https://arxiv.org`。
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,7 +24,8 @@ use url::Url;
 use super::filesystem::{delete_path, split_stem_ext};
 use super::http::HttpTaskStep;
 use super::pack::{build_step, probe};
-use super::task::{to_task_error, Task, TaskError, TaskOptions, TaskStatus, TaskStep};
+use super::runner::{RunHooks, RunOutcome};
+use super::task::{now_seconds, to_task_error, Task, TaskError, TaskOptions, TaskStatus, TaskStep};
 
 pub const ARXIV_ORIGIN: &str = "https://arxiv.org";
 
@@ -373,6 +375,151 @@ impl ArxivTask {
             .sum();
         self.task.update_status();
     }
+
+    /// 把运行中步骤的状态同步回模型层（与 FtpTask/HuggingFaceTask 的 `sync_base` 一致）。
+    pub fn sync_base(&mut self) {
+        for index in 0..self.steps.len() {
+            let step = &self.steps[index];
+            if let Some(base) = self.task.steps.get_mut(index) {
+                base.status = step.base.status;
+                base.progress = step.base.progress;
+                base.received_bytes = step.base.received_bytes;
+                base.speed = step.base.speed;
+                base.error = step.base.error.clone();
+                base.can_pause = step.base.can_pause;
+            }
+        }
+    }
+
+    /// 上游 `ArxivTask` 覆写 `isStepSelected` 后的 `Task.updateStatus`：只统计选中步骤。
+    pub fn update_status(&mut self) -> TaskStatus {
+        self.sync_base();
+        let statuses: Vec<TaskStatus> = (0..self.task.steps.len())
+            .filter(|index| self.step_selected_by_kind(*index))
+            .map(|index| self.task.steps[index].status)
+            .collect();
+        if statuses.is_empty() {
+            return self.task.status;
+        }
+        let next = if statuses.iter().any(|status| *status == TaskStatus::Failed) {
+            TaskStatus::Failed
+        } else if statuses
+            .iter()
+            .all(|status| *status == TaskStatus::Completed)
+        {
+            if self.task.completed_at == 0 {
+                self.task.completed_at = now_seconds();
+            }
+            if self.task.file_size == 0 {
+                let received: u64 = (0..self.steps.len())
+                    .filter(|index| self.step_selected_by_kind(*index))
+                    .map(|index| self.steps[index].base.received_bytes)
+                    .sum();
+                if received > 0 {
+                    self.task.file_size = received;
+                }
+            }
+            TaskStatus::Completed
+        } else if statuses.iter().any(|status| *status == TaskStatus::Running) {
+            TaskStatus::Running
+        } else if statuses
+            .iter()
+            .all(|status| matches!(status, TaskStatus::Paused | TaskStatus::Completed))
+        {
+            TaskStatus::Paused
+        } else {
+            TaskStatus::Waiting
+        };
+        self.task.status = next;
+        next
+    }
+
+    /// 上游 `Task.setStatus`：按选中步骤批量置状态，失败步骤在重新开始时复位。
+    pub fn set_status(&mut self, status: TaskStatus) -> TaskStatus {
+        for index in 0..self.steps.len() {
+            if !self.step_selected_by_kind(index) {
+                continue;
+            }
+            let base = &mut self.steps[index].base;
+            if base.status == TaskStatus::Completed {
+                continue;
+            }
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
+                && base.status == TaskStatus::Failed
+            {
+                base.status = TaskStatus::Waiting;
+                base.progress = 0.0;
+                base.received_bytes = 0;
+                base.speed = 0;
+                base.error = None;
+            }
+            base.status = status;
+            base.speed = 0;
+            if status == TaskStatus::Completed {
+                base.progress = 100.0;
+                base.error = None;
+            } else if matches!(status, TaskStatus::Waiting | TaskStatus::Paused) {
+                base.error = None;
+            }
+        }
+        self.update_status()
+    }
+
+    /// 上游 `Task.pendingSteps`（按 `isStepSelected`/`stepIndex` 过滤；非 Running 返回空）。
+    pub fn pending_steps(&self) -> Vec<usize> {
+        if self.task.status != TaskStatus::Running {
+            return Vec::new();
+        }
+        let mut indexes: Vec<usize> = (0..self.steps.len())
+            .filter(|index| self.step_selected_by_kind(*index))
+            .filter(|index| self.steps[*index].base.status != TaskStatus::Completed)
+            .collect();
+        indexes.sort_by_key(|index| self.steps[*index].base.step_index);
+        indexes
+    }
+
+    /// 对应通用 `Task.run`（上游 `app/models/task.py`）：按序执行待办步骤，完成后删 `.ghd`。
+    pub fn run(&mut self, hooks: RunHooks) -> Result<RunOutcome, TaskError> {
+        self.sync_output_paths();
+        let pending = self.pending_steps();
+        for index in pending {
+            let output_path = self.steps[index].output_path();
+            if let Some(parent) = output_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(error) = fs::create_dir_all(parent) {
+                        let task_error = TaskError::new("无法创建下载目录：{detail}")
+                            .with_param("detail", error);
+                        self.steps[index].base.set_error(task_error.clone());
+                        self.update_status();
+                        return Err(task_error);
+                    }
+                }
+            }
+            let outcome = self.steps[index].run(hooks.clone());
+            match outcome {
+                Ok(RunOutcome::Completed) => {
+                    self.steps[index].base.set_status(TaskStatus::Completed);
+                    self.update_status();
+                }
+                Ok(RunOutcome::Cancelled) => {
+                    self.update_status();
+                    return Ok(RunOutcome::Cancelled);
+                }
+                Err(error) => {
+                    if self.steps[index].base.error.is_none() {
+                        self.steps[index].base.set_error(error.clone());
+                    }
+                    self.update_status();
+                    return Err(error);
+                }
+            }
+        }
+        let status = self.update_status();
+        if status == TaskStatus::Completed {
+            delete_path(&self.task.part_path());
+        }
+        Ok(RunOutcome::Completed)
+    }
 }
 
 /// 对应 `pack.py::ArxivParser`。
@@ -698,5 +845,105 @@ mod tests {
         assert!(!source_path.exists());
         assert!(!Path::new(&format!("{}.ghd", source_path.display())).exists());
         assert_eq!(built.task.file_size, 1000);
+    }
+
+    #[test]
+    fn task_run_downloads_pdf_and_removes_record() {
+        let body: Vec<u8> = (0..30_000u32).map(|i| (i % 251) as u8).collect();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let body2 = body.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    let path = req.url().split('?').next().unwrap_or("/").to_string();
+                    if path.starts_with("/abs/") {
+                        let _ = req.respond(tiny_http::Response::from_string(
+                            r#"<meta name="citation_title" content="Run Test">"#,
+                        ));
+                        continue;
+                    }
+                    if !path.starts_with("/pdf/") {
+                        let _ = req.respond(tiny_http::Response::empty(404));
+                        continue;
+                    }
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let mut start = 0usize;
+                    let mut end = body2.len() - 1;
+                    let mut partial = false;
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            let mut it = spec.split('-');
+                            start = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                            end = it
+                                .next()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(body2.len() - 1);
+                            end = end.min(body2.len() - 1);
+                            partial = true;
+                        }
+                    }
+                    if start > end || start >= body2.len() {
+                        let _ = req.respond(tiny_http::Response::empty(416));
+                        continue;
+                    }
+                    let mut resp = tiny_http::Response::from_data(body2[start..=end].to_vec())
+                        .with_header(
+                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                                .unwrap(),
+                        )
+                        .with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Type"[..],
+                                &b"application/pdf"[..],
+                            )
+                            .unwrap(),
+                        )
+                        .with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Disposition"[..],
+                                &b"attachment; filename=1706.03762v2.pdf"[..],
+                            )
+                            .unwrap(),
+                        );
+                    if partial {
+                        resp = resp.with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {start}-{end}/{}", body2.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = TaskOptions::new("https://arxiv.org/abs/1706.03762v2");
+        options.output_folder = dir.path().to_path_buf();
+        let mut task = ArxivParser::new()
+            .parse_with_origin(&options, &addr)
+            .unwrap();
+        assert_eq!(task.task.name, "1706.03762v2 Run Test.pdf");
+        assert_eq!(task.set_status(TaskStatus::Running), TaskStatus::Running);
+        let outcome = task.run(RunHooks::default()).unwrap();
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(task.task.status, TaskStatus::Completed);
+        let output = dir.path().join("1706.03762v2 Run Test.pdf");
+        assert_eq!(std::fs::read(&output).unwrap(), body);
+        assert!(!Path::new(&format!("{}.ghd", output.display())).exists());
+        assert_eq!(task.task.steps[0].status, TaskStatus::Completed);
+        // 未勾选的 BibTeX 步骤保持未跑（源站无 /src 时只有 PDF + BibTeX 两步）。
+        assert_eq!(task.task.steps.len(), 2);
+        assert_eq!(task.task.steps[1].status, TaskStatus::Waiting);
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
     }
 }

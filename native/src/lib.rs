@@ -858,7 +858,7 @@ fn ghost_parser_wired(parser: engines::ghost::GhostParserId) -> bool {
     use engines::ghost::GhostParserId as Id;
     matches!(
         parser,
-        Id::WrappedLink | Id::GitHub | Id::M3U8 | Id::Ftp | Id::Http
+        Id::WrappedLink | Id::GitHub | Id::M3U8 | Id::Arxiv | Id::Ftp | Id::Zip | Id::Http
     )
 }
 
@@ -1037,6 +1037,88 @@ fn ghost_run_parser(
                     t.total.store(total, Ordering::Relaxed);
                     t.status.store(1, Ordering::Relaxed);
                     // 对应上游 `setStatus(Running)`：FtpTask::run 只执行 Running 状态下的待办步骤。
+                    task.set_status(engines::ghost::TaskStatus::Running);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    match task.run(hooks) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            let received: u64 =
+                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            t.done.store(received, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::Arxiv => {
+            let parser = engines::ghost::ArxivParser::new();
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    // 保存的源码/BibTeX 勾选对应上游 `ArxivTask.setOptions`。
+                    let saved = t
+                        .options
+                        .lock()
+                        .map(|value| value.clone())
+                        .unwrap_or_default();
+                    if !saved.trim().is_empty() {
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&saved) {
+                            task.set_options(&value);
+                        }
+                    }
+                    let total = task.task.file_size;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    task.set_status(engines::ghost::TaskStatus::Running);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    match task.run(hooks) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            let received: u64 =
+                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            t.done.store(received, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::Zip => {
+            let parser = engines::ghost::ZipParser::new();
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    let total = task.task.file_size;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    // 对应上游 `setStatus(Running)`：ZipTask::run 只执行 Running 状态下的待办步骤。
                     task.set_status(engines::ghost::TaskStatus::Running);
                     let hooks = ghost_run_hooks(eng.clone(), t.clone());
                     match task.run(hooks) {
@@ -3664,6 +3746,52 @@ mod tests {
         }
         assert_eq!(status, 3, "ftp chain task failed: {error}");
         assert_eq!(std::fs::read(dir.join("data.bin")).unwrap(), content);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_chain_runs_zip_parser_and_downloads_archive() {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            writer
+                .start_file("readme.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hello ghost zip").unwrap();
+            writer.finish().unwrap();
+        }
+        let archive = cursor.into_inner();
+        let (addr, stop, th) = serve_ghost_range_body(archive.clone());
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-zip-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/archive.zip"),
+            dir.to_str().unwrap(),
+            "archive.zip",
+            4,
+            "http",
+            "ghost",
+        );
+        eng.start(id);
+        let mut status = 1;
+        let mut error = String::new();
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            error = t.error.lock().unwrap().clone();
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "zip chain task failed: {error}");
+        assert_eq!(std::fs::read(dir.join("archive.zip")).unwrap(), archive);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
