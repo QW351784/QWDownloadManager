@@ -1581,6 +1581,11 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                     final g = _guessName(v);
                     if (g.isNotEmpty) _name.text = g;
                   }
+                  if (_m3u8Options != null && _m3u8Url != v.trim()) {
+                    _m3u8Options = null;
+                    _m3u8Summary = '';
+                    _m3u8Url = '';
+                  }
                   setState(() {});
                 }),
               const SizedBox(height: 10),

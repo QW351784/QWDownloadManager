@@ -2230,16 +2230,24 @@ fn m3u8_inspect_slot() -> &'static Mutex<M3U8InspectState> {
     })
 }
 
-fn inspect_ghost_m3u8(url: &str, dir: &str, name: &str) -> Value {
+fn inspect_ghost_m3u8_with(
+    url: &str,
+    dir: &str,
+    name: &str,
+    conns: u16,
+    headers: HashMap<String, String>,
+    existing_options: Option<&str>,
+    task_id: Option<i64>,
+) -> Value {
     let profile = engines::profile_for("ghost");
     let options = engines::ghost::TaskOptions {
         url: url.to_string(),
         output_folder: PathBuf::from(dir),
-        headers: HashMap::new(),
+        headers,
         client_profile: "auto".to_string(),
         user_agent: profile.user_agent.to_string(),
         source_user_agent: String::new(),
-        subworker_count: 8,
+        subworker_count: conns.clamp(1, profile.max_conns),
         file: None,
     };
     if !engines::ghost::match_m3u8_options(&options, false) {
@@ -2253,22 +2261,65 @@ fn inspect_ghost_m3u8(url: &str, dir: &str, name: &str) -> Value {
         Some(name)
     };
     match engines::ghost::parse_m3u8_options(&options, &config, &runtime, name_override) {
-        Ok(task) => json!({
-            "success": true,
-            "matched": true,
-            "name": task.name,
-            "isLive": task.is_live,
-            "duration": task.duration,
-            "fileSize": task.file_size,
-            "draft": engines::ghost::m3u8_draft_fields(&task),
-            "edit": engines::ghost::m3u8_edit_fields(&task),
-        }),
+        Ok(mut task) => {
+            if let Some(raw) = existing_options {
+                if !raw.trim().is_empty() {
+                    if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                        engines::ghost::apply_m3u8_options(&mut task, &value);
+                    }
+                }
+            }
+            let mut payload = json!({
+                "success": true,
+                "matched": true,
+                "name": task.name,
+                "isLive": task.is_live,
+                "duration": task.duration,
+                "fileSize": task.file_size,
+                "draft": engines::ghost::m3u8_draft_fields(&task),
+                "edit": engines::ghost::m3u8_edit_fields(&task),
+            });
+            if let Some(task_id) = task_id {
+                payload["taskId"] = json!(task_id);
+            }
+            payload
+        }
         Err(error) => json!({
             "success": false,
             "matched": true,
             "message": error.to_string(),
         }),
     }
+}
+
+fn inspect_ghost_m3u8(url: &str, dir: &str, name: &str) -> Value {
+    inspect_ghost_m3u8_with(url, dir, name, 8, HashMap::new(), None, None)
+}
+
+fn begin_m3u8_inspect<F>(job: F) -> Value
+where
+    F: FnOnce() -> Value + Send + 'static,
+{
+    let id = {
+        let mut state = match m3u8_inspect_slot().lock() {
+            Ok(state) => state,
+            Err(_) => return json!({"success": false, "message": "解析状态不可用"}),
+        };
+        state.id = state.id.wrapping_add(1).max(1);
+        state.running = true;
+        state.result = None;
+        state.id
+    };
+    thread::spawn(move || {
+        let result = job();
+        if let Ok(mut state) = m3u8_inspect_slot().lock() {
+            if state.id == id {
+                state.running = false;
+                state.result = Some(result);
+            }
+        }
+    });
+    json!({"success": true, "id": id})
 }
 
 /// 解析 M3U8/DASH/Vimeo 链接并返回草稿选项（后台线程执行，避免阻塞 UI）。
@@ -2281,28 +2332,142 @@ pub extern "C" fn qw_ghost_m3u8_inspect_start(
     let url = cstr(url);
     let dir = cstr(dir);
     let name = cstr(name);
-    let id = {
-        let mut state = match m3u8_inspect_slot().lock() {
-            Ok(state) => state,
-            Err(_) => {
-                return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string())
-            }
-        };
-        state.id = state.id.wrapping_add(1).max(1);
-        state.running = true;
-        state.result = None;
-        state.id
+    let outcome = begin_m3u8_inspect(move || inspect_ghost_m3u8(&url, &dir, &name));
+    to_c(outcome.to_string())
+}
+
+/// 对已有任务按其链接与已保存选项重新解析草稿（编辑已暂停任务的 M3U8 选项）。
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_task_inspect_start(task_id: i64) -> *mut c_char {
+    let eng = match engine() {
+        Some(eng) => eng,
+        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
     };
-    thread::spawn(move || {
-        let result = inspect_ghost_m3u8(&url, &dir, &name);
-        if let Ok(mut state) = m3u8_inspect_slot().lock() {
-            if state.id == id {
-                state.running = false;
-                state.result = Some(result);
+    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
+        Some(t) => t,
+        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
+    };
+    if t.engine != "ghost" {
+        return to_c(
+            json!({"success": false, "message": "仅 Ghost 引擎任务支持 M3U8 选项"}).to_string(),
+        );
+    }
+    let saved = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let headers: HashMap<String, String> = serde_json::from_str::<Value>(&saved)
+        .ok()
+        .and_then(|value| value.get("headers").and_then(|v| v.as_object()).cloned())
+        .map(|map| {
+            map.into_iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let url = t.url.clone();
+    let dir = t.dir.clone();
+    let name = t.name.clone();
+    let conns = t.conns;
+    let outcome = begin_m3u8_inspect(move || {
+        inspect_ghost_m3u8_with(
+            &url,
+            &dir,
+            &name,
+            conns,
+            headers,
+            Some(saved.as_str()),
+            Some(task_id),
+        )
+    });
+    to_c(outcome.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_task_options_get(task_id: i64) -> *mut c_char {
+    let eng = match engine() {
+        Some(eng) => eng,
+        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    };
+    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
+        Some(t) => t,
+        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
+    };
+    let raw = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let options = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| json!({}));
+    to_c(json!({"success": true, "engine": t.engine, "options": options}).to_string())
+}
+
+/// 仅保存暂停/等待/失败任务的 M3U8 草稿选项，下一次继续下载时生效。
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_task_options_set(
+    task_id: i64,
+    options_json: *const c_char,
+) -> *mut c_char {
+    let eng = match engine() {
+        Some(eng) => eng,
+        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    };
+    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
+        Some(t) => t,
+        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
+    };
+    if t.engine != "ghost" {
+        return to_c(
+            json!({"success": false, "message": "仅 Ghost 引擎任务支持 M3U8 选项"}).to_string(),
+        );
+    }
+    let status = t.status.load(Ordering::Relaxed);
+    if status == 1 {
+        return to_c(
+            json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string(),
+        );
+    }
+    if status == 3 {
+        return to_c(json!({"success": false, "message": "任务已完成，无需编辑选项"}).to_string());
+    }
+    if status != 0 && status != 2 && status != 4 {
+        return to_c(
+            json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string(),
+        );
+    }
+    let raw = cstr(options_json);
+    let parsed: Value = match serde_json::from_str::<Value>(&raw) {
+        Ok(value) if value.is_object() => value,
+        _ => return to_c(json!({"success": false, "message": "选项格式错误"}).to_string()),
+    };
+    let allowed = [
+        "headers",
+        "selectVideo",
+        "selectAudio",
+        "recordLimit",
+        "decryptionKeys",
+        "decryptionKeyFile",
+        "muxImports",
+        "subtitleLanguages",
+        "startTime",
+        "endTime",
+    ];
+    let mut sanitized = serde_json::Map::new();
+    if let Some(object) = parsed.as_object() {
+        for key in allowed {
+            if let Some(value) = object.get(key) {
+                sanitized.insert(key.to_string(), value.clone());
             }
         }
-    });
-    to_c(json!({"success": true, "id": id}).to_string())
+    }
+    let normalized = Value::Object(sanitized);
+    let text = normalized.to_string();
+    eng.set_task_options(task_id, &text);
+    to_c(json!({"success": true, "options": normalized}).to_string())
 }
 
 #[no_mangle]
@@ -2634,6 +2799,79 @@ mod tests {
         );
         let task2 = eng.tasks.lock().unwrap().get(&id2).cloned().unwrap();
         assert_eq!(task2.engine, "builtin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_ghost_m3u8_returns_draft_and_edit_fields() {
+        let dir = std::env::temp_dir().join(format!("qwget-inspect-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("master.m3u8");
+        let body = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",CHANNELS=\"2\",DEFAULT=YES,AUTOSELECT=YES,URI=\"https://cdn.example/en.m3u8\"\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"zh (auto-generated)\",LANGUAGE=\"zh\",URI=\"https://cdn.example/zh.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1987031,RESOLUTION=720x1280,CODECS=\"avc1.64001f\",AUDIO=\"aud\",SUBTITLES=\"sub\"\nhttps://cdn.example/720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3987031,RESOLUTION=1080x1920,CODECS=\"avc1.64001f\",AUDIO=\"aud\",SUBTITLES=\"sub\"\nhttps://cdn.example/1080.m3u8\n";
+        std::fs::write(&path, body).unwrap();
+        let result = inspect_ghost_m3u8(
+            &format!("file://{}", path.display()),
+            dir.to_str().unwrap(),
+            "MiXeD.m3u8",
+        );
+        assert_eq!(result["success"], true);
+        assert_eq!(result["matched"], true);
+        assert_eq!(result["name"], "MiXeD.mp4");
+        let controls = result["draft"]["controls"].as_array().unwrap();
+        assert!(controls.iter().any(|c| c["id"] == "video"));
+        assert!(controls.iter().any(|c| c["id"] == "audio"));
+        assert_eq!(result["draft"]["subtitles"][0]["key"], "zh");
+        assert_eq!(result["edit"]["decryptionKeys"], json!([]));
+        assert_eq!(result["edit"]["headers"], json!({}));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_ghost_m3u8_applies_existing_options_to_draft() {
+        let dir = std::env::temp_dir().join(format!("qwget-inspect-existing-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("master.m3u8");
+        let body = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",CHANNELS=\"2\",DEFAULT=YES,AUTOSELECT=YES,URI=\"https://cdn.example/en.m3u8\"\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"zh (auto-generated)\",LANGUAGE=\"zh\",URI=\"https://cdn.example/zh.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1987031,RESOLUTION=720x1280,CODECS=\"avc1.64001f\",AUDIO=\"aud\",SUBTITLES=\"sub\"\nhttps://cdn.example/720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3987031,RESOLUTION=1080x1920,CODECS=\"avc1.64001f\",AUDIO=\"aud\",SUBTITLES=\"sub\"\nhttps://cdn.example/1080.m3u8\n";
+        std::fs::write(&path, body).unwrap();
+        let existing = json!({
+            "selectVideo": "none",
+            "selectAudio": "all",
+            "subtitleLanguages": ["zh"],
+            "startTime": 5,
+            "endTime": 20,
+            "decryptionKeys": ["kid:key"],
+            "decryptionKeyFile": "/tmp/k.txt",
+            "muxImports": ["path=\"a.m4a\":lang=eng"],
+            "headers": {"Referer": "https://example.com/x"},
+            "unknownKey": 1,
+        })
+        .to_string();
+        let result = inspect_ghost_m3u8_with(
+            &format!("file://{}", path.display()),
+            dir.to_str().unwrap(),
+            "v.m3u8",
+            8,
+            HashMap::from([("Referer".to_string(), "https://example.com/x".to_string())]),
+            Some(existing.as_str()),
+            Some(42),
+        );
+        assert_eq!(result["success"], true);
+        assert_eq!(result["taskId"], 42);
+        assert_eq!(result["draft"]["startTime"], 5);
+        assert_eq!(result["draft"]["endTime"], 20);
+        assert_eq!(result["draft"]["subtitleLanguages"], json!(["zh"]));
+        let controls = result["draft"]["controls"].as_array().unwrap();
+        let video = controls.iter().find(|c| c["id"] == "video").unwrap();
+        assert_eq!(video["value"], "");
+        assert_eq!(result["edit"]["decryptionKeys"], json!(["kid:key"]));
+        assert_eq!(
+            result["edit"]["muxImports"],
+            json!(["path=\"a.m4a\":lang=eng"])
+        );
+        assert_eq!(
+            result["edit"]["headers"]["Referer"],
+            "https://example.com/x"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
