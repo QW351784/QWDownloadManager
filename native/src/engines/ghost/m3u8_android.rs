@@ -163,6 +163,36 @@ pub fn set_subtitles(task: &mut M3U8Task, languages: &str) {
     )]));
 }
 
+/// 将设置/草稿页保存的 JSON 逐任务选项写回任务（轨道、字幕、裁剪、解密、直播、混流）。
+pub fn apply_options(task: &mut M3U8Task, options: &Value) {
+    let Some(object) = options.as_object() else {
+        return;
+    };
+    let mut updates: HashMap<String, Value> = HashMap::new();
+    for key in [
+        "headers",
+        "selectVideo",
+        "selectAudio",
+        "recordLimit",
+        "decryptionKeys",
+        "decryptionKeyFile",
+        "muxImports",
+        "subtitleLanguages",
+    ] {
+        if let Some(value) = object.get(key) {
+            updates.insert(key.to_string(), value.clone());
+        }
+    }
+    if !updates.is_empty() {
+        task.set_options(&updates);
+    }
+    let start = object.get("startTime").and_then(|v| v.as_i64());
+    let end = object.get("endTime").and_then(|v| v.as_i64());
+    if start.is_some() || end.is_some() {
+        task.set_time_range(start.unwrap_or(0), end.unwrap_or(0));
+    }
+}
+
 /// 对应 `taskFields(task)`。
 pub fn task_fields(task: &M3U8Task) -> Value {
     if !task.is_live {
@@ -299,5 +329,39 @@ mod tests {
             task.subtitle_languages,
             vec!["ja".to_string(), "en".to_string()]
         );
+    }
+    #[test]
+    fn apply_options_writes_controls_subtitles_trim_and_keys() {
+        let mut task = sample_task(false);
+        let options = json!({
+            "selectVideo": "none",
+            "selectAudio": "audio=1",
+            "subtitleLanguages": ["zh"],
+            "startTime": 10,
+            "endTime": 40,
+            "recordLimit": "00:30:00",
+            "decryptionKeys": ["kid:key"],
+            "decryptionKeyFile": "/tmp/keys.txt",
+            "muxImports": ["path=\"a.m4a\":lang=eng"],
+            "headers": {"Referer": "https://example/x"},
+        });
+        apply_options(&mut task, &options);
+        assert_eq!(task.main_step.select_video, "none");
+        assert_eq!(task.main_step.select_audio, "audio=1");
+        assert_eq!(task.subtitle_languages, vec!["zh".to_string()]);
+        assert_eq!((task.start_time, task.end_time), (10, 40));
+        assert_eq!(task.main_step.record_limit, "00:30:00");
+        assert_eq!(task.main_step.decryption_keys, vec!["kid:key"]);
+        assert_eq!(task.main_step.decryption_key_file, "/tmp/keys.txt");
+        assert_eq!(task.main_step.mux_imports, vec!["path=\"a.m4a\":lang=eng"]);
+        assert_eq!(
+            task.main_step.headers.get("Referer").unwrap(),
+            "https://example/x"
+        );
+
+        apply_options(&mut task, &json!({"startTime": 0, "endTime": 0}));
+        assert!(!task.is_trimmed());
+        assert_eq!(task.name, "video.mp4");
+        apply_options(&mut task, &json!("ignored"));
     }
 }

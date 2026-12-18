@@ -6,6 +6,7 @@ import 'package:window_manager/legacy.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
+import 'm3u8_options.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'update_util.dart';
@@ -1402,9 +1403,98 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   int _conns = Ui.conns.value;
   String _kind = 'http';
   String _engine = Ui.engine.value;
+  bool _inspecting = false;
+  int _inspectSeq = 0;
+  Timer? _inspectTimer;
+  Map<String, dynamic>? _m3u8Options;
+  String _m3u8Summary = '';
+  String _m3u8Url = '';
 
   @override
-  void dispose() { _url.dispose(); _name.dispose(); _dir.dispose(); super.dispose(); }
+  void dispose() {
+    _inspectSeq++;
+    _inspectTimer?.cancel();
+    _url.dispose();
+    _name.dispose();
+    _dir.dispose();
+    super.dispose();
+  }
+
+  Future<String> _resolveDir() async {
+    var dir = _dir.text.trim();
+    if (dir.isEmpty) {
+      final d = await getDownloadsDirectory();
+      dir = d?.path ?? Directory.current.path;
+      Ui.downloadDir.value = dir;
+      _dir.text = dir;
+    }
+    return dir;
+  }
+
+  Future<void> _inspectM3u8() async {
+    final url = _url.text.trim();
+    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
+      return;
+    }
+    final dir = await _resolveDir();
+    if (!mounted) return;
+    var name = _name.text.trim();
+    if (name.isEmpty) name = _guessName(url);
+    final start = QwBridge.instance.m3u8InspectStart(url, dir, name);
+    if (start['success'] != true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
+      }
+      return;
+    }
+    _inspectSeq++;
+    final seq = _inspectSeq;
+    _inspectTimer?.cancel();
+    setState(() {
+      _inspecting = true;
+      _m3u8Options = null;
+      _m3u8Summary = '';
+      _m3u8Url = '';
+    });
+    var ticks = 0;
+    _inspectTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) async {
+      if (!mounted || seq != _inspectSeq) {
+        timer.cancel();
+        return;
+      }
+      ticks++;
+      if (ticks > 120) {
+        timer.cancel();
+        setState(() => _inspecting = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('解析清单超时，请稍后重试')));
+        return;
+      }
+      final poll = QwBridge.instance.m3u8InspectPoll();
+      if (poll['success'] != true || poll['running'] == true) return;
+      timer.cancel();
+      final result = poll['result'];
+      if (!mounted || seq != _inspectSeq) return;
+      setState(() => _inspecting = false);
+      if (result is! Map) return;
+      final res = result.cast<String, dynamic>();
+      if (res['success'] == true && res['matched'] == true) {
+        final picked = await showM3u8OptionsDialog(context, res);
+        if (picked == null || !mounted) return;
+        final draft = res['draft'] is Map ? (res['draft'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
+        final summary = draft['summary']?.toString() ?? '';
+        setState(() {
+          _m3u8Options = picked;
+          _m3u8Summary = summary;
+          _m3u8Url = url;
+        });
+      } else if (res['matched'] == false) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未识别为 M3U8/DASH 链接，将按普通任务处理')));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
+      }
+    });
+  }
 
   String _guessName(String url) {
     final p = Uri.tryParse(url.trim());
@@ -1424,16 +1514,25 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
       return;
     }
-    var dir = _dir.text.trim();
-    if (dir.isEmpty) {
-      final d = await getDownloadsDirectory();
-      dir = d?.path ?? Directory.current.path;
-      Ui.downloadDir.value = dir;
-    }
+    final dir = await _resolveDir();
+    if (!mounted) return;
     var name = _name.text.trim();
     if (name.isEmpty) name = _guessName(url);
     if (name.isEmpty) name = 'download-${DateTime.now().millisecondsSinceEpoch}';
-    QwBridge.instance.add(url: url, dir: dir, name: name, conns: _conns, kind: _kind, engine: _engine);
+    final useM3u8 = _engine == 'ghost' && _kind == 'http' && _m3u8Options != null && _m3u8Url == url;
+    if (useM3u8) {
+      final res = QwBridge.instance.addGhostM3u8Task(
+        url: url, dir: dir, name: name, conns: _conns, options: _m3u8Options!,
+      );
+      if (res['ok'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+        }
+        return;
+      }
+    } else {
+      QwBridge.instance.add(url: url, dir: dir, name: name, conns: _conns, kind: _kind, engine: _engine);
+    }
     if (mounted) Navigator.pop(context, true);
   }
 
@@ -1501,6 +1600,35 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
               if (_kind == 'http')
                 Slider(value: _conns.toDouble(), min: 1, max: 1024, divisions: 127,
                   onChanged: (v) => setState(() => _conns = v.round())),
+              if (_engine == 'ghost' && _kind == 'http') ...[
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      _m3u8Options != null
+                          ? '已配置 M3U8 选项${_m3u8Summary.isEmpty ? '' : '：$_m3u8Summary'}'
+                          : 'M3U8 / DASH / 直播链接可先解析，编辑轨道、字幕、裁剪、解密密钥与录制限制。',
+                      style: TextStyle(fontSize: 10, color: _m3u8Options != null ? const Color(0xFF4B96FF) : hint),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_inspecting)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: _inspectM3u8,
+                      icon: const Icon(Icons.tune_rounded, size: 14),
+                      label: Text(_m3u8Options == null ? '解析选项' : '重编选项', style: const TextStyle(fontSize: 11)),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        minimumSize: const Size(0, 30),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                ]),
+              ],
               const SizedBox(height: 4),
               Row(children: [
                 Text(_kind == 'video' ? '视频任务由 yt-dlp 处理，支持 B 站/YouTube 等上千站点。' : '8～16 最稳；64 以上属于极限档，只有服务器不限流才有意义，1024 基本一定会被限流或封 IP。',

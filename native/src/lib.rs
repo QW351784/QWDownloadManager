@@ -50,6 +50,8 @@ pub struct Task {
     pub status: AtomicU8, // 0 queued 1 running 2 paused 3 done 4 error 5 canceled
     pub speed: AtomicU64,
     pub error: Mutex<String>,
+    /// 逐任务选项（JSON 文本）；当前用于 Ghost m3u8_pack 的轨道/字幕/裁剪/解密/直播等草稿选项。
+    pub options: Mutex<String>,
     pub segs: Mutex<Vec<Seg>>,
     pub stop: AtomicBool,
     pub pause: AtomicBool,
@@ -140,7 +142,7 @@ impl Engine {
                name TEXT NOT NULL, conns INTEGER NOT NULL, kind TEXT NOT NULL,
                engine TEXT NOT NULL DEFAULT 'builtin',
                total INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
-               status INTEGER NOT NULL DEFAULT 0);
+               status INTEGER NOT NULL DEFAULT 0, options TEXT NOT NULL DEFAULT '');
              CREATE TABLE IF NOT EXISTS segments(
                task INTEGER NOT NULL, idx INTEGER NOT NULL, start INTEGER NOT NULL,
                end INTEGER NOT NULL, written INTEGER NOT NULL, done INTEGER NOT NULL);
@@ -158,6 +160,20 @@ impl Engine {
         if !has_engine {
             conn.execute(
                 "ALTER TABLE tasks ADD COLUMN engine TEXT NOT NULL DEFAULT 'builtin'",
+                [],
+            )?;
+        }
+        let has_options = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|row| row.ok())
+                .collect();
+            names.iter().any(|name| name == "options")
+        };
+        if !has_options {
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
         }
@@ -183,10 +199,11 @@ impl Engine {
             i64,
             i64,
             i64,
+            String,
         )> = {
             let db = self.db.lock().unwrap();
             let mut stmt = db
-                .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status FROM tasks")
+                .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status,options FROM tasks")
                 .unwrap();
             let it = stmt
                 .query_map([], |r| {
@@ -201,12 +218,13 @@ impl Engine {
                         r.get(7)?,
                         r.get(8)?,
                         r.get(9)?,
+                        r.get(10)?,
                     ))
                 })
                 .unwrap();
             it.filter_map(|x| x.ok()).collect()
         };
-        for (id, url, dir, name, conns, kind, engine, total, created, status) in rows {
+        for (id, url, dir, name, conns, kind, engine, total, created, status, options) in rows {
             let segs = self.load_segs(id);
             let st = if status == 1 { 2 } else { status as u8 };
             let engine = engines::profile_for(&engine).id.to_string();
@@ -223,6 +241,7 @@ impl Engine {
                 status: AtomicU8::new(st),
                 speed: AtomicU64::new(0),
                 error: Mutex::new(String::new()),
+                options: Mutex::new(options),
                 segs: Mutex::new(segs),
                 stop: AtomicBool::new(false),
                 pause: AtomicBool::new(false),
@@ -254,9 +273,14 @@ impl Engine {
 
     pub fn save(&self, t: &Task) {
         let segs = t.segs.lock().unwrap().clone();
+        let options = t
+            .options
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default();
         let db = self.db.lock().unwrap();
         let _ = db.execute(
-            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6 WHERE id=?7",
+            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6,options=?7 WHERE id=?8",
             rusqlite::params![
                 t.total.load(Ordering::Relaxed) as i64,
                 t.status.load(Ordering::Relaxed) as i64,
@@ -264,6 +288,7 @@ impl Engine {
                 t.dir,
                 t.conns as i64,
                 t.engine,
+                options,
                 t.id
             ],
         );
@@ -324,6 +349,7 @@ impl Engine {
             status: AtomicU8::new(0),
             speed: AtomicU64::new(0),
             error: Mutex::new(String::new()),
+            options: Mutex::new(String::new()),
             segs: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             pause: AtomicBool::new(false),
@@ -332,6 +358,22 @@ impl Engine {
         });
         self.tasks.lock().unwrap().insert(id, t);
         id
+    }
+
+    /// 写入逐任务选项并立即持久化，供 m3u8_pack 等需要草稿选项的引擎读取。
+    pub fn set_task_options(&self, id: i64, options: &str) {
+        let t = match self.tasks.lock().unwrap().get(&id).cloned() {
+            Some(t) => t,
+            None => return,
+        };
+        if let Ok(mut slot) = t.options.lock() {
+            *slot = options.to_string();
+        }
+        let db = self.db.lock().unwrap();
+        let _ = db.execute(
+            "UPDATE tasks SET options=?1 WHERE id=?2",
+            rusqlite::params![options, id],
+        );
     }
 
     pub fn start(self: &Arc<Self>, id: i64) {
@@ -707,6 +749,16 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
             return true;
         }
     };
+    let saved_options = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    if !saved_options.trim().is_empty() {
+        if let Ok(value) = serde_json::from_str::<Value>(&saved_options) {
+            engines::ghost::apply_m3u8_options(&mut task, &value);
+        }
+    }
     let ffmpeg_path = engines::ghost::FFmpegRuntime::default().path();
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -2159,6 +2211,147 @@ fn m3u8_runtime_payload() -> Value {
     })
 }
 
+#[derive(Clone)]
+struct M3U8InspectState {
+    id: u64,
+    running: bool,
+    result: Option<Value>,
+}
+
+static M3U8_INSPECT_STATE: OnceLock<Mutex<M3U8InspectState>> = OnceLock::new();
+
+fn m3u8_inspect_slot() -> &'static Mutex<M3U8InspectState> {
+    M3U8_INSPECT_STATE.get_or_init(|| {
+        Mutex::new(M3U8InspectState {
+            id: 0,
+            running: false,
+            result: None,
+        })
+    })
+}
+
+fn inspect_ghost_m3u8(url: &str, dir: &str, name: &str) -> Value {
+    let profile = engines::profile_for("ghost");
+    let options = engines::ghost::TaskOptions {
+        url: url.to_string(),
+        output_folder: PathBuf::from(dir),
+        headers: HashMap::new(),
+        client_profile: "auto".to_string(),
+        user_agent: profile.user_agent.to_string(),
+        source_user_agent: String::new(),
+        subworker_count: 8,
+        file: None,
+    };
+    if !engines::ghost::match_m3u8_options(&options, false) {
+        return json!({"success": true, "matched": false});
+    }
+    let config = engines::ghost::current_m3u8_config();
+    let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
+    let name_override = if name.trim().is_empty() {
+        None
+    } else {
+        Some(name)
+    };
+    match engines::ghost::parse_m3u8_options(&options, &config, &runtime, name_override) {
+        Ok(task) => json!({
+            "success": true,
+            "matched": true,
+            "name": task.name,
+            "isLive": task.is_live,
+            "duration": task.duration,
+            "fileSize": task.file_size,
+            "draft": engines::ghost::m3u8_draft_fields(&task),
+            "edit": engines::ghost::m3u8_edit_fields(&task),
+        }),
+        Err(error) => json!({
+            "success": false,
+            "matched": true,
+            "message": error.to_string(),
+        }),
+    }
+}
+
+/// 解析 M3U8/DASH/Vimeo 链接并返回草稿选项（后台线程执行，避免阻塞 UI）。
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_inspect_start(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
+    let url = cstr(url);
+    let dir = cstr(dir);
+    let name = cstr(name);
+    let id = {
+        let mut state = match m3u8_inspect_slot().lock() {
+            Ok(state) => state,
+            Err(_) => {
+                return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string())
+            }
+        };
+        state.id = state.id.wrapping_add(1).max(1);
+        state.running = true;
+        state.result = None;
+        state.id
+    };
+    thread::spawn(move || {
+        let result = inspect_ghost_m3u8(&url, &dir, &name);
+        if let Ok(mut state) = m3u8_inspect_slot().lock() {
+            if state.id == id {
+                state.running = false;
+                state.result = Some(result);
+            }
+        }
+    });
+    to_c(json!({"success": true, "id": id}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_inspect_poll() -> *mut c_char {
+    let snapshot = match m3u8_inspect_slot().lock() {
+        Ok(state) => state.clone(),
+        Err(_) => {
+            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
+        }
+    };
+    to_c(
+        json!({
+            "success": true,
+            "id": snapshot.id,
+            "running": snapshot.running,
+            "result": snapshot.result,
+        })
+        .to_string(),
+    )
+}
+
+/// 带 m3u8 草稿选项创建 Ghost 任务并立即启动。
+#[no_mangle]
+pub extern "C" fn qw_add_ghost_m3u8_task(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    options_json: *const c_char,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let u = cstr(url);
+    let d = cstr(dir);
+    let mut n = cstr(name);
+    if n.trim().is_empty() {
+        n = sanitize_name(&u);
+    }
+    let options = cstr(options_json);
+    let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, "http", "ghost");
+    if !options.trim().is_empty() {
+        e.set_task_options(id, &options);
+    }
+    e.start(id);
+    to_c(json!({"ok": true, "id": id, "engine": "ghost"}).to_string())
+}
+
 #[no_mangle]
 pub extern "C" fn qw_ghost_m3u8_config_get() -> *mut c_char {
     let config = engines::ghost::current_m3u8_config();
@@ -2441,6 +2634,79 @@ mod tests {
         );
         let task2 = eng.tasks.lock().unwrap().get(&id2).cloned().unwrap();
         assert_eq!(task2.engine, "builtin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_ghost_m3u8_rejects_plain_url() {
+        let result = inspect_ghost_m3u8("https://example.com/file.zip", "/tmp", "");
+        assert_eq!(result["success"], true);
+        assert_eq!(result["matched"], false);
+    }
+
+    #[test]
+    fn task_options_column_persists_across_reopen() {
+        let dir = std::env::temp_dir().join(format!("qwget-options-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let old = dir.join("legacy.db");
+        {
+            let conn = rusqlite::Connection::open(&old).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tasks(
+                   id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, dir TEXT NOT NULL,
+                   name TEXT NOT NULL, conns INTEGER NOT NULL, kind TEXT NOT NULL,
+                   engine TEXT NOT NULL DEFAULT 'builtin',
+                   total INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+                   status INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE segments(
+                   task INTEGER NOT NULL, idx INTEGER NOT NULL, start INTEGER NOT NULL,
+                   end INTEGER NOT NULL, written INTEGER NOT NULL, done INTEGER NOT NULL);
+                 INSERT INTO tasks(url,dir,name,conns,kind,total,created,status)
+                   VALUES('https://example.com/old','/tmp','old.bin',8,'http',0,1,0);",
+            )
+            .unwrap();
+        }
+        let migrated = Engine::open(old.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let task = migrated.tasks.lock().unwrap().get(&1).cloned().unwrap();
+        assert_eq!(task.options.lock().unwrap().as_str(), "");
+        drop(migrated);
+
+        let options = r#"{"selectVideo":"none","startTime":3}"#;
+        {
+            let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+            let id = eng.add(
+                "https://example.com/v",
+                dir.to_str().unwrap(),
+                "v.mp4",
+                8,
+                "http",
+                "ghost",
+            );
+            eng.set_task_options(id, options);
+            assert_eq!(
+                eng.tasks
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .unwrap()
+                    .options
+                    .lock()
+                    .unwrap()
+                    .as_str(),
+                options
+            );
+        }
+        let reopened = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let loaded = reopened
+            .tasks
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .cloned()
+            .unwrap();
+        assert_eq!(loaded.options.lock().unwrap().as_str(), options);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

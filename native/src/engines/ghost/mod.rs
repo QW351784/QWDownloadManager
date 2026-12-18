@@ -53,9 +53,10 @@ pub use huggingface::{
     HuggingFaceFile, HuggingFaceParser, HuggingFaceStep, HuggingFaceTask,
 };
 pub use m3u8_android::{
-    draft_fields as m3u8_draft_fields, edit_fields as m3u8_edit_fields,
-    set_control as m3u8_set_control, set_subtitles as m3u8_set_subtitles,
-    set_trim as m3u8_set_trim, stop as m3u8_stop, task_fields as m3u8_task_fields,
+    apply_options as apply_m3u8_options, draft_fields as m3u8_draft_fields,
+    edit_fields as m3u8_edit_fields, set_control as m3u8_set_control,
+    set_subtitles as m3u8_set_subtitles, set_trim as m3u8_set_trim, stop as m3u8_stop,
+    task_fields as m3u8_task_fields,
 };
 pub use m3u8_cards::{
     subtitle_summary as m3u8_subtitle_summary, to_live_eta_text as m3u8_live_eta_text,

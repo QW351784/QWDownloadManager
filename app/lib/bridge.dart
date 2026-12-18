@@ -24,6 +24,10 @@ typedef _Str1C = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str1D = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str2C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str2D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _Str3C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _Str3D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _M3u8AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>);
+typedef _M3u8AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
 typedef _RegionC = Int32 Function(Int32);
 typedef _RegionD = int Function(int);
 typedef _RegionClearC = Int32 Function();
@@ -127,6 +131,9 @@ class QwBridge {
   _StrD? _m3u8RuntimeStatus;
   _StrD? _m3u8Install;
   _StrD? _m3u8InstallStatus;
+  _Str3D? _m3u8InspectStart;
+  _StrD? _m3u8InspectPoll;
+  _M3u8AddD? _m3u8AddTask;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -157,6 +164,9 @@ class QwBridge {
     _m3u8RuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_runtime_status');
     _m3u8Install = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install');
     _m3u8InstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install_status');
+    _m3u8InspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_m3u8_inspect_start');
+    _m3u8InspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_inspect_poll');
+    _m3u8AddTask = lib.lookupFunction<_M3u8AddC, _M3u8AddD>('qw_add_ghost_m3u8_task');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -340,6 +350,40 @@ class QwBridge {
 
   Map<String, dynamic> m3u8InstallStatus() =>
       open() && _m3u8InstallStatus != null ? _json(_m3u8InstallStatus!()) : {'success': false};
+
+  Map<String, dynamic> m3u8InspectStart(String url, String dir, String name) {
+    if (!open() || _m3u8InspectStart == null) return {'success': false};
+    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8();
+    try {
+      return _json(_m3u8InspectStart!(u, d, n));
+    } finally {
+      malloc.free(u); malloc.free(d); malloc.free(n);
+    }
+  }
+
+  Map<String, dynamic> m3u8InspectPoll() =>
+      open() && _m3u8InspectPoll != null ? _json(_m3u8InspectPoll!()) : {'success': false};
+
+  Map<String, dynamic> addGhostM3u8Task({
+    required String url,
+    required String dir,
+    required String name,
+    required int conns,
+    required Map<String, dynamic> options,
+  }) {
+    if (!open() || _m3u8AddTask == null) return {'ok': false, 'error': '未初始化'};
+    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8();
+    final o = jsonEncode(options).toNativeUtf8();
+    try {
+      final raw = _take(_m3u8AddTask!(u, d, n, conns, o));
+      final j = jsonDecode(raw);
+      if (j is Map<String, dynamic>) return j;
+    } catch (_) {}
+    finally {
+      malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(o);
+    }
+    return {'ok': false, 'error': '调用失败'};
+  }
 
   String version() => open() ? _take(_version!()) : '1.1.0';
 }
