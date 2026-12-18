@@ -490,6 +490,11 @@ pub fn task_json(t: &Task) -> Value {
             })
         })
         .collect();
+    let has_options = t
+        .options
+        .lock()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
     json!({
         "id": t.id, "url": t.url, "dir": t.dir, "name": t.name, "conns": t.conns,
         "kind": t.kind, "engine": t.engine, "total": total, "done": done,
@@ -497,7 +502,7 @@ pub fn task_json(t: &Task) -> Value {
         "status": status_name(t.status.load(Ordering::Relaxed)),
         "statusCode": t.status.load(Ordering::Relaxed),
         "error": t.error.lock().unwrap().clone(),
-        "created": t.created, "segments": seg_json,
+        "created": t.created, "hasOptions": has_options, "segments": seg_json,
     })
 }
 
@@ -2902,6 +2907,28 @@ mod tests {
         let result = inspect_ghost_m3u8("https://example.com/file.zip", "/tmp", "");
         assert_eq!(result["success"], true);
         assert_eq!(result["matched"], false);
+    }
+
+    #[test]
+    fn task_json_reports_saved_options_presence() {
+        let dir = std::env::temp_dir().join(format!("qwget-taskjson-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            "https://example.com/playlist",
+            dir.to_str().unwrap(),
+            "clip.mp4",
+            8,
+            "http",
+            "ghost",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(task_json(&task)["hasOptions"], serde_json::json!(false));
+        eng.set_task_options(id, r#"{"selectVideo":"none"}"#);
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(task_json(&task)["hasOptions"], serde_json::json!(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

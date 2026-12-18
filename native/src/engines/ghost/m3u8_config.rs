@@ -866,11 +866,21 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("release.zip");
+        // 上游 release 包里 Windows 资产带 .exe，`installed_paths` 也按平台补后缀。
+        let member = M3U8Runtime::new(dir.path().join("install"))
+            .installed_paths()
+            .pop()
+            .and_then(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap();
+        assert!(member.starts_with(M3U8_BINARY_NAME));
         {
             let file = File::create(&source).unwrap();
             let mut writer = ZipWriter::new(file);
             writer
-                .start_file(M3U8_BINARY_NAME, SimpleFileOptions::default())
+                .start_file(&member, SimpleFileOptions::default())
                 .unwrap();
             writer.write_all(b"nm3u8dlre-binary").unwrap();
             writer.finish().unwrap();

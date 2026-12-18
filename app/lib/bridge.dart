@@ -52,13 +52,15 @@ class TaskItem {
   final String status;
   final int statusCode;
   final String error;
+  final bool hasOptions;
   final List<SegmentItem> segments;
 
   const TaskItem({
     required this.id, required this.url, required this.dir, required this.name,
     required this.conns, required this.kind, required this.engine, required this.total, required this.done,
     required this.speed, required this.eta, required this.status,
-    required this.statusCode, required this.error, required this.segments,
+    required this.statusCode, required this.error, required this.hasOptions,
+    required this.segments,
   });
 
   double get progress => total <= 0 ? 0 : (done / total).clamp(0.0, 1.0);
@@ -81,6 +83,7 @@ class TaskItem {
         status: j['status'] as String? ?? '',
         statusCode: (j['statusCode'] as num?)?.toInt() ?? 0,
         error: j['error'] as String? ?? '',
+        hasOptions: j['hasOptions'] as bool? ?? false,
         segments: ((j['segments'] as List?) ?? [])
             .map((e) => SegmentItem.fromJson(e as Map<String, dynamic>))
             .toList(),

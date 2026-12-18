@@ -150,6 +150,17 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// 只有清单类链接或已存过 m3u8 选项的任务才显示「M3U8 选项」，避免普通直链误触。
+  bool _looksLikeManifest(TaskItem t) {
+    if (t.hasOptions) return true;
+    final path = t.url.toLowerCase().split('?').first.split('#').first;
+    return path.contains('.m3u8') ||
+        path.contains('.m3u') ||
+        path.contains('.mpd') ||
+        path.contains('.ism/manifest') ||
+        path.contains('playlist.json');
+  }
+
   void _pauseAll() {
     final running = _tasks.where((t) => t.running).toList();
     for (final t in running) { QwBridge.instance.pause(t.id); }
@@ -224,7 +235,7 @@ class _HomePageState extends State<HomePage> {
                           onResume: () { QwBridge.instance.resume(t.id); _poll(); },
                           onOpenFolder: () => _openFolder(t),
                           onRemove: () => _remove(t),
-                          onEditOptions: t.engine == 'ghost' && !t.doneAll
+                          onEditOptions: t.engine == 'ghost' && !t.doneAll && _looksLikeManifest(t)
                               ? () => _editM3u8Options(t)
                               : null,
                         ),
