@@ -12,6 +12,8 @@ pub mod ftp;
 pub mod github;
 pub mod http;
 pub mod huggingface;
+pub mod m3u8_android;
+pub mod m3u8_cards;
 pub mod m3u8_config;
 pub mod m3u8_manifest;
 pub mod m3u8_pack;
@@ -50,7 +52,20 @@ pub use huggingface::{
     to_auth_error, to_mirror_site, to_site_url, validate_mirror_site, HuggingFaceConfig,
     HuggingFaceFile, HuggingFaceParser, HuggingFaceStep, HuggingFaceTask,
 };
-pub use m3u8_config::{M3U8Config, M3U8Runtime, M3U8_BINARY_NAME, M3U8_MIRROR_REPO, M3U8_REPO};
+pub use m3u8_android::{
+    draft_fields as m3u8_draft_fields, edit_fields as m3u8_edit_fields,
+    set_control as m3u8_set_control, set_subtitles as m3u8_set_subtitles,
+    set_trim as m3u8_set_trim, stop as m3u8_stop, task_fields as m3u8_task_fields,
+};
+pub use m3u8_cards::{
+    subtitle_summary as m3u8_subtitle_summary, to_live_eta_text as m3u8_live_eta_text,
+    to_live_size_text as m3u8_live_size_text, to_m3u8_size_text,
+    to_trim_time_text as m3u8_trim_time_text,
+};
+pub use m3u8_config::{
+    install_archive, parse_version, M3U8Config, M3U8Runtime, Release, ReleaseAsset,
+    M3U8_BINARY_NAME, M3U8_MIRROR_REPO, M3U8_REPO,
+};
 pub use m3u8_manifest::{
     is_hls_text, parse_manifest, update_manifest, AudioCandidate, DrmInfo, Manifest, MediaTrack,
     SubtitleTrack, VideoCandidate,

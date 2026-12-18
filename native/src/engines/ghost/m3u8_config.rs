@@ -2,7 +2,10 @@
 //!
 //! Qt 设置卡片不在此模块，只保留配置值、默认值、合法性约束与二进制运行时解析。
 
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use super::task::TaskError;
 
@@ -213,6 +216,413 @@ impl M3U8Runtime {
         Err(TaskError::new("未找到适配 {target} 的 N_m3u8DL-RE 安装包")
             .with_param("target", target))
     }
+
+    /// 对应 `M3U8Runtime.fetchLatestVersion()`。
+    pub fn fetch_latest_version(&self) -> Result<String, TaskError> {
+        Ok(fetch_latest_release(M3U8_REPO, Some(M3U8_MIRROR_REPO))?.version)
+    }
+
+    /// 对应 `M3U8Runtime.install()`：下载 release 压缩包并解压到安装目录。
+    pub fn install(
+        &self,
+        _version: &str,
+        on_progress: &mut dyn FnMut(f64),
+    ) -> Result<(), TaskError> {
+        let release = fetch_latest_release(M3U8_REPO, Some(M3U8_MIRROR_REPO))?;
+        let names: Vec<String> = release
+            .assets
+            .iter()
+            .map(|asset| asset.name.clone())
+            .collect();
+        let asset_name = self.select_asset(&names)?.to_string();
+        std::fs::create_dir_all(&self.install_folder)
+            .map_err(|error| TaskError::new(error.to_string()))?;
+        let archive = self.install_folder.join(&asset_name);
+        fetch_release_asset(
+            M3U8_REPO,
+            Some(M3U8_MIRROR_REPO),
+            &release.version,
+            &asset_name,
+            &archive,
+            on_progress,
+        )?;
+        install_archive(&archive, &self.install_folder)
+    }
+}
+
+/// 对应 `app/sources.py::ReleaseAsset`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub size: u64,
+    pub download_count: u64,
+    pub download_url: String,
+}
+
+/// 对应 `app/sources.py::Release`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub published_at: String,
+    pub body: String,
+    pub page_url: String,
+    pub prerelease: bool,
+    pub assets: Vec<ReleaseAsset>,
+}
+
+impl Release {
+    pub fn from_response(data: &serde_json::Value) -> Self {
+        let version = ["tag_name", "name"]
+            .iter()
+            .filter_map(|key| data.get(*key).and_then(|v| v.as_str()))
+            .map(|value| value.trim().to_string())
+            .find(|value| !value.is_empty())
+            .unwrap_or_default();
+        let assets = data
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| ReleaseAsset {
+                        name: item
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        size: item.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                        download_count: item
+                            .get("download_count")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        download_url: item
+                            .get("browser_download_url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            version: if version.is_empty() {
+                "Unknown".to_string()
+            } else {
+                version
+            },
+            published_at: data
+                .get("published_at")
+                .and_then(|v| v.as_str())
+                .or_else(|| data.get("created_at").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string(),
+            body: data
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            page_url: data
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            prerelease: data
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            assets,
+        }
+    }
+}
+
+/// 对应 `app/update.py::parseVersion`。
+pub fn parse_version(value: &str) -> Vec<i64> {
+    let trimmed = value.trim_start_matches(['v', 'V']);
+    let mut segments = Vec::new();
+    let mut acc: i64 = 0;
+    let mut has_digit = false;
+    for ch in trimmed.chars() {
+        if let Some(digit) = ch.to_digit(10) {
+            acc = acc * 10 + digit as i64;
+            has_digit = true;
+        } else if ch == '.' && has_digit {
+            segments.push(acc);
+            acc = 0;
+            has_digit = false;
+        } else {
+            break;
+        }
+    }
+    if has_digit {
+        segments.push(acc);
+    }
+    while segments.last() == Some(&0) {
+        segments.pop();
+    }
+    segments
+}
+
+fn release_sources(repo: &str, mirror: Option<&str>) -> Vec<(String, String)> {
+    let mut sources = vec![(
+        format!("https://api.github.com/repos/{repo}/releases/latest"),
+        "github".to_string(),
+    )];
+    if let Some(mirror) = mirror {
+        sources.push((
+            format!("https://api.gitcode.com/api/v5/repos/{mirror}/releases/latest"),
+            "gitcode".to_string(),
+        ));
+    }
+    sources
+}
+
+fn fetch_latest_release(repo: &str, mirror: Option<&str>) -> Result<Release, TaskError> {
+    let mut handles = Vec::new();
+    for (url, source) in release_sources(repo, mirror) {
+        handles.push(std::thread::spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .build()
+                .ok()?;
+            let mut request = client.get(&url);
+            if source == "github" {
+                request = request.header("accept", "application/vnd.github+json");
+            }
+            let response = request.send().ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            let data: serde_json::Value = response.json().ok()?;
+            Some(Release::from_response(&data))
+        }));
+    }
+    let mut chosen: Option<Release> = None;
+    for handle in handles {
+        let Ok(Some(release)) = handle.join() else {
+            continue;
+        };
+        match &chosen {
+            Some(current) if parse_version(&release.version) <= parse_version(&current.version) => {
+            }
+            _ => chosen = Some(release),
+        }
+    }
+    chosen.ok_or_else(|| TaskError::new("无法获取 {name} 的最新 release").with_param("name", repo))
+}
+
+fn build_download_url(
+    repo: &str,
+    mirror: Option<&str>,
+    tag: &str,
+    asset: &str,
+    source: &str,
+) -> Option<String> {
+    if source == "github" {
+        return Some(format!(
+            "https://github.com/{repo}/releases/download/{tag}/{asset}"
+        ));
+    }
+    mirror.map(|name| format!("https://gitcode.com/{name}/releases/download/{tag}/{asset}"))
+}
+
+fn fetch_release_asset(
+    repo: &str,
+    mirror: Option<&str>,
+    tag: &str,
+    asset: &str,
+    output_path: &Path,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<String, TaskError> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|error| TaskError::new(error.to_string()))?;
+    let mut candidates = Vec::new();
+    for source in ["github", "gitcode"] {
+        if let Some(url) = build_download_url(repo, mirror, tag, asset, source) {
+            candidates.push(url);
+        }
+    }
+    let mut chosen: Option<String> = None;
+    for candidate in &candidates {
+        let probe = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .ok()
+            .and_then(|probe_client| {
+                probe_client
+                    .get(candidate)
+                    .header("Range", "bytes=0-0")
+                    .send()
+                    .ok()
+            });
+        if let Some(response) = probe {
+            if response.status().is_success() {
+                chosen = Some(candidate.clone());
+                break;
+            }
+        }
+    }
+    let url = chosen.ok_or_else(|| {
+        TaskError::new("无法下载 {name}/{tag}/{asset}")
+            .with_param("name", repo)
+            .with_param("tag", tag)
+            .with_param("asset", asset)
+    })?;
+    let mut response = client
+        .get(&url)
+        .send()
+        .map_err(|error| TaskError::new(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(TaskError::new(response.status().to_string()));
+    }
+    let total = response.content_length().unwrap_or(0);
+    if let Some(parent) = output_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut file = File::create(output_path).map_err(|error| TaskError::new(error.to_string()))?;
+    let mut downloaded: u64 = 0;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let read = response
+            .read(&mut buffer)
+            .map_err(|error| TaskError::new(error.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read])
+            .map_err(|error| TaskError::new(error.to_string()))?;
+        downloaded += read as u64;
+        if total > 0 {
+            on_progress((downloaded as f64 / total as f64).clamp(0.0, 1.0));
+        }
+    }
+    if total == 0 {
+        on_progress(1.0);
+    }
+    Ok(url)
+}
+
+fn safe_member_path(folder: &Path, name: &str) -> Result<Option<PathBuf>, TaskError> {
+    let mut clean = PathBuf::new();
+    for component in Path::new(name).components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => {
+                return Err(TaskError::new("压缩包包含不安全路径：{path}").with_param("path", name));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(folder.join(clean)))
+}
+
+fn install_stream(
+    source: &mut dyn Read,
+    target: &Path,
+    mode: Option<u32>,
+) -> Result<(), TaskError> {
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file_name = target
+        .file_name()
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let download_path = target.with_file_name(format!("{file_name}.download"));
+    let result = (|| -> Result<(), TaskError> {
+        let mut file =
+            File::create(&download_path).map_err(|error| TaskError::new(error.to_string()))?;
+        std::io::copy(source, &mut file).map_err(|error| TaskError::new(error.to_string()))?;
+        drop(file);
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &download_path,
+                std::fs::Permissions::from_mode(mode & 0o777),
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        if target.exists() {
+            let stamp = uuid::Uuid::new_v4().simple().to_string();
+            let backup = target.with_file_name(format!("{file_name}.{}.old", &stamp[..8]));
+            if std::fs::rename(target, &backup).is_ok() {
+                let _ = std::fs::remove_file(&backup);
+            } else {
+                let _ = std::fs::remove_file(target);
+            }
+        }
+        std::fs::rename(&download_path, target).map_err(|error| TaskError::new(error.to_string()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&download_path);
+    }
+    result
+}
+
+/// 对应 `app/install.py::installArchive`（zip 与 tar.gz，防路径穿越）。
+pub fn install_archive(archive: &Path, folder: &Path) -> Result<(), TaskError> {
+    let result = (|| -> Result<(), TaskError> {
+        std::fs::create_dir_all(folder).map_err(|error| TaskError::new(error.to_string()))?;
+        let name = archive
+            .file_name()
+            .map(|v| v.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if name.ends_with(".zip") || name.ends_with(".whl") {
+            let file = File::open(archive).map_err(|error| TaskError::new(error.to_string()))?;
+            let mut zip =
+                zip::ZipArchive::new(file).map_err(|error| TaskError::new(error.to_string()))?;
+            for index in 0..zip.len() {
+                let mut entry = zip
+                    .by_index(index)
+                    .map_err(|error| TaskError::new(error.to_string()))?;
+                if entry.is_dir() {
+                    continue;
+                }
+                let member_name = entry.name().to_string();
+                let mode = entry.unix_mode();
+                let Some(target) = safe_member_path(folder, &member_name)? else {
+                    continue;
+                };
+                install_stream(&mut entry, &target, mode)?;
+            }
+        } else if name.ends_with(".tar.gz") {
+            let file = File::open(archive).map_err(|error| TaskError::new(error.to_string()))?;
+            let decoder = flate2::read::GzDecoder::new(file);
+            let mut tar = tar::Archive::new(decoder);
+            let entries = tar
+                .entries()
+                .map_err(|error| TaskError::new(error.to_string()))?;
+            for item in entries {
+                let mut entry = item.map_err(|error| TaskError::new(error.to_string()))?;
+                if !entry.header().entry_type().is_file() {
+                    continue;
+                }
+                let member_name = entry
+                    .path()
+                    .map_err(|error| TaskError::new(error.to_string()))?
+                    .to_string_lossy()
+                    .into_owned();
+                let Some(target) = safe_member_path(folder, &member_name)? else {
+                    continue;
+                };
+                let mode = entry.header().mode().ok();
+                install_stream(&mut entry, &target, mode)?;
+            }
+        } else {
+            return Err(
+                TaskError::new("不支持的压缩格式：{name}").with_param("name", archive.display())
+            );
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(archive);
+    result
 }
 
 fn find_executable(install_folder: &Path, name: &str) -> String {
@@ -305,5 +715,82 @@ mod tests {
         );
         let error = runtime.select_asset(&["nope".to_string()]).unwrap_err();
         assert!(error.to_string().contains(&target));
+    }
+
+    #[test]
+    fn parse_version_and_release_response_match_upstream() {
+        assert_eq!(parse_version("v0.6.0"), vec![0, 6]);
+        assert_eq!(parse_version("V1.2.3-rc1"), vec![1, 2, 3]);
+        assert_eq!(parse_version("1.0.0.0"), vec![1]);
+        assert!(parse_version("1.2") > parse_version("1.1.9"));
+        let data = serde_json::json!({
+            "tag_name": " v0.6.0 ",
+            "published_at": "2026-01-02T00:00:00Z",
+            "body": "notes",
+            "html_url": "https://example/release",
+            "prerelease": true,
+            "assets": [{
+                "name": "N_m3u8DL-RE_linux-x64.tar.gz",
+                "size": 123,
+                "download_count": 7,
+                "browser_download_url": "https://example/a.tar.gz"
+            }]
+        });
+        let release = Release::from_response(&data);
+        assert_eq!(release.version, "v0.6.0");
+        assert_eq!(release.published_at, "2026-01-02T00:00:00Z");
+        assert_eq!(release.assets[0].name, "N_m3u8DL-RE_linux-x64.tar.gz");
+        assert_eq!(release.assets[0].size, 123);
+        assert_eq!(release.assets[0].download_count, 7);
+        assert!(release.prerelease);
+        let empty = Release::from_response(&serde_json::json!({"name": "x"}));
+        assert_eq!(empty.version, "x");
+        assert_eq!(
+            Release::from_response(&serde_json::json!({})).version,
+            "Unknown"
+        );
+    }
+
+    #[test]
+    fn archive_member_paths_reject_traversal() {
+        assert!(safe_member_path(Path::new("/safe"), "../evil").is_err());
+        assert!(safe_member_path(Path::new("/safe"), "/etc/passwd").is_err());
+        assert_eq!(safe_member_path(Path::new("/safe"), "./").unwrap(), None);
+        assert_eq!(
+            safe_member_path(Path::new("/safe"), "bin/tool").unwrap(),
+            Some(PathBuf::from("/safe/bin/tool"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_archive_extracts_tar_gz_and_sets_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("tool.tar.gz");
+        let data = b"binary-content";
+        {
+            let file = File::create(&archive).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut builder = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "sub/N_m3u8DL-RE", &mut &data[..])
+                .unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let folder = dir.path().join("install");
+        install_archive(&archive, &folder).unwrap();
+        assert!(!archive.exists());
+        let installed = folder.join("sub/N_m3u8DL-RE");
+        assert_eq!(std::fs::read(&installed).unwrap(), data);
+        use std::os::unix::fs::PermissionsExt;
+        assert_ne!(
+            std::fs::metadata(&installed).unwrap().permissions().mode() & 0o111,
+            0
+        );
     }
 }
