@@ -21,8 +21,8 @@ pub mod tail_racer;
 pub use allocation::PartAllocation;
 pub use client::ReqwestXdmClient;
 pub use models::{
-    Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap, HttpTaskContext,
-    Refusal, RequestData,
+    AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap,
+    HttpTaskContext, Refusal, RequestData,
 };
 pub use response::{HttpResponseMeta, HttpResponseReader};
 pub use retriever::{

@@ -8,7 +8,7 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
-use super::models::HeaderMap;
+use super::models::{AuthInfo, HeaderMap};
 use super::progress::{SegmentProgress, SlotProgress};
 use super::retry::DownloadError;
 
@@ -66,6 +66,8 @@ pub struct HttpDownloadTaskInfo {
     /// 下载写入并发布的目录；分片文件路径由它与 id 派生。
     pub target_folder: String,
     pub max_piece: i32,
+    /// 上游 `HttpDownloadTaskInfo.authInfo`：模型层保留，HTTP 下载器本身不读取。
+    pub auth_info: Option<AuthInfo>,
     pub known_file_size: Option<i64>,
 }
 

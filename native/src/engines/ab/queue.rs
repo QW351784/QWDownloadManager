@@ -23,7 +23,8 @@ impl QueueModel {
             id,
             name: name.into(),
             queue_items: Vec::new(),
-            max_concurrent: 3,
+            // 上游 `QueueModel` 默认 maxConcurrent = 2。
+            max_concurrent: 2,
             stop_queue_on_empty: false,
             scheduled_times: ScheduleTimes::default(),
         }
@@ -540,6 +541,392 @@ impl ManualDownloadQueue {
     }
 }
 
+/// 上游 `queue/QueueEvent.kt`：队列定时器与空队列事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueEvent {
+    QueueEndTimeReached { queue_id: i64, was_active: bool },
+    OnQueueBecomesEmpty { queue_id: i64 },
+    OnQueueStartTimeReached { queue_id: i64, was_active: bool },
+}
+
+/// 本地时间快照（携带换算到本地时间所需的字段），供定时器纯函数使用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTimeSnapshot {
+    /// Unix 毫秒时间戳。
+    pub now_ms: i64,
+    /// 周一 = 0 .. 周日 = 6，与 `nearest_day_of_work` 的 `now_day` 一致。
+    pub weekday: usize,
+    /// 当天从 00:00 起的分钟数。
+    pub minute_of_day: i32,
+    /// 本地当天 00:00 对应的 Unix 毫秒时间戳。
+    pub local_midnight_ms: i64,
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+impl LocalTimeSnapshot {
+    /// 按固定 UTC 偏移（分钟）从 Unix 毫秒换算本地时间，供测试与无时区环境使用。
+    pub fn from_epoch_ms_with_offset(now_ms: i64, offset_minutes: i64) -> Self {
+        let local_secs = now_ms.div_euclid(1000) + offset_minutes * 60;
+        let day_index = local_secs.div_euclid(86_400);
+        let secs_of_day = local_secs.rem_euclid(86_400);
+        // 1970-01-01 是周四；周一=0 时周四为 3。
+        let weekday = (day_index + 3).rem_euclid(7) as usize;
+        // 换回真实 Unix 时间戳：减去时区偏移后才是本地午夜对应的 UTC 毫秒。
+        let local_midnight_ms = (local_secs - secs_of_day - offset_minutes * 60) * 1000;
+        Self {
+            now_ms,
+            weekday,
+            minute_of_day: (secs_of_day / 60) as i32,
+            local_midnight_ms,
+        }
+    }
+
+    /// 把快照沿本地时间轴推进 `delta_ms`（用于定时器触发后延迟 1 秒重新排期）。
+    pub fn plus_ms(&self, delta_ms: i64) -> Self {
+        let secs_of_day = (self.now_ms - self.local_midnight_ms).div_euclid(1000);
+        let total_secs = secs_of_day + delta_ms.div_euclid(1000);
+        let day_offset = total_secs.div_euclid(86_400);
+        let new_secs_of_day = total_secs.rem_euclid(86_400);
+        Self {
+            now_ms: self.now_ms + delta_ms,
+            weekday: ((self.weekday as i64 + day_offset).rem_euclid(7)) as usize,
+            minute_of_day: (new_secs_of_day / 60) as i32,
+            local_midnight_ms: self.local_midnight_ms + day_offset * DAY_MS,
+        }
+    }
+}
+
+/// 读取当前本地时间快照：Unix 走 `localtime_r`（含 `tm_gmtoff` 偏移，跨平台
+/// 处理夏令时），Windows 走 `GetLocalTime`。
+pub fn current_local_time_snapshot() -> LocalTimeSnapshot {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    {
+        let seconds = now_ms.div_euclid(1000);
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let time = seconds as libc::time_t;
+        let converted = unsafe { libc::localtime_r(&time, &mut tm) };
+        if !converted.is_null() {
+            let offset_minutes = (tm.tm_gmtoff / 60) as i64;
+            return LocalTimeSnapshot::from_epoch_ms_with_offset(now_ms, offset_minutes);
+        }
+        LocalTimeSnapshot::from_epoch_ms_with_offset(now_ms, 0)
+    }
+    #[cfg(windows)]
+    {
+        let local = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let seconds_of_day =
+            local.wHour as i64 * 3600 + local.wMinute as i64 * 60 + local.wSecond as i64;
+        LocalTimeSnapshot {
+            now_ms,
+            weekday: (local.wDayOfWeek as usize + 6) % 7,
+            minute_of_day: local.wHour as i32 * 60 + local.wMinute as i32,
+            local_midnight_ms: now_ms - seconds_of_day * 1000 - local.wMilliseconds as i64,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        LocalTimeSnapshot::from_epoch_ms_with_offset(now_ms, 0)
+    }
+}
+
+impl ScheduleTimes {
+    /// 上游 `getNearestTimeToStart`：下一次可开始时刻的 Unix 毫秒时间戳。
+    pub fn nearest_time_to_start_ms(&self, now: LocalTimeSnapshot) -> i64 {
+        let days = self
+            .nearest_day_of_work(self.start_minute, now.weekday, now.minute_of_day)
+            .max(0) as i64;
+        now.local_midnight_ms + days * DAY_MS + self.start_minute as i64 * 60_000
+    }
+
+    /// 上游 `getNearestTimeToStop`：下一次应停止时刻的 Unix 毫秒时间戳。
+    pub fn nearest_time_to_stop_ms(&self, now: LocalTimeSnapshot) -> i64 {
+        let days = self
+            .nearest_day_of_work(self.end_minute, now.weekday, now.minute_of_day)
+            .max(0) as i64;
+        now.local_midnight_ms + days * DAY_MS + self.end_minute as i64 * 60_000
+    }
+}
+
+/// 上游 `DownloadQueue` 的抖 shake 延迟（毫秒）。
+pub const SHAKE_DEBOUNCE_MS: i64 = 500;
+/// 上游定时器触发后先等 1 秒再为下一次（通常是明天）排期。
+pub const SCHEDULE_REARM_DELAY_MS: i64 = 1000;
+
+/// 一次 `tick` 的产出：队列事件与本次实际执行 shake 的结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeTick {
+    pub events: Vec<QueueEvent>,
+    pub shake: ShakeResult,
+}
+
+/// 上游 `DownloadQueue` 的定时与防抖外壳：
+/// 对应 `boot()` 里的 `setUpAutoStartJob`/`setUpAutoStopJob`（定时开始/停止，
+/// 触发后等待 1 秒重新按当前时间算下一次）以及 500ms 合并的 `debouncedShake`。
+///
+/// Kotlin 版依赖协程 `delay`/`debounce`；Rust 版把这些异步调度改成显式状态：
+/// 方法只更新状态并排期，由调用方周期性 `tick(now, control)` 推进。
+#[derive(Clone, Debug)]
+pub struct QueueRuntime {
+    pub queue: DownloadQueue,
+    pub booted: bool,
+    pub next_start_ms: Option<i64>,
+    pub next_stop_ms: Option<i64>,
+    pub shake_due_ms: Option<i64>,
+    pub shake_item_change: bool,
+}
+
+impl QueueRuntime {
+    pub fn new(model: QueueModel) -> Self {
+        Self {
+            queue: DownloadQueue::new(model),
+            booted: false,
+            next_start_ms: None,
+            next_stop_ms: None,
+            shake_due_ms: None,
+            shake_item_change: false,
+        }
+    }
+
+    pub fn queue_id(&self) -> i64 {
+        self.queue.id()
+    }
+
+    /// 上游 `boot()`：标记已启动并按 `scheduledTimes` 排定时器。
+    pub fn boot(&mut self, now: LocalTimeSnapshot) {
+        if self.booted {
+            return;
+        }
+        self.booted = true;
+        self.setup_timers(now);
+    }
+
+    fn ensure_booted(&self) -> Result<(), String> {
+        if !self.booted {
+            return Err("queue is not booted!".to_string());
+        }
+        Ok(())
+    }
+
+    /// 上游 `cancelAutoStartJob` + `cancelAutoStopJob` + `setUpAutoStartJob`/`setUpAutoStopJob`。
+    pub fn setup_timers(&mut self, now: LocalTimeSnapshot) {
+        let times = &self.queue.model.scheduled_times;
+        self.next_start_ms = if times.enabled_start_time {
+            Some(times.nearest_time_to_start_ms(now))
+        } else {
+            None
+        };
+        self.next_stop_ms = if times.enabled_end_time {
+            Some(times.nearest_time_to_stop_ms(now))
+        } else {
+            None
+        };
+    }
+
+    /// 上游 `setScheduledTimes`：更新配置并重建定时器。
+    pub fn set_scheduled_times(&mut self, times: ScheduleTimes, now: LocalTimeSnapshot) {
+        self.queue.model.scheduled_times = times;
+        self.setup_timers(now);
+    }
+
+    /// 上游 `start()`：清空取消/裁剪集合、立即 shake（不延迟）。
+    pub fn start(&mut self, control: &mut dyn QueueControl) -> Result<ShakeResult, String> {
+        if self.queue.stopping {
+            return Ok(ShakeResult::default());
+        }
+        self.ensure_booted()?;
+        self.queue.canceled.clear();
+        self.queue.trimmed.clear();
+        self.queue.is_active = true;
+        Ok(self.queue.actual_shake(control, false))
+    }
+
+    /// 上游 `stop()`/`stopAsync()`：停活全部活动项。同步执行，事件由任务层回灌。
+    pub fn stop(&mut self, control: &mut dyn QueueControl) {
+        if self.queue.stopping {
+            return;
+        }
+        self.queue.is_active = false;
+        self.queue.stopping = true;
+        let active = self.queue.active.clone();
+        for id in active {
+            control.stop_job(id);
+        }
+        self.queue.stopping = false;
+    }
+
+    fn request_shake(&mut self, item_change_happened: bool, now_ms: i64) {
+        self.shake_due_ms = Some(now_ms + SHAKE_DEBOUNCE_MS);
+        self.shake_item_change = self.shake_item_change || item_change_happened;
+    }
+
+    /// 上游 `actualShake` + 事件投递。
+    fn run_actual_shake(
+        &mut self,
+        item_change_happened: bool,
+        control: &mut dyn QueueControl,
+    ) -> RuntimeTick {
+        let result = self.queue.actual_shake(control, item_change_happened);
+        let mut events = Vec::new();
+        if result.became_empty {
+            events.push(QueueEvent::OnQueueBecomesEmpty {
+                queue_id: self.queue_id(),
+            });
+        }
+        RuntimeTick {
+            events,
+            shake: result,
+        }
+    }
+
+    /// 推进定时器与防抖 shake；调用方按需每 100~250ms 调一次。
+    pub fn tick(&mut self, now: LocalTimeSnapshot, control: &mut dyn QueueControl) -> RuntimeTick {
+        let mut out = RuntimeTick::default();
+        if !self.booted {
+            return out;
+        }
+        if let Some(due) = self.shake_due_ms {
+            if now.now_ms >= due {
+                self.shake_due_ms = None;
+                let item_change = std::mem::take(&mut self.shake_item_change);
+                let tick = self.run_actual_shake(item_change, control);
+                out.events.extend(tick.events);
+                out.shake = merge_shake(out.shake, tick.shake);
+            }
+        }
+        if let Some(due) = self.next_start_ms {
+            if now.now_ms >= due {
+                self.next_start_ms = None;
+                let was_active = self.queue.is_active;
+                out.events.push(QueueEvent::OnQueueStartTimeReached {
+                    queue_id: self.queue_id(),
+                    was_active,
+                });
+                if !self.queue.stopping {
+                    self.queue.canceled.clear();
+                    self.queue.trimmed.clear();
+                    self.queue.is_active = true;
+                    let tick = self.queue.actual_shake(control, false);
+                    out.shake = merge_shake(out.shake, tick);
+                }
+                let rearm = now.plus_ms(SCHEDULE_REARM_DELAY_MS);
+                self.setup_timers(rearm);
+            }
+        }
+        if let Some(due) = self.next_stop_ms {
+            if now.now_ms >= due {
+                self.next_stop_ms = None;
+                let was_active = self.queue.is_active;
+                out.events.push(QueueEvent::QueueEndTimeReached {
+                    queue_id: self.queue_id(),
+                    was_active,
+                });
+                self.stop(control);
+                let rearm = now.plus_ms(SCHEDULE_REARM_DELAY_MS);
+                self.setup_timers(rearm);
+            }
+        }
+        out
+    }
+
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.queue.model.name = name.into();
+    }
+
+    pub fn set_max_concurrent(&mut self, value: i64, now_ms: i64) {
+        self.queue.model.max_concurrent = if value <= 0 { i64::MAX } else { value };
+        self.request_shake(false, now_ms);
+    }
+
+    pub fn set_stop_queue_on_empty(&mut self, enabled: bool, now_ms: i64) {
+        self.queue.model.stop_queue_on_empty = enabled;
+        self.request_shake(false, now_ms);
+    }
+
+    pub fn on_download_canceled(&mut self, id: i64, now_ms: i64) {
+        let removed = self.queue.active.iter().position(|item| *item == id);
+        let removed = match removed {
+            Some(index) => {
+                self.queue.active.remove(index);
+                true
+            }
+            None => false,
+        };
+        if self.queue.is_active {
+            if !self.queue.trimmed.remove(&id) {
+                self.queue.canceled.insert(id);
+            }
+        }
+        self.request_shake(removed, now_ms);
+    }
+
+    pub fn on_download_finished(&mut self, id: i64, now_ms: i64) {
+        self.queue.remove_from_queue(&[id]);
+        self.request_shake(true, now_ms);
+    }
+
+    pub fn on_download_removed(&mut self, id: i64) {
+        self.queue.remove_from_queue(&[id]);
+    }
+
+    pub fn add_to_queue(&mut self, item: i64, now_ms: i64) {
+        if !self.queue.model.queue_items.contains(&item) {
+            self.queue.model.queue_items.push(item);
+        }
+        self.request_shake(true, now_ms);
+    }
+
+    pub fn clear_queue(&mut self) {
+        self.queue.model.queue_items.clear();
+        self.queue.active.clear();
+        self.queue.canceled.clear();
+        self.queue.trimmed.clear();
+        self.shake_due_ms = None;
+        self.shake_item_change = false;
+    }
+
+    pub fn remove_from_queue(&mut self, ids: &[i64]) {
+        self.queue.remove_from_queue(ids);
+    }
+
+    pub fn move_items(&mut self, ids: &[i64], diff: i64) {
+        self.queue.move_items(ids, diff);
+    }
+
+    pub fn move_up(&mut self, ids: &[i64]) {
+        self.queue.move_up(ids);
+    }
+
+    pub fn move_down(&mut self, ids: &[i64]) {
+        self.queue.move_down(ids);
+    }
+
+    pub fn swap_orders(&mut self, order: usize, to_order: usize) {
+        self.queue.swap_orders(order, to_order);
+    }
+
+    /// 上游 `dispose()`：取消定时器与防抖状态。
+    pub fn dispose(&mut self) {
+        self.next_start_ms = None;
+        self.next_stop_ms = None;
+        self.shake_due_ms = None;
+        self.shake_item_change = false;
+        self.booted = false;
+    }
+}
+
+fn merge_shake(mut left: ShakeResult, right: ShakeResult) -> ShakeResult {
+    left.started.extend(right.started);
+    left.stopped.extend(right.stopped);
+    left.became_empty |= right.became_empty;
+    left.queue_stopped |= right.queue_stopped;
+    left
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,5 +1106,155 @@ mod tests {
         let mut only_monday = ScheduleTimes::default();
         only_monday.days_of_week = [true, false, false, false, false, false, false];
         assert_eq!(only_monday.nearest_day_of_work(60, 2, 0), 5);
+    }
+
+    #[test]
+    fn queue_model_default_max_concurrent_matches_upstream() {
+        assert_eq!(QueueModel::new(1, "q").max_concurrent, 2);
+    }
+
+    #[test]
+    fn local_time_snapshot_maps_epoch_and_weekday() {
+        // 2026-12-19 00:00:00 UTC = 周六；UTC+8 为周六 08:00。
+        let utc_midnight = 1_797_638_400_000i64;
+        let utc = LocalTimeSnapshot::from_epoch_ms_with_offset(utc_midnight, 0);
+        assert_eq!(utc.weekday, 5);
+        assert_eq!(utc.minute_of_day, 0);
+        assert_eq!(utc.local_midnight_ms, utc_midnight);
+        let cst = LocalTimeSnapshot::from_epoch_ms_with_offset(utc_midnight, 480);
+        assert_eq!(cst.weekday, 5);
+        assert_eq!(cst.minute_of_day, 8 * 60);
+        assert_eq!(cst.local_midnight_ms, utc_midnight - 8 * 3600 * 1000);
+        let next_day = utc.plus_ms(DAY_MS);
+        assert_eq!(next_day.weekday, 6);
+        assert_eq!(next_day.local_midnight_ms, utc_midnight + DAY_MS);
+    }
+
+    #[test]
+    fn nearest_time_to_start_rolls_to_next_workday() {
+        let mut times = ScheduleTimes::default();
+        times.start_minute = 2 * 60 + 30;
+        times.days_of_week = [true, false, false, false, false, false, false];
+        // 周一 01:00 本地：还没到 02:30，应排到当天 02:30。
+        let monday_0100 = 1_797_638_400_000i64; // 只需本地午夜基准，星期几由快照显式指定
+        let mut now = LocalTimeSnapshot::from_epoch_ms_with_offset(monday_0100, 0);
+        now.weekday = 0;
+        now.minute_of_day = 60;
+        now.local_midnight_ms = monday_0100;
+        assert_eq!(
+            times.nearest_time_to_start_ms(now),
+            monday_0100 + (2 * 60 + 30) * 60_000
+        );
+        // 周一 03:00：今天已过，排到下周一。
+        now.minute_of_day = 180;
+        assert_eq!(
+            times.nearest_time_to_start_ms(now),
+            monday_0100 + 7 * DAY_MS + (2 * 60 + 30) * 60_000
+        );
+    }
+
+    #[test]
+    fn runtime_auto_start_timer_starts_queue_and_rearms() {
+        let mut times = ScheduleTimes::default();
+        times.start_minute = 60; // 01:00
+        times.end_minute = 120; // 02:00
+        times.enabled_start_time = true;
+        times.enabled_end_time = true;
+        let mut model = QueueModel::new(0, "Main");
+        model.queue_items = vec![1, 2];
+        model.scheduled_times = times;
+        let base = 1_797_638_400_000i64; // 当天 00:00 本地
+        let now = LocalTimeSnapshot::from_epoch_ms_with_offset(base, 0);
+        let mut runtime = QueueRuntime::new(model);
+        runtime.boot(now);
+        assert_eq!(runtime.next_start_ms, Some(base + 3600_000));
+        assert_eq!(runtime.next_stop_ms, Some(base + 7200_000));
+        let mut control = FakeControl::default();
+        // 未到点不触发。
+        let early = LocalTimeSnapshot::from_epoch_ms_with_offset(base + 59 * 60_000, 0);
+        let tick = runtime.tick(early, &mut control);
+        assert!(tick.events.is_empty());
+        assert!(!runtime.queue.is_active);
+        // 到点：发事件、启动、重排到下一天。
+        let at_start = LocalTimeSnapshot::from_epoch_ms_with_offset(base + 3600_000, 0);
+        let tick = runtime.tick(at_start, &mut control);
+        assert_eq!(
+            tick.events,
+            vec![QueueEvent::OnQueueStartTimeReached {
+                queue_id: 0,
+                was_active: false
+            }]
+        );
+        assert_eq!(tick.shake.started, vec![1, 2]);
+        assert!(runtime.queue.is_active);
+        assert_eq!(runtime.next_start_ms, Some(base + DAY_MS + 3600_000));
+        assert_eq!(runtime.next_stop_ms, Some(base + 7200_000));
+        // 到停止时间：发事件并停活。
+        let at_stop = LocalTimeSnapshot::from_epoch_ms_with_offset(base + 7200_000, 0);
+        let tick = runtime.tick(at_stop, &mut control);
+        assert_eq!(
+            tick.events,
+            vec![QueueEvent::QueueEndTimeReached {
+                queue_id: 0,
+                was_active: true
+            }]
+        );
+        assert!(control.stopped.contains(&1));
+        assert!(control.stopped.contains(&2));
+        assert!(!runtime.queue.is_active);
+        assert_eq!(runtime.next_stop_ms, Some(base + DAY_MS + 7200_000));
+    }
+
+    #[test]
+    fn runtime_debounces_shake_and_merges_item_change_flag() {
+        let mut runtime = QueueRuntime::new(QueueModel::new(1, "q"));
+        let base = 1_000_000i64;
+        let now = LocalTimeSnapshot::from_epoch_ms_with_offset(base, 0);
+        runtime.boot(now);
+        let mut control = FakeControl::default();
+        runtime.add_to_queue(10, base);
+        runtime.add_to_queue(11, base + 100);
+        // 上游 debounce 每次新事件重置 500ms 窗口并合并 itemChange 标记。
+        assert_eq!(runtime.shake_due_ms, Some(base + 600));
+        assert!(runtime.shake_item_change);
+        // 防抖窗口内不执行。
+        let tick = runtime.tick(
+            LocalTimeSnapshot::from_epoch_ms_with_offset(base + 400, 0),
+            &mut control,
+        );
+        assert!(tick.shake.started.is_empty());
+        assert!(runtime.queue.active.is_empty());
+        // 500ms 后合并成一次 actual_shake（需要先启动队列才会下载）。
+        runtime.queue.is_active = true;
+        let tick = runtime.tick(
+            LocalTimeSnapshot::from_epoch_ms_with_offset(base + 600, 0),
+            &mut control,
+        );
+        assert_eq!(tick.shake.started, vec![10, 11]);
+        assert_eq!(runtime.shake_due_ms, None);
+        assert!(!runtime.shake_item_change);
+    }
+
+    #[test]
+    fn runtime_emits_empty_event_only_when_item_change_happened() {
+        let mut runtime = QueueRuntime::new(QueueModel::new(2, "q"));
+        let base = 2_000_000i64;
+        runtime.boot(LocalTimeSnapshot::from_epoch_ms_with_offset(base, 0));
+        let mut control = FakeControl::default();
+        runtime.queue.is_active = true;
+        runtime.on_download_removed(99);
+        let tick = runtime.tick(
+            LocalTimeSnapshot::from_epoch_ms_with_offset(base + 600, 0),
+            &mut control,
+        );
+        assert!(tick.events.is_empty(), "没有 itemChange 不应报空队列");
+        runtime.on_download_finished(5, base + 1000);
+        let tick = runtime.tick(
+            LocalTimeSnapshot::from_epoch_ms_with_offset(base + 1600, 0),
+            &mut control,
+        );
+        assert!(tick
+            .events
+            .contains(&QueueEvent::OnQueueBecomesEmpty { queue_id: 2 }));
     }
 }

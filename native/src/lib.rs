@@ -1769,6 +1769,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         category_id: None,
         target_folder: t.dir.clone(),
         max_piece: conns,
+        auth_info: None,
         known_file_size: None,
     };
     let config = CoreConfig {

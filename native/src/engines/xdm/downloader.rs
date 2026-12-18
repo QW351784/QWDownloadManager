@@ -1431,6 +1431,7 @@ mod tests {
             category_id: None,
             target_folder: folder.to_string_lossy().into_owned(),
             max_piece: 4,
+            auth_info: None,
             known_file_size: None,
         };
         let downloader = HttpDownloaderTask::new(

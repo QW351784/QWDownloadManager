@@ -17,6 +17,14 @@ use super::response::HttpResponseReader;
 
 pub type HeaderMap = HashMap<String, String>;
 
+/// 上游 `downloaders/Misc.kt` 的 `AuthInfo`：下载项携带的 HTTP 认证信息。
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthInfo {
+    pub user_name: String,
+    pub password: Option<String>,
+}
+
 /// 分片表。持锁期间会记录线程号；等待超过 2 秒未拿到时打印持锁线程，
 /// 便于定位 Rust 版（非重入锁）与上游可重入读写锁的差异。
 #[derive(Debug, Default)]
