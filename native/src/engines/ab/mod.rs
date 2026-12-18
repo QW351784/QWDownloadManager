@@ -16,6 +16,7 @@ pub mod job_runner;
 pub mod part;
 pub mod part_store;
 pub mod queue;
+pub mod queue_manager;
 pub mod response;
 pub mod speed;
 pub mod split;

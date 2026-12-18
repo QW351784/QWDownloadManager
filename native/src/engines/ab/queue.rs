@@ -6,15 +6,29 @@
 
 use std::collections::HashSet;
 
-/// 上游 `QueueModel` 的可持久化部分。
-#[derive(Clone, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+fn default_max_concurrent() -> i64 {
+    2
+}
+
+/// 上游 `QueueModel` 的可持久化部分（`DownloadQueuePersistedDataAccess.kt`）。
+///
+/// 字段名按上游 kotlinx.serialization 的 camelCase 落盘；缺省字段用默认值，
+/// 与 Kotlin `data class` 的默认参数一致。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QueueModel {
     pub id: i64,
     pub name: String,
-    pub queue_items: Vec<i64>,
+    #[serde(default = "default_max_concurrent")]
     pub max_concurrent: i64,
-    pub stop_queue_on_empty: bool,
+    #[serde(default)]
+    pub queue_items: Vec<i64>,
+    #[serde(default)]
     pub scheduled_times: ScheduleTimes,
+    #[serde(default)]
+    pub stop_queue_on_empty: bool,
 }
 
 impl QueueModel {
@@ -55,6 +69,105 @@ impl Default for ScheduleTimes {
             enabled_start_time: false,
             enabled_end_time: false,
         }
+    }
+}
+
+const DAY_NAMES: [&str; 7] = [
+    "MONDAY",
+    "TUESDAY",
+    "WEDNESDAY",
+    "THURSDAY",
+    "FRIDAY",
+    "SATURDAY",
+    "SUNDAY",
+];
+
+fn format_local_time(minute_of_day: i32) -> String {
+    format!(
+        "{:02}:{:02}:00",
+        minute_of_day.div_euclid(60),
+        minute_of_day.rem_euclid(60)
+    )
+}
+
+fn parse_local_time(value: &str) -> Result<i32, String> {
+    let mut parts = value.split(':');
+    let hour: i32 = parts
+        .next()
+        .ok_or_else(|| "missing hour".to_string())?
+        .parse()
+        .map_err(|_| "invalid hour".to_string())?;
+    let minute: i32 = parts
+        .next()
+        .ok_or_else(|| "missing minute".to_string())?
+        .parse()
+        .map_err(|_| "invalid minute".to_string())?;
+    if hour < 0 || minute < 0 || minute > 59 {
+        return Err("time out of range".to_string());
+    }
+    Ok(hour * 60 + minute)
+}
+
+impl Serialize for ScheduleTimes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire<'a> {
+            days_of_week: Vec<&'a str>,
+            start_time: String,
+            end_time: String,
+            enabled_start_time: bool,
+            enabled_end_time: bool,
+        }
+        let days_of_week = DAY_NAMES
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.days_of_week[*index])
+            .map(|(_, name)| *name)
+            .collect();
+        Wire {
+            days_of_week,
+            start_time: format_local_time(self.start_minute),
+            end_time: format_local_time(self.end_minute),
+            enabled_start_time: self.enabled_start_time,
+            enabled_end_time: self.enabled_end_time,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScheduleTimes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            days_of_week: Vec<String>,
+            start_time: String,
+            end_time: String,
+            enabled_start_time: bool,
+            enabled_end_time: bool,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let mut days = [false; 7];
+        for day in &wire.days_of_week {
+            let upper = day.to_ascii_uppercase();
+            let Some(index) = DAY_NAMES.iter().position(|name| *name == upper) else {
+                return Err(serde::de::Error::custom(format!("unknown day: {day}")));
+            };
+            days[index] = true;
+        }
+        if !days.iter().any(|day| *day) {
+            return Err(serde::de::Error::custom("we have always have one day"));
+        }
+        let start_minute = parse_local_time(&wire.start_time).map_err(serde::de::Error::custom)?;
+        let end_minute = parse_local_time(&wire.end_time).map_err(serde::de::Error::custom)?;
+        Ok(ScheduleTimes {
+            days_of_week: days,
+            start_minute,
+            end_minute,
+            enabled_start_time: wire.enabled_start_time,
+            enabled_end_time: wire.enabled_end_time,
+        })
     }
 }
 
