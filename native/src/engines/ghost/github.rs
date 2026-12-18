@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
@@ -347,7 +348,8 @@ pub struct GitHubTask {
 }
 
 /// 对应 `pack.py::GitHubParser`。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GitHubParser {
     pub selected_site: String,
     pub custom_site: String,

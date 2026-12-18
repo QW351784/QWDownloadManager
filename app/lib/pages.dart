@@ -671,6 +671,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _M3u8Section(),
         const SizedBox(height: 12),
+        const _ParserChainSection(),
+        const SizedBox(height: 12),
         _Section(
           title: '安全',
           children: [
@@ -1159,6 +1161,240 @@ class AboutPage extends StatelessWidget {
               style: TextStyle(fontSize: 11, color: textColor)),
           ],
         ),
+      ],
+    );
+  }
+}
+
+class _ParserChainSection extends StatefulWidget {
+  const _ParserChainSection();
+  @override
+  State<_ParserChainSection> createState() => _ParserChainSectionState();
+}
+
+class _ParserChainSectionState extends State<_ParserChainSection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  final TextEditingController _githubCustom = TextEditingController();
+  final TextEditingController _hfCustom = TextEditingController();
+  final TextEditingController _hfToken = TextEditingController();
+
+  static const List<List<String>> _githubSites = [
+    ['__auto__', '自动'],
+    ['https://gh-proxy.com', 'gh-proxy.com'],
+    ['https://gh-proxy.org', 'gh-proxy.org'],
+    ['https://cdn.gh-proxy.org', 'cdn.gh-proxy.org'],
+    ['https://edgeone.gh-proxy.org', 'edgeone.gh-proxy.org'],
+    ['https://hk.gh-proxy.org', 'hk.gh-proxy.org'],
+    ['https://ghfast.top', 'ghfast.top'],
+    ['https://ghfile.geekertao.top', 'ghfile.geekertao.top'],
+    ['https://gh.chjina.com', 'gh.chjina.com'],
+    ['https://gh.monlor.com', 'gh.monlor.com'],
+    ['https://gh.jasonzeng.dev', 'gh.jasonzeng.dev'],
+    ['https://ghproxy.monkeyray.net', 'ghproxy.monkeyray.net'],
+    ['https://github.ednovas.xyz', 'github.ednovas.xyz'],
+    ['https://gh.nxnow.top', 'gh.nxnow.top'],
+    ['https://ghproxy.cxkpro.top', 'ghproxy.cxkpro.top'],
+    ['https://fastgit.cc', 'fastgit.cc'],
+    ['https://gh.zwy.one', 'gh.zwy.one'],
+    ['https://gitproxy.mrhjx.cn', 'gitproxy.mrhjx.cn'],
+    ['https://github.boki.moe', 'github.boki.moe'],
+    ['https://gh.xxooo.cf', 'gh.xxooo.cf'],
+    ['https://gh.llkk.cc', 'gh.llkk.cc'],
+    ['https://wget.la', 'wget.la'],
+    ['__custom__', '自定义'],
+  ];
+
+  static const List<List<String>> _hfSites = [
+    ['https://hf-mirror.com', 'hf-mirror.com'],
+    ['__custom__', '自定义'],
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _githubCustom.dispose();
+    _hfCustom.dispose();
+    _hfToken.dispose();
+    super.dispose();
+  }
+
+  Map<String, dynamic> _map(String key) =>
+      _cfg[key] is Map ? Map<String, dynamic>.from(_cfg[key] as Map) : <String, dynamic>{};
+
+  void _syncControllers() {
+    _githubCustom.text = _map('github')['custom_site']?.toString() ?? '';
+    _hfCustom.text = _map('huggingface')['custom_site']?.toString() ?? '';
+    _hfToken.text = _map('huggingface')['access_token']?.toString() ?? '';
+  }
+
+  void _load() {
+    final r = QwBridge.instance.parserChainConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _syncControllers();
+    _loaded = true;
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _apply(Map<String, dynamic> next, {bool syncControllers = false}) {
+    final r = QwBridge.instance.parserChainConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() {
+        _cfg = Map<String, dynamic>.from(r['config'] as Map);
+      });
+      if (syncControllers) _syncControllers();
+    } else {
+      _toast(r['message']?.toString() ?? '保存解析器链配置失败');
+      if (syncControllers) _syncControllers();
+    }
+  }
+
+  void _setBool(String key, bool value) {
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value;
+    _apply(next);
+  }
+
+  void _setNested(String section, String key, dynamic value) {
+    final next = Map<String, dynamic>.from(_cfg);
+    final child = Map<String, dynamic>.from(_map(section));
+    child[key] = value;
+    next[section] = child;
+    _apply(next, syncControllers: true);
+  }
+
+  Widget _optionRow(String title, String sub, List<List<String>> options, String current, ValueChanged<String> onPick) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 3),
+          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8, runSpacing: 8,
+            children: [
+              for (final option in options)
+                _Chip(
+                  text: option[1],
+                  selected: current == option[0],
+                  onTap: () => onPick(option[0]),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _textRow(String title, String sub, TextEditingController controller, ValueChanged<String> onSubmitted, {String? hint}) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 3),
+          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: controller,
+            style: const TextStyle(fontSize: 11.5),
+            onSubmitted: onSubmitted,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: hint ?? sub,
+              hintStyle: TextStyle(fontSize: 11, color: dark ? Colors.white24 : Colors.black26),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_available) {
+      return const _Section(
+        title: '解析器链（Ghost 统一分发）',
+        children: [Text('解析器链配置不可用', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    if (!_loaded || _cfg.isEmpty) {
+      return const _Section(
+        title: '解析器链（Ghost 统一分发）',
+        children: [Text('正在读取解析器链配置...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    final github = _map('github');
+    final hf = _map('huggingface');
+    final githubSite = github['selected_site']?.toString() ?? '__auto__';
+    final hfSite = hf['selected_site']?.toString() ?? 'https://hf-mirror.com';
+    return _Section(
+      title: '解析器链（Ghost 统一分发）',
+      children: [
+        Text('新增链接按上游 priority 匹配解析器：包裹链接 → GitHub → arXiv → M3U8 → HuggingFace → FTP → ZIP → 视频 → HTTP；未命中的链接按普通文件下载。',
+          style: TextStyle(fontSize: 10.5, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+        const SizedBox(height: 10),
+        _SwitchRow(
+          title: 'GitHub 链接解析',
+          subtitle: '识别 GitHub release / raw / archive 文件链接，走代理站探测与候选回退（上游默认关闭）',
+          value: _cfg['github_enabled'] == true,
+          onChanged: (v) => _setBool('github_enabled', v),
+        ),
+        const SizedBox(height: 6),
+        _SwitchRow(
+          title: 'arXiv 链接解析',
+          subtitle: '识别 arXiv 编号与 abs/pdf 链接，抓取标题并下载 PDF（上游默认开启）',
+          value: _cfg['arxiv_enabled'] != false,
+          onChanged: (v) => _setBool('arxiv_enabled', v),
+        ),
+        if (_cfg['github_enabled'] == true) ...[
+          const SizedBox(height: 10),
+          _optionRow('GitHub 代理站点', '自动模式逐个探测延迟；也可固定某个镜像或自定义', _githubSites, githubSite,
+              (v) => _setNested('github', 'selected_site', v)),
+          if (githubSite == '__custom__')
+            _textRow('自定义代理站点', 'http/https 地址，不含查询参数与片段，回车保存', _githubCustom,
+                (v) => _setNested('github', 'custom_site', v.trim()), hint: 'https://ghproxy.example'),
+        ],
+        const SizedBox(height: 10),
+        _SwitchRow(
+          title: 'HuggingFace 镜像站',
+          subtitle: '识别 HuggingFace 模型/数据集/Space 链接（保留上游 huggingfaceConfig.isEnabled 配置项）',
+          value: hf['is_enabled'] != false,
+          onChanged: (v) => _setNested('huggingface', 'is_enabled', v),
+        ),
+        const SizedBox(height: 10),
+        _optionRow('HuggingFace 站点', '默认走 hf-mirror.com 镜像，也可自定义站点', _hfSites, hfSite,
+            (v) => _setNested('huggingface', 'selected_site', v)),
+        if (hfSite == '__custom__')
+          _textRow('自定义镜像站点', 'http/https 地址，回车保存', _hfCustom,
+              (v) => _setNested('huggingface', 'custom_site', v.trim()), hint: 'https://hf-mirror.com'),
+        _textRow('HuggingFace Access Token', '访问受限（gated）仓库时需要，留空表示不鉴权', _hfToken,
+            (v) => _setNested('huggingface', 'access_token', v.trim()), hint: 'hf_xxxxxxxx'),
       ],
     );
   }

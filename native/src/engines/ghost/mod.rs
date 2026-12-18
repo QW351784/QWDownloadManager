@@ -89,7 +89,10 @@ pub use m3u8_task::{
 pub use m3u8_vimeo::{build_vimeo_files, match_vimeo_playlist, write_vimeo_files};
 pub use pack::{build_step, build_task, probe, HttpParser};
 pub use parser_chain::{
-    matched_parsers, plan_parse, GhostParserId, ParserChainConfig, PARSER_CHAIN_ORDER,
+    current_parser_chain_config, matched_parsers, parse_parser_chain_config_json,
+    parser_chain_config_to_json, plan_parse, read_parser_chain_config_file,
+    set_parser_chain_store_path, update_parser_chain_config, write_parser_chain_config_file,
+    GhostParserId, ParserChainConfig, PARSER_CHAIN_ORDER,
 };
 pub use runner::{RunHooks, RunOutcome};
 pub use task::{

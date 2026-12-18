@@ -13,6 +13,7 @@ use regex::Regex;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 
 use super::filesystem::{delete_path, to_safe_filename};
 use super::http::HttpTaskStep;
@@ -84,7 +85,8 @@ pub fn correct_mirror_site(value: &str) -> String {
 }
 
 /// 对应 `config.py::HuggingFaceConfig`（去掉了 Qt 设置卡片）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HuggingFaceConfig {
     pub is_enabled: bool,
     pub selected_site: String,

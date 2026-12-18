@@ -16,11 +16,22 @@
 //! 前面的失败只记警告，最后一个失败才让任务失败（未 probe 时列表只有一个元素，
 //! 它本身就是最后一个，异常直接上抛，与上游一致）。
 
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+
 use super::arxiv::ArxivParser;
 use super::ffmpeg::VideoParser;
 use super::ftp::FtpParser;
-use super::github::GitHubParser;
-use super::huggingface::{HuggingFaceConfig, HuggingFaceParser};
+use super::github::{
+    to_proxy_site, validate_proxy_site, GitHubParser, AUTO_SITE_KEY,
+    CUSTOM_SITE_KEY as GITHUB_CUSTOM_SITE_KEY, GITHUB_PROXY_SITES,
+};
+use super::huggingface::{
+    correct_mirror_site, HuggingFaceConfig, HuggingFaceParser,
+    CUSTOM_SITE_KEY as HF_CUSTOM_SITE_KEY, MIRROR_SITES,
+};
 use super::m3u8_pack::match_options as match_m3u8_options;
 use super::pack::HttpParser;
 use super::task::TaskOptions;
@@ -125,7 +136,8 @@ pub const PARSER_CHAIN_ORDER: &[GhostParserId] = &[
 ];
 
 /// 各 pack `config.py` 的开关与实例（对应上游 `githubConfig.enabled`、`arxivConfig.isEnabled` 等）。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ParserChainConfig {
     /// `githubConfig.enabled`，上游默认 false。
     pub github_enabled: bool,
@@ -149,6 +161,41 @@ impl Default for ParserChainConfig {
 }
 
 impl ParserChainConfig {
+    /// 归一化持久化配置：非法站点选择回落到默认（对齐上游设置页校验器）。
+    pub fn normalized(&self) -> Self {
+        let mut github = self.github.clone();
+        if github.selected_site == GITHUB_CUSTOM_SITE_KEY {
+            let custom = to_proxy_site(&github.custom_site);
+            if validate_proxy_site(&custom) {
+                github.custom_site = custom;
+            } else {
+                github.selected_site = AUTO_SITE_KEY.to_string();
+                github.custom_site = String::new();
+            }
+        } else {
+            if !GITHUB_PROXY_SITES.contains(&github.selected_site.as_str()) {
+                github.selected_site = AUTO_SITE_KEY.to_string();
+            }
+            github.custom_site = String::new();
+        }
+        let mut huggingface = self.huggingface.clone();
+        huggingface.custom_site = correct_mirror_site(&huggingface.custom_site);
+        if huggingface.selected_site == HF_CUSTOM_SITE_KEY {
+            if huggingface.custom_site.is_empty() {
+                huggingface.selected_site = MIRROR_SITES[0].to_string();
+            }
+        } else if !MIRROR_SITES.contains(&huggingface.selected_site.as_str()) {
+            huggingface.selected_site = MIRROR_SITES[0].to_string();
+        }
+        huggingface.access_token = huggingface.access_token.trim().to_string();
+        Self {
+            github_enabled: self.github_enabled,
+            arxiv_enabled: self.arxiv_enabled,
+            github,
+            huggingface,
+        }
+    }
+
     /// 对应上游 `matchParser(parser, options)`（`ValueError` 已由各 `match` 内部折算为 false）。
     pub fn matches(&self, parser: GhostParserId, options: &TaskOptions) -> bool {
         match parser {
@@ -191,6 +238,85 @@ pub fn plan_parse(options: &TaskOptions, config: &ParserChainConfig) -> Vec<Ghos
         return vec![matched[0]];
     }
     matched
+}
+
+/// 解析设置页传入的 JSON；缺省字段走默认值，站点配置按上游校验器归一化。
+pub fn parse_parser_chain_config_json(text: &str) -> Result<ParserChainConfig, serde_json::Error> {
+    serde_json::from_str::<ParserChainConfig>(text).map(|config| config.normalized())
+}
+
+pub fn parser_chain_config_to_json(config: &ParserChainConfig) -> String {
+    serde_json::to_string(&config.clone().normalized()).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// 读取持久化配置文件；文件缺失或损坏时回落默认配置。
+pub fn read_parser_chain_config_file(path: &Path) -> ParserChainConfig {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| parse_parser_chain_config_json(&text).ok())
+        .unwrap_or_default()
+}
+
+/// 原子写回配置；Windows 上 rename 不能覆盖已有文件，先删旧文件再换入。
+pub fn write_parser_chain_config_file(
+    path: &Path,
+    config: &ParserChainConfig,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, parser_chain_config_to_json(config))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&temp, path)
+}
+
+static CHAIN_CONFIG_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static CHAIN_CONFIG: OnceLock<Mutex<ParserChainConfig>> = OnceLock::new();
+
+fn chain_config_path_slot() -> &'static Mutex<Option<PathBuf>> {
+    CHAIN_CONFIG_PATH.get_or_init(|| Mutex::new(None))
+}
+
+fn chain_config_slot() -> &'static Mutex<ParserChainConfig> {
+    CHAIN_CONFIG.get_or_init(|| Mutex::new(ParserChainConfig::default()))
+}
+
+/// 由 `qw_init` 在数据库旁初始化配置存储路径，并立即加载已有设置。
+pub fn set_parser_chain_store_path(path: PathBuf) {
+    let loaded = read_parser_chain_config_file(&path);
+    if let Ok(mut slot) = chain_config_slot().lock() {
+        *slot = loaded;
+    }
+    if let Ok(mut slot) = chain_config_path_slot().lock() {
+        *slot = Some(path);
+    }
+}
+
+pub fn current_parser_chain_config() -> ParserChainConfig {
+    chain_config_slot()
+        .lock()
+        .map(|value| value.clone().normalized())
+        .unwrap_or_default()
+}
+
+pub fn update_parser_chain_config(config: ParserChainConfig) -> Result<ParserChainConfig, String> {
+    let normalized = config.normalized();
+    let path = chain_config_path_slot()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone());
+    if let Some(path) = path {
+        write_parser_chain_config_file(&path, &normalized).map_err(|error| error.to_string())?;
+    }
+    if let Ok(mut slot) = chain_config_slot().lock() {
+        *slot = normalized.clone();
+    }
+    Ok(normalized)
 }
 
 #[cfg(test)]

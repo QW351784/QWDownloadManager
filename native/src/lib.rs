@@ -850,7 +850,7 @@ fn execute_ghost_m3u8_task(
 /// Ghost 解析器链配置（对应上游各 pack 的 `config.py` 开关；配置页尚未接入，
 /// 先取上游默认值：`githubConfig.enabled = false`、`arxivConfig.isEnabled = true`）。
 fn ghost_parser_chain_config() -> engines::ghost::ParserChainConfig {
-    engines::ghost::ParserChainConfig::default()
+    engines::ghost::current_parser_chain_config()
 }
 
 /// 该解析器是否已在 Rust 侧接入执行层（`run_ghost_parse_chain` 能真正把它跑起来）。
@@ -2342,6 +2342,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_m3u8_config.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_m3u8_config.json"));
             engines::ghost::set_config_store_path(config_path);
+            let chain_config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_parser_chain_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_parser_chain_config.json"));
+            engines::ghost::set_parser_chain_store_path(chain_config_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -2848,6 +2853,28 @@ pub extern "C" fn qw_ghost_m3u8_config_set(payload: *const c_char) -> *mut c_cha
     let text = cstr(payload);
     match engines::ghost::parse_config_json(&text) {
         Ok(config) => match engines::ghost::update_m3u8_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_parser_chain_config_get() -> *mut c_char {
+    let config = engines::ghost::current_parser_chain_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_parser_chain_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_parser_chain_config_json(&text) {
+        Ok(config) => match engines::ghost::update_parser_chain_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
             Err(error) => to_c(
                 json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
@@ -3511,6 +3538,74 @@ mod tests {
         qw_free_string(status_raw);
         assert_eq!(status_json["success"], true);
         assert!(status_json["install_folder"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_parser_chain_config_roundtrip_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("qwget-chain-ffi-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ghost_parser_chain_config.json");
+        engines::ghost::set_parser_chain_store_path(path.clone());
+
+        let payload = CString::new(
+            r#"{"github_enabled":true,"arxiv_enabled":false,"github":{"selected_site":"__custom__","custom_site":"ghproxy.example/"},"huggingface":{"selected_site":"https://hf-mirror.com","custom_site":"bad://","access_token":"  hf_tok  "}}"#,
+        )
+        .unwrap();
+        let set_raw = qw_ghost_parser_chain_config_set(payload.as_ptr());
+        let set_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(set_raw);
+        assert_eq!(set_json["success"], true);
+        assert_eq!(set_json["config"]["github_enabled"], true);
+        assert_eq!(set_json["config"]["arxiv_enabled"], false);
+        assert_eq!(
+            set_json["config"]["github"]["custom_site"],
+            "https://ghproxy.example"
+        );
+        assert_eq!(set_json["config"]["huggingface"]["custom_site"], "");
+        assert_eq!(set_json["config"]["huggingface"]["access_token"], "hf_tok");
+
+        let get_raw = qw_ghost_parser_chain_config_get();
+        let get_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(get_raw);
+        assert_eq!(get_json["config"]["github_enabled"], true);
+        assert_eq!(
+            engines::ghost::current_parser_chain_config()
+                .github
+                .custom_site,
+            "https://ghproxy.example"
+        );
+
+        // 非法站点回落默认。
+        let bad = CString::new(r#"{"github":{"selected_site":"nope"},"huggingface":{"selected_site":"__custom__","custom_site":""}}"#).unwrap();
+        let bad_raw = qw_ghost_parser_chain_config_set(bad.as_ptr());
+        let bad_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(bad_raw);
+        assert_eq!(bad_json["success"], true);
+        assert_eq!(bad_json["config"]["github"]["selected_site"], "__auto__");
+        assert_eq!(bad_json["config"]["arxiv_enabled"], true);
+        assert_eq!(
+            bad_json["config"]["huggingface"]["selected_site"],
+            "https://hf-mirror.com"
+        );
+
+        // 落盘可被重新读回。
+        let reloaded = engines::ghost::read_parser_chain_config_file(&path);
+        assert_eq!(reloaded, engines::ghost::current_parser_chain_config());
+        // 第二次保存未带 github_enabled，回落默认 false。
+        assert_eq!(reloaded.github_enabled, false);
+        assert_eq!(reloaded.arxiv_enabled, true);
+
+        // 还原默认。
+        let default_payload = CString::new(engines::ghost::parser_chain_config_to_json(
+            &engines::ghost::ParserChainConfig::default(),
+        ))
+        .unwrap();
+        let reset_raw = qw_ghost_parser_chain_config_set(default_payload.as_ptr());
+        qw_free_string(reset_raw);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
