@@ -36,6 +36,7 @@ class _M3u8OptionsDialogState extends State<M3u8OptionsDialog> {
   late final TextEditingController _keysCtrl;
   late final TextEditingController _keyFileCtrl;
   late final TextEditingController _muxCtrl;
+  late final TextEditingController _headersCtrl;
   late final TextEditingController _recordCtrl;
   bool _live = false;
   int _duration = 0;
@@ -85,6 +86,27 @@ class _M3u8OptionsDialogState extends State<M3u8OptionsDialog> {
       text: _asList(_edit['muxImports']).map(_str).join('\n'),
     );
     _recordCtrl = TextEditingController(text: _str(_edit['recordLimit']));
+    _headersCtrl = TextEditingController(text: _headerLines(_edit['headers']));
+  }
+
+  static String _headerLines(Object? value) {
+    if (value is! Map) return '';
+    final keys = value.keys.map((e) => e.toString()).toList()..sort();
+    return keys.map((key) => '$key: ${value[key]}').join('\n');
+  }
+
+  bool get _hasHeaders => _edit['headers'] is Map && (_edit['headers'] as Map).isNotEmpty;
+
+  Map<String, String>? _parseHeaders() {
+    final result = <String, String>{};
+    for (final line in _headersCtrl.text.split(RegExp(r'[\r\n]+'))) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      final idx = trimmed.indexOf(':');
+      if (idx <= 0 || idx >= trimmed.length - 1) return null;
+      result[trimmed.substring(0, idx).trim()] = trimmed.substring(idx + 1).trim();
+    }
+    return result;
   }
 
   @override
@@ -95,6 +117,7 @@ class _M3u8OptionsDialogState extends State<M3u8OptionsDialog> {
     _keyFileCtrl.dispose();
     _muxCtrl.dispose();
     _recordCtrl.dispose();
+    _headersCtrl.dispose();
     super.dispose();
   }
 
@@ -216,6 +239,14 @@ class _M3u8OptionsDialogState extends State<M3u8OptionsDialog> {
     if (selectedVideo != null) options['selectVideo'] = selectedVideo;
     if (selectedAudio != null) options['selectAudio'] = selectedAudio;
     if (_live) options['recordLimit'] = recordLimit;
+    if (_hasHeaders) {
+      final headers = _parseHeaders();
+      if (headers == null) {
+        setState(() => _error = '请求头格式应为“名称: 值”，每行一个');
+        return;
+      }
+      options['headers'] = headers;
+    }
     Navigator.of(context).pop(options);
   }
 
@@ -410,6 +441,23 @@ class _M3u8OptionsDialogState extends State<M3u8OptionsDialog> {
             decoration: const InputDecoration(
               labelText: '密钥文件（可选）',
               isDense: true,
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+      ));
+    }
+    if (_hasHeaders) {
+      controls.add(Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _sectionTitle('请求头（每行一个，如 Referer: https://example.com）'),
+          TextField(
+            controller: _headersCtrl,
+            maxLines: 3,
+            minLines: 2,
+            decoration: const InputDecoration(
+              hintText: 'Referer: https://example.com',
               border: OutlineInputBorder(),
             ),
           ),
