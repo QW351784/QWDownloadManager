@@ -4004,4 +4004,61 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("clip.mp4")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn run_ghost_chain_local(
+        body: Vec<u8>,
+        file_name: &str,
+        dir_name: &str,
+    ) -> (u8, String, std::path::PathBuf) {
+        let (addr, stop, th) = serve_ghost_range_body(body);
+        let dir = std::env::temp_dir().join(format!("qwget-{dir_name}-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/{file_name}"),
+            dir.to_str().unwrap(),
+            file_name,
+            4,
+            "http",
+            "ghost",
+        );
+        eng.start(id);
+        let mut status = 1;
+        let mut error = String::new();
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            error = t.error.lock().unwrap().clone();
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        (status, error, dir)
+    }
+
+    #[test]
+    fn ghost_chain_falls_back_to_http_for_broken_zip() {
+        // 后缀是 .zip 但内容不是合法压缩包：ZipParser.parse 失败后按普通文件下载。
+        let body: Vec<u8> = (0..20_000u32).map(|i| (i % 239) as u8).collect();
+        let (status, error, dir) =
+            run_ghost_chain_local(body.clone(), "broken.zip", "ghost-badzip");
+        assert_eq!(status, 3, "broken zip fallback failed: {error}");
+        assert_eq!(std::fs::read(dir.join("broken.zip")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_chain_falls_back_to_http_for_invalid_mp4() {
+        // 后缀是 .mp4 但容器解析失败：VideoParser.parse 失败后按普通文件下载。
+        let body = b"not an mp4 container".repeat(800);
+        let (status, error, dir) =
+            run_ghost_chain_local(body.clone(), "broken.mp4", "ghost-badvideo");
+        assert_eq!(status, 3, "invalid mp4 fallback failed: {error}");
+        assert_eq!(std::fs::read(dir.join("broken.mp4")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
