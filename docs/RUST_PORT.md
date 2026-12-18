@@ -85,7 +85,7 @@ Ghost HTTP 执行层要点：
 - `supervise` 每秒把每个分片的 `start/position/end` 按 24 字节小端写回 `.ghd`，同时算瞬时速度与进度。
 - 自动加速：5 个速度样本波动 <15% 时先拆 4 次，5 秒后比较 worker/速度增幅决定继续或停用。
 - Range 不成立时降级单流；续传范围对不上则清空重下，错误语义与上游一致。
-- 尚未覆盖：上游 `tests/http_pack` 差分、BT/eD2k、yt-dlp、浏览器接管。`STREAM_READ_TIMEOUT` 已按 `TimeoutReader` 接入三条读取路径，但 reqwest 阻塞版只能事后上报、不能中途打断。`ftp_pack` 已逐行移植（阻塞线程替代 aioftp/asyncio；FTP 代理桥与阻塞读中途打断仍待补）。`ffmpeg_pack` 已逐行移植（阻塞子进程 + 线程并发读 stdout/stderr 替代 asyncio；配置页与 FFmpeg 二进制自动安装/更新未接）。`m3u8_pack` 已逐行移植 `manifest.py`/`config.py`/`vimeo.py`/`pack.py`/`task.py`/`proxy.py`（HLS/DASH/SmoothStreaming/DRM/选择器、清单探测与命名、Vimeo 重建、任务模型/命令构建/进度解析/字幕裁切/错误解析、本地 HTTP/CONNECT TLS 代理（含 gzip 自动解压/身份透传与 CONNECT 端到端测试）与主/字幕步骤实际运行，共 67 用例）；`proxy.py` 自动解压已补齐 gzip/deflate/brotli/zstd；N_m3u8DL-RE 自动安装/查看适配/卡片纯逻辑已搬，Flutter 设置页（全部配置项、运行时状态、一键安装与进度轮询）及统一任务入口已接，Qt 控件未搬。
+- 尚未覆盖：上游 `tests/http_pack` 差分、BT/eD2k、yt-dlp、浏览器接管。`STREAM_READ_TIMEOUT` 已按 `TimeoutReader` 接入三条读取路径，但 reqwest 阻塞版只能事后上报、不能中途打断。`ftp_pack` 已逐行移植（阻塞线程替代 aioftp/asyncio；FTP 代理桥与阻塞读中途打断仍待补）。`ffmpeg_pack` 已逐行移植（阻塞子进程 + 线程并发读 stdout/stderr 替代 asyncio；配置页与 FFmpeg 二进制自动安装/更新未接）。`m3u8_pack` 已逐行移植 `manifest.py`/`config.py`/`vimeo.py`/`pack.py`/`task.py`/`proxy.py`（HLS/DASH/SmoothStreaming/DRM/选择器、清单探测与命名、Vimeo 重建、任务模型/命令构建/进度解析/字幕裁切/错误解析、本地 HTTP/CONNECT TLS 代理（含 gzip 自动解压/身份透传与 CONNECT 端到端测试）与主/字幕步骤实际运行，共 69 用例）；`proxy.py` 自动解压已补齐 gzip/deflate/brotli/zstd；N_m3u8DL-RE 自动安装/查看适配/卡片纯逻辑已搬，Flutter 设置页（全部配置项、运行时状态、一键安装与进度轮询）及统一任务入口已接，Qt 控件未搬。
 
 下一步：补上游 `tests/http_pack` 差分用例，然后按批次推进 D–M。
 
