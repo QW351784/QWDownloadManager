@@ -72,6 +72,84 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  bool _editingOptions = false;
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 已存在任务：按保存的选项重新解析草稿，编辑后只在下次继续下载时生效。
+  Future<void> _editM3u8Options(TaskItem t) async {
+    if (_editingOptions) return;
+    if (t.doneAll) {
+      _toast('任务已完成，无需编辑选项');
+      return;
+    }
+    final bridge = QwBridge.instance;
+    _editingOptions = true;
+    try {
+      if (t.engine != 'ghost') {
+        _toast('仅 Ghost 引擎任务支持 M3U8 选项');
+        return;
+      }
+      if (t.running) {
+        bridge.pause(t.id);
+        _toast('已暂停任务，正在解析当前选项…');
+        for (var i = 0; i < 24; i++) {
+          await Future.delayed(const Duration(milliseconds: 250));
+          final now = bridge.list().where((x) => x.id == t.id).toList();
+          if (now.isEmpty || !now.first.running) break;
+        }
+      }
+      if (!mounted) return;
+      final start = bridge.m3u8TaskInspectStart(t.id);
+      if (start['success'] != true) {
+        _toast(start['message']?.toString() ?? '解析启动失败');
+        return;
+      }
+      Map<String, dynamic>? res;
+      for (var i = 0; i < 160; i++) {
+        await Future.delayed(const Duration(milliseconds: 250));
+        if (!mounted) return;
+        final poll = bridge.m3u8InspectPoll();
+        if (poll['success'] != true || poll['running'] == true) continue;
+        final result = poll['result'];
+        if (result is Map) res = result.cast<String, dynamic>();
+        break;
+      }
+      if (!mounted) return;
+      if (res == null) {
+        _toast('解析超时，稍后再试');
+        return;
+      }
+      if (res['success'] != true) {
+        _toast(res['message']?.toString() ?? '解析失败');
+        return;
+      }
+      if (res['matched'] != true) {
+        _toast('该任务不是 M3U8/DASH，暂无选项可编辑');
+        return;
+      }
+      final picked = await showM3u8OptionsDialog(context, res);
+      if (picked == null || !mounted) return;
+      final current = bridge.m3u8TaskOptionsGet(t.id);
+      final base = current['options'] is Map
+          ? (current['options'] as Map).cast<String, dynamic>()
+          : <String, dynamic>{};
+      final merged = <String, dynamic>{...base, ...picked};
+      final saved = bridge.m3u8TaskOptionsSet(t.id, merged);
+      if (saved['success'] == true) {
+        _toast('M3U8 选项已保存，继续下载时生效');
+        _poll();
+      } else {
+        _toast(saved['message']?.toString() ?? '保存失败');
+      }
+    } finally {
+      _editingOptions = false;
+    }
+  }
+
   void _pauseAll() {
     final running = _tasks.where((t) => t.running).toList();
     for (final t in running) { QwBridge.instance.pause(t.id); }
@@ -146,6 +224,9 @@ class _HomePageState extends State<HomePage> {
                           onResume: () { QwBridge.instance.resume(t.id); _poll(); },
                           onOpenFolder: () => _openFolder(t),
                           onRemove: () => _remove(t),
+                          onEditOptions: t.engine == 'ghost' && !t.doneAll
+                              ? () => _editM3u8Options(t)
+                              : null,
                         ),
                       );
                     },

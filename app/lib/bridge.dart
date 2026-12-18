@@ -26,6 +26,10 @@ typedef _Str2C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str2D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str3C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str3D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _IdPtrC = Pointer<Utf8> Function(Int64);
+typedef _IdPtrD = Pointer<Utf8> Function(int);
+typedef _IdStrC = Pointer<Utf8> Function(Int64, Pointer<Utf8>);
+typedef _IdStrD = Pointer<Utf8> Function(int, Pointer<Utf8>);
 typedef _M3u8AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>);
 typedef _M3u8AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
 typedef _RegionC = Int32 Function(Int32);
@@ -134,6 +138,9 @@ class QwBridge {
   _Str3D? _m3u8InspectStart;
   _StrD? _m3u8InspectPoll;
   _M3u8AddD? _m3u8AddTask;
+  _IdPtrD? _m3u8TaskInspectStart;
+  _IdPtrD? _m3u8TaskOptionsGet;
+  _IdStrD? _m3u8TaskOptionsSet;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -167,6 +174,9 @@ class QwBridge {
     _m3u8InspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_m3u8_inspect_start');
     _m3u8InspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_inspect_poll');
     _m3u8AddTask = lib.lookupFunction<_M3u8AddC, _M3u8AddD>('qw_add_ghost_m3u8_task');
+    _m3u8TaskInspectStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_inspect_start');
+    _m3u8TaskOptionsGet = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_options_get');
+    _m3u8TaskOptionsSet = lib.lookupFunction<_IdStrC, _IdStrD>('qw_ghost_m3u8_task_options_set');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -383,6 +393,26 @@ class QwBridge {
       malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(o);
     }
     return {'ok': false, 'error': '调用失败'};
+  }
+
+  Map<String, dynamic> m3u8TaskInspectStart(int id) =>
+      open() && _m3u8TaskInspectStart != null
+          ? _json(_m3u8TaskInspectStart!(id))
+          : {'success': false};
+
+  Map<String, dynamic> m3u8TaskOptionsGet(int id) =>
+      open() && _m3u8TaskOptionsGet != null
+          ? _json(_m3u8TaskOptionsGet!(id))
+          : {'success': false};
+
+  Map<String, dynamic> m3u8TaskOptionsSet(int id, Map<String, dynamic> options) {
+    if (!open() || _m3u8TaskOptionsSet == null) return {'success': false};
+    final o = jsonEncode(options).toNativeUtf8();
+    try {
+      return _json(_m3u8TaskOptionsSet!(id, o));
+    } finally {
+      malloc.free(o);
+    }
   }
 
   String version() => open() ? _take(_version!()) : '1.1.0';

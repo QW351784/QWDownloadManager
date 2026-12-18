@@ -74,8 +74,9 @@ pub use m3u8_manifest::{
     SubtitleTrack, VideoCandidate,
 };
 pub use m3u8_pack::{
-    file_type_for, local_manifest_path, match_options as match_m3u8_options,
-    parse_options as parse_m3u8_options, M3U8_CAPTURED_LINKS, M3U8_PACK_ID, M3U8_PARSER_PRIORITY,
+    file_type_for, local_manifest_path, match_options as match_m3u8_options, needs_probe,
+    parse_options as parse_m3u8_options, probe_manifest_file, M3U8_CAPTURED_LINKS, M3U8_PACK_ID,
+    M3U8_PARSER_PRIORITY,
 };
 pub use m3u8_proxy::ProxyHandle as M3U8ProxyHandle;
 pub use m3u8_task::{

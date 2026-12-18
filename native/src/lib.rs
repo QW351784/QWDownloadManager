@@ -721,10 +721,25 @@ fn fail_task(eng: &Arc<Engine>, t: &Arc<Task>, message: impl Into<String>) {
 /// 返回 `false` 表示当前 URL 不归 m3u8_pack，继续走原有 HTTP 管线。
 fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
     let profile = engines::profile_for(&t.engine);
-    let options = engines::ghost::TaskOptions {
+    let saved_options = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let saved_value = serde_json::from_str::<Value>(&saved_options).ok();
+    let saved_headers: HashMap<String, String> = saved_value
+        .as_ref()
+        .and_then(|value| value.get("headers").and_then(|v| v.as_object()))
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut options = engines::ghost::TaskOptions {
         url: t.url.clone(),
         output_folder: PathBuf::from(&t.dir),
-        headers: std::collections::HashMap::new(),
+        headers: saved_headers,
         client_profile: "auto".to_string(),
         user_agent: profile.user_agent.to_string(),
         source_user_agent: String::new(),
@@ -732,7 +747,11 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
         file: None,
     };
     if !engines::ghost::match_m3u8_options(&options, false) {
-        return false;
+        // 上游先 probe 再匹配；这里只对无扩展名链接补探测，普通直链不多发请求。
+        match engines::ghost::probe_manifest_file(&options) {
+            Some(file) => options.file = Some(file),
+            None => return false,
+        }
     }
     t.status.store(1, Ordering::Relaxed);
     let config = engines::ghost::current_m3u8_config();
@@ -749,15 +768,8 @@ fn run_ghost_m3u8_task(eng: Arc<Engine>, t: Arc<Task>) -> bool {
             return true;
         }
     };
-    let saved_options = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
-    if !saved_options.trim().is_empty() {
-        if let Ok(value) = serde_json::from_str::<Value>(&saved_options) {
-            engines::ghost::apply_m3u8_options(&mut task, &value);
-        }
+    if let Some(value) = saved_value {
+        engines::ghost::apply_m3u8_options(&mut task, &value);
     }
     let ffmpeg_path = engines::ghost::FFmpegRuntime::default().path();
 
@@ -2240,7 +2252,7 @@ fn inspect_ghost_m3u8_with(
     task_id: Option<i64>,
 ) -> Value {
     let profile = engines::profile_for("ghost");
-    let options = engines::ghost::TaskOptions {
+    let mut options = engines::ghost::TaskOptions {
         url: url.to_string(),
         output_folder: PathBuf::from(dir),
         headers,
@@ -2251,7 +2263,10 @@ fn inspect_ghost_m3u8_with(
         file: None,
     };
     if !engines::ghost::match_m3u8_options(&options, false) {
-        return json!({"success": true, "matched": false});
+        match engines::ghost::probe_manifest_file(&options) {
+            Some(file) => options.file = Some(file),
+            None => return json!({"success": true, "matched": false}),
+        }
     }
     let config = engines::ghost::current_m3u8_config();
     let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());

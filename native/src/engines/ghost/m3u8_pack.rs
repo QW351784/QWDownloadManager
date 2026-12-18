@@ -97,6 +97,38 @@ pub fn match_options(options: &TaskOptions, is_probed: bool) -> bool {
         || MANIFEST_CONTENT_TYPES.contains(&file.content_type.to_ascii_lowercase().as_str())
 }
 
+/// 上游 `feature_service` 在匹配解析器前会先把远端文件 probe 成 `TaskOptions.file`。
+/// 这里只对“没有扩展名的 http(s) 链接”补一次探测，避免给普通直链任务凭空加请求。
+pub fn needs_probe(url: &str) -> bool {
+    let url = url.trim();
+    if local_manifest_path(url).is_some() || match_vimeo_playlist(url) {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let last = parsed.path().rsplit('/').next().unwrap_or("");
+    !last.contains('.')
+}
+
+/// 对无扩展名链接 probe 一次；只有探测结果本身是清单类型时才返回文件信息。
+pub fn probe_manifest_file(options: &TaskOptions) -> Option<RemoteFile> {
+    if !needs_probe(&options.url) {
+        return None;
+    }
+    let file = super::pack::probe(options).ok()?;
+    let mut probed = options.clone();
+    probed.file = Some(file.clone());
+    if match_options(&probed, true) {
+        Some(file)
+    } else {
+        None
+    }
+}
+
 fn parse_response_headers(headers: &HeaderMap) -> HashMap<String, String> {
     let mut result = HashMap::new();
     for (name, value) in headers {
@@ -426,6 +458,21 @@ mod tests {
         assert!(match_options(&options, true));
         options.file = Some(RemoteFile::new("x.mpd", 100, true, "", "text/plain"));
         assert!(match_options(&options, true));
+    }
+
+    #[test]
+    fn needs_probe_only_for_extensionless_http_urls() {
+        assert!(needs_probe("https://cdn.example/exp/clip/v2/playlist"));
+        assert!(needs_probe("https://cdn.example/live/stream/"));
+        assert!(!needs_probe("https://cdn.example/a.m3u8"));
+        assert!(!needs_probe("https://cdn.example/video.mp4"));
+        assert!(!needs_probe("file:///tmp/master.m3u8"));
+    }
+
+    #[test]
+    fn probe_manifest_file_skips_urls_with_suffix() {
+        let options = TaskOptions::new("https://cdn.example/movie.mp4");
+        assert!(probe_manifest_file(&options).is_none());
     }
 
     #[test]
