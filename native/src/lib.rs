@@ -858,7 +858,14 @@ fn ghost_parser_wired(parser: engines::ghost::GhostParserId) -> bool {
     use engines::ghost::GhostParserId as Id;
     matches!(
         parser,
-        Id::WrappedLink | Id::GitHub | Id::M3U8 | Id::Arxiv | Id::Ftp | Id::Zip | Id::Http
+        Id::WrappedLink
+            | Id::GitHub
+            | Id::M3U8
+            | Id::Arxiv
+            | Id::HuggingFace
+            | Id::Ftp
+            | Id::Zip
+            | Id::Http
     )
 }
 
@@ -914,7 +921,7 @@ fn run_ghost_parse_chain(
         fail_task(&eng, &t, "不支持该链接");
         return;
     }
-    // 未 probe 时上游只允许 matched[0]；如果它尚未接入执行层（arxiv/huggingface/zip/video），
+    // 未 probe 时上游只允许 matched[0]；如果它尚未接入执行层（video），
     // 按“解析失败回落”处理，继续尝试 matched 里后续的解析器（通常是 http）。
     let end = if !options.is_probed() && ghost_parser_wired(matched[0]) {
         1
@@ -1040,6 +1047,41 @@ fn ghost_run_parser(
                     task.set_status(engines::ghost::TaskStatus::Running);
                     let hooks = ghost_run_hooks(eng.clone(), t.clone());
                     match task.run(hooks) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            let received: u64 =
+                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            t.done.store(received, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::HuggingFace => {
+            let parser = engines::ghost::HuggingFaceParser::new(config.huggingface.clone());
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    let total = task.task.file_size;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    task.set_status(engines::ghost::TaskStatus::Running);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    match task.run(hooks, &config.huggingface) {
                         Ok(engines::ghost::RunOutcome::Completed) => {
                             t.total.store(total, Ordering::Relaxed);
                             t.done.store(total, Ordering::Relaxed);
