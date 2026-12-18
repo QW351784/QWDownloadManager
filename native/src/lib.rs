@@ -865,6 +865,7 @@ fn ghost_parser_wired(parser: engines::ghost::GhostParserId) -> bool {
             | Id::HuggingFace
             | Id::Ftp
             | Id::Zip
+            | Id::Video
             | Id::Http
     )
 }
@@ -921,8 +922,8 @@ fn run_ghost_parse_chain(
         fail_task(&eng, &t, "不支持该链接");
         return;
     }
-    // 未 probe 时上游只允许 matched[0]；如果它尚未接入执行层（video），
-    // 按“解析失败回落”处理，继续尝试 matched 里后续的解析器（通常是 http）。
+    // 未 probe 时上游只允许 matched[0]；如果它尚未接入执行层，按“解析失败回落”
+    // 处理，继续尝试 matched 里后续的解析器（通常是 http）。当前已移植解析器均接入执行层。
     let end = if !options.is_probed() && ghost_parser_wired(matched[0]) {
         1
     } else {
@@ -1173,6 +1174,43 @@ fn ghost_run_parser(
                         Ok(engines::ghost::RunOutcome::Cancelled) => {
                             let received: u64 =
                                 task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            t.done.store(received, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::Video => {
+            let parser = engines::ghost::VideoParser::new();
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    let total = task.task.file_size;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    task.set_status(engines::ghost::TaskStatus::Running);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    // 未裁剪且无独立音轨时直接按 Range 步骤下载原视频，不需要 ffmpeg 二进制；
+                    // 需要合并/裁剪时才在 FFmpegStep 里调用 FFmpegRuntime。
+                    let runtime = engines::ghost::FFmpegRuntime::default();
+                    match task.run_with_runtime(hooks, &runtime) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            let (_, _, received) = task.current_snapshot();
                             t.done.store(received, Ordering::Relaxed);
                             t.speed.store(0, Ordering::Relaxed);
                             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
@@ -3929,6 +3967,41 @@ mod tests {
         let _ = th.join();
         assert_eq!(status, 3, "zip chain task failed: {error}");
         assert_eq!(std::fs::read(dir.join("archive.zip")).unwrap(), archive);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_chain_runs_video_parser_for_mp4() {
+        let body = engines::ghost::ffmpeg::build_progressive_mp4(true, 0);
+        let (addr, stop, th) = serve_ghost_range_body(body.clone());
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-video-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/clip.mp4"),
+            dir.to_str().unwrap(),
+            "clip.mp4",
+            4,
+            "http",
+            "ghost",
+        );
+        eng.start(id);
+        let mut status = 1;
+        let mut error = String::new();
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            error = t.error.lock().unwrap().clone();
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "video chain task failed: {error}");
+        assert_eq!(std::fs::read(dir.join("clip.mp4")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

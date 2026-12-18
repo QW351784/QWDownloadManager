@@ -100,7 +100,7 @@ fn build_track_box(
     super::super::ffmpeg_container::build_box(b"trak", &trak_payload)
 }
 
-fn build_progressive_mp4(faststart: bool, padding_size: usize) -> Vec<u8> {
+pub(crate) fn build_progressive_mp4(faststart: bool, padding_size: usize) -> Vec<u8> {
     let build_box = super::super::ffmpeg_container::build_box;
     let ftyp = build_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41");
     let sample_count = 10u32;

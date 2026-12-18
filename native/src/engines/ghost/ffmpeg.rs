@@ -1988,3 +1988,6 @@ impl FFmpegPack {
 #[cfg(test)]
 #[path = "ffmpeg_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::build_progressive_mp4;
