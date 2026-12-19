@@ -2574,6 +2574,14 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   Map<String, dynamic>? _m3u8Options;
   String _m3u8Summary = '';
   String _m3u8Url = '';
+  List<QueueInfo> _queues = const [];
+  int _queueChoice = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _queues = QwBridge.instance.queueList();
+  }
 
   @override
   void dispose() {
@@ -2652,6 +2660,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
           _m3u8Options = picked;
           _m3u8Summary = summary;
           _m3u8Url = url;
+          _queueChoice = -1;
         });
       } else if (res['matched'] == false) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未识别为 M3U8/DASH 链接，将按普通任务处理')));
@@ -2692,6 +2701,19 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       if (res['ok'] != true) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+        }
+        return;
+      }
+    } else if (_queueChoice >= 0) {
+      final res = QwBridge.instance.addQueued(
+        url: url, dir: dir, name: name, conns: _conns, kind: _kind, engine: _engine,
+        queueId: _queueChoice,
+      );
+      if (res['ok'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(res['error']?.toString() ?? '加入队列失败')),
+          );
         }
         return;
       }
@@ -2767,6 +2789,38 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 const Spacer(),
                 Text(_engineLabel(_engine), style: TextStyle(fontSize: 11, color: dark ? Colors.white60 : Colors.black54)),
               ]),
+              if (!(_engine == 'ghost' && _kind == 'http' && _m3u8Options != null))
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Row(children: [
+                    Icon(Icons.queue_rounded, size: 14, color: hint),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: DropdownButton<int>(
+                        value: _queueChoice,
+                        isExpanded: true,
+                        isDense: true,
+                        underline: const SizedBox.shrink(),
+                        style: TextStyle(fontSize: 11.5, color: dark ? Colors.white : Colors.black87),
+                        dropdownColor: dark ? const Color(0xFF1B1F27) : Colors.white,
+                        items: [
+                          const DropdownMenuItem(
+                            value: -1,
+                            child: Text('立即下载（不加入队列）'),
+                          ),
+                          ..._queues.map((q) => DropdownMenuItem(
+                            value: q.id,
+                            child: Text(
+                              '加入队列：${q.name}${q.isActive ? '（运行中）' : '（未启动，等待队列开始）'}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          )),
+                        ],
+                        onChanged: (v) => setState(() => _queueChoice = v ?? -1),
+                      ),
+                    ),
+                  ]),
+                ),
               if (_kind == 'http')
                 Slider(value: _conns.toDouble(), min: 1, max: 1024, divisions: 127,
                   onChanged: (v) => setState(() => _conns = v.round())),

@@ -12,6 +12,8 @@ typedef _FreeC = Void Function(Pointer<Utf8>);
 typedef _FreeD = void Function(Pointer<Utf8>);
 typedef _AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>);
 typedef _AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>);
+typedef _AddQueuedC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>, Int64);
+typedef _AddQueuedD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int);
 typedef _IdC = Void Function(Int64);
 typedef _IdD = void Function(int);
 typedef _CancelC = Void Function(Int64, Int32);
@@ -172,6 +174,7 @@ class QwBridge {
   _InitD? _init;
   _StrD? _list;
   _AddD? _add;
+  _AddQueuedD? _addQueued;
   _IdD? _start;
   _IdD? _pause;
   _IdD? _resume;
@@ -216,6 +219,7 @@ class QwBridge {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
     _list = lib.lookupFunction<_StrC, _StrD>('qw_list_tasks');
     _add = lib.lookupFunction<_AddC, _AddD>('qw_add_task');
+    _addQueued = lib.lookupFunction<_AddQueuedC, _AddQueuedD>('qw_add_task_queued');
     _start = lib.lookupFunction<_IdC, _IdD>('qw_start_task');
     _pause = lib.lookupFunction<_IdC, _IdD>('qw_pause_task');
     _resume = lib.lookupFunction<_IdC, _IdD>('qw_resume_task');
@@ -327,6 +331,29 @@ class QwBridge {
       final j = jsonDecode(raw) as Map<String, dynamic>;
       return (j['id'] as num?)?.toInt() ?? 0;
     } catch (_) { return 0; } finally {
+      malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k); malloc.free(e);
+    }
+  }
+
+  Map<String, dynamic> addQueued({
+    required String url,
+    required String dir,
+    required String name,
+    required int conns,
+    required int queueId,
+    String kind = 'http',
+    String engine = 'builtin',
+  }) {
+    if (!open() || _addQueued == null) return {'ok': false, 'error': '未初始化'};
+    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8();
+    final k = kind.toNativeUtf8(); final e = engine.toNativeUtf8();
+    try {
+      final raw = _take(_addQueued!(u, d, n, conns, k, e, queueId));
+      final j = jsonDecode(raw);
+      return j is Map<String, dynamic> ? j : {'ok': false, 'error': '返回格式错误'};
+    } catch (_) {
+      return {'ok': false, 'error': '创建队列任务失败'};
+    } finally {
       malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k); malloc.free(e);
     }
   }

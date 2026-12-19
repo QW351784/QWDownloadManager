@@ -379,6 +379,35 @@ impl Engine {
         id
     }
 
+    /// 创建任务并直接加入指定队列：不立即启动，由队列运行时的活动状态与
+    /// 并发上限调度（对应上游 `DownloadSystem.addDownload(queueId = ...)`）。
+    pub fn add_queued(
+        &self,
+        url: &str,
+        dir: &str,
+        name: &str,
+        conns: u16,
+        kind: &str,
+        engine: &str,
+        queue_id: i64,
+    ) -> Result<i64, String> {
+        {
+            let queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            queues.get_queue(queue_id)?;
+        }
+        let id = self.add(url, dir, name, conns, kind, engine);
+        let now = engines::ab::current_local_time_snapshot();
+        let result = {
+            let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            queues.add_to_queue(queue_id, id, now)
+        };
+        if let Err(error) = result {
+            self.remove(id);
+            return Err(error);
+        }
+        Ok(id)
+    }
+
     /// 写入逐任务选项并立即持久化，供 m3u8_pack 等需要草稿选项的引擎读取。
     pub fn set_task_options(&self, id: i64, options: &str) {
         let t = match self.tasks.lock().unwrap().get(&id).cloned() {
@@ -2895,6 +2924,49 @@ pub extern "C" fn qw_add_task(
     let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &k, &engine);
     e.start(id);
     to_c(json!({"ok":true,"id":id,"engine":engine}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_add_task_queued(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    kind: *const c_char,
+    engine_id: *const c_char,
+    queue_id: i64,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok":false,"error":"未初始化"}).to_string()),
+    };
+    let u = cstr(url);
+    let d = cstr(dir);
+    let mut n = cstr(name);
+    if n.trim().is_empty() {
+        n = sanitize_name(&u);
+    }
+    let k = {
+        let k = cstr(kind);
+        if k.is_empty() {
+            "http".into()
+        } else {
+            k
+        }
+    };
+    let engine = engines::profile_for(&cstr(engine_id)).id.to_string();
+    match e.add_queued(
+        &u,
+        &d,
+        &n,
+        conns.max(1).min(1024) as u16,
+        &k,
+        &engine,
+        queue_id,
+    ) {
+        Ok(id) => to_c(json!({"ok":true,"id":id,"engine":engine,"queueId":queue_id}).to_string()),
+        Err(error) => to_c(json!({"ok":false,"error":error}).to_string()),
+    }
 }
 
 #[no_mangle]
@@ -5525,6 +5597,75 @@ mod tests {
         assert_eq!(main["queueItems"], json!([]));
         assert_eq!(main["active"], json!([]));
         assert_eq!(main["isActive"], true);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ab_queue_add_queued_creates_task_and_waits_for_queue_start() {
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 241) as u8).collect();
+        let (addr, stop, th) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-queues-add-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+
+        // 非法队列不创建任务。
+        let before = eng.tasks.lock().unwrap().len();
+        let err = eng
+            .add_queued(
+                &format!("{addr}/invalid.bin"),
+                downloads.to_str().unwrap(),
+                "invalid.bin",
+                2,
+                "http",
+                "builtin",
+                999,
+            )
+            .unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+        assert_eq!(eng.tasks.lock().unwrap().len(), before);
+
+        let id = eng
+            .add_queued(
+                &format!("{addr}/queued.bin"),
+                downloads.to_str().unwrap(),
+                "queued.bin",
+                2,
+                "http",
+                "builtin",
+                0,
+            )
+            .unwrap();
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(task.status.load(Ordering::Relaxed), 0);
+        let info = eng.queues_json()[0].clone();
+        assert_eq!(info["isActive"], false);
+        assert_eq!(info["queueItems"], json!([id]));
+        assert_eq!(info["active"], json!([]));
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(
+            task.status.load(Ordering::Relaxed),
+            0,
+            "未启动的队列不应自动开下"
+        );
+
+        let started = eng.queue_start(0).unwrap();
+        assert_eq!(started.started, vec![id]);
+        let mut all_done = false;
+        for _ in 0..300 {
+            thread::sleep(Duration::from_millis(20));
+            if task.status.load(Ordering::Relaxed) == 3 {
+                all_done = true;
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert!(all_done, "queued task not finished: {:?}", eng.list());
+        assert_eq!(std::fs::read(downloads.join("queued.bin")).unwrap(), body);
+        assert_eq!(eng.queues_json()[0]["queueItems"], json!([]));
+        assert_eq!(eng.queues_json()[0]["active"], json!([]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
