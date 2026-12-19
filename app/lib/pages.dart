@@ -1508,6 +1508,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _M3u8Section(),
         const SizedBox(height: 12),
+        const _IdentityPresetsSection(),
+        const SizedBox(height: 12),
         const _ParserChainSection(),
         const SizedBox(height: 12),
         _Section(
@@ -1997,6 +1999,221 @@ class AboutPage extends StatelessWidget {
             Text('构建由 GitHub Actions 在 windows-latest 上完成，本地不产 Windows 二进制。',
               style: TextStyle(fontSize: 11, color: textColor)),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _IdentityPresetsSection extends StatefulWidget {
+  const _IdentityPresetsSection();
+  @override
+  State<_IdentityPresetsSection> createState() => _IdentityPresetsSectionState();
+}
+
+class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
+  List<Map<String, dynamic>> _presets = [];
+  bool _loaded = false;
+  bool _available = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _load() {
+    final r = QwBridge.instance.identityPresetsGet();
+    if (r['success'] == true && r['presets'] is List) {
+      _presets = [
+        for (final item in (r['presets'] as List))
+          if (item is Map) Map<String, dynamic>.from(item),
+      ];
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  bool _save(List<Map<String, dynamic>> next) {
+    final r = QwBridge.instance.identityPresetsSet(next);
+    if (!mounted) return false;
+    if (r['success'] == true && r['presets'] is List) {
+      setState(() {
+        _presets = [
+          for (final item in (r['presets'] as List))
+            if (item is Map) Map<String, dynamic>.from(item),
+        ];
+      });
+      return true;
+    }
+    _toast(r['message']?.toString() ?? '保存身份预设失败');
+    return false;
+  }
+
+  Future<Map<String, dynamic>?> _editPreset([Map<String, dynamic>? existing]) async {
+    final name = TextEditingController(text: existing?['name']?.toString() ?? '');
+    final profile = TextEditingController(text: existing?['clientProfile']?.toString() ?? '');
+    final ua = TextEditingController(text: existing?['userAgent']?.toString() ?? '');
+    final hosts = TextEditingController(
+      text: existing?['hosts'] is List ? (existing!['hosts'] as List).join(', ') : '',
+    );
+    var enabled = existing?['isEnabled'] != false;
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text(existing == null ? '新增身份预设' : '编辑身份预设'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextField(
+                  controller: name,
+                  decoration: const InputDecoration(labelText: '名称', hintText: '例如：百度网盘客户端'),
+                ),
+                TextField(
+                  controller: profile,
+                  decoration: const InputDecoration(
+                    labelText: '模拟身份 clientProfile',
+                    hintText: 'raw / auto / chrome / firefox；留空则只覆盖 User-Agent',
+                  ),
+                ),
+                TextField(
+                  controller: ua,
+                  decoration: const InputDecoration(
+                    labelText: 'User-Agent',
+                    hintText: '留空则不覆盖 User-Agent',
+                  ),
+                ),
+                TextField(
+                  controller: hosts,
+                  decoration: const InputDecoration(
+                    labelText: '生效主机',
+                    hintText: '逗号分隔，支持 *.example.com 通配',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('启用'),
+                  value: enabled,
+                  onChanged: (v) => setLocal(() => enabled = v),
+                ),
+              ]),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              onPressed: () {
+                final list = hosts.text
+                    .split(RegExp(r'[,，\s]+'))
+                    .map((s) => s.trim())
+                    .where((s) => s.isNotEmpty)
+                    .toList();
+                Navigator.pop(ctx, <String, dynamic>{
+                  'name': name.text.trim(),
+                  'clientProfile': profile.text.trim(),
+                  'userAgent': ua.text.trim(),
+                  'hosts': list,
+                  'isEnabled': enabled,
+                });
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    name.dispose();
+    profile.dispose();
+    ua.dispose();
+    hosts.dispose();
+    return result;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_loaded || !_available) return const SizedBox.shrink();
+    final hintColor = dark ? Colors.white54 : Colors.black45;
+    return _Section(
+      title: '网络身份预设',
+      children: [
+        Text(
+          '按目标主机自动切换模拟指纹与 User-Agent；仅当任务未显式指定 clientProfile 时生效。hosts 支持 *.example.com 通配。',
+          style: TextStyle(fontSize: 11.5, height: 1.6, color: hintColor),
+        ),
+        const SizedBox(height: 6),
+        if (_presets.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text('暂无身份预设，未命中时使用默认 auto 身份。',
+              style: TextStyle(fontSize: 11.5, color: hintColor)),
+          ),
+        for (var i = 0; i < _presets.length; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(_presets[i]['name']?.toString() ?? '',
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(
+                    'clientProfile: ${_presets[i]['clientProfile'] ?? ''} · UA: ${_presets[i]['userAgent'] ?? ''}\n'
+                    'hosts: ${_presets[i]['hosts'] is List ? (_presets[i]['hosts'] as List).join(', ') : ''}',
+                    style: TextStyle(fontSize: 11, height: 1.45, color: hintColor),
+                  ),
+                ]),
+              ),
+              Switch(
+                value: _presets[i]['isEnabled'] != false,
+                onChanged: (v) {
+                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)];
+                  next[i]['isEnabled'] = v;
+                  _save(next);
+                },
+              ),
+              IconButton(
+                tooltip: '编辑',
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                onPressed: () async {
+                  final updated = await _editPreset(_presets[i]);
+                  if (updated == null) return;
+                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)];
+                  next[i] = updated;
+                  _save(next);
+                },
+              ),
+              IconButton(
+                tooltip: '删除',
+                icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: () {
+                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)]..removeAt(i);
+                  _save(next);
+                },
+              ),
+            ]),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () async {
+              final created = await _editPreset();
+              if (created == null) return;
+              final next = [for (final p in _presets) Map<String, dynamic>.from(p), created];
+              _save(next);
+            },
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('新增预设'),
+          ),
         ),
       ],
     );

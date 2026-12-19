@@ -1214,7 +1214,9 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
         url: t.url.clone(),
         output_folder: PathBuf::from(&t.dir),
         headers,
-        client_profile: "auto".to_string(),
+        // 与上游 TaskOptions 默认值一致：留空以便 `toPresetOptions` 按主机套用身份预设，
+        // 未命中预设时执行层按 `auto` 处理。
+        client_profile: String::new(),
         user_agent: profile.user_agent.to_string(),
         source_user_agent: String::new(),
         subworker_count: t.conns.min(profile.max_conns).max(1),
@@ -1230,6 +1232,9 @@ fn run_ghost_parse_chain(
     options: engines::ghost::TaskOptions,
     config: &engines::ghost::ParserChainConfig,
 ) {
+    // 对应上游 `_parse` 开头 `options = toPresetOptions(options)`。
+    let options =
+        engines::ghost::to_preset_options(&options, &engines::ghost::current_identity_presets());
     let matched = engines::ghost::matched_parsers(&options, config);
     if matched.is_empty() {
         fail_task(&eng, &t, "不支持该链接");
@@ -2864,6 +2869,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_parser_chain_config.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_parser_chain_config.json"));
             engines::ghost::set_parser_chain_store_path(chain_config_path);
+            let identity_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_identity_presets.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_identity_presets.json"));
+            engines::ghost::set_identity_presets_store_path(identity_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -3511,6 +3521,28 @@ pub extern "C" fn qw_ghost_parser_chain_config_set(payload: *const c_char) -> *m
     match engines::ghost::parse_parser_chain_config_json(&text) {
         Ok(config) => match engines::ghost::update_parser_chain_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_identity_presets_get() -> *mut c_char {
+    let presets = engines::ghost::current_identity_presets();
+    to_c(json!({"success": true, "presets": presets}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_identity_presets_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_identity_presets_json(&text) {
+        Ok(presets) => match engines::ghost::update_identity_presets(presets) {
+            Ok(saved) => to_c(json!({"success": true, "presets": saved}).to_string()),
             Err(error) => to_c(
                 json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
             ),
@@ -4436,6 +4468,73 @@ mod tests {
         .unwrap();
         let reset_raw = qw_ghost_parser_chain_config_set(default_payload.as_ptr());
         qw_free_string(reset_raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_identity_presets_roundtrip_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("qwget-identity-ffi-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ghost_identity_presets.json");
+        engines::ghost::set_identity_presets_store_path(path.clone());
+        assert_eq!(
+            engines::ghost::current_identity_presets(),
+            engines::ghost::default_identity_presets()
+        );
+
+        let payload = CString::new(
+            json!([
+                {"name": "Custom", "clientProfile": "chrome", "userAgent": "MyUA",
+                 "hosts": ["*.example.com"], "isEnabled": true},
+                {"name": "Invalid", "clientProfile": "raw", "userAgent": "x"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let set_raw = qw_ghost_identity_presets_set(payload.as_ptr());
+        let set_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(set_raw);
+        assert_eq!(set_json["success"], true);
+        assert_eq!(set_json["presets"].as_array().unwrap().len(), 1);
+        assert_eq!(set_json["presets"][0]["name"], "Custom");
+        assert_eq!(set_json["presets"][0]["clientProfile"], "chrome");
+        assert_eq!(set_json["presets"][0]["userAgent"], "MyUA");
+        assert_eq!(set_json["presets"][0]["isEnabled"], true);
+
+        let get_raw = qw_ghost_identity_presets_get();
+        let get_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(get_raw);
+        assert_eq!(get_json["success"], true);
+        assert_eq!(get_json["presets"], set_json["presets"]);
+
+        let reloaded = engines::ghost::read_identity_presets_file(&path);
+        assert_eq!(reloaded, engines::ghost::current_identity_presets());
+
+        let bad = CString::new("{broken").unwrap();
+        let bad_raw = qw_ghost_identity_presets_set(bad.as_ptr());
+        let bad_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(bad_raw);
+        assert_eq!(bad_json["success"], false);
+        assert_eq!(
+            engines::ghost::current_identity_presets(),
+            reloaded,
+            "非法 JSON 不应覆盖已有配置"
+        );
+
+        // 还原默认预设。
+        let default_payload = CString::new(engines::ghost::identity_presets_to_json(
+            &engines::ghost::default_identity_presets(),
+        ))
+        .unwrap();
+        let reset_raw = qw_ghost_identity_presets_set(default_payload.as_ptr());
+        qw_free_string(reset_raw);
+        assert_eq!(
+            engines::ghost::current_identity_presets(),
+            engines::ghost::default_identity_presets()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

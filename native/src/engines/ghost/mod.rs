@@ -12,6 +12,7 @@ pub mod ftp;
 pub mod github;
 pub mod http;
 pub mod huggingface;
+pub mod identity;
 pub mod m3u8_android;
 pub mod m3u8_cards;
 pub mod m3u8_config;
@@ -52,6 +53,14 @@ pub use huggingface::{
     build_auth_headers, build_repo_url, correct_mirror_site, parse_huggingface_url, probe_site,
     to_auth_error, to_mirror_site, to_site_url, validate_mirror_site, HuggingFaceConfig,
     HuggingFaceFile, HuggingFaceParser, HuggingFaceStep, HuggingFaceTask,
+};
+pub use identity::{
+    correct_client_profile, correct_identity_presets, current_identity_presets,
+    default_identity_presets, extract_host, identity_presets_to_json, is_valid_identity_preset,
+    match_identity_preset, parse_identity_presets_json, read_identity_presets_file,
+    set_identity_presets_store_path, to_preset_options, update_identity_presets,
+    write_identity_presets_file, IdentityPreset, DEFAULT_CLIENT_PROFILE,
+    IDENTITY_PRESET_REQUIRED_KEYS,
 };
 pub use m3u8_android::{
     apply_options as apply_m3u8_options, draft_fields as m3u8_draft_fields,
