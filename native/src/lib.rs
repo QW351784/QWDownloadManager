@@ -5592,11 +5592,18 @@ mod tests {
             );
             let _ = id;
         }
-        // 完成后从队列移除；队列仍保持激活等待后续任务。
-        let main = eng.queues_json()[0].clone();
-        assert_eq!(main["queueItems"], json!([]));
-        assert_eq!(main["active"], json!([]));
-        assert_eq!(main["isActive"], true);
+        // 完成后从队列移除；任务状态先于 100ms 队列 ticker 回灌，轮询等待清理。
+        let mut drained = false;
+        for _ in 0..150 {
+            let main = eng.queues_json()[0].clone();
+            if main["queueItems"] == json!([]) && main["active"] == json!([]) {
+                drained = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(drained, "queue not drained: {}", eng.queues_json());
+        assert_eq!(eng.queues_json()[0]["isActive"], true);
         let _ = std::fs::remove_dir_all(&root);
     }
 
