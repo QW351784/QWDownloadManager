@@ -805,6 +805,30 @@ fn run_worker(
             continue;
         }
 
+        if status == 416 && conn.id == 0 && job.size() == 0 && job.start_offset > 0 {
+            // 响应未给 Content-Length（chunked 200）时，Resolve 预取可能在 Start
+            // 拿到锁之前就完整读完整个响应体；此时从预取末尾发起开放式 Range
+            // 会得到 416。上游在首个 Range 失败后回退到 Resolve 预取体并以此
+            // 长度收尾（completeFromResolveFallback），这里对 416 做等价处理：
+            // 若响应的 Content-Range 给出总长度，必须与本地预取前缀一致。
+            let total_hint = response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().strip_prefix("bytes */"))
+                .and_then(|value| value.trim().parse::<i64>().ok());
+            if total_hint
+                .map(|total| total == job.start_offset)
+                .unwrap_or(true)
+            {
+                signal.fire();
+                wait_gate(&gate);
+                job.confirm_size(job.start_offset);
+                conn.chunk.lock().unwrap().end = Some(job.start_offset - 1);
+                break;
+            }
+        }
+
         if status == 200 {
             signal.fire();
             wait_gate(&gate);

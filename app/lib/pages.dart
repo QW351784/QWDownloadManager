@@ -167,6 +167,15 @@ class _HomePageState extends State<HomePage> {
     _poll();
   }
 
+  Future<void> _openQueues() async {
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.38),
+      builder: (_) => const _QueuesDialog(),
+    );
+    _poll();
+  }
+
   @override
   Widget build(BuildContext context) {
     final running = _tasks.where((t) => t.running).length;
@@ -192,6 +201,8 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(width: 8),
               StatPill(label: '总速度', value: Ui.formatSpeed(speed), color: const Color(0xFF8A6BFF)),
               const Spacer(),
+              _FlatAction(text: '队列', icon: Icons.queue_rounded, onTap: _openQueues),
+              const SizedBox(width: 6),
               if (running > 0)
                 _FlatAction(text: '全部暂停', icon: Icons.pause_circle_outline_rounded, onTap: _pauseAll),
               const SizedBox(width: 8),
@@ -244,6 +255,832 @@ class _HomePageState extends State<HomePage> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+
+const List<String> _queueDayNames = [
+  'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY',
+];
+const List<String> _queueDayLabels = ['一', '二', '三', '四', '五', '六', '日'];
+
+String _queueStatusText(int code) {
+  switch (code) {
+    case 0: return '排队中';
+    case 1: return '下载中';
+    case 2: return '已暂停';
+    case 3: return '已完成';
+    case 4: return '失败';
+    case 5: return '已取消';
+    default: return '未知';
+  }
+}
+
+String _queueTimeText(String value) {
+  final parts = value.split(':');
+  if (parts.length >= 2) return '${parts[0]}:${parts[1]}';
+  return value;
+}
+
+/// AB 队列管理面板：对应上游 AB Download Manager 的队列列表/队列配置/队列项排序。
+/// 所有变更都通过 `qw_queue_*` FFI 落到 Rust `QueueManager`，状态 700ms 轮询刷新。
+class _QueuesDialog extends StatefulWidget {
+  const _QueuesDialog();
+  @override
+  State<_QueuesDialog> createState() => _QueuesDialogState();
+}
+
+class _QueuesDialogState extends State<_QueuesDialog> {
+  Timer? _timer;
+  List<QueueInfo> _queues = [];
+  List<TaskItem> _tasks = [];
+  bool _acting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+    _timer = Timer.periodic(const Duration(milliseconds: 700), (_) => _reload());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _reload() {
+    if (!mounted) return;
+    final q = QwBridge.instance.queueList();
+    final t = QwBridge.instance.list();
+    if (!mounted) return;
+    setState(() {
+      _queues = q;
+      _tasks = t;
+    });
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  TaskItem? _taskOf(int id) {
+    for (final t in _tasks) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  String _queueNameOfTask(int taskId) {
+    for (final q in _queues) {
+      if (q.queueItems.contains(taskId)) return q.name;
+    }
+    return '';
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_acting) return;
+    _acting = true;
+    try {
+      await action();
+    } finally {
+      _acting = false;
+      _reload();
+    }
+  }
+
+  Future<String?> _promptText({
+    required String title,
+    required String hint,
+    String initial = '',
+    String? helper,
+  }) async {
+    final ctrl = TextEditingController(text: initial);
+    final result = await showDialog<String>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.35),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        child: SizedBox(
+          width: 380,
+          child: LiquidGlass(
+            radius: 22,
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                if (helper != null) ...[
+                  const SizedBox(height: 6),
+                  Text(helper, style: TextStyle(fontSize: 11.5, color: Theme.of(ctx).brightness == Brightness.dark ? Colors.white54 : Colors.black45)),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  decoration: InputDecoration(hintText: hint, isDense: true),
+                  onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                    const SizedBox(width: 8),
+                    LiquidButton(text: '确定', onTap: () => Navigator.pop(ctx, ctrl.text.trim())),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    ctrl.dispose();
+    return result;
+  }
+
+  Future<void> _createQueue() async {
+    final name = await _promptText(title: '新建队列', hint: '队列名称', initial: '新队列');
+    if (name == null || name.trim().isEmpty) return;
+    await _run(() async {
+      final res = QwBridge.instance.queueAdd(name.trim());
+      if (res['success'] != true) {
+        _toast('新建队列失败：${res['error'] ?? '未知错误'}');
+      }
+    });
+  }
+
+  Future<void> _renameQueue(QueueInfo q) async {
+    final name = await _promptText(title: '重命名队列', hint: '队列名称', initial: q.name);
+    if (name == null || name.trim().isEmpty || name.trim() == q.name) return;
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {'name': name.trim()});
+      if (res['success'] != true) _toast('重命名失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _editConcurrency(QueueInfo q) async {
+    final current = q.unlimited ? '2' : '${q.maxConcurrent}';
+    final text = await _promptText(
+      title: '最大同时下载数',
+      hint: '正整数；0 表示不限',
+      initial: current,
+      helper: '与上游 QueueModel.maxConcurrent 一致，默认 2。',
+    );
+    if (text == null || text.isEmpty) return;
+    final value = int.tryParse(text);
+    if (value == null || value < 0) {
+      _toast('请输入 0 或正整数');
+      return;
+    }
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {'maxConcurrent': value});
+      if (res['success'] != true) _toast('修改并发数失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _stepConcurrency(QueueInfo q, int delta) async {
+    final base = q.unlimited ? 2 : q.maxConcurrent;
+    final next = (base + delta).clamp(1, 64);
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {'maxConcurrent': next});
+      if (res['success'] != true) _toast('修改并发数失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _toggleStopOnEmpty(QueueInfo q) async {
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {'stopQueueOnEmpty': !q.stopQueueOnEmpty});
+      if (res['success'] != true) _toast('修改失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _start(QueueInfo q) async {
+    await _run(() async {
+      final res = QwBridge.instance.queueStart(q.id);
+      if (res['success'] != true) _toast('启动队列失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _stop(QueueInfo q) async {
+    await _run(() async {
+      final res = QwBridge.instance.queueStop(q.id);
+      if (res['success'] != true) _toast('停止队列失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _deleteQueue(QueueInfo q) async {
+    if (q.isMain) {
+      _toast('主队列不能删除');
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.35),
+      builder: (c) => _ConfirmDialog(
+        title: '删除队列「${q.name}」？',
+        body: '只会删除队列本身，队列里的下载任务仍保留在任务列表，不会删除文件。',
+        okText: '删除',
+      ),
+    );
+    if (ok != true) return;
+    await _run(() async {
+      final res = QwBridge.instance.queueDelete(q.id);
+      if (res['success'] != true) _toast('删除队列失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _editSchedule(QueueInfo q) async {
+    final selected = <String>{...q.daysOfWeek};
+    var startText = _queueTimeText(q.startTime);
+    var endText = _queueTimeText(q.endTime);
+    var enabledStart = q.enabledStartTime;
+    var enabledEnd = q.enabledEndTime;
+    final startCtrl = TextEditingController(text: startText);
+    final endCtrl = TextEditingController(text: endText);
+    final timeRe = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
+    String? error;
+
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.35),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          child: SizedBox(
+            width: 440,
+            child: LiquidGlass(
+              radius: 24,
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('定时设置', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  Text('队列在选中的星期按本地时间自动开始/停止；至少选择一天。',
+                      style: TextStyle(fontSize: 11.5, color: Theme.of(ctx).brightness == Brightness.dark ? Colors.white54 : Colors.black45)),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (var i = 0; i < 7; i++)
+                        FilterChip(
+                          label: Text('周${_queueDayLabels[i]}'),
+                          selected: selected.contains(_queueDayNames[i]),
+                          onSelected: (on) => setS(() {
+                            if (on) {
+                              selected.add(_queueDayNames[i]);
+                            } else {
+                              selected.remove(_queueDayNames[i]);
+                            }
+                          }),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: startCtrl,
+                          decoration: const InputDecoration(labelText: '开始时间 (HH:mm)', isDense: true),
+                          onChanged: (v) => startText = v.trim(),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: endCtrl,
+                          decoration: const InputDecoration(labelText: '结束时间 (HH:mm)', isDense: true),
+                          onChanged: (v) => endText = v.trim(),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      FilterChip(
+                        label: const Text('启用定时开始'),
+                        selected: enabledStart,
+                        onSelected: (v) => setS(() => enabledStart = v),
+                      ),
+                      const SizedBox(width: 8),
+                      FilterChip(
+                        label: const Text('启用定时停止'),
+                        selected: enabledEnd,
+                        onSelected: (v) => setS(() => enabledEnd = v),
+                      ),
+                    ],
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(error!, style: const TextStyle(fontSize: 11.5, color: Color(0xFFE05252))),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                      const SizedBox(width: 8),
+                      LiquidButton(
+                        text: '保存',
+                        onTap: () {
+                          if (selected.isEmpty) {
+                            setS(() => error = '至少选择一天（上游约束：we have always have one day）');
+                            return;
+                          }
+                          if (!timeRe.hasMatch(startText) || !timeRe.hasMatch(endText)) {
+                            setS(() => error = '时间格式应为 HH:mm，例如 02:30');
+                            return;
+                          }
+                          final days = _queueDayNames.where(selected.contains).toList();
+                          Navigator.pop(ctx, {
+                            'daysOfWeek': days,
+                            'startTime': '$startText:00',
+                            'endTime': '$endText:00',
+                            'enabledStartTime': enabledStart,
+                            'enabledEndTime': enabledEnd,
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    startCtrl.dispose();
+    endCtrl.dispose();
+    if (result == null) return;
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {'scheduledTimes': result});
+      if (res['success'] != true) _toast('保存定时失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _addTasks(QueueInfo q) async {
+    if (_tasks.isEmpty) {
+      _toast('还没有下载任务，先新建任务再添加到队列');
+      return;
+    }
+    final selected = <int>{};
+    final result = await showDialog<List<int>>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.35),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          child: SizedBox(
+            width: 480,
+            height: 460,
+            child: LiquidGlass(
+              radius: 24,
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('添加任务到「${q.name}」',
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 4),
+                  Text('已在其他队列的任务会自动从原队列移出。',
+                      style: TextStyle(fontSize: 11.5, color: Theme.of(ctx).brightness == Brightness.dark ? Colors.white54 : Colors.black45)),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: _tasks.length,
+                      itemBuilder: (c, i) {
+                        final t = _tasks[i];
+                        final owner = _queueNameOfTask(t.id);
+                        final inThis = owner.isNotEmpty && q.queueItems.contains(t.id);
+                        return CheckboxListTile(
+                          dense: true,
+                          value: inThis || selected.contains(t.id),
+                          onChanged: inThis ? null : (v) => setS(() {
+                            if (v == true) {
+                              selected.add(t.id);
+                            } else {
+                              selected.remove(t.id);
+                            }
+                          }),
+                          title: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                          subtitle: Text(
+                            '${t.engine} · ${_queueStatusText(t.statusCode)}${owner.isEmpty ? '' : ' · 已在「$owner」'}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          secondary: SizedBox(
+                            width: 92,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text('${(t.progress * 100).toStringAsFixed(0)}%',
+                                    style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                                const SizedBox(height: 4),
+                                LinearProgressIndicator(value: t.progress, minHeight: 4),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                      const SizedBox(width: 8),
+                      LiquidButton(
+                        text: '加入队列',
+                        onTap: () => Navigator.pop(ctx, selected.toList()),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (result == null || result.isEmpty) return;
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {'addItems': result});
+      if (res['success'] != true) _toast('加入队列失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _moveItem(QueueInfo q, int taskId, int diff) async {
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {
+        'move': {'ids': [taskId], 'diff': diff},
+      });
+      if (res['success'] != true) _toast('调整顺序失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  Future<void> _removeItem(QueueInfo q, int taskId) async {
+    await _run(() async {
+      final res = QwBridge.instance.queueUpdate(q.id, {'removeItems': [taskId]});
+      if (res['success'] != true) _toast('移出队列失败：${res['error'] ?? '未知错误'}');
+    });
+  }
+
+  String _scheduleSummary(QueueInfo q) {
+    if (!q.enabledStartTime && !q.enabledEndTime) return '未启用定时（可设置每周定时开始/停止）';
+    final days = q.daysOfWeek
+        .map((d) {
+          final i = _queueDayNames.indexOf(d);
+          return i >= 0 ? '周${_queueDayLabels[i]}' : d;
+        })
+        .join('、');
+    final parts = <String>[];
+    if (q.enabledStartTime) parts.add('${_queueTimeText(q.startTime)} 开始');
+    if (q.enabledEndTime) parts.add('${_queueTimeText(q.endTime)} 停止');
+    return '${days.isEmpty ? '每天' : days} · ${parts.join(' / ')}';
+  }
+
+  Widget _sectionTag(String text, Color color) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.14),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withOpacity(0.35), width: 1),
+        ),
+        child: Text(text, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
+      );
+
+  Widget _buildQueue(QueueInfo q) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final subColor = dark ? Colors.white54 : Colors.black45;
+    final itemCount = q.queueItems.length;
+    return LiquidGlass(
+      radius: 20,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.queue_rounded, size: 19, color: q.isActive ? const Color(0xFF2F7BFF) : subColor),
+              const SizedBox(width: 8),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _renameQueue(q),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                  child: Text(q.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (q.isMain) _sectionTag('主队列', const Color(0xFF8A6BFF)),
+              const SizedBox(width: 6),
+              _sectionTag(
+                q.isActive ? '运行中' : '已停止',
+                q.isActive ? const Color(0xFF1FAF62) : const Color(0xFF8B93A7),
+              ),
+              const SizedBox(width: 8),
+              Text('$itemCount 项 · ${q.active.length} 个活动', style: TextStyle(fontSize: 11, color: subColor)),
+              const Spacer(),
+              if (q.isActive)
+                _QueueMiniButton(
+                  label: '停止',
+                  icon: Icons.stop_rounded,
+                  color: const Color(0xFFE05252),
+                  onTap: () => _stop(q),
+                )
+              else
+                _QueueMiniButton(
+                  label: '启动',
+                  icon: Icons.play_arrow_rounded,
+                  color: const Color(0xFF1FAF62),
+                  onTap: () => _start(q),
+                ),
+              const SizedBox(width: 6),
+              _QueueMiniButton(label: '添加任务', icon: Icons.add_rounded, onTap: () => _addTasks(q)),
+              if (!q.isMain) ...[
+                const SizedBox(width: 6),
+                _QueueMiniButton(
+                  label: '删除',
+                  icon: Icons.delete_outline_rounded,
+                  color: const Color(0xFFE05252),
+                  onTap: () => _deleteQueue(q),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: (dark ? Colors.white : Colors.black).withOpacity(0.05),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('并发', style: TextStyle(fontSize: 11.5, color: subColor)),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 15,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                      tooltip: '减少并发',
+                      onPressed: () => _stepConcurrency(q, -1),
+                      icon: const Icon(Icons.remove_rounded),
+                    ),
+                    InkWell(
+                      onTap: () => _editConcurrency(q),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                        child: Text(
+                          q.unlimited ? '不限' : '${q.maxConcurrent}',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 15,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                      tooltip: '增加并发',
+                      onPressed: () => _stepConcurrency(q, 1),
+                      icon: const Icon(Icons.add_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              _QueueMiniButton(
+                label: q.stopQueueOnEmpty ? '空队列自动停止：开' : '空队列自动停止：关',
+                icon: Icons.power_settings_new_rounded,
+                active: q.stopQueueOnEmpty,
+                onTap: () => _toggleStopOnEmpty(q),
+              ),
+              _QueueMiniButton(
+                label: '定时：${_scheduleSummary(q)}',
+                icon: Icons.schedule_rounded,
+                active: q.enabledStartTime || q.enabledEndTime,
+                onTap: () => _editSchedule(q),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (itemCount == 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Text('队列为空。点击「添加任务」把下载任务加入队列；启动后按并发上限依次下载，完成后自动移出。',
+                  style: TextStyle(fontSize: 11.5, height: 1.5, color: subColor)),
+            )
+          else
+            Column(
+              children: [
+                for (var i = 0; i < q.queueItems.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 4),
+                  _buildItem(q, q.queueItems[i], i == 0, i == q.queueItems.length - 1),
+                ],
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildItem(QueueInfo q, int taskId, bool first, bool last) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final t = _taskOf(taskId);
+    final subColor = dark ? Colors.white54 : Colors.black45;
+    final isActive = q.active.contains(taskId);
+    final statusCode = t?.statusCode ?? -1;
+    final statusColor = isActive
+        ? const Color(0xFF2F7BFF)
+        : statusCode == 3
+            ? const Color(0xFF1FAF62)
+            : statusCode == 4
+                ? const Color(0xFFE05252)
+                : const Color(0xFF8B93A7);
+    final name = t?.name ?? '任务 #$taskId（已不存在）';
+    final progress = t?.progress ?? 0;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: (dark ? Colors.white : Colors.black).withOpacity(0.035),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${isActive ? '队列运行中' : _queueStatusText(statusCode)} · ${(progress * 100).toStringAsFixed(0)}%',
+                      style: TextStyle(fontSize: 10.5, color: subColor),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                LinearProgressIndicator(value: progress, minHeight: 3),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            tooltip: '上移',
+            onPressed: first ? null : () => _moveItem(q, taskId, -1),
+            icon: const Icon(Icons.arrow_upward_rounded),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            tooltip: '下移',
+            onPressed: last ? null : () => _moveItem(q, taskId, 1),
+            icon: const Icon(Icons.arrow_downward_rounded),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            tooltip: '移出队列',
+            onPressed: () => _removeItem(q, taskId),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final subColor = dark ? Colors.white54 : Colors.black45;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+      child: SizedBox(
+        width: 760,
+        height: 590,
+        child: LiquidGlass(
+          radius: 26,
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.queue_rounded, size: 22, color: Color(0xFF2F7BFF)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('下载队列', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        Text('AB 队列模型：并发上限 · 定时开始/停止 · 空队列自动停止 · 顺序调整',
+                            style: TextStyle(fontSize: 11.5, color: subColor)),
+                      ],
+                    ),
+                  ),
+                  _QueueMiniButton(label: '新建队列', icon: Icons.add_rounded, onTap: _createQueue),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: _queues.isEmpty
+                    ? Center(
+                        child: Text('尚未加载到队列。默认应有一个主队列 Main。',
+                            style: TextStyle(fontSize: 12, color: subColor)),
+                      )
+                    : ListView.separated(
+                        itemCount: _queues.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (c, i) => _buildQueue(_queues[i]),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QueueMiniButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final VoidCallback? onTap;
+  final bool active;
+  final Color? color;
+  const _QueueMiniButton({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.active = false,
+    this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final c = color ?? (active ? const Color(0xFF2F7BFF) : (dark ? Colors.white70 : Colors.black54));
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: c.withOpacity(active || color != null ? 0.12 : 0.06),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: c.withOpacity(active || color != null ? 0.35 : 0.14), width: 1),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: c),
+            const SizedBox(width: 5),
+            Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: c)),
+          ],
+        ),
       ),
     );
   }

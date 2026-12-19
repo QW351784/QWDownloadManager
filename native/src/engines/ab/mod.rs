@@ -44,6 +44,10 @@ pub use queue::{
     QueueControl, QueueEvent, QueueModel, QueueRuntime, RuntimeTick, ScheduleTimes, ShakeResult,
     SCHEDULE_REARM_DELAY_MS, SHAKE_DEBOUNCE_MS,
 };
+pub use queue_manager::{
+    FileQueueDatabase, MemoryQueueDatabase, QueueDatabase, QueueManager, DEFAULT_QUEUE_ID,
+    DEFAULT_QUEUE_NAME, RESERVED_UNTIL_QUEUE_ID,
+};
 pub use response::{ContentRangeValue, HttpResponseInfo};
 pub use speed::AbSpeedLimiter;
 pub use split::split_to_range;

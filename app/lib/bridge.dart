@@ -104,6 +104,65 @@ class SegmentItem {
       );
 }
 
+class QueueInfo {
+  final int id;
+  final String name;
+  final int maxConcurrent;
+  final List<int> queueItems;
+  final bool isActive;
+  final List<int> active;
+  final bool stopQueueOnEmpty;
+  final bool booted;
+  final Map<String, dynamic> scheduledTimes;
+  final int nextStartMs;
+  final int nextStopMs;
+
+  const QueueInfo({
+    required this.id,
+    required this.name,
+    required this.maxConcurrent,
+    required this.queueItems,
+    required this.isActive,
+    required this.active,
+    required this.stopQueueOnEmpty,
+    required this.booted,
+    required this.scheduledTimes,
+    required this.nextStartMs,
+    required this.nextStopMs,
+  });
+
+  bool get isMain => id == 0;
+  bool get unlimited => maxConcurrent >= 1000000;
+  List<String> get daysOfWeek =>
+      ((scheduledTimes['daysOfWeek'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+  String get startTime => scheduledTimes['startTime']?.toString() ?? '02:30:00';
+  String get endTime => scheduledTimes['endTime']?.toString() ?? '07:30:00';
+  bool get enabledStartTime => scheduledTimes['enabledStartTime'] == true;
+  bool get enabledEndTime => scheduledTimes['enabledEndTime'] == true;
+
+  factory QueueInfo.fromJson(Map<String, dynamic> j) => QueueInfo(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        name: j['name'] as String? ?? '',
+        maxConcurrent: (j['maxConcurrent'] as num?)?.toInt() ?? 2,
+        queueItems: ((j['queueItems'] as List?) ?? const [])
+            .map((e) => (e as num).toInt())
+            .toList(),
+        isActive: j['isActive'] == true,
+        active: ((j['active'] as List?) ?? const [])
+            .map((e) => (e as num).toInt())
+            .toList(),
+        stopQueueOnEmpty: j['stopQueueOnEmpty'] == true,
+        booted: j['booted'] == true,
+        scheduledTimes: (j['scheduledTimes'] is Map)
+            ? (j['scheduledTimes'] as Map).cast<String, dynamic>()
+            : <String, dynamic>{},
+        nextStartMs: (j['nextStartMs'] as num?)?.toInt() ?? 0,
+        nextStopMs: (j['nextStopMs'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class QwBridge {
   QwBridge._();
   static final QwBridge instance = QwBridge._();
@@ -146,6 +205,12 @@ class QwBridge {
   _IdPtrD? _m3u8TaskInspectStart;
   _IdPtrD? _m3u8TaskOptionsGet;
   _IdStrD? _m3u8TaskOptionsSet;
+  _StrD? _queueList;
+  _Str1D? _queueAdd;
+  _IdPtrD? _queueDelete;
+  _IdPtrD? _queueStart;
+  _IdPtrD? _queueStop;
+  _IdStrD? _queueUpdate;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -184,6 +249,12 @@ class QwBridge {
     _m3u8TaskInspectStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_inspect_start');
     _m3u8TaskOptionsGet = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_options_get');
     _m3u8TaskOptionsSet = lib.lookupFunction<_IdStrC, _IdStrD>('qw_ghost_m3u8_task_options_set');
+    _queueList = lib.lookupFunction<_StrC, _StrD>('qw_queue_list');
+    _queueAdd = lib.lookupFunction<_Str1C, _Str1D>('qw_queue_add');
+    _queueDelete = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_delete');
+    _queueStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_start');
+    _queueStop = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_stop');
+    _queueUpdate = lib.lookupFunction<_IdStrC, _IdStrD>('qw_queue_update');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -432,6 +503,51 @@ class QwBridge {
       return _json(_m3u8TaskOptionsSet!(id, o));
     } finally {
       malloc.free(o);
+    }
+  }
+
+  List<QueueInfo> queueList() {
+    if (!open() || _queueList == null) return [];
+    try {
+      final res = _json(_queueList!());
+      if (res['success'] != true) return [];
+      final raw = res['queues'];
+      if (raw is! List) return [];
+      return raw
+          .whereType<Map>()
+          .map((e) => QueueInfo.fromJson(e.cast<String, dynamic>()))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Map<String, dynamic> queueAdd(String name) {
+    if (!open() || _queueAdd == null) return {'success': false};
+    final n = name.toNativeUtf8();
+    try {
+      return _json(_queueAdd!(n));
+    } finally {
+      malloc.free(n);
+    }
+  }
+
+  Map<String, dynamic> queueDelete(int id) =>
+      open() && _queueDelete != null ? _json(_queueDelete!(id)) : {'success': false};
+
+  Map<String, dynamic> queueStart(int id) =>
+      open() && _queueStart != null ? _json(_queueStart!(id)) : {'success': false};
+
+  Map<String, dynamic> queueStop(int id) =>
+      open() && _queueStop != null ? _json(_queueStop!(id)) : {'success': false};
+
+  Map<String, dynamic> queueUpdate(int id, Map<String, dynamic> patch) {
+    if (!open() || _queueUpdate == null) return {'success': false};
+    final text = jsonEncode(patch).toNativeUtf8();
+    try {
+      return _json(_queueUpdate!(id, text));
+    } finally {
+      malloc.free(text);
     }
   }
 

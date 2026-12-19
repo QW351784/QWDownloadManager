@@ -64,6 +64,8 @@ pub struct Engine {
     pub dir: String,
     pub tasks: Mutex<HashMap<i64, Arc<Task>>>,
     pub limit_kbps: AtomicU64,
+    /// AB 队列子系统（QueueManager + 文件队列存储），由后台 ticker 推进定时/防抖。
+    pub queues: Mutex<engines::ab::QueueManager>,
 }
 
 static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
@@ -177,13 +179,30 @@ impl Engine {
                 [],
             )?;
         }
+        let queue_folder = std::path::Path::new(db_path)
+            .parent()
+            .map(|parent| parent.join("queues"))
+            .unwrap_or_else(|| PathBuf::from("queues"));
+        let now = engines::ab::current_local_time_snapshot();
+        let mut queue_manager = engines::ab::QueueManager::new(Arc::new(
+            engines::ab::FileQueueDatabase::new(queue_folder),
+        ));
+        if queue_manager.boot(now).is_err() {
+            // 目录不可写等极端场景：退回内存队列，至少保持本次会话的队列功能。
+            let mut fallback =
+                engines::ab::QueueManager::new(Arc::new(engines::ab::MemoryQueueDatabase::new()));
+            let _ = fallback.boot(now);
+            queue_manager = fallback;
+        }
         let eng = Arc::new(Engine {
             db: Mutex::new(conn),
             dir: download_dir.to_string(),
             tasks: Mutex::new(HashMap::new()),
             limit_kbps: AtomicU64::new(0),
+            queues: Mutex::new(queue_manager),
         });
         eng.load_all();
+        eng.spawn_queue_ticker();
         Ok(eng)
     }
 
@@ -376,7 +395,13 @@ impl Engine {
         );
     }
 
+    /// 用户/FFI 直接启动任务：不经过队列并发上限。
     pub fn start(self: &Arc<Self>, id: i64) {
+        self.start_task_now(id);
+    }
+
+    /// 队列控制回调使用的立即启动入口（不改变队列状态，避免持队列锁时重入）。
+    fn start_task_now(self: &Arc<Self>, id: i64) {
         let t = match self.tasks.lock().unwrap().get(&id).cloned() {
             Some(t) => t,
             None => return,
@@ -465,6 +490,12 @@ impl Engine {
                 .execute("DELETE FROM segments WHERE task=?1", [id]);
             delete_ghost_record(&t);
         }
+        // 从所属队列里摘掉（上游 OnJobRemoved -> removeFromQueue）。
+        if let Ok(mut queues) = self.queues.lock() {
+            if let Some(queue_id) = queues.find_item_in_queue(id) {
+                let _ = queues.on_download_removed(queue_id, id);
+            }
+        }
     }
 
     pub fn list(&self) -> Value {
@@ -478,6 +509,250 @@ impl Engine {
             }
         }
         Value::Array(arr)
+    }
+}
+
+/// 把 AB `QueueRuntime` 序列化成 UI/FFI 友好的 JSON（字段名沿用上游 camelCase）。
+fn queue_runtime_json(queue: &engines::ab::QueueRuntime) -> Value {
+    let model = &queue.queue.model;
+    json!({
+        "id": queue.queue_id(),
+        "name": model.name,
+        "maxConcurrent": model.max_concurrent,
+        "queueItems": model.queue_items,
+        "scheduledTimes": serde_json::to_value(&model.scheduled_times).unwrap_or(Value::Null),
+        "stopQueueOnEmpty": model.stop_queue_on_empty,
+        "isActive": queue.queue.is_active,
+        "active": queue.queue.active,
+        "booted": queue.booted,
+        "nextStartMs": queue.next_start_ms,
+        "nextStopMs": queue.next_stop_ms,
+    })
+}
+
+/// 队列状态机 → QW 任务层的控制桥。`start_job` 直接起任务，`stop_job` 发暂停信号，
+/// 都只碰任务原子状态，不重新进入 `Engine.queues` 锁。
+struct EngineQueueControl {
+    engine: Arc<Engine>,
+}
+
+impl engines::ab::QueueControl for EngineQueueControl {
+    fn can_activate_job(&self, id: i64) -> bool {
+        let task = self.engine.tasks.lock().unwrap().get(&id).cloned();
+        match task {
+            Some(t) => matches!(t.status.load(Ordering::Relaxed), 0 | 2 | 4),
+            None => false,
+        }
+    }
+
+    fn start_job(&mut self, id: i64) {
+        self.engine.start_task_now(id);
+    }
+
+    fn stop_job(&mut self, id: i64) {
+        self.engine.pause(id);
+    }
+}
+
+impl Engine {
+    fn spawn_queue_ticker(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(100));
+            let Some(eng) = weak.upgrade() else {
+                return;
+            };
+            eng.tick_ab_queues();
+        });
+    }
+
+    /// 把队列 active 集中的任务终态回灌给队列状态机（对应上游事件监听）。
+    fn reconcile_ab_queues_locked(&self, queues: &mut engines::ab::QueueManager, now_ms: i64) {
+        let snapshot: Vec<(i64, Vec<i64>)> = queues
+            .get_all()
+            .iter()
+            .map(|queue| (queue.queue_id(), queue.queue.active.clone()))
+            .collect();
+        for (queue_id, active) in snapshot {
+            for id in active {
+                let status = self
+                    .tasks
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .map(|t| t.status.load(Ordering::Relaxed));
+                match status {
+                    Some(3) => {
+                        let _ = queues.on_download_finished(queue_id, id, now_ms);
+                    }
+                    Some(2) | Some(4) | Some(5) | None => {
+                        let _ = queues.on_download_canceled(queue_id, id, now_ms);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// 推进队列定时器与防抖 shake；由后台 ticker 每 100ms 调用。
+    pub fn tick_ab_queues(self: &Arc<Self>) {
+        let now = engines::ab::current_local_time_snapshot();
+        let mut control = EngineQueueControl {
+            engine: self.clone(),
+        };
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        self.reconcile_ab_queues_locked(&mut queues, now.now_ms);
+        let _ = queues.tick_all(now, &mut control);
+    }
+
+    pub fn queues_json(&self) -> Value {
+        let queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        Value::Array(queues.get_all().iter().map(queue_runtime_json).collect())
+    }
+
+    pub fn add_queue(&self, name: &str) -> Result<i64, String> {
+        let now = engines::ab::current_local_time_snapshot();
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        queues.add_queue(name, now)
+    }
+
+    pub fn delete_queue(&self, queue_id: i64) -> Result<(), String> {
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        queues.delete_queue(queue_id)
+    }
+
+    pub fn queue_add_tasks(&self, queue_id: i64, ids: &[i64]) -> Result<(), String> {
+        {
+            let tasks = self.tasks.lock().unwrap().clone();
+            for id in ids {
+                if !tasks.contains_key(id) {
+                    return Err(format!("task {id} not found"));
+                }
+            }
+        }
+        let now = engines::ab::current_local_time_snapshot();
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        queues.add_to_queue_many(queue_id, ids, now)
+    }
+
+    pub fn queue_remove_tasks(&self, queue_id: i64, ids: &[i64]) -> Result<(), String> {
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        queues.update_queue(queue_id, |queue| queue.remove_from_queue(ids))
+    }
+
+    pub fn queue_clear(&self, queue_id: i64) -> Result<(), String> {
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        queues.clear_queue(queue_id)
+    }
+
+    pub fn queue_start(
+        self: &Arc<Self>,
+        queue_id: i64,
+    ) -> Result<engines::ab::ShakeResult, String> {
+        let mut control = EngineQueueControl {
+            engine: self.clone(),
+        };
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        queues.start_queue(queue_id, &mut control)
+    }
+
+    /// 停止队列：发暂停信号并等待活动任务真正停下，再把它们从 active 集清出
+    /// （对应上游 `stopAsync` 等待 stopJobs 完成），避免立刻再 start 时旧任务被误判为 canceled。
+    pub fn queue_stop(self: &Arc<Self>, queue_id: i64) -> Result<Vec<i64>, String> {
+        let active = {
+            let mut control = EngineQueueControl {
+                engine: self.clone(),
+            };
+            let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            let active = queues.get_queue(queue_id)?.queue.active.clone();
+            queues.stop_queue(queue_id, &mut control)?;
+            active
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let all_stopped = {
+                let tasks = self.tasks.lock().unwrap();
+                active.iter().all(|id| match tasks.get(id) {
+                    Some(t) => t.status.load(Ordering::Relaxed) != 1,
+                    None => true,
+                })
+            };
+            if all_stopped {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        {
+            let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            self.reconcile_ab_queues_locked(&mut queues, now_ms());
+        }
+        Ok(active)
+    }
+
+    pub fn queue_update(&self, queue_id: i64, patch: &str) -> Result<(), String> {
+        let patch: Value =
+            serde_json::from_str(patch).map_err(|e| format!("invalid patch: {e}"))?;
+        let object = patch
+            .as_object()
+            .ok_or_else(|| "patch must be a JSON object".to_string())?;
+        let now = engines::ab::current_local_time_snapshot();
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(name) = object.get("name").and_then(|v| v.as_str()) {
+            queues.set_name(queue_id, name)?;
+        }
+        if let Some(value) = object.get("maxConcurrent").and_then(|v| v.as_i64()) {
+            queues.set_max_concurrent(queue_id, value, now.now_ms)?;
+        }
+        if let Some(enabled) = object.get("stopQueueOnEmpty").and_then(|v| v.as_bool()) {
+            queues.set_stop_queue_on_empty(queue_id, enabled, now.now_ms)?;
+        }
+        if let Some(times) = object.get("scheduledTimes") {
+            let times: engines::ab::ScheduleTimes = if times.is_null() {
+                engines::ab::ScheduleTimes::default()
+            } else {
+                serde_json::from_value(times.clone())
+                    .map_err(|e| format!("invalid scheduledTimes: {e}"))?
+            };
+            queues.set_scheduled_times(queue_id, times, now)?;
+        }
+        if object.get("clear").and_then(|v| v.as_bool()) == Some(true) {
+            queues.clear_queue(queue_id)?;
+        }
+        if let Some(items) = object.get("addItems").and_then(|v| v.as_array()) {
+            let ids: Vec<i64> = items.iter().filter_map(|v| v.as_i64()).collect();
+            {
+                let tasks = self.tasks.lock().unwrap().clone();
+                for id in &ids {
+                    if !tasks.contains_key(id) {
+                        return Err(format!("task {id} not found"));
+                    }
+                }
+            }
+            queues.add_to_queue_many(queue_id, &ids, now)?;
+        }
+        if let Some(items) = object.get("removeItems").and_then(|v| v.as_array()) {
+            let ids: Vec<i64> = items.iter().filter_map(|v| v.as_i64()).collect();
+            queues.update_queue(queue_id, |queue| queue.remove_from_queue(&ids))?;
+        }
+        if let Some(mov) = object.get("move").and_then(|v| v.as_object()) {
+            let ids: Vec<i64> = mov
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|items| items.iter().filter_map(|v| v.as_i64()).collect())
+                .unwrap_or_default();
+            let diff = mov.get("diff").and_then(|v| v.as_i64()).unwrap_or(0);
+            queues.update_queue(queue_id, |queue| queue.move_items(&ids, diff))?;
+        }
+        if let Some(swap) = object.get("swap").and_then(|v| v.as_object()) {
+            let order = swap.get("order").and_then(|v| v.as_i64()).unwrap_or(0);
+            let to_order = swap.get("toOrder").and_then(|v| v.as_i64()).unwrap_or(0);
+            if order >= 0 && to_order >= 0 {
+                queues.update_queue(queue_id, |queue| {
+                    queue.swap_orders(order as usize, to_order as usize)
+                })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1376,14 +1651,36 @@ fn run_ghost_http_task(
 }
 
 /// Gopeed 执行层接入：按上游 `Resolve` + `Start` 的 Range 分段/顺序流跑完整任务。
+/// 把统一任务与逐任务 options 映射成 Gopeed 上游 `base.Request`（附加请求头放进 ReqExtra）。
+fn gopeed_request_for_task(t: &Task) -> engines::gopeed::base::Request {
+    let mut req = engines::gopeed::base::Request::default();
+    req.raw_url = t.url.clone();
+    req.url = t.url.clone();
+    let request_options = task_request_options(t);
+    if request_options.headers.is_some() || request_options.cookie.is_some() {
+        let mut header: std::collections::BTreeMap<String, String> = request_options
+            .headers
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if let Some(cookie) = request_options.cookie {
+            header.entry("Cookie".to_string()).or_insert(cookie);
+        }
+        req.extra = Some(engines::gopeed::http::ReqExtra {
+            method: String::new(),
+            header,
+            body: String::new(),
+        });
+    }
+    req
+}
+
 fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
     let profile = engines::profile_for(&t.engine);
     let mut config = engines::gopeed::Config::default();
     config.user_agent = profile.user_agent.to_string();
     config.connections = t.conns.min(profile.max_conns).max(1) as i32;
-    let mut req = engines::gopeed::base::Request::default();
-    req.raw_url = t.url.clone();
-    req.url = t.url.clone();
+    let req = gopeed_request_for_task(&t);
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
@@ -1526,6 +1823,100 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
     eng.save(&t);
 }
 
+/// 逐任务 options 中的通用 HTTP 请求选项（与 Ghost m3u8 草稿共用同一个 JSON）。
+/// 支持 `headers` 对象、`cookie` 字符串以及 `authInfo`/`auth_info`（username + password）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TaskRequestOptions {
+    headers: Option<HashMap<String, String>>,
+    cookie: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+fn task_request_options(t: &Task) -> TaskRequestOptions {
+    let raw = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    parse_task_request_options(&raw)
+}
+
+fn parse_task_request_options(raw: &str) -> TaskRequestOptions {
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return TaskRequestOptions::default();
+    };
+    let Some(object) = value.as_object() else {
+        return TaskRequestOptions::default();
+    };
+    let headers = object
+        .get("headers")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect::<HashMap<String, String>>()
+        })
+        .filter(|map| !map.is_empty());
+    let cookie = object
+        .get("cookie")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string);
+    let auth = object
+        .get("authInfo")
+        .or_else(|| object.get("auth_info"))
+        .and_then(|v| v.as_object());
+    let pick = |keys: &[&str]| -> Option<String> {
+        if let Some(auth) = auth {
+            for key in keys {
+                if let Some(text) = auth
+                    .get(*key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    return Some(text.to_string());
+                }
+            }
+        }
+        for key in keys {
+            if let Some(text) = object
+                .get(*key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                return Some(text.to_string());
+            }
+        }
+        None
+    };
+    let username = pick(&["userName", "username", "user_name"]);
+    let password = pick(&["password"]);
+    TaskRequestOptions {
+        headers,
+        cookie,
+        username,
+        password,
+    }
+}
+
+/// 把逐任务 options 里的请求头与 Basic 凭据写入 AB `HttpDownloadItem`。
+fn apply_request_options_to_ab_item(
+    item: &mut engines::ab::HttpDownloadItem,
+    options: &TaskRequestOptions,
+) {
+    if let Some(headers) = options.headers.clone() {
+        item.headers = Some(headers);
+    }
+    if options.username.is_some() || options.password.is_some() {
+        item.username = options.username.clone();
+        item.password = options.password.clone();
+    }
+}
+
 /// AB 执行层接入：用上游 `HttpDownloadJob` + `AbJobRunner` 的 Range 分片、
 /// `.json` 分片存档、暂停/恢复和限速跑完整任务。
 fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
@@ -1554,6 +1945,7 @@ fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
     item.preferred_connection_count = Some(conns as i32);
     item.user_agent = Some(profile.user_agent.to_string());
     item.speed_limit = eng.limit_kbps.load(Ordering::Relaxed).saturating_mul(1024) as i64;
+    apply_request_options_to_ab_item(&mut item, &task_request_options(&t));
     t.total.store(known, Ordering::Relaxed);
 
     let job = HttpDownloadJob::new(item);
@@ -1648,6 +2040,32 @@ fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
         return;
     }
     eng.save(&t);
+}
+
+/// 把统一的 QW 任务与逐任务 options 映射成上游 `HttpDownloadTaskInfo`。
+fn xdm_task_info_from_task(t: &Task, max_piece: i32) -> engines::xdm::host::HttpDownloadTaskInfo {
+    let request_options = task_request_options(t);
+    let auth_info = request_options
+        .username
+        .clone()
+        .map(|user_name| engines::xdm::AuthInfo {
+            user_name,
+            password: request_options.password.clone(),
+        });
+    engines::xdm::host::HttpDownloadTaskInfo {
+        id: t.id,
+        url: t.url.clone(),
+        file_name: t.name.clone(),
+        respect_file_name: true,
+        cookie: request_options.cookie,
+        headers: request_options.headers,
+        origin: None,
+        category_id: None,
+        target_folder: t.dir.clone(),
+        max_piece,
+        auth_info,
+        known_file_size: None,
+    }
 }
 
 /// XDM 执行层接入：上游 `HttpDownloaderTask` 的分片拆分、尾块抢占、暂停恢复与发布。
@@ -1758,20 +2176,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     let profile = engines::profile_for(&t.engine);
     let conns = t.conns.max(1) as i32;
     let limit = eng.limit_kbps.load(Ordering::Relaxed);
-    let info = HttpDownloadTaskInfo {
-        id: t.id,
-        url: t.url.clone(),
-        file_name: t.name.clone(),
-        respect_file_name: true,
-        cookie: None,
-        headers: None,
-        origin: None,
-        category_id: None,
-        target_folder: t.dir.clone(),
-        max_piece: conns,
-        auth_info: None,
-        known_file_size: None,
-    };
+    let info = xdm_task_info_from_task(&t, conns);
     let config = CoreConfig {
         speed_limiter_enabled: limit > 0,
         speed_limit: limit as i64,
@@ -2533,6 +2938,81 @@ pub extern "C" fn qw_remove_task(id: i64) {
     if let Some(e) = engine() {
         e.remove(id);
     }
+}
+
+fn queue_json_result(result: Result<Value, String>) -> *mut c_char {
+    match result {
+        Ok(mut value) => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("success".into(), Value::Bool(true));
+            }
+            to_c(value.to_string())
+        }
+        Err(error) => to_c(json!({"success": false, "error": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_queue_list() -> *mut c_char {
+    let Some(e) = engine() else {
+        return queue_json_result(Err("未初始化".to_string()));
+    };
+    queue_json_result(Ok(json!({"queues": e.queues_json()})))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_queue_add(name: *const c_char) -> *mut c_char {
+    let Some(e) = engine() else {
+        return queue_json_result(Err("未初始化".to_string()));
+    };
+    let name = cstr(name);
+    let name = name.trim();
+    let name = if name.is_empty() { "New Queue" } else { name };
+    queue_json_result(e.add_queue(name).map(|id| json!({"id": id})))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_queue_delete(queue_id: i64) -> *mut c_char {
+    let Some(e) = engine() else {
+        return queue_json_result(Err("未初始化".to_string()));
+    };
+    let result = e.delete_queue(queue_id).map(|_| json!({}));
+    queue_json_result(result)
+}
+
+#[no_mangle]
+pub extern "C" fn qw_queue_start(queue_id: i64) -> *mut c_char {
+    let Some(e) = engine() else {
+        return queue_json_result(Err("未初始化".to_string()));
+    };
+    queue_json_result(e.queue_start(queue_id).map(|shake| {
+        json!({
+            "started": shake.started,
+            "stopped": shake.stopped,
+            "becameEmpty": shake.became_empty,
+            "queueStopped": shake.queue_stopped,
+        })
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_queue_stop(queue_id: i64) -> *mut c_char {
+    let Some(e) = engine() else {
+        return queue_json_result(Err("未初始化".to_string()));
+    };
+    queue_json_result(
+        e.queue_stop(queue_id)
+            .map(|stopped| json!({"stopped": stopped})),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn qw_queue_update(queue_id: i64, patch: *const c_char) -> *mut c_char {
+    let Some(e) = engine() else {
+        return queue_json_result(Err("未初始化".to_string()));
+    };
+    let patch = cstr(patch);
+    queue_json_result(e.queue_update(queue_id, &patch).map(|_| json!({})))
 }
 
 #[no_mangle]
@@ -4349,5 +4829,779 @@ mod tests {
         assert_eq!(status, 3, "invalid mp4 fallback failed: {error}");
         assert_eq!(std::fs::read(dir.join("broken.mp4")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn task_request_options_parses_headers_cookie_and_credentials() {
+        let parsed = parse_task_request_options(
+            r#"{"headers":{"X-Test":"abc","Referer":"https://example.com/"},"cookie":"sid=1","authInfo":{"userName":"alice","password":"secret"}}"#,
+        );
+        assert_eq!(
+            parsed.headers,
+            Some(HashMap::from([
+                ("X-Test".to_string(), "abc".to_string()),
+                ("Referer".to_string(), "https://example.com/".to_string()),
+            ]))
+        );
+        assert_eq!(parsed.cookie.as_deref(), Some("sid=1"));
+        assert_eq!(parsed.username.as_deref(), Some("alice"));
+        assert_eq!(parsed.password.as_deref(), Some("secret"));
+
+        // 蛇形 auth_info 与顶层 username/password 也接受；空串忽略。
+        let parsed = parse_task_request_options(
+            r#"{"auth_info":{"user_name":"bob","password":""},"password":"pw"}"#,
+        );
+        assert_eq!(parsed.headers, None);
+        assert_eq!(parsed.cookie, None);
+        assert_eq!(parsed.username.as_deref(), Some("bob"));
+        assert_eq!(parsed.password.as_deref(), Some("pw"));
+
+        let parsed = parse_task_request_options(r#"{"username":"carol"}"#);
+        assert_eq!(parsed.username.as_deref(), Some("carol"));
+        assert_eq!(parsed.password, None);
+
+        assert_eq!(
+            parse_task_request_options("not-json"),
+            TaskRequestOptions::default()
+        );
+        assert_eq!(
+            parse_task_request_options("[]"),
+            TaskRequestOptions::default()
+        );
+    }
+
+    #[test]
+    fn xdm_task_info_carries_options_headers_cookie_and_auth() {
+        let root = std::env::temp_dir().join(format!("qwget-xdm-info-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&root);
+        let eng = Engine::open(
+            root.join("tasks.db").to_str().unwrap(),
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            "https://example.com/file.bin",
+            root.to_str().unwrap(),
+            "file.bin",
+            3,
+            "http",
+            "xdm",
+        );
+        eng.set_task_options(
+            id,
+            &json!({
+                "headers": {"X-Test": "abc"},
+                "cookie": "sid=1",
+                "authInfo": {"userName": "alice", "password": "secret"}
+            })
+            .to_string(),
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        let info = xdm_task_info_from_task(&task, 3);
+        assert_eq!(info.max_piece, 3);
+        assert_eq!(info.cookie.as_deref(), Some("sid=1"));
+        assert_eq!(
+            info.headers
+                .as_ref()
+                .and_then(|headers| headers.get("X-Test"))
+                .map(String::as_str),
+            Some("abc")
+        );
+        let auth = info.auth_info.expect("auth info");
+        assert_eq!(auth.user_name, "alice");
+        assert_eq!(auth.password.as_deref(), Some("secret"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_xdm_task_forwards_headers_and_cookie() {
+        use std::sync::atomic::AtomicBool;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 241) as u8).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let body2 = body.clone();
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    {
+                        let mut log = seen2.lock().unwrap();
+                        for h in req.headers() {
+                            log.push((
+                                h.field.as_str().as_str().to_ascii_lowercase(),
+                                h.value.as_str().to_string(),
+                            ));
+                        }
+                    }
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let mut start = 0usize;
+                    let mut end = body2.len() - 1;
+                    let mut partial = false;
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            let mut it = spec.split('-');
+                            start = it.next().unwrap_or("0").parse().unwrap_or(0);
+                            end = it
+                                .next()
+                                .filter(|v| !v.is_empty())
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(body2.len() - 1);
+                            end = end.min(body2.len() - 1);
+                            partial = true;
+                        }
+                    }
+                    if start > end {
+                        let _ = req.respond(tiny_http::Response::empty(416));
+                        continue;
+                    }
+                    let slice = body2[start..=end].to_vec();
+                    let mut resp = tiny_http::Response::from_data(slice)
+                        .with_chunked_threshold(usize::MAX)
+                        .with_header(
+                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                                .unwrap(),
+                        );
+                    if partial {
+                        resp = resp.with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {}-{}/{}", start, end, body2.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!("qwget-xdm-options-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/secret.bin"),
+            downloads.to_str().unwrap(),
+            "secret.bin",
+            2,
+            "http",
+            "xdm",
+        );
+        eng.set_task_options(
+            id,
+            &json!({
+                "headers": {"X-Test": "abc", "Referer": "https://example.com/page"},
+                "cookie": "sid=1; theme=dark",
+                "authInfo": {"userName": "alice", "password": "secret"}
+            })
+            .to_string(),
+        );
+        eng.start(id);
+        let mut status = 0;
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            status = eng
+                .tasks
+                .lock()
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .status
+                .load(Ordering::Relaxed);
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "xdm task failed: {:?}", eng.list());
+        assert_eq!(std::fs::read(downloads.join("secret.bin")).unwrap(), body);
+        let log = seen.lock().unwrap();
+        assert!(!log.is_empty(), "server saw no requests");
+        assert!(
+            log.iter().any(|(k, v)| k == "x-test" && v == "abc"),
+            "missing X-Test: {:?}",
+            log.iter()
+                .filter(|(k, _)| k == "x-test")
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            log.iter()
+                .any(|(k, v)| k == "referer" && v == "https://example.com/page"),
+            "missing Referer in {log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|(k, v)| k == "cookie" && v == "sid=1; theme=dark"),
+            "missing Cookie in {log:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn request_option_helpers_populate_gopeed_and_ab_models() {
+        let root = std::env::temp_dir().join(format!("qwget-reqopts-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&root);
+        let eng = Engine::open(
+            root.join("tasks.db").to_str().unwrap(),
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            "https://example.com/a.bin",
+            root.to_str().unwrap(),
+            "a.bin",
+            4,
+            "http",
+            "gopeed",
+        );
+        eng.set_task_options(
+            id,
+            &json!({
+                "headers": {"X-Test": "abc"},
+                "cookie": "sid=1",
+                "username": "u",
+                "password": "p"
+            })
+            .to_string(),
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        let req = gopeed_request_for_task(&task);
+        let extra = req.extra.expect("gopeed extra");
+        assert_eq!(extra.header.get("X-Test").map(String::as_str), Some("abc"));
+        assert_eq!(
+            extra.header.get("Cookie").map(String::as_str),
+            Some("sid=1")
+        );
+        assert_eq!(req.url, "https://example.com/a.bin");
+        assert!(!req.skip_verify_cert);
+
+        let mut item =
+            engines::ab::HttpDownloadItem::new("https://example.com/a.bin", 1, "/tmp", "a.bin");
+        apply_request_options_to_ab_item(&mut item, &task_request_options(&task));
+        assert_eq!(
+            item.headers
+                .as_ref()
+                .and_then(|h| h.get("X-Test"))
+                .map(String::as_str),
+            Some("abc")
+        );
+        assert_eq!(item.username.as_deref(), Some("u"));
+        assert_eq!(item.password.as_deref(), Some("p"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_ab_task_forwards_headers_and_basic_auth() {
+        use std::sync::atomic::AtomicBool;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 239) as u8).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let body2 = body.clone();
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    {
+                        let mut log = seen2.lock().unwrap();
+                        for h in req.headers() {
+                            log.push((
+                                h.field.as_str().as_str().to_ascii_lowercase(),
+                                h.value.as_str().to_string(),
+                            ));
+                        }
+                    }
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .map(|h| h.value.as_str().to_string());
+                    let mut start = 0usize;
+                    let mut end = body2.len() - 1;
+                    let mut partial = false;
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            let mut it = spec.split('-');
+                            start = it.next().unwrap_or("0").parse().unwrap_or(0);
+                            end = it
+                                .next()
+                                .filter(|v| !v.is_empty())
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(body2.len() - 1);
+                            end = end.min(body2.len() - 1);
+                            partial = true;
+                        }
+                    }
+                    if start > end {
+                        let _ = req.respond(tiny_http::Response::empty(416));
+                        continue;
+                    }
+                    let slice = body2[start..=end].to_vec();
+                    let mut resp = tiny_http::Response::from_data(slice)
+                        .with_chunked_threshold(usize::MAX)
+                        .with_header(
+                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                                .unwrap(),
+                        );
+                    if partial {
+                        resp = resp.with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {}-{}/{}", start, end, body2.len()).as_bytes(),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!("qwget-ab-options-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/secret.bin"),
+            downloads.to_str().unwrap(),
+            "secret.bin",
+            2,
+            "http",
+            "ab",
+        );
+        eng.set_task_options(
+            id,
+            &json!({
+                "headers": {"X-Test": "ab-header"},
+                "authInfo": {"userName": "bob", "password": "pw"}
+            })
+            .to_string(),
+        );
+        eng.start(id);
+        let mut status = 0;
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            status = eng
+                .tasks
+                .lock()
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .status
+                .load(Ordering::Relaxed);
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "ab task failed: {:?}", eng.list());
+        assert_eq!(std::fs::read(downloads.join("secret.bin")).unwrap(), body);
+        let log = seen.lock().unwrap();
+        assert!(
+            log.iter().any(|(k, v)| k == "x-test" && v == "ab-header"),
+            "missing X-Test in {log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|(k, v)| k == "authorization" && v.starts_with("Basic ")),
+            "missing basic auth in {log:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    fn spawn_range_test_server(
+        body: Vec<u8>,
+        slow_per_chunk: Option<(usize, Duration)>,
+    ) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+        use std::sync::atomic::AtomicBool;
+        struct SlowReader {
+            data: Vec<u8>,
+            pos: usize,
+            slow: Option<(usize, Duration)>,
+        }
+        impl Read for SlowReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                let (chunk, delay) = self.slow.unwrap_or((usize::MAX, Duration::ZERO));
+                let n = buf.len().min(chunk).min(self.data.len() - self.pos);
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                Ok(n)
+            }
+        }
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(100)) {
+                    let body = body.clone();
+                    let slow = slow_per_chunk;
+                    thread::spawn(move || {
+                        let range = req
+                            .headers()
+                            .iter()
+                            .find(|h| h.field.equiv("Range"))
+                            .map(|h| h.value.as_str().to_string());
+                        let mut start = 0usize;
+                        let mut end = body.len().saturating_sub(1);
+                        let mut partial = false;
+                        if let Some(r) = range {
+                            if let Some(spec) = r.strip_prefix("bytes=") {
+                                let mut it = spec.split('-');
+                                start = it.next().unwrap_or("0").parse().unwrap_or(0);
+                                end = it
+                                    .next()
+                                    .filter(|v| !v.is_empty())
+                                    .and_then(|v| v.parse().ok())
+                                    .unwrap_or(body.len().saturating_sub(1));
+                                end = end.min(body.len().saturating_sub(1));
+                                partial = true;
+                            }
+                        }
+                        if body.is_empty() || start > end || start >= body.len() {
+                            let _ = req.respond(tiny_http::Response::empty(416));
+                            return;
+                        }
+                        let slice = body[start..=end].to_vec();
+                        let len = slice.len();
+                        let status = if partial { 206 } else { 200 };
+                        let mut headers = vec![tiny_http::Header::from_bytes(
+                            &b"Accept-Ranges"[..],
+                            &b"bytes"[..],
+                        )
+                        .unwrap()];
+                        if partial {
+                            headers.push(
+                                tiny_http::Header::from_bytes(
+                                    &b"Content-Range"[..],
+                                    format!("bytes {}-{}/{}", start, end, body.len()).as_bytes(),
+                                )
+                                .unwrap(),
+                            );
+                        }
+                        let mut resp = tiny_http::Response::new(
+                            status.into(),
+                            headers,
+                            SlowReader {
+                                data: slice,
+                                pos: 0,
+                                slow,
+                            },
+                            Some(len),
+                            None,
+                        );
+                        resp = resp.with_chunked_threshold(usize::MAX);
+                        let _ = req.respond(resp);
+                    });
+                }
+            }
+        });
+        (addr, stop, th)
+    }
+
+    #[test]
+    fn ab_queues_engine_management_and_persistence() {
+        let root = std::env::temp_dir().join(format!("qwget-queues-manage-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let initial = eng.queues_json();
+        let initial = initial.as_array().unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0]["id"], 0);
+        assert_eq!(initial[0]["name"], "Main");
+        assert_eq!(initial[0]["maxConcurrent"], 2);
+        assert_eq!(initial[0]["isActive"], false);
+
+        let q11 = eng.add_queue("Night").unwrap();
+        assert_eq!(q11, 11);
+        let q12 = eng.add_queue("Weekend").unwrap();
+        assert_eq!(q12, 12);
+        let ids: Vec<i64> = (0..5)
+            .map(|i| {
+                eng.add(
+                    &format!("https://example.com/{i}.bin"),
+                    downloads.to_str().unwrap(),
+                    &format!("{i}.bin"),
+                    2,
+                    "http",
+                    "builtin",
+                )
+            })
+            .collect();
+
+        eng.queue_add_tasks(0, &[ids[0], ids[1], ids[2]]).unwrap();
+        // 同队列重复加入不重复；只存在 main 中。
+        eng.queue_add_tasks(0, &[ids[1]]).unwrap();
+        assert!(eng.queue_add_tasks(0, &[99999]).is_err());
+
+        // 配置更新走与 FFI 相同的 JSON patch，并校验 full ScheduleTimes 形态。
+        eng.queue_update(
+            0,
+            &json!({
+                "name": "Main2",
+                "maxConcurrent": 3,
+                "stopQueueOnEmpty": true,
+                "scheduledTimes": {
+                    "daysOfWeek": ["MONDAY", "FRIDAY"],
+                    "startTime": "02:30:00",
+                    "endTime": "07:45:00",
+                    "enabledStartTime": true,
+                    "enabledEndTime": true
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let main = eng.queues_json()[0].clone();
+        assert_eq!(main["name"], "Main2");
+        assert_eq!(main["maxConcurrent"], 3);
+        assert_eq!(main["stopQueueOnEmpty"], true);
+        assert_eq!(
+            main["scheduledTimes"]["daysOfWeek"],
+            json!(["MONDAY", "FRIDAY"])
+        );
+        assert_eq!(main["scheduledTimes"]["startTime"], "02:30:00");
+        assert_eq!(main["scheduledTimes"]["endTime"], "07:45:00");
+        assert_eq!(main["scheduledTimes"]["enabledStartTime"], true);
+
+        // 跨队列移动：从 main 移到 11，自动从 main 摘除。
+        eng.queue_update(11, &json!({"addItems": [ids[1]]}).to_string())
+            .unwrap();
+        assert_eq!(eng.queues_json()[0]["queueItems"], json!([ids[0], ids[2]]));
+        let night = eng
+            .queues_json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["id"] == 11)
+            .cloned()
+            .unwrap();
+        assert_eq!(night["queueItems"], json!([ids[1]]));
+
+        // removeItems / move / swap / clear。
+        eng.queue_update(0, &json!({"removeItems": [ids[2]]}).to_string())
+            .unwrap();
+        eng.queue_update(11, &json!({"addItems": [ids[3], ids[4]]}).to_string())
+            .unwrap();
+        eng.queue_update(
+            11,
+            &json!({"move": {"ids": [ids[4]], "diff": -1}}).to_string(),
+        )
+        .unwrap();
+        let night = eng
+            .queues_json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["id"] == 11)
+            .cloned()
+            .unwrap();
+        assert_eq!(night["queueItems"], json!([ids[1], ids[4], ids[3]]));
+        eng.queue_update(11, &json!({"swap": {"order": 0, "toOrder": 2}}).to_string())
+            .unwrap();
+        let night = eng
+            .queues_json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["id"] == 11)
+            .cloned()
+            .unwrap();
+        assert_eq!(night["queueItems"], json!([ids[3], ids[4], ids[1]]));
+
+        // 主队列不可删；普通队列可删。
+        eng.delete_queue(0).unwrap();
+        assert_eq!(eng.queues_json().as_array().unwrap().len(), 3);
+        eng.delete_queue(12).unwrap();
+        assert_eq!(eng.queues_json().as_array().unwrap().len(), 2);
+
+        // 落盘为 camelCase JSON。
+        let stored: Value =
+            serde_json::from_slice(&std::fs::read(root.join("queues/0.json")).unwrap()).unwrap();
+        assert_eq!(stored["name"], "Main2");
+        assert_eq!(stored["maxConcurrent"], 3);
+        assert_eq!(stored["queueItems"], json!([ids[0]]));
+        assert_eq!(
+            stored["scheduledTimes"]["daysOfWeek"],
+            json!(["MONDAY", "FRIDAY"])
+        );
+
+        drop(eng);
+        thread::sleep(Duration::from_millis(150));
+        let reopened = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let queues = reopened.queues_json();
+        let queues = queues.as_array().unwrap();
+        assert_eq!(queues.len(), 2);
+        let main = queues.iter().find(|q| q["id"] == 0).unwrap();
+        assert_eq!(main["name"], "Main2");
+        assert_eq!(main["maxConcurrent"], 3);
+        assert_eq!(main["queueItems"], json!([ids[0]]));
+        let night = queues.iter().find(|q| q["id"] == 11).unwrap();
+        assert_eq!(night["queueItems"], json!([ids[3], ids[4], ids[1]]));
+        assert_eq!(night["name"], "Night");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ab_queue_start_runs_at_most_max_concurrent_and_drains() {
+        let body: Vec<u8> = (0..900_000u32).map(|i| (i % 251) as u8).collect();
+        let (addr, stop, th) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-queues-run-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..4 {
+            ids.push(eng.add(
+                &format!("{addr}/file-{i}.bin"),
+                downloads.to_str().unwrap(),
+                &format!("file-{i}.bin"),
+                2,
+                "http",
+                "builtin",
+            ));
+        }
+        eng.queue_add_tasks(0, &ids).unwrap();
+        let started = eng.queue_start(0).unwrap();
+        assert_eq!(started.started, vec![ids[0], ids[1]]);
+        assert_eq!(eng.queues_json()[0]["isActive"], true);
+        assert_eq!(eng.queues_json()[0]["active"], json!([ids[0], ids[1]]));
+
+        let mut max_running = 0usize;
+        let mut all_done = false;
+        for _ in 0..300 {
+            thread::sleep(Duration::from_millis(20));
+            let tasks = eng.tasks.lock().unwrap();
+            let running = tasks
+                .values()
+                .filter(|t| t.status.load(Ordering::Relaxed) == 1)
+                .count();
+            max_running = max_running.max(running);
+            let done = ids
+                .iter()
+                .all(|id| tasks.get(id).unwrap().status.load(Ordering::Relaxed) == 3);
+            drop(tasks);
+            if done {
+                all_done = true;
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert!(all_done, "queue tasks not drained: {:?}", eng.list());
+        assert!(
+            max_running <= 2,
+            "queue exceeded maxConcurrent: {max_running}"
+        );
+        assert!(max_running >= 1);
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(
+                std::fs::read(downloads.join(format!("file-{i}.bin"))).unwrap(),
+                body
+            );
+            let _ = id;
+        }
+        // 完成后从队列移除；队列仍保持激活等待后续任务。
+        let main = eng.queues_json()[0].clone();
+        assert_eq!(main["queueItems"], json!([]));
+        assert_eq!(main["active"], json!([]));
+        assert_eq!(main["isActive"], true);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ab_queue_stop_pauses_active_and_restart_resumes_immediately() {
+        let body: Vec<u8> = (0..2_000_000u32).map(|i| (i % 247) as u8).collect();
+        let (addr, stop, th) =
+            spawn_range_test_server(body.clone(), Some((16 * 1024, Duration::from_millis(10))));
+        let root = std::env::temp_dir().join(format!("qwget-queues-stop-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            ids.push(eng.add(
+                &format!("{addr}/slow-{i}.bin"),
+                downloads.to_str().unwrap(),
+                &format!("slow-{i}.bin"),
+                1,
+                "http",
+                "builtin",
+            ));
+        }
+        eng.queue_add_tasks(0, &ids).unwrap();
+        let started = eng.queue_start(0).unwrap();
+        assert_eq!(started.started, ids);
+        // 等两个任务真正跑起来（开始下载字节）。
+        for _ in 0..100 {
+            let task = eng.tasks.lock().unwrap().get(&ids[0]).cloned().unwrap();
+            if task.status.load(Ordering::Relaxed) == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(120));
+        let stopped = eng.queue_stop(0).unwrap();
+        assert_eq!(stopped, ids);
+        {
+            let tasks = eng.tasks.lock().unwrap();
+            for id in &ids {
+                let status = tasks.get(id).unwrap().status.load(Ordering::Relaxed);
+                assert_eq!(status, 2, "task {id} should be paused after queue stop");
+            }
+        }
+        let main = eng.queues_json()[0].clone();
+        assert_eq!(main["isActive"], false);
+        assert_eq!(main["active"], json!([]));
+        assert_eq!(main["queueItems"], json!(ids));
+
+        // 立刻再次启动：此前被队列停下的任务必须重新进入 active 并继续（而不是被 marked canceled）。
+        let restarted = eng.queue_start(0).unwrap();
+        assert_eq!(restarted.started, ids);
+        let main = eng.queues_json()[0].clone();
+        assert_eq!(main["active"], json!(ids));
+        // 让它们继续跑并全部完成。
+        let mut all_done = false;
+        for _ in 0..400 {
+            thread::sleep(Duration::from_millis(20));
+            let tasks = eng.tasks.lock().unwrap();
+            if ids.iter().all(|id| {
+                let s = tasks.get(id).unwrap().status.load(Ordering::Relaxed);
+                s == 3 || s == 4
+            }) {
+                all_done = tasks.get(&ids[0]).unwrap().status.load(Ordering::Relaxed) == 3;
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert!(all_done, "restarted tasks did not finish: {:?}", eng.list());
+        for (i, _id) in ids.iter().enumerate() {
+            assert_eq!(
+                std::fs::read(downloads.join(format!("slow-{i}.bin"))).unwrap(),
+                body
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
