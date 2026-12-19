@@ -5664,8 +5664,18 @@ mod tests {
         let _ = th.join();
         assert!(all_done, "queued task not finished: {:?}", eng.list());
         assert_eq!(std::fs::read(downloads.join("queued.bin")).unwrap(), body);
-        assert_eq!(eng.queues_json()[0]["queueItems"], json!([]));
-        assert_eq!(eng.queues_json()[0]["active"], json!([]));
+        // 任务状态先于队列 ticker 回灌变为完成，轮询等待队列清理（ticker 周期 100ms）。
+        let mut drained = false;
+        for _ in 0..150 {
+            let info = eng.queues_json()[0].clone();
+            if info["queueItems"] == json!([]) && info["active"] == json!([]) {
+                drained = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(drained, "queue not drained: {}", eng.queues_json());
+        assert_eq!(eng.queues_json()[0]["isActive"], true);
         let _ = std::fs::remove_dir_all(&root);
     }
 
