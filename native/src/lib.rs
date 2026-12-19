@@ -1305,7 +1305,7 @@ fn ghost_run_parser(
                 // 对应上游 `HttpParser.parse`：未 probe → probe → `self.pack.parse(已 probe)` 回到链上。
                 if t.total.load(Ordering::Relaxed) > 0 {
                     // 续传路径：任务表已有总大小，沿用原行为不再探测。
-                    run_ghost_http_task(eng.clone(), t.clone(), None, &options.url);
+                    run_ghost_http_task(eng.clone(), t.clone(), None, &options, &options.url);
                     return GhostParserRun::Done;
                 }
                 match engines::ghost::probe(options) {
@@ -1319,7 +1319,13 @@ fn ghost_run_parser(
                 }
                 return GhostParserRun::Done;
             }
-            run_ghost_http_task(eng.clone(), t.clone(), options.file.clone(), &options.url);
+            run_ghost_http_task(
+                eng.clone(),
+                t.clone(),
+                options.file.clone(),
+                &options,
+                &options.url,
+            );
             GhostParserRun::Done
         }
         Id::GitHub => {
@@ -1631,6 +1637,7 @@ fn run_ghost_http_task(
     eng: Arc<Engine>,
     t: Arc<Task>,
     probed: Option<engines::ghost::RemoteFile>,
+    options: &engines::ghost::TaskOptions,
     url: &str,
 ) {
     let profile = engines::profile_for(&t.engine);
@@ -1654,7 +1661,14 @@ fn run_ghost_http_task(
     step.file_size = total as i64;
     step.can_use_range_requests = ranges && total > 0;
     step.subworker_count = t.conns.min(profile.max_conns).max(1);
-    step.user_agent = profile.user_agent.to_string();
+    // 沿用解析链上已套用身份预设与任务保存请求头的选项（对应上游 buildStep）。
+    step.headers = options.headers.clone();
+    step.client_profile = options.client_profile.clone();
+    step.user_agent = if options.user_agent.is_empty() {
+        profile.user_agent.to_string()
+    } else {
+        options.user_agent.clone()
+    };
     step.last_modified = last_modified;
     step.task_output_path = PathBuf::from(&t.dir).join(&t.name);
     t.total.store(total, Ordering::Relaxed);
@@ -4647,6 +4661,13 @@ mod tests {
     fn serve_ghost_range_body(
         body: Vec<u8>,
     ) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+        serve_ghost_range_body_capturing(body, None)
+    }
+
+    fn serve_ghost_range_body_capturing(
+        body: Vec<u8>,
+        captured: Option<Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>>,
+    ) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
         let stop = Arc::new(AtomicBool::new(false));
@@ -4654,6 +4675,19 @@ mod tests {
         let th = thread::spawn(move || {
             while !stop2.load(Ordering::Relaxed) {
                 if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) {
+                    if let Some(log) = &captured {
+                        log.lock().unwrap().push(
+                            req.headers()
+                                .iter()
+                                .map(|h| {
+                                    (
+                                        h.field.as_str().as_str().to_ascii_lowercase(),
+                                        h.value.as_str().to_string(),
+                                    )
+                                })
+                                .collect(),
+                        );
+                    }
                     let range = req
                         .headers()
                         .iter()
@@ -4812,6 +4846,67 @@ mod tests {
         }
         assert_eq!(status, 3, "ftp chain task failed: {error}");
         assert_eq!(std::fs::read(dir.join("data.bin")).unwrap(), content);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_chain_forwards_saved_headers_to_probe_and_download() {
+        let body: Vec<u8> = (0..120_000u32).map(|i| (i % 239) as u8).collect();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (addr, stop, th) =
+            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-headers-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/headers.bin"),
+            dir.to_str().unwrap(),
+            "headers.bin",
+            2,
+            "http",
+            "ghost",
+        );
+        eng.set_task_options(
+            id,
+            r#"{"headers":{"X-QW-Test":"hello","X-QW-Token":"abc123"}}"#,
+        );
+        eng.start(id);
+        let mut status = 1;
+        let mut error = String::new();
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            error = t.error.lock().unwrap().clone();
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "ghost header task failed: {error}");
+        assert_eq!(std::fs::read(dir.join("headers.bin")).unwrap(), body);
+        let log = captured.lock().unwrap().clone();
+        assert!(
+            log.len() >= 2,
+            "expected probe + download requests: {}",
+            log.len()
+        );
+        for headers in &log {
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| k == "x-qw-test" && v == "hello"),
+                "missing custom header in {headers:?}"
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| k == "x-qw-token" && v == "abc123"),
+                "missing custom header in {headers:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
