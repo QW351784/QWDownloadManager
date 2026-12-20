@@ -432,7 +432,7 @@ fn write_streaming_chunks<W: Write>(
         write_nullable_string(w, chunk.key_url.as_deref())?;
         write_nullable_string(w, chunk.iv.as_deref())?;
         write_long_string(w, &chunk.tag)?;
-        write_bool(w, chunk.encrypted)?;
+        write_bool(w, chunk.is_encrypted())?;
     }
     Ok(())
 }
@@ -880,7 +880,7 @@ mod tests {
         assert_eq!(loaded.chunks[0].key_url, context.chunks[0].key_url);
         assert_eq!(loaded.chunks[0].iv.as_deref(), Some("0x01"));
         assert_eq!(loaded.chunks[0].status(), ChunkStatus::Ready);
-        assert!(loaded.chunks[0].encrypted);
+        assert!(loaded.chunks[0].is_encrypted());
         assert_eq!(loaded.piece_completed_count.load(Ordering::SeqCst), 2);
         assert_eq!(loaded.muxed_container().as_deref(), Some("mkv"));
         assert_eq!(loaded.chunks[0].duration, 4.0);

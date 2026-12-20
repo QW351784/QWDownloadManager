@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HttpResponseMeta {
     pub status_code: i32,
     pub content_length: Option<i64>,

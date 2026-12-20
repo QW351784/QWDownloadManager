@@ -43,7 +43,7 @@ pub struct StreamingChunk {
     pub tag: String,
     /// 当前持有分段文件的随机写句柄；`stop()` 时可从另一线程取出并关闭。
     pub file_handle: Mutex<Option<File>>,
-    pub encrypted: bool,
+    pub encrypted: AtomicBool,
     /// 播放列表给的时长（秒）；DASH/旧状态未知时为 0。
     pub duration: f64,
     /// 该分段之前的不连续段计数（时间线区段编号）。
@@ -68,7 +68,7 @@ impl StreamingChunk {
             iv: None,
             tag: tag.into(),
             file_handle: Mutex::new(None),
-            encrypted: false,
+            encrypted: AtomicBool::new(false),
             duration: 0.0,
             discontinuity: 0,
             init: false,
@@ -80,9 +80,17 @@ impl StreamingChunk {
         self
     }
 
-    pub fn with_encrypted(mut self, encrypted: bool) -> Self {
-        self.encrypted = encrypted;
+    pub fn with_encrypted(self, encrypted: bool) -> Self {
+        self.set_encrypted(encrypted);
         self
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted.load(Ordering::SeqCst)
+    }
+
+    pub fn set_encrypted(&self, encrypted: bool) {
+        self.encrypted.store(encrypted, Ordering::SeqCst);
     }
 
     pub fn with_key(mut self, key_url: Option<String>, iv: Option<String>) -> Self {

@@ -10,7 +10,9 @@ pub mod client;
 pub mod dash;
 pub mod downloader;
 pub mod hls;
+pub mod hls_task;
 pub mod host;
+pub mod manifest;
 pub mod models;
 pub mod mux_container;
 pub mod progress;
@@ -32,6 +34,15 @@ pub use dash::{
 pub use hls::{
     parse_attributes, parse_master_playlist, parse_media_segments, resolve_uri, HlsKeyStore,
     HlsMasterPlaylist, HlsMediaSegment, HlsPlaylist, HlsPlaylistStore, HlsSubtitleTrack,
+};
+pub use hls_task::{
+    chunk_temp_file_name, decrypt_hls_chunk, file_ext_from_url, init_hls_download,
+    make_hls_context, post_process_chunks, section_numbers, str_to_iv_bytes, unique_chunk_id,
+    HlsInitError, HlsInitInfo, HlsInitOutcome, HlsPostProcessError, HlsTaskSpec,
+};
+pub use manifest::{
+    download_manifest_bytes, fetch_with_retry, FetchFailureFlags, FetchRetryOutcome,
+    ManifestFetchResult, MAX_MANIFEST_BYTES,
 };
 pub use models::{
     AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap,
