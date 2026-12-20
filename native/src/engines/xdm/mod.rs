@@ -8,6 +8,7 @@
 pub mod allocation;
 pub mod client;
 pub mod downloader;
+pub mod hls;
 pub mod host;
 pub mod models;
 pub mod progress;
@@ -20,6 +21,10 @@ pub mod tail_racer;
 
 pub use allocation::PartAllocation;
 pub use client::ReqwestXdmClient;
+pub use hls::{
+    parse_attributes, parse_master_playlist, parse_media_segments, resolve_uri, HlsKeyStore,
+    HlsMasterPlaylist, HlsMediaSegment, HlsPlaylist, HlsPlaylistStore, HlsSubtitleTrack,
+};
 pub use models::{
     AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap,
     HttpTaskContext, Refusal, RequestData,
