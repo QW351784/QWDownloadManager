@@ -3510,6 +3510,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_category_config.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_category_config.json"));
             engines::ghost::set_category_config_store_path(category_path);
+            let bili_config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_bili_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_bili_config.json"));
+            engines::ghost::set_bili_config_store_path(bili_config_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -4352,6 +4357,28 @@ pub extern "C" fn qw_ghost_category_config_set(payload: *const c_char) -> *mut c
     let text = cstr(payload);
     match engines::ghost::parse_category_config_json(&text) {
         Ok(config) => match engines::ghost::update_category_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_bili_config_get() -> *mut c_char {
+    let config = engines::ghost::current_bili_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_bili_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_bili_config_json(&text) {
+        Ok(config) => match engines::ghost::update_bili_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
             Err(error) => to_c(
                 json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
@@ -5548,6 +5575,48 @@ mod tests {
         assert!(reported, "missing-file checksum error not reported");
         assert!(missing.checksums.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_bili_config_roundtrip_and_persistence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ghost_bili_config.json");
+        engines::ghost::set_bili_config_store_path(path.clone());
+        engines::ghost::update_bili_config(Default::default()).unwrap();
+
+        let payload = CString::new(
+            r#"{"userCookie":"SESSDATA=x","defaultQuality":120,"defaultAudioQuality":30251,"defaultDanmaku":"xml","alternativeQuality":"min"}"#,
+        )
+        .unwrap();
+        let set_raw = qw_ghost_bili_config_set(payload.as_ptr());
+        let set_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(set_raw);
+        assert_eq!(set_json["success"], true);
+        assert_eq!(set_json["config"]["defaultQuality"], 120);
+        assert_eq!(set_json["config"]["defaultAudioQuality"], 30251);
+        assert_eq!(set_json["config"]["defaultDanmaku"], "xml");
+        assert_eq!(set_json["config"]["alternativeQuality"], "min");
+
+        let get_raw = qw_ghost_bili_config_get();
+        let get_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(get_raw);
+        assert_eq!(get_json["success"], true);
+        assert_eq!(get_json["config"], set_json["config"]);
+        assert_eq!(
+            engines::ghost::read_bili_config_file(&path),
+            engines::ghost::current_bili_config()
+        );
+
+        let bad = CString::new(r#"{"defaultQuality":999,"defaultDanmaku":"bad"}"#).unwrap();
+        let bad_raw = qw_ghost_bili_config_set(bad.as_ptr());
+        let bad_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(bad_raw);
+        assert_eq!(bad_json["success"], true);
+        assert_eq!(bad_json["config"]["defaultQuality"], 80);
+        assert_eq!(bad_json["config"]["defaultDanmaku"], "none");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 pub mod arxiv;
 pub mod bili;
+pub mod bili_config;
 pub mod bili_danmaku;
 pub mod bili_stream;
 pub mod category;
@@ -43,6 +44,13 @@ pub use bili::{
     parse_qs_first, set_season_selection, set_video_selection, to_https, to_i64, url_host,
     url_path, url_query, BiliPage, BiliUrl, BilibiliParser, BILI_QUERY_KEYS, SHORT_LINK_HOSTS,
 };
+pub use bili_config::{
+    bili_config_to_json, current_bili_config, parse_bili_config_json, read_bili_config_file,
+    set_bili_config_store_path, update_bili_config, write_bili_config_file, BiliConfig,
+    ALTERNATIVE_QUALITY_LABELS, ALTERNATIVE_QUALITY_VALUES, DANMAKU_LABELS, DANMAKU_VALUES,
+    DEFAULT_ALTERNATIVE_QUALITY, DEFAULT_AUDIO_QUALITY, DEFAULT_DANMAKU, DEFAULT_QUALITY,
+    QUALITY_LABELS, QUALITY_VALUES,
+};
 pub use bili_danmaku::{
     build_filtered_items, build_style_overrides, fetch_danmaku, fetch_segment, parse_elem,
     parse_segment, parse_varint, pick_track, to_ass, to_ass_text, to_ass_time, to_text_width,
@@ -53,8 +61,8 @@ pub use bili_danmaku::{
 pub use bili_stream::{
     audio_tiers, build_size, current_audio_tier, current_video_tier, extract_header, match_audio,
     match_stream, parse_dash, parse_segment_base_end_byte, probe_size, subtitle_choices, to_srt,
-    to_srt_time, to_stream_url, to_subtitle_url, video_tiers, ALL_DASH_STREAMS,
-    AUDIO_QUALITY_LABELS, AUDIO_QUALITY_VALUES, CODEC_NAMES, DEFAULT_REFERER,
+    to_srt_time, to_stream_url, to_subtitle_url, video_tiers, ALL_DASH_STREAMS, CODEC_NAMES,
+    DEFAULT_REFERER,
 };
 pub use category::{
     category_config_to_json, current_category_config, default_categories, default_category_presets,

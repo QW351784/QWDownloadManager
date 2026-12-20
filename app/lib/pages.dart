@@ -1734,6 +1734,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _CategorySection(),
         const SizedBox(height: 12),
+        const _BiliSection(),
+        const SizedBox(height: 12),
         const _HeadersPresetsSection(),
         const SizedBox(height: 12),
         const _IdentityPresetsSection(),
@@ -2619,6 +2621,195 @@ class _CategorySectionState extends State<_CategorySection> {
                 ),
               ]),
             ),
+      ],
+    );
+  }
+}
+
+class _BiliSection extends StatefulWidget {
+  const _BiliSection();
+  @override
+  State<_BiliSection> createState() => _BiliSectionState();
+}
+
+class _BiliSectionState extends State<_BiliSection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  static const Map<String, String> _qualities = {
+    '16': '360P', '32': '480P', '64': '720P', '74': '720P60',
+    '80': '1080P', '112': '1080P+', '116': '1080P60',
+    '120': '4K', '125': 'HDR', '126': '杜比视界', '127': '8K',
+  };
+  static const Map<String, String> _audioQualities = {
+    '30216': '64K', '30232': '132K', '30280': '192K',
+    '30250': '杜比全景声', '30251': 'Hi-Res',
+  };
+  static const Map<String, String> _danmaku = {'none': '不下载', 'ass': 'ASS', 'xml': 'XML'};
+  static const Map<String, String> _alternative = {'max': '选择最高', 'min': '选择最低'};
+
+  @override
+  void initState() {
+    super.initState();
+    final r = QwBridge.instance.biliConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _save(Map<String, dynamic> next) {
+    final r = QwBridge.instance.biliConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(r['message']?.toString() ?? '保存 Bilibili 配置失败')),
+      );
+    }
+  }
+
+  Future<void> _editCookie() async {
+    final ctrl = TextEditingController(text: _cfg['userCookie']?.toString() ?? '');
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Bilibili Cookie'),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: ctrl,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: '登录 Cookie（userCookie）',
+              hintText: 'SESSDATA=...; bili_jct=...; buvid3=...',
+              helperText: '仅保存在本机 ghost_bili_config.json，对应上游 BilibiliConfig.userCookie',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (value == null) return;
+    final next = Map<String, dynamic>.from(_cfg);
+    next['userCookie'] = value;
+    _save(next);
+  }
+
+  Widget _dropdownRow(
+    String title,
+    String subtitle,
+    String value,
+    Map<String, String> options,
+    ValueChanged<String> onChanged,
+  ) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final selected = options.containsKey(value) ? value : options.keys.first;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            Text(subtitle, style: TextStyle(fontSize: 10, color: dark ? Colors.white54 : Colors.black45)),
+          ]),
+        ),
+        DropdownButton<String>(
+          value: selected,
+          items: [
+            for (final entry in options.entries)
+              DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+          ],
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
+        ),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_loaded || !_available) return const SizedBox.shrink();
+    final hintColor = dark ? Colors.white54 : Colors.black45;
+    final cookie = _cfg['userCookie']?.toString() ?? '';
+    final cookieHint = cookie.isEmpty
+        ? '未设置（未登录时按游客可播放画质取流）'
+        : '已设置（${cookie.length} 字符，仅保存在本机）';
+    return _Section(
+      title: 'Bilibili 下载（Ghost）',
+      children: [
+        Text(
+          '对应上游 BilibiliConfig：画质/音质/弹幕/替代策略默认值；Bilibili 解析与取流尚未接入执行层。',
+          style: TextStyle(fontSize: 11.5, height: 1.6, color: hintColor),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('登录 Cookie', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                Text(cookieHint, style: TextStyle(fontSize: 10, color: hintColor)),
+              ]),
+            ),
+            TextButton(onPressed: _editCookie, child: const Text('设置')),
+          ]),
+        ),
+        _dropdownRow(
+          '默认画质',
+          'defaultQuality（默认 80 / 1080P）',
+          _cfg['defaultQuality']?.toString() ?? '80',
+          _qualities,
+          (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['defaultQuality'] = int.tryParse(v) ?? 80;
+            _save(next);
+          },
+        ),
+        _dropdownRow(
+          '默认音质',
+          'defaultAudioQuality（默认 30280 / 192K）',
+          _cfg['defaultAudioQuality']?.toString() ?? '30280',
+          _audioQualities,
+          (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['defaultAudioQuality'] = int.tryParse(v) ?? 30280;
+            _save(next);
+          },
+        ),
+        _dropdownRow(
+          '默认弹幕',
+          'defaultDanmaku（none / ass / xml）',
+          _cfg['defaultDanmaku']?.toString() ?? 'none',
+          _danmaku,
+          (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['defaultDanmaku'] = v;
+            _save(next);
+          },
+        ),
+        _dropdownRow(
+          '画质或音质不可用时',
+          'alternativeQuality（max / min）',
+          _cfg['alternativeQuality']?.toString() ?? 'max',
+          _alternative,
+          (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['alternativeQuality'] = v;
+            _save(next);
+          },
+        ),
       ],
     );
   }

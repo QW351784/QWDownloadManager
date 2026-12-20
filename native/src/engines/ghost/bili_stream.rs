@@ -17,8 +17,7 @@ use super::task::TaskError;
 pub const ALL_DASH_STREAMS: i64 = 4048;
 pub const DEFAULT_REFERER: &str = "https://www.bilibili.com";
 pub const CODEC_NAMES: &[(i64, &str)] = &[(7, "H.264"), (12, "H.265"), (13, "AV1")];
-pub const AUDIO_QUALITY_VALUES: &[i64] = &[30216, 30232, 30280, 30250, 30251];
-pub const AUDIO_QUALITY_LABELS: &[&str] = &["64K", "132K", "192K", "杜比全景声", "Hi-Res"];
+pub use super::bili_config::{AUDIO_QUALITY_LABELS, AUDIO_QUALITY_VALUES};
 
 /// 对应上游 `stream.py::extractHeader`：大小写不敏感取第一个非空值。
 pub fn extract_header(headers: &HashMap<String, String>, name: &str, default: &str) -> String {
