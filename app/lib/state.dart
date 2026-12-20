@@ -98,6 +98,7 @@ class Ui {
   static final themeMode = ValueNotifier<ThemeMode>(ThemeMode.system);
   static final conns = ValueNotifier<int>(8);
   static final speedLimit = ValueNotifier<int>(0);
+  static final maxConcurrentDownloads = ValueNotifier<int>(3);
   static final clipboardWatch = ValueNotifier<bool>(true);
   static final autostart = ValueNotifier<bool>(false);
   static final autoUpdate = ValueNotifier<bool>(true);
@@ -141,6 +142,7 @@ class Ui {
     themeMode.value = t == 'light' ? ThemeMode.light : (t == 'dark' ? ThemeMode.dark : ThemeMode.system);
     conns.value = p.getInt('conns') ?? 8;
     speedLimit.value = p.getInt('limit') ?? 0;
+    maxConcurrentDownloads.value = p.getInt('max_concurrent_downloads') ?? 3;
     clipboardWatch.value = p.getBool('clipboard') ?? true;
     autostart.value = p.getBool('autostart') ?? false;
     downloadDir.value = p.getString('dir') ?? '';
@@ -155,6 +157,7 @@ class Ui {
     await p.setString('theme', themeMode.value == ThemeMode.light ? 'light' : (themeMode.value == ThemeMode.dark ? 'dark' : 'system'));
     await p.setInt('conns', conns.value);
     await p.setInt('limit', speedLimit.value);
+    await p.setInt('max_concurrent_downloads', maxConcurrentDownloads.value);
     await p.setBool('clipboard', clipboardWatch.value);
     await p.setBool('autostart', autostart.value);
     await p.setString('dir', downloadDir.value);

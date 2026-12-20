@@ -1450,6 +1450,21 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             const SizedBox(height: 12),
             _SliderRow(
+              label: '全局同时下载数',
+              value: Ui.maxConcurrentDownloads.value <= 0 ? '不限' : '${Ui.maxConcurrentDownloads.value}',
+              min: 0, max: 32, divisions: 32,
+              current: Ui.maxConcurrentDownloads.value.clamp(0, 32).toDouble(),
+              onChanged: (v) {
+                Ui.maxConcurrentDownloads.value = v.round();
+                QwBridge.instance.setMaxConcurrentDownloads(Ui.maxConcurrentDownloads.value);
+                Ui.save();
+                setState(() {});
+              },
+            ),
+            Text('对应 AB 手动下载队列上限（默认 3）；队列任务仍按各自队列并发数调度，0 为不限。',
+              style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+            const SizedBox(height: 12),
+            _SliderRow(
               label: '全局限速',
               value: Ui.speedLimit.value == 0 ? '不限速' : '${Ui.speedLimit.value} KB/s',
               min: 0, max: 102400, divisions: 20,

@@ -20,6 +20,8 @@ typedef _CancelC = Void Function(Int64, Int32);
 typedef _CancelD = void Function(int, int);
 typedef _LimitC = Void Function(Uint64);
 typedef _LimitD = void Function(int);
+typedef _I64C = Void Function(Int64);
+typedef _I64D = void Function(int);
 typedef _AutoSetC = Pointer<Utf8> Function(Int32);
 typedef _AutoSetD = Pointer<Utf8> Function(int);
 typedef _Str1C = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -181,6 +183,7 @@ class QwBridge {
   _CancelD? _cancel;
   _IdD? _remove;
   _LimitD? _limit;
+  _I64D? _maxConcurrentDownloads;
   _StrD? _clipboard;
   _FreeD? _free;
   _StrD? _version;
@@ -228,6 +231,7 @@ class QwBridge {
     _cancel = lib.lookupFunction<_CancelC, _CancelD>('qw_cancel_task');
     _remove = lib.lookupFunction<_IdC, _IdD>('qw_remove_task');
     _limit = lib.lookupFunction<_LimitC, _LimitD>('qw_set_speed_limit');
+    _maxConcurrentDownloads = lib.lookupFunction<_I64C, _I64D>('qw_set_max_concurrent_downloads');
     _clipboard = lib.lookupFunction<_StrC, _StrD>('qw_clipboard_text');
     _free = lib.lookupFunction<_FreeC, _FreeD>('qw_free_string');
     _version = lib.lookupFunction<_StrC, _StrD>('qw_version');
@@ -368,6 +372,7 @@ class QwBridge {
   void cancel(int id, bool deleteFile) { if (open()) _cancel!(id, deleteFile ? 1 : 0); }
   void remove(int id) { if (open()) _remove!(id); }
   void setLimit(int kbps) { if (open()) _limit!(kbps); }
+  void setMaxConcurrentDownloads(int value) { if (open()) _maxConcurrentDownloads!(value); }
   String clipboard() => open() ? _take(_clipboard!()) : '';
   String enginesJson() => _engines == null ? '' : _take(_engines!());
 

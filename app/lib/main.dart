@@ -78,6 +78,7 @@ Future<void> main(List<String> args) async {
   QwBridge.instance.init('${dbDir.path}/tasks.db', downloads.path);
   if (Ui.downloadDir.value.isEmpty) Ui.downloadDir.value = downloads.path;
   QwBridge.instance.setLimit(Ui.speedLimit.value);
+  QwBridge.instance.setMaxConcurrentDownloads(Ui.maxConcurrentDownloads.value);
   // 注册表是唯一事实来源：用户在系统设置里删掉启动项后，这里要跟着回落。
   Ui.autostart.value = QwBridge.instance.autostartGet();
   Ui.autoUpdate.value = QwBridge.instance.autoupdateGet();

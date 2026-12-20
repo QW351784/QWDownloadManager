@@ -66,6 +66,8 @@ pub struct Engine {
     pub limit_kbps: AtomicU64,
     /// AB 队列子系统（QueueManager + 文件队列存储），由后台 ticker 推进定时/防抖。
     pub queues: Mutex<engines::ab::QueueManager>,
+    /// 上游 `ManualDownloadQueue`：限制全局同时下载数（队列控制启动的任务不走这里）。
+    pub manual_queue: Mutex<engines::ab::ManualDownloadQueue>,
 }
 
 static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
@@ -200,6 +202,7 @@ impl Engine {
             tasks: Mutex::new(HashMap::new()),
             limit_kbps: AtomicU64::new(0),
             queues: Mutex::new(queue_manager),
+            manual_queue: Mutex::new(engines::ab::ManualDownloadQueue::new()),
         });
         eng.load_all();
         eng.spawn_queue_ticker();
@@ -382,7 +385,7 @@ impl Engine {
     /// 创建任务并直接加入指定队列：不立即启动，由队列运行时的活动状态与
     /// 并发上限调度（对应上游 `DownloadSystem.addDownload(queueId = ...)`）。
     pub fn add_queued(
-        &self,
+        self: &Arc<Self>,
         url: &str,
         dir: &str,
         name: &str,
@@ -424,9 +427,13 @@ impl Engine {
         );
     }
 
-    /// 用户/FFI 直接启动任务：不经过队列并发上限。
+    /// 用户/FFI 手动启动任务：走上游 `ManualDownloadQueue` 全局并发限制。
     pub fn start(self: &Arc<Self>, id: i64) {
-        self.start_task_now(id);
+        let mut control = EngineQueueControl {
+            engine: self.clone(),
+        };
+        let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = manual.resume(id, &mut control);
     }
 
     /// 队列控制回调使用的立即启动入口（不改变队列状态，避免持队列锁时重入）。
@@ -457,7 +464,7 @@ impl Engine {
         *t.handle.lock().unwrap() = Some(h);
     }
 
-    pub fn pause(&self, id: i64) {
+    fn set_pause_flag(&self, id: i64) {
         // 注意：不能把取锁写在 `if let` 条件里——临时 MutexGuard 会活到整个 if 块结束，
         // 块内再碰 self.tasks 就会自锁。下面几个方法都在独立语句里克隆出任务。
         let task = self.tasks.lock().unwrap().get(&id).cloned();
@@ -466,6 +473,31 @@ impl Engine {
                 t.pause.store(true, Ordering::Relaxed);
             }
         }
+    }
+
+    /// 用户暂停：先按上游 `ManualDownloadQueue.pause` 清掉裁剪标记，再发暂停信号。
+    pub fn pause(self: &Arc<Self>, id: i64) {
+        let mut control = EngineQueueControl {
+            engine: self.clone(),
+        };
+        let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
+        manual.pause(id, &mut control);
+    }
+
+    fn manual_queue_json(&self) -> Value {
+        let manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "maxConcurrent": manual.max_concurrent,
+            "active": manual.active_items,
+            "pending": manual
+                .total_items
+                .iter()
+                .filter(|id| !manual.active_items.contains(id))
+                .copied()
+                .collect::<Vec<i64>>(),
+            "total": manual.total_items,
+            "trimmed": manual.trimmed_items.iter().copied().collect::<Vec<i64>>(),
+        })
     }
 
     pub fn resume(self: &Arc<Self>, id: i64) {
@@ -480,7 +512,7 @@ impl Engine {
         }
     }
 
-    pub fn cancel(&self, id: i64, delete_file: bool) {
+    pub fn cancel(self: &Arc<Self>, id: i64, delete_file: bool) {
         let task = self.tasks.lock().unwrap().get(&id).cloned();
         if let Some(t) = task {
             t.stop.store(true, Ordering::Relaxed);
@@ -500,9 +532,26 @@ impl Engine {
             self.save(&t);
             delete_ghost_record(&t);
         }
+        self.notify_manual_canceled(id);
     }
 
-    pub fn remove(&self, id: i64) {
+    fn notify_manual_canceled(self: &Arc<Self>, id: i64) {
+        let mut control = EngineQueueControl {
+            engine: self.clone(),
+        };
+        let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = manual.on_download_canceled(id, &mut control);
+    }
+
+    fn notify_manual_removed(self: &Arc<Self>, id: i64) {
+        let mut control = EngineQueueControl {
+            engine: self.clone(),
+        };
+        let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = manual.on_download_removed(id, &mut control);
+    }
+
+    pub fn remove(self: &Arc<Self>, id: i64) {
         let task = self.tasks.lock().unwrap().remove(&id);
         if let Some(t) = task {
             t.stop.store(true, Ordering::Relaxed);
@@ -525,6 +574,7 @@ impl Engine {
                 let _ = queues.on_download_removed(queue_id, id);
             }
         }
+        self.notify_manual_removed(id);
     }
 
     pub fn list(&self) -> Value {
@@ -579,7 +629,7 @@ impl engines::ab::QueueControl for EngineQueueControl {
     }
 
     fn stop_job(&mut self, id: i64) {
-        self.engine.pause(id);
+        self.engine.set_pause_flag(id);
     }
 }
 
@@ -626,12 +676,55 @@ impl Engine {
     /// 推进队列定时器与防抖 shake；由后台 ticker 每 100ms 调用。
     pub fn tick_ab_queues(self: &Arc<Self>) {
         let now = engines::ab::current_local_time_snapshot();
+        {
+            let mut control = EngineQueueControl {
+                engine: self.clone(),
+            };
+            let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            self.reconcile_ab_queues_locked(&mut queues, now.now_ms);
+            let _ = queues.tick_all(now, &mut control);
+        }
         let mut control = EngineQueueControl {
             engine: self.clone(),
         };
-        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
-        self.reconcile_ab_queues_locked(&mut queues, now.now_ms);
-        let _ = queues.tick_all(now, &mut control);
+        let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot: Vec<(i64, Option<u8>)> = manual
+            .active_items
+            .iter()
+            .map(|id| {
+                let status = self
+                    .tasks
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .map(|task| task.status.load(Ordering::Relaxed));
+                (*id, status)
+            })
+            .collect();
+        for (id, status) in snapshot {
+            match status {
+                Some(3) => {
+                    let _ = manual.on_download_finished(id, &mut control);
+                }
+                Some(2) | Some(4) | Some(5) | None => {
+                    let _ = manual.on_download_canceled(id, &mut control);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 设置全局同时下载数（对应上游设置 `maxConcurrentDownloads`，0 或负数表示不限）。
+    pub fn set_max_concurrent_downloads(self: &Arc<Self>, value: i64) -> engines::ab::ShakeResult {
+        let mut control = EngineQueueControl {
+            engine: self.clone(),
+        };
+        let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
+        manual.set_max_concurrent(value, &mut control)
+    }
+
+    pub fn manual_queue_status_json(&self) -> Value {
+        self.manual_queue_json()
     }
 
     pub fn queues_json(&self) -> Value {
@@ -3119,6 +3212,21 @@ pub extern "C" fn qw_set_speed_limit(kbps: u64) {
 }
 
 #[no_mangle]
+pub extern "C" fn qw_set_max_concurrent_downloads(value: i64) {
+    if let Some(e) = engine() {
+        let _ = e.set_max_concurrent_downloads(value);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_manual_queue_status() -> *mut c_char {
+    match engine() {
+        Some(e) => to_c(e.manual_queue_status_json().to_string()),
+        None => to_c("{}".into()),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn qw_clipboard_text() -> *mut c_char {
     match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
         Ok(s) => to_c(s),
@@ -4948,6 +5056,100 @@ mod tests {
         new_stop.store(true, Ordering::Relaxed);
         let _ = old_th.join();
         let _ = new_th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_queue_limits_global_concurrency_and_prunes_canceled() {
+        let body = vec![b'M'; 512 * 1024];
+        let (addr, stop, th) = serve_ghost_range_body(body.clone());
+        let dir = std::env::temp_dir().join(format!("qwget-manual-queue-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        eng.set_max_concurrent_downloads(1);
+        let id1 = eng.add(
+            &format!("{addr}/one.bin"),
+            dir.to_str().unwrap(),
+            "one.bin",
+            2,
+            "http",
+            "ghost",
+        );
+        let id2 = eng.add(
+            &format!("{addr}/two.bin"),
+            dir.to_str().unwrap(),
+            "two.bin",
+            2,
+            "http",
+            "ghost",
+        );
+        let id3 = eng.add(
+            &format!("{addr}/three.bin"),
+            dir.to_str().unwrap(),
+            "three.bin",
+            2,
+            "http",
+            "ghost",
+        );
+        eng.start(id1);
+        eng.start(id2);
+        eng.start(id3);
+        let status = |id: i64| {
+            eng.tasks
+                .lock()
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .status
+                .load(Ordering::Relaxed)
+        };
+        assert_eq!(status(id1), 1, "first task should start immediately");
+        assert_eq!(status(id2), 0, "second task should wait for a global slot");
+        assert_eq!(status(id3), 0, "third task should wait for a global slot");
+        let queue = eng.manual_queue_status_json();
+        assert_eq!(queue["maxConcurrent"], 1);
+        assert_eq!(queue["active"].as_array().unwrap().len(), 1);
+        assert!(queue["pending"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(id2)));
+        assert!(queue["pending"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(id3)));
+
+        // 取消排队中的任务后应立即从手动队列摘除，后续不再被启动。
+        eng.cancel(id2, false);
+        let queue = eng.manual_queue_status_json();
+        assert!(!queue["total"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(id2)));
+        assert_eq!(status(id2), 5);
+
+        // 提高上限后应立刻补足活动任务（跳过已取消的 id2）。
+        eng.set_max_concurrent_downloads(2);
+        assert_eq!(
+            status(id3),
+            1,
+            "raising limit should start next pending task"
+        );
+        let mut final_status = (status(id1), status(id3));
+        for _ in 0..200 {
+            final_status = (status(id1), status(id3));
+            if final_status.0 == 3 && final_status.1 == 3 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(final_status, (3, 3));
+        assert_eq!(status(id2), 5);
+        assert_eq!(std::fs::read(dir.join("one.bin")).unwrap(), body);
+        assert_eq!(std::fs::read(dir.join("three.bin")).unwrap(), body);
+        assert!(!dir.join("two.bin").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
