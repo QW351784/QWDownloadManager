@@ -7,6 +7,7 @@
 
 pub mod allocation;
 pub mod client;
+pub mod dash;
 pub mod downloader;
 pub mod hls;
 pub mod host;
@@ -21,6 +22,10 @@ pub mod tail_racer;
 
 pub use allocation::PartAllocation;
 pub use client::ReqwestXdmClient;
+pub use dash::{
+    parse_mpd_manifest, parse_xs_duration, DashSegment, MpdEntry, Representation, SegmentBudget,
+    SubtitleTrack, XlinkResolver,
+};
 pub use hls::{
     parse_attributes, parse_master_playlist, parse_media_segments, resolve_uri, HlsKeyStore,
     HlsMasterPlaylist, HlsMediaSegment, HlsPlaylist, HlsPlaylistStore, HlsSubtitleTrack,
