@@ -3431,9 +3431,14 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
           .whereType<String>()
           .where((folder) => folder.trim().isNotEmpty)
           .toList();
-      if (_engine == 'ghost' && _ghostGeneralCfg['useLastFolder'] == true) {
-        final last = _ghostGeneralCfg['lastOutputFolder']?.toString().trim() ?? '';
-        if (last.isNotEmpty) _dir.text = last;
+      if (_engine == 'ghost') {
+        if (_ghostGeneralCfg['useLastFolder'] == true) {
+          final last = _ghostGeneralCfg['lastOutputFolder']?.toString().trim() ?? '';
+          if (last.isNotEmpty) _dir.text = last;
+        }
+        // 对应上游 TaskOptions.subworkerCount 默认 cfg.preBlockNum（1–256）。
+        final preBlock = _ghostGeneralCfg['preBlockNum'];
+        if (preBlock is num) _conns = preBlock.toInt().clamp(1, 1024);
       }
     }
   }
