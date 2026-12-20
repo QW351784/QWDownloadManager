@@ -259,6 +259,14 @@ impl Ctx {
             if key.eq_ignore_ascii_case("user-agent") {
                 continue;
             }
+            // 与上游 buildClient 一致：每次请求附带的 Accept-Encoding/Range 等
+            // 会覆盖预设里的同名头（不区分大小写），避免发出重复请求头。
+            if extra
+                .keys()
+                .any(|extra_key| extra_key.eq_ignore_ascii_case(key))
+            {
+                continue;
+            }
             builder = builder.header(key, value);
         }
         for (key, value) in extra {

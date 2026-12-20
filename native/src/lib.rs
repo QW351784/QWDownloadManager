@@ -1294,15 +1294,16 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
         .map(|value| value.clone())
         .unwrap_or_default();
     let saved_value = serde_json::from_str::<Value>(&saved_options).ok();
-    let headers: HashMap<String, String> = saved_value
-        .as_ref()
-        .and_then(|value| value.get("headers").and_then(|v| v.as_object()))
-        .map(|map| {
-            map.iter()
+    // 对应上游 `TaskOptions.headers` 默认 `currentHeaders()`：任务显式提供
+    // headers 对象时使用任务值（含空对象），否则取当前选中的请求头预设。
+    let headers: HashMap<String, String> =
+        match saved_value.as_ref().and_then(|value| value.get("headers")) {
+            Some(Value::Object(map)) => map
+                .iter()
                 .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
+                .collect(),
+            _ => engines::ghost::current_headers(),
+        };
     let options = engines::ghost::TaskOptions {
         url: t.url.clone(),
         output_folder: PathBuf::from(&t.dir),
@@ -2981,6 +2982,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_identity_presets.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_identity_presets.json"));
             engines::ghost::set_identity_presets_store_path(identity_path);
+            let headers_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_headers_presets.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_headers_presets.json"));
+            engines::ghost::set_headers_presets_store_path(headers_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -3705,6 +3711,42 @@ pub extern "C" fn qw_ghost_identity_presets_set(payload: *const c_char) -> *mut 
     match engines::ghost::parse_identity_presets_json(&text) {
         Ok(presets) => match engines::ghost::update_identity_presets(presets) {
             Ok(saved) => to_c(json!({"success": true, "presets": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_headers_presets_get() -> *mut c_char {
+    let config = engines::ghost::current_headers_presets_config();
+    to_c(
+        json!({
+            "success": true,
+            "presets": config.presets,
+            "currentIndex": config.current_index,
+        })
+        .to_string(),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_headers_presets_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_headers_presets_json(&text) {
+        Ok(config) => match engines::ghost::update_headers_presets_config(config) {
+            Ok(saved) => to_c(
+                json!({
+                    "success": true,
+                    "presets": saved.presets,
+                    "currentIndex": saved.current_index,
+                })
+                .to_string(),
+            ),
             Err(error) => to_c(
                 json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
             ),
@@ -4701,6 +4743,59 @@ mod tests {
     }
 
     #[test]
+    fn ffi_headers_presets_roundtrip_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("qwget-headers-ffi-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ghost_headers_presets.json");
+        engines::ghost::set_headers_presets_store_path(path.clone());
+        engines::ghost::update_headers_presets_config(Default::default()).unwrap();
+        let initial = engines::ghost::current_headers();
+        assert_eq!(initial["cookie"], "down_ip=1");
+
+        let payload = CString::new(
+            r#"{"currentIndex":1,"presets":[{"name":"默认","headers":{"cookie":"down_ip=1"}},{"name":"api","headers":{"X-Api":"token","Accept-Encoding":"gzip"}},{"name":"bad","headers":{"x":1}}]}"#,
+        )
+        .unwrap();
+        let set_raw = qw_ghost_headers_presets_set(payload.as_ptr());
+        let set_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(set_raw);
+        assert_eq!(set_json["success"], true);
+        assert_eq!(set_json["currentIndex"], 1);
+        assert_eq!(set_json["presets"].as_array().unwrap().len(), 2);
+        assert_eq!(engines::ghost::current_headers()["X-Api"], "token");
+        assert_eq!(engines::ghost::current_headers_preset_index(), 1);
+
+        let get_raw = qw_ghost_headers_presets_get();
+        let get_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(get_raw);
+        assert_eq!(get_json["currentIndex"], 1);
+        assert_eq!(get_json["presets"].as_array().unwrap().len(), 2);
+
+        let reloaded = engines::ghost::read_headers_presets_file(&path);
+        assert_eq!(reloaded, engines::ghost::current_headers_presets_config());
+
+        let bad = CString::new("{broken").unwrap();
+        let bad_raw = qw_ghost_headers_presets_set(bad.as_ptr());
+        let bad_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(bad_raw);
+        assert_eq!(bad_json["success"], false);
+        assert_eq!(engines::ghost::current_headers_preset_index(), 1);
+
+        let reset =
+            CString::new(engines::ghost::headers_presets_to_json(&Default::default())).unwrap();
+        let reset_raw = qw_ghost_headers_presets_set(reset.as_ptr());
+        qw_free_string(reset_raw);
+        assert_eq!(
+            engines::ghost::current_headers(),
+            engines::ghost::base_headers()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn end_to_end_ab_engine_task() {
         use std::sync::atomic::AtomicBool;
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -5054,6 +5149,54 @@ mod tests {
                     .any(|(k, v)| k == "x-qw-token" && v == "abc123"),
                 "missing custom header in {headers:?}"
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_http_step_lets_request_headers_override_preset_headers() {
+        use engines::ghost::{
+            base_headers, build_task, RemoteFile, RunHooks, TaskOptions, TaskStatus,
+        };
+        let body: Vec<u8> = (0..4096u32).map(|i| (i % 239) as u8).collect();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (addr, stop, th) =
+            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-preset-headers-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut options = TaskOptions::new(format!("{addr}/preset.bin"));
+        options.output_folder = dir.clone();
+        options.headers = base_headers();
+        options.file = Some(RemoteFile::new(
+            "preset.bin",
+            body.len() as u64,
+            true,
+            "",
+            "application/octet-stream",
+        ));
+        let mut task = build_task(&options).unwrap();
+        assert_eq!(task.step.base.status, engines::ghost::TaskStatus::Waiting);
+        task.task.set_status(TaskStatus::Running);
+        let outcome = task.step.run(RunHooks::default()).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(outcome, engines::ghost::RunOutcome::Completed);
+        assert_eq!(std::fs::read(dir.join("preset.bin")).unwrap(), body);
+        let log = captured.lock().unwrap().clone();
+        assert!(!log.is_empty());
+        for headers in &log {
+            let accept_encoding: Vec<&str> = headers
+                .iter()
+                .filter(|(k, _)| k == "accept-encoding")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(accept_encoding, vec!["identity"], "headers: {headers:?}");
+            assert!(headers
+                .iter()
+                .any(|(k, v)| k == "cookie" && v == "down_ip=1"));
+            assert!(headers
+                .iter()
+                .any(|(k, v)| k == "accept-language" && v == "zh-CN,zh;q=0.9"));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

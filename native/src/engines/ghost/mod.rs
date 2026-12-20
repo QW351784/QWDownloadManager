@@ -10,6 +10,7 @@ pub mod ffmpeg_container;
 pub mod filesystem;
 pub mod ftp;
 pub mod github;
+pub mod headers;
 pub mod http;
 pub mod huggingface;
 pub mod identity;
@@ -46,6 +47,13 @@ pub use ftp::{
     FTP_RETRY_DELAY, FTP_SOCKET_TIMEOUT, MAX_REASSIGN_SIZE_KB, PROXY_SCHEMES,
 };
 pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTask};
+pub use headers::{
+    base_headers, correct_headers_presets, current_headers, current_headers_preset_index,
+    current_headers_presets_config, default_headers_presets, headers_presets_to_json,
+    is_valid_headers, is_valid_headers_preset, parse_headers_presets_json,
+    read_headers_presets_file, set_headers_presets_store_path, update_headers_presets_config,
+    write_headers_presets_file, HeadersPreset, HeadersPresetsConfig,
+};
 pub use http::{
     match_range, HttpSubworker, HttpTaskStep, PermanentDownloadError, RangeNotSupportedError,
 };

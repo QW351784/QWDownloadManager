@@ -1523,6 +1523,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _M3u8Section(),
         const SizedBox(height: 12),
+        const _HeadersPresetsSection(),
+        const SizedBox(height: 12),
         const _IdentityPresetsSection(),
         const SizedBox(height: 12),
         const _ParserChainSection(),
@@ -2014,6 +2016,240 @@ class AboutPage extends StatelessWidget {
             Text('构建由 GitHub Actions 在 windows-latest 上完成，本地不产 Windows 二进制。',
               style: TextStyle(fontSize: 11, color: textColor)),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _HeadersPresetsSection extends StatefulWidget {
+  const _HeadersPresetsSection();
+  @override
+  State<_HeadersPresetsSection> createState() => _HeadersPresetsSectionState();
+}
+
+class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
+  List<Map<String, dynamic>> _presets = [];
+  int _current = 0;
+  bool _loaded = false;
+  bool _available = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _load() {
+    final r = QwBridge.instance.headersPresetsGet();
+    if (r['success'] == true && r['presets'] is List) {
+      _presets = [
+        for (final item in (r['presets'] as List))
+          if (item is Map) Map<String, dynamic>.from(item),
+      ];
+      _current = r['currentIndex'] is int ? r['currentIndex'] as int : 0;
+      if (_current >= _presets.length) _current = _presets.isEmpty ? 0 : _presets.length - 1;
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  bool _save(List<Map<String, dynamic>> next, int current) {
+    final safeCurrent = next.isEmpty ? 0 : current.clamp(0, next.length - 1);
+    final r = QwBridge.instance.headersPresetsSet({
+      'presets': next,
+      'currentIndex': safeCurrent,
+    });
+    if (!mounted) return false;
+    if (r['success'] == true && r['presets'] is List) {
+      setState(() {
+        _presets = [
+          for (final item in (r['presets'] as List))
+            if (item is Map) Map<String, dynamic>.from(item),
+        ];
+        _current = r['currentIndex'] is int ? r['currentIndex'] as int : 0;
+      });
+      return true;
+    }
+    _toast(r['message']?.toString() ?? '保存请求头预设失败');
+    return false;
+  }
+
+  Map<String, String> _headersOf(Map<String, dynamic> preset) {
+    final out = <String, String>{};
+    final raw = preset['headers'];
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        out[entry.key.toString()] = entry.value.toString();
+      }
+    }
+    return out;
+  }
+
+  Future<Map<String, dynamic>?> _editPreset([Map<String, dynamic>? existing]) async {
+    final name = TextEditingController(text: existing?['name']?.toString() ?? '');
+    final headers = _headersOf(existing ?? {
+      'headers': {
+        'accept-encoding': 'deflate, br, gzip',
+        'accept-language': 'zh-CN,zh;q=0.9',
+        'cookie': 'down_ip=1',
+        'sec-fetch-dest': 'document',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-site': 'none',
+        'sec-fetch-user': '?1',
+        'upgrade-insecure-requests': '1',
+      }
+    });
+    final lines = TextEditingController(
+      text: headers.entries.map((e) => '${e.key}: ${e.value}').join('\n'),
+    );
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(existing == null ? '新增请求头预设' : '编辑请求头预设'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(
+                controller: name,
+                decoration: const InputDecoration(labelText: '名称', hintText: '例如：默认'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: lines,
+                maxLines: 10,
+                minLines: 6,
+                decoration: const InputDecoration(
+                  labelText: '请求头（每行 名称: 值）',
+                  hintText: 'accept-language: zh-CN,zh;q=0.9',
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '任务未单独设置请求头时使用当前选中的预设。',
+                  style: TextStyle(fontSize: 11),
+                ),
+              ),
+            ]),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              final parsed = <String, String>{};
+              for (final line in lines.text.split('\n')) {
+                final at = line.indexOf(':');
+                if (at <= 0) continue;
+                final key = line.substring(0, at).trim();
+                if (key.isEmpty) continue;
+                parsed[key] = line.substring(at + 1).trim();
+              }
+              Navigator.pop(ctx, <String, dynamic>{
+                'name': name.text.trim().isEmpty ? '未命名预设' : name.text.trim(),
+                'headers': parsed,
+              });
+            },
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    name.dispose();
+    lines.dispose();
+    return result;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_loaded || !_available) return const SizedBox.shrink();
+    final hintColor = dark ? Colors.white54 : Colors.black45;
+    return _Section(
+      title: '请求头预设',
+      children: [
+        Text(
+          '对应 Ghost 网络设置 headersPresets / currentHeadersPreset；当前选中「${_presets.isNotEmpty && _current < _presets.length ? _presets[_current]['name'] : '默认'}」。',
+          style: TextStyle(fontSize: 11.5, height: 1.6, color: hintColor),
+        ),
+        const SizedBox(height: 6),
+        for (var i = 0; i < _presets.length; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              Radio<int>(
+                value: i,
+                groupValue: _current,
+                onChanged: (v) {
+                  if (v == null) return;
+                  _save(_presets, v);
+                },
+              ),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(_presets[i]['name']?.toString() ?? '',
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(
+                    _headersOf(_presets[i]).entries
+                        .map((e) => '${e.key}: ${e.value}')
+                        .take(4)
+                        .join(' · ') +
+                        (_headersOf(_presets[i]).length > 4
+                            ? ' · 共 ${_headersOf(_presets[i]).length} 项'
+                            : ''),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, height: 1.45, color: hintColor),
+                  ),
+                ]),
+              ),
+              IconButton(
+                tooltip: '编辑',
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                onPressed: () async {
+                  final updated = await _editPreset(_presets[i]);
+                  if (updated == null) return;
+                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)];
+                  next[i] = updated;
+                  _save(next, _current);
+                },
+              ),
+              IconButton(
+                tooltip: _presets.length <= 1 ? '至少保留一个预设' : '删除',
+                icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: _presets.length <= 1
+                    ? null
+                    : () {
+                        final next = [for (final p in _presets) Map<String, dynamic>.from(p)]
+                          ..removeAt(i);
+                        final current = i <= _current ? _current - 1 : _current;
+                        _save(next, current < 0 ? 0 : current);
+                      },
+              ),
+            ]),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () async {
+              final created = await _editPreset();
+              if (created == null) return;
+              final next = [for (final p in _presets) Map<String, dynamic>.from(p), created];
+              _save(next, _current);
+            },
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('新增预设'),
+          ),
         ),
       ],
     );
