@@ -419,6 +419,7 @@ impl HttpDownloaderTask {
                     file_size: total_size,
                     final_file_name: file_name,
                     final_output_folder: output_dir,
+                    ..Default::default()
                 });
             }
         }
@@ -579,6 +580,7 @@ impl HttpDownloaderTask {
                         file_size: size,
                         content_disposition: data.content_disposition.clone(),
                         content_type: data.content_type.clone(),
+                        video_ext: None,
                     },
                     DownloadType::Http,
                 );
@@ -1179,6 +1181,7 @@ impl HttpDownloaderTask {
                     file_size: total_size,
                     final_file_name: file_name,
                     final_output_folder: output_dir,
+                    ..Default::default()
                 });
             }
         }

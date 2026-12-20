@@ -35,6 +35,15 @@ impl DownloadType {
     }
 }
 
+/// 上游 `AssemblyNote`：非标准合并方式时完成提示里的说明。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssemblyNote {
+    TsFallback,
+    AsIs,
+    PlaylistFolder,
+    SeparateFiles,
+}
+
 /// 上游 `PauseEvent`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseEvent {
@@ -85,6 +94,8 @@ pub struct InitInfo {
     pub file_size: Option<i64>,
     pub content_disposition: Option<String>,
     pub content_type: Option<String>,
+    /// 流式任务（HLS/DASH）由 MuxContainer 推导的容器名（不带点），HTTP 为 None。
+    pub video_ext: Option<String>,
 }
 
 /// 上游 `DownloadStatusInfo.ProgressInfo`（去掉 torrent/batch 专用计数）。
@@ -111,6 +122,8 @@ pub struct FinalInfo {
     pub file_size: i64,
     pub final_file_name: String,
     pub final_output_folder: String,
+    pub note: Option<AssemblyNote>,
+    pub note_detail: Option<String>,
 }
 
 /// 上游 `DownloadHost : FileProvider`。
@@ -144,6 +157,56 @@ pub trait DownloadHost: Send + Sync {
     /// 上游 `commitOutputFile(id, part, downloadType)`：把分片文件发布成最终名字。
     fn commit_output_file(&self, id: i64, part: &Path, download_type: DownloadType)
         -> CommitResult;
+
+    /// 上游 `commitOutputFile(id, part, downloadType, container)`：容器可能由合并器改选（如 mkv）。
+    fn commit_output_file_with_container(
+        &self,
+        id: i64,
+        part: &Path,
+        download_type: DownloadType,
+        _container: Option<&str>,
+    ) -> CommitResult {
+        self.commit_output_file(id, part, download_type)
+    }
+
+    /// 上游 `commitOutputFolder`：把分段与播放列表文件夹发布到下载目录。
+    fn commit_output_folder(
+        &self,
+        _id: i64,
+        _folder: &Path,
+        _entry: &str,
+        _download_type: DownloadType,
+    ) -> CommitResult {
+        CommitResult::Failed(DownloadError::OutputWriteError)
+    }
+
+    /// 上游 `commitSidecar`：把未能合并的音轨/分段作为旁挂文件发布，返回生成的文件名。
+    fn commit_sidecar(
+        &self,
+        _id: i64,
+        _file: &Path,
+        _output_dir: &str,
+        _main_file_name: &str,
+        _suffix: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    /// 上游 `outputFile(id, downloadType, ext)`：流式成品写到目标目录内的部分文件；`ext` 带点。
+    fn output_file(
+        &self,
+        _id: i64,
+        _download_type: DownloadType,
+        _ext: &str,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// 上游 `onAssembleStart`。
+    fn on_assemble_start(&self, _id: i64) {}
+
+    /// 上游 `onAssembleProgress(AssembleInfo)`。
+    fn on_assemble_progress(&self, _id: i64, _progress: i32) {}
 }
 
 /// 上游 `folder.fillsGaps()`：判断目标目录所在文件系统是否不能打洞（FAT32/exFAT）。

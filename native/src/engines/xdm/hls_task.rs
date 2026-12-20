@@ -675,7 +675,7 @@ pub fn post_process_chunks(
     key_cache: &mut BTreeMap<String, Vec<u8>>,
     config_dir: &str,
     stop_flag: &AtomicBool,
-    save_context: &mut dyn FnMut(),
+    save_context: &mut dyn FnMut(&HlsTaskContext),
 ) -> Result<(), HlsPostProcessError> {
     if !context.encrypted.load(Ordering::SeqCst) {
         return Ok(());
@@ -691,7 +691,7 @@ pub fn post_process_chunks(
             .map_err(HlsPostProcessError::Decryption)?;
     }
     if context.chunks.iter().all(|chunk| !chunk.is_encrypted()) {
-        save_context();
+        save_context(context);
         HlsKeyStore::delete(context.id, config_dir);
         for chunk in &context.chunks {
             let dec_name = chunk_temp_file_name(context, chunk);
@@ -1170,7 +1170,7 @@ mod tests {
         HlsKeyStore::save(29, &config, &cache).unwrap();
         let stop = AtomicBool::new(false);
         let mut saved = false;
-        let mut save_context = || saved = true;
+        let mut save_context = |_ctx: &HlsTaskContext| saved = true;
         post_process_chunks(&context, &mut cache, &config, &stop, &mut save_context).unwrap();
         assert!(saved);
         assert!(!chunk.is_encrypted());
@@ -1195,7 +1195,7 @@ mod tests {
         context.encrypted.store(true, Ordering::SeqCst);
         let mut cache = BTreeMap::new();
         let stop = AtomicBool::new(false);
-        let mut save_context = || {};
+        let mut save_context = |_ctx: &HlsTaskContext| {};
         let error = post_process_chunks(&context, &mut cache, &config, &stop, &mut save_context)
             .unwrap_err();
         assert_eq!(

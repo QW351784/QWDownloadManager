@@ -168,7 +168,7 @@ pub struct HlsTaskContext {
     pub content_type: Mutex<Option<String>>,
     pub headers: Option<HeaderMap>,
     pub cookie: Option<String>,
-    pub stop_flag: AtomicBool,
+    pub stop_flag: Arc<AtomicBool>,
     pub completed: AtomicBool,
     pub disk_error: AtomicBool,
     pub has_separate_streams: AtomicBool,
@@ -203,7 +203,7 @@ impl HlsTaskContext {
             content_type: Mutex::new(None),
             headers: None,
             cookie: None,
-            stop_flag: AtomicBool::new(false),
+            stop_flag: Arc::new(AtomicBool::new(false)),
             completed: AtomicBool::new(false),
             disk_error: AtomicBool::new(false),
             has_separate_streams: AtomicBool::new(false),
@@ -270,7 +270,7 @@ pub struct DashTaskContext {
     pub content_type: Mutex<Option<String>>,
     pub headers: Option<HeaderMap>,
     pub cookie: Option<String>,
-    pub stop_flag: AtomicBool,
+    pub stop_flag: Arc<AtomicBool>,
     pub completed: AtomicBool,
     pub disk_error: AtomicBool,
     pub has_separate_streams: AtomicBool,
@@ -304,7 +304,7 @@ impl DashTaskContext {
             content_type: Mutex::new(None),
             headers: None,
             cookie: None,
-            stop_flag: AtomicBool::new(false),
+            stop_flag: Arc::new(AtomicBool::new(false)),
             completed: AtomicBool::new(false),
             disk_error: AtomicBool::new(false),
             has_separate_streams: AtomicBool::new(false),
@@ -646,7 +646,7 @@ impl StreamingChunkRetriever {
         let mut from_start = false;
         while !self.stop_flag.load(Ordering::SeqCst) {
             if self.piece.status() == ChunkStatus::Finished {
-                return;
+                break;
             }
             let decision = match self.attempt(&mut retry, &mut from_start) {
                 Attempt::Finished | Attempt::Failed => break,

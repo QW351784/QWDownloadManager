@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::models::{Chunk, ChunkStatus};
+use super::streaming::StreamingChunk;
 
 /// 上游 `STREAM_SLOT`：流式分片在进度条上的等宽槽位。
 pub const STREAM_SLOT: i64 = 1000;
@@ -162,6 +163,7 @@ struct TrackerState {
     /// 流式/批量自有分段的槽位列表。
     segments: Vec<SegmentProgress>,
     slots: ConnectionSlots,
+    stream_downloaded_bytes: i64,
 }
 
 /// 上游 `ProgressTracker`：速度、ETA、百分比与分片/槽位快照。
@@ -255,6 +257,102 @@ impl ProgressTracker {
         let mut state = self.lock();
         state.slots.update(segments);
         state.slots.snapshot()
+    }
+
+    /// 上游流式 `finish(chunks: List<StreamingChunk>)`。
+    pub fn finish_streaming(&self, chunks: &[Arc<StreamingChunk>]) {
+        let mut state = self.lock();
+        Self::update_chunk_progress_data(&mut state, chunks);
+        let segments = state.segments.clone();
+        state.slots.finish(&segments);
+    }
+
+    /// 上游流式 `update(downloadedBytes, totalSize, chunks, completed)`：
+    /// 已知全部分段大小时按字节算进度，否则按已完成分片数；ETA 用剩余字节估算。
+    pub fn update_streaming(
+        &self,
+        downloaded_bytes: i64,
+        total_size: Option<i64>,
+        chunks: &[Arc<StreamingChunk>],
+        completed: i32,
+    ) -> bool {
+        let mut state = self.lock();
+        let ticks = now_millis();
+        let ticks_elapsed = ticks - state.ticks_at_download_start_or_resume;
+        let stream_bytes: i64 = chunks
+            .iter()
+            .map(|chunk| chunk.downloaded.load(Ordering::SeqCst))
+            .sum();
+        let (estimated, exact) = stream_size(chunks, total_size);
+        let percent = if exact && estimated > 0 {
+            ((stream_bytes as f32 * 100.0 / estimated as f32).min(100.0)) as i32
+        } else if !chunks.is_empty() {
+            completed * 100 / chunks.len() as i32
+        } else {
+            0
+        };
+        let remaining = if estimated > 0 {
+            Some(estimated - stream_bytes)
+        } else {
+            None
+        };
+        state.stream_downloaded_bytes = stream_bytes;
+        let base = state.total_downloaded_bytes;
+        let prg = total_size.map(|size| (base + downloaded_bytes) as f32 * 100.0 / size as f32);
+        Self::tick(
+            &mut state,
+            ticks,
+            ticks_elapsed,
+            downloaded_bytes,
+            total_size,
+            Some(prg.unwrap_or(percent as f32)),
+            remaining.or_else(|| total_size.map(|size| size - base)),
+        );
+        if ticks - state.last_chunk_stats_updated > 1000 && ticks_elapsed > 0 {
+            Self::update_chunk_progress_data(&mut state, chunks);
+            state.last_chunk_stats_updated = ticks;
+            return true;
+        }
+        false
+    }
+
+    pub fn stream_downloaded_bytes(&self) -> i64 {
+        self.lock().stream_downloaded_bytes
+    }
+
+    /// 上游 `updateChunkProgressData(chunks: List<StreamingChunk>)`。
+    fn update_chunk_progress_data(state: &mut TrackerState, chunks: &[Arc<StreamingChunk>]) {
+        while state.segments.len() < chunks.len() {
+            let id = state.segments.len() as i64;
+            state.segments.push(SegmentProgress {
+                id,
+                ..SegmentProgress::default()
+            });
+        }
+        while state.segments.len() > chunks.len() {
+            state.segments.pop();
+        }
+        for (index, chunk) in chunks.iter().enumerate() {
+            let len = chunk.length.load(Ordering::SeqCst);
+            let status = chunk.status();
+            let downloaded = chunk.downloaded.load(Ordering::SeqCst);
+            let fraction = if status == ChunkStatus::Finished {
+                1.0
+            } else if len > 0 {
+                (downloaded as f64 / len as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let segment = &mut state.segments[index];
+            segment.start = index as i64 * STREAM_SLOT;
+            segment.length = STREAM_SLOT;
+            segment.downloaded = (fraction * STREAM_SLOT as f64) as i64;
+            segment.status = status;
+            segment.live = status == ChunkStatus::Downloading;
+            segment.bytes = downloaded;
+        }
+        let segments = state.segments.clone();
+        state.slots.update(&segments);
     }
 
     /// 上游 `finish(chunks)`：下载完成，取分片最终状态并让每个槽位显示完成。
@@ -421,6 +519,37 @@ impl ProgressTracker {
         }
         let segments: Vec<SegmentProgress> = state.sorted_segments.values().cloned().collect();
         state.slots.update(&segments);
+    }
+}
+
+fn stream_size(chunks: &[Arc<StreamingChunk>], total_size: Option<i64>) -> (i64, bool) {
+    if let Some(size) = total_size {
+        if size > 0 {
+            return (size, true);
+        }
+    }
+    let mut known = 0i64;
+    let mut known_count = 0i64;
+    for chunk in chunks {
+        let len = chunk.length.load(Ordering::SeqCst);
+        let len = if len > 0 {
+            len
+        } else {
+            match chunk.byte_range {
+                Some((_, range_len)) if range_len > 0 => range_len,
+                _ => continue,
+            }
+        };
+        known += len;
+        known_count += 1;
+    }
+    let count = chunks.len() as i64;
+    if known_count == 0 {
+        (0, false)
+    } else if count == known_count {
+        (known, true)
+    } else {
+        (known + known / known_count * (count - known_count), false)
     }
 }
 

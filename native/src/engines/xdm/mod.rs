@@ -6,6 +6,7 @@
 //! 当前批次：HTTP 模型、响应读取句柄、FAT32/exFAT 预分配。
 
 pub mod allocation;
+pub mod audio_frames;
 pub mod client;
 pub mod dash;
 pub mod dash_task;
@@ -17,13 +18,17 @@ pub mod manifest;
 pub mod models;
 pub mod mp4_init_probe;
 pub mod mux_container;
+pub mod muxer;
+pub mod playlist_folder;
 pub mod progress;
 pub mod response;
 pub mod retriever;
 pub mod retry;
+pub mod segment_probe;
 pub mod speed;
 pub mod state;
 pub mod streaming;
+pub mod streaming_task;
 pub mod subtitle;
 pub mod subtitles;
 pub mod tail_racer;
@@ -83,3 +88,12 @@ pub const RACE_MAX_BYTES: i64 = 256 * 1024;
 
 /// 上游 `PartAllocation.MIN_BYTES` 的便捷别名。
 pub const MIN_SPLIT_BYTES: i64 = 256 * 1024;
+pub use audio_frames::{audio_frame_at, AudioFrame, AudioKind};
+pub use muxer::{Muxer, OutputKind, SegmentInfo};
+pub use playlist_folder::{PlaylistFolder, PlaylistSegment, ENTRY as PLAYLIST_ENTRY};
+pub use segment_probe::{
+    extension_of as segment_extension_of, foreign as segment_foreign,
+    from_name as segment_from_name, locate as locate_segment, Container as SegmentContainer,
+    Foreign as ForeignContainer, Located as SegmentLocation,
+};
+pub use streaming_task::StreamingDownloaderTask;
