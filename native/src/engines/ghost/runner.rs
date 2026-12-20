@@ -995,7 +995,7 @@ impl HttpTaskStep {
         }
         self.subworkers = subworkers;
 
-        let client = Client::builder()
+        let client = crate::engines::ghost::configure_ghost_client(Client::builder())
             .connect_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::limited(10))
             .build()

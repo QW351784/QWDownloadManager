@@ -180,10 +180,11 @@ pub fn fetch_title(options: &TaskOptions) -> Result<String, TaskError> {
     template.subworker_count = options.subworker_count;
     let (filtered_headers, identity_ua) = template.client_identity();
 
-    let mut builder = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(10));
+    let mut builder =
+        crate::engines::ghost::configure_ghost_client(reqwest::blocking::Client::builder())
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::limited(10));
     if !identity_ua.is_empty() {
         builder = builder.user_agent(identity_ua);
     }

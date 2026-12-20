@@ -233,6 +233,25 @@ pub fn update_general_config(config: GeneralConfig) -> Result<GeneralConfig, Str
     Ok(normalized)
 }
 
+/// 对应上游 `app/client.py::buildClient` 的网络配置：`shouldVerifySsl` 默认关闭证书校验，
+/// `proxyServer` 为 `Off` 时不走代理、`Auto` 时沿用系统/环境代理、具体地址时显式配置代理。
+pub fn configure_ghost_client(
+    builder: reqwest::blocking::ClientBuilder,
+) -> reqwest::blocking::ClientBuilder {
+    let config = current_general_config();
+    let builder = builder.danger_accept_invalid_certs(!config.verify_ssl);
+    if config.proxy_server == "Off" {
+        return builder.no_proxy();
+    }
+    if config.proxy_server == "Auto" {
+        return builder;
+    }
+    match reqwest::Proxy::all(&config.proxy_server) {
+        Ok(proxy) => builder.proxy(proxy),
+        Err(_) => builder.no_proxy(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +346,12 @@ mod tests {
         std::fs::write(&path, b"{broken").unwrap();
         assert_eq!(read_general_config_file(&path), GeneralConfig::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn client_builder_applies_default_network_config() {
+        // 默认配置 verifySsl=false / proxyServer=Auto，客户端应能正常构建（不校验证书）。
+        let client = configure_ghost_client(reqwest::blocking::Client::builder()).build();
+        assert!(client.is_ok());
     }
 }

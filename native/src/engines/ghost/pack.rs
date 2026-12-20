@@ -298,7 +298,7 @@ pub fn probe(options: &TaskOptions) -> Result<RemoteFile, TaskError> {
     template.subworker_count = options.subworker_count;
     let (filtered_headers, identity_ua) = template.client_identity();
 
-    let mut builder = Client::builder()
+    let mut builder = crate::engines::ghost::configure_ghost_client(Client::builder())
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(30))
         .redirect(Policy::limited(10));

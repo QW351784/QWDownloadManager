@@ -91,7 +91,7 @@ pub fn fetch_range(
     template.user_agent = user_agent.to_string();
     let (filtered_headers, client_ua) = template.client_identity();
 
-    let mut builder = Client::builder()
+    let mut builder = crate::engines::ghost::configure_ghost_client(Client::builder())
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(30))
         .redirect(Policy::limited(10));

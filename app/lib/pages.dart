@@ -2066,15 +2066,61 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
   }
 
   void _save() {
+    final requestedProxy = _cfg['proxyServer']?.toString() ?? 'Auto';
     final r = QwBridge.instance.generalConfigSet(_cfg);
     if (!mounted) return;
     if (r['success'] == true && r['config'] is Map) {
-      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+      final saved = Map<String, dynamic>.from(r['config'] as Map);
+      setState(() => _cfg = saved);
+      if (!['Auto', 'Off'].contains(requestedProxy) &&
+          saved['proxyServer']?.toString() == 'Auto') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('代理地址格式无效，已回落为自动（Auto）')),
+        );
+      }
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(r['message']?.toString() ?? '保存下载配置失败')),
       );
     }
+  }
+
+  Future<void> _editProxy() async {
+    final current = _cfg['proxyServer']?.toString() ?? 'Auto';
+    final initial = ['Auto', 'Off'].contains(current)
+        ? (_cfg['recentCustomProxy']?.toString() ?? '')
+        : current;
+    final ctrl = TextEditingController(text: initial);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('自定义代理'),
+        content: SizedBox(
+          width: 420,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '代理地址',
+              hintText: 'http://127.0.0.1:7890 或 socks5://…',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (value == null || value.isEmpty) return;
+    setState(() {
+      _cfg['proxyServer'] = value;
+      _cfg['recentCustomProxy'] = value;
+    });
+    _save();
   }
 
   @override
@@ -2086,11 +2132,13 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
     final preBlock = _int('preBlockNum', 8).clamp(1, 256);
     final maxTask = _int('maxTaskNum', 3).clamp(1, 10);
     final conflict = _cfg['nameConflict']?.toString() ?? 'keepBoth';
+    final proxy = _cfg['proxyServer']?.toString() ?? 'Auto';
+    final proxyMode = ['Auto', 'Off'].contains(proxy) ? proxy : 'Custom';
     return _Section(
       title: '通用下载（Ghost）',
       children: [
         Text(
-          '对应上游 GeneralDownload 配置；慢分片阈值、自动加速与保留 Last-Modified 已直接作用于 Ghost 下载执行层。',
+          '对应上游 GeneralDownload 配置；慢分片阈值、自动加速、保留 Last-Modified、代理与证书校验已直接作用于 Ghost 下载执行层。',
           style: TextStyle(fontSize: 11.5, height: 1.6, color: hintColor),
         ),
         const SizedBox(height: 6),
@@ -2139,6 +2187,45 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
           value: _bool('preserveLastModified', false),
           onChanged: (v) {
             _setLocal('preserveLastModified', v);
+            _save();
+          },
+        ),
+        Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('网络代理', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              Text(
+                proxyMode == 'Custom' ? proxy : 'proxyServer（Auto / Off / 自定义）',
+                style: TextStyle(fontSize: 10, color: hintColor),
+              ),
+            ]),
+          ),
+          DropdownButton<String>(
+            value: proxyMode,
+            items: const [
+              DropdownMenuItem(value: 'Auto', child: Text('自动')),
+              DropdownMenuItem(value: 'Off', child: Text('关闭')),
+              DropdownMenuItem(value: 'Custom', child: Text('自定义')),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              if (v == 'Custom') {
+                _editProxy();
+                return;
+              }
+              _setLocal('proxyServer', v);
+              _save();
+            },
+          ),
+          if (proxyMode == 'Custom')
+            TextButton(onPressed: _editProxy, child: const Text('编辑')),
+        ]),
+        _SwitchRow(
+          title: '验证 SSL 证书',
+          subtitle: 'shouldVerifySsl（默认关闭，与上游一致）',
+          value: _bool('verifySsl', false),
+          onChanged: (v) {
+            _setLocal('verifySsl', v);
             _save();
           },
         ),

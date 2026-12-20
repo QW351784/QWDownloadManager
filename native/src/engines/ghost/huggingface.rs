@@ -123,7 +123,7 @@ impl HuggingFaceConfig {
         let mut results = HashMap::new();
         for site in sites {
             let url = format!("{}/{}", site.trim_end_matches('/'), PROBE_TARGET);
-            let value = Client::builder()
+            let value = crate::engines::ghost::configure_ghost_client(Client::builder())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(10))
                 .build()
@@ -200,7 +200,7 @@ pub fn to_site_url(url: &str, site: &str) -> String {
 }
 
 fn build_client(headers: &HashMap<String, String>, redirect: Policy) -> Result<Client, TaskError> {
-    let mut builder = Client::builder()
+    let mut builder = crate::engines::ghost::configure_ghost_client(Client::builder())
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(60))
         .redirect(redirect);
