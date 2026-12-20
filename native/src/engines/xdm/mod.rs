@@ -8,12 +8,14 @@
 pub mod allocation;
 pub mod client;
 pub mod dash;
+pub mod dash_task;
 pub mod downloader;
 pub mod hls;
 pub mod hls_task;
 pub mod host;
 pub mod manifest;
 pub mod models;
+pub mod mp4_init_probe;
 pub mod mux_container;
 pub mod progress;
 pub mod response;
@@ -23,13 +25,19 @@ pub mod speed;
 pub mod state;
 pub mod streaming;
 pub mod subtitle;
+pub mod subtitles;
 pub mod tail_racer;
+pub mod ttml;
 
 pub use allocation::PartAllocation;
 pub use client::ReqwestXdmClient;
 pub use dash::{
     parse_mpd_manifest, parse_xs_duration, DashSegment, MpdEntry, Representation, SegmentBudget,
     SubtitleTrack, XlinkResolver,
+};
+pub use dash_task::{
+    dash_file_ext, dash_is_independent_segment, init_dash_download, make_dash_context,
+    post_process_dash_chunks, DashInitInfo, DashTaskSpec,
 };
 pub use hls::{
     parse_attributes, parse_master_playlist, parse_media_segments, resolve_uri, HlsKeyStore,
@@ -48,6 +56,9 @@ pub use models::{
     AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap,
     HttpTaskContext, Refusal, RequestData,
 };
+pub use mp4_init_probe::{
+    parse as parse_mp4_init, parse_sidx_box, segment_ranges, Mp4InitInfo, Sidx, SidxRef,
+};
 pub use mux_container::MuxContainer;
 pub use response::{HttpResponseMeta, HttpResponseReader};
 pub use retriever::{
@@ -61,6 +72,11 @@ pub use streaming::{
     DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG,
 };
 pub use subtitle::{subtitle_file_name, to_srt, Cue, TimestampMap};
+pub use subtitles::{
+    decode_subtitle, detect_subtitle_format, srt_bytes, srt_file_name, subtitle_cues,
+    subtitle_to_srt, summarize_subtitle, SubtitleFormat, SubtitleSummary,
+};
+pub use ttml::{parse_ttml, ttml_language, ttml_time, TtmlRates};
 
 /// 上游 `RACE_MAX_BYTES`：尾块抢占最多读这么多（正好是不能拆分的上限）。
 pub const RACE_MAX_BYTES: i64 = 256 * 1024;
