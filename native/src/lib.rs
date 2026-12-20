@@ -1418,13 +1418,15 @@ fn execute_ghost_m3u8_task(
             progress_eng.save(&progress_task);
         }
     };
-    let main_result = engines::ghost::run_main_step_with_progress(
+    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+    let main_result = engines::ghost::run_main_step_with_hooks(
         &mut task,
         &runtime,
         &config,
         &ffmpeg_path,
         cancel.clone(),
         Some(&mut on_step),
+        Some(&hooks),
     );
     if let Err(error) = main_result {
         finished.store(true, Ordering::Relaxed);
@@ -1440,13 +1442,14 @@ fn execute_ghost_m3u8_task(
             if !task.subtitle_languages.contains(&key) {
                 continue;
             }
-            if let Err(error) = engines::ghost::run_subtitle_step(
+            if let Err(error) = engines::ghost::run_subtitle_step_with_hooks(
                 &mut task,
                 index,
                 &runtime,
                 &config,
                 &ffmpeg_path,
                 cancel.clone(),
+                Some(&hooks),
             ) {
                 subtitle_error = Some(error.to_string());
                 break;

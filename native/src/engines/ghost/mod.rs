@@ -109,8 +109,9 @@ pub use m3u8_proxy::ProxyHandle as M3U8ProxyHandle;
 pub use m3u8_task::{
     decode_text, find_output_file, format_cue_millis, is_valid_decryption_key,
     match_default_subtitles, parse_cue_millis, parse_diagnostic, parse_error, parse_logs,
-    run_main_step, run_main_step_with_progress, run_subtitle_step, to_hms, to_legacy_media_track,
-    trim_subtitle, M3U8ProcessRunner, M3U8SubtitleStep, M3U8Task, M3U8TaskStep,
+    run_main_step, run_main_step_with_hooks, run_main_step_with_progress, run_subtitle_step,
+    run_subtitle_step_with_hooks, to_hms, to_legacy_media_track, trim_subtitle, M3U8ProcessRunner,
+    M3U8SubtitleStep, M3U8Task, M3U8TaskStep,
 };
 pub use m3u8_vimeo::{build_vimeo_files, match_vimeo_playlist, write_vimeo_files};
 pub use pack::{build_step, build_task, probe, HttpParser};

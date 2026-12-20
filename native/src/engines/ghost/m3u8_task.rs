@@ -1092,6 +1092,27 @@ pub fn run_subtitle_step(
     ffmpeg_path: &str,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), TaskError> {
+    run_subtitle_step_with_hooks(
+        task,
+        subtitle_index,
+        runtime,
+        config,
+        ffmpeg_path,
+        cancel,
+        None,
+    )
+}
+
+/// 带 Ghost 执行钩子的字幕 Side File 下载：代理流同样上报全局 SpeedMeter 并受全局限速约束。
+pub fn run_subtitle_step_with_hooks(
+    task: &mut M3U8Task,
+    subtitle_index: usize,
+    runtime: &super::m3u8_config::M3U8Runtime,
+    config: &M3U8Config,
+    ffmpeg_path: &str,
+    cancel: Arc<AtomicBool>,
+    hooks: Option<&super::runner::RunHooks>,
+) -> Result<(), TaskError> {
     let Some(mut step) = task.subtitle_steps.get(subtitle_index).cloned() else {
         return Ok(());
     };
@@ -1111,11 +1132,24 @@ pub fn run_subtitle_step(
     }
     let _ = std::fs::create_dir_all(step.save_folder());
     let env = step.base.build_process_env(config);
+    let (report_speed, wait_speed_limit): (
+        super::m3u8_proxy::SpeedCallback,
+        super::m3u8_proxy::WaitCallback,
+    ) = match hooks {
+        Some(hooks) => {
+            let report = hooks.report_speed.clone();
+            (
+                Arc::new(move |bytes: usize| report(bytes as u64)),
+                hooks.wait_speed_limit.clone(),
+            )
+        }
+        None => (Arc::new(|_| {}), Arc::new(|| {})),
+    };
     let proxy_handle = match super::m3u8_proxy::ProxyHandle::start(
         Some(&step.base.headers),
         Some(config.request_timeout.max(1) as u64),
-        Arc::new(|_| {}),
-        Arc::new(|| {}),
+        report_speed,
+        wait_speed_limit,
     ) {
         Ok(handle) => handle,
         Err(error) => {
@@ -1765,7 +1799,21 @@ pub fn run_main_step_with_progress(
     config: &M3U8Config,
     ffmpeg_path: &str,
     cancel: Arc<AtomicBool>,
+    on_step: Option<&mut dyn FnMut(&M3U8TaskStep, u64)>,
+) -> Result<(), TaskError> {
+    run_main_step_with_hooks(task, runtime, config, ffmpeg_path, cancel, on_step, None)
+}
+
+/// 带进度回调与 Ghost 执行钩子的主步骤：代理读取的字节上报 SpeedMeter，
+/// 并按 GeneralConfig 限速等待（对应上游 `M3U8TaskStep.run(reportSpeed, waitForSpeedLimit)`）。
+pub fn run_main_step_with_hooks(
+    task: &mut M3U8Task,
+    runtime: &super::m3u8_config::M3U8Runtime,
+    config: &M3U8Config,
+    ffmpeg_path: &str,
+    cancel: Arc<AtomicBool>,
     mut on_step: Option<&mut dyn FnMut(&M3U8TaskStep, u64)>,
+    hooks: Option<&super::runner::RunHooks>,
 ) -> Result<(), TaskError> {
     let mut step = task.main_step.clone();
     step.set_status(TaskStatus::Running);
@@ -1786,11 +1834,24 @@ pub fn run_main_step_with_progress(
     let _ = std::fs::create_dir_all(step.temp_folder());
     let env = step.build_process_env(config);
 
+    let (report_speed, wait_speed_limit): (
+        super::m3u8_proxy::SpeedCallback,
+        super::m3u8_proxy::WaitCallback,
+    ) = match hooks {
+        Some(hooks) => {
+            let report = hooks.report_speed.clone();
+            (
+                Arc::new(move |bytes: usize| report(bytes as u64)),
+                hooks.wait_speed_limit.clone(),
+            )
+        }
+        None => (Arc::new(|_| {}), Arc::new(|| {})),
+    };
     let proxy_handle = match super::m3u8_proxy::ProxyHandle::start(
         Some(&step.headers),
         Some(config.request_timeout.max(1) as u64),
-        Arc::new(|_| {}),
-        Arc::new(|| {}),
+        report_speed,
+        wait_speed_limit,
     ) {
         Ok(handle) => handle,
         Err(error) => {
