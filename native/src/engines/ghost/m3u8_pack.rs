@@ -167,7 +167,7 @@ fn build_http_client(options: &TaskOptions, config: &M3U8Config) -> Result<Clien
             headers.insert(USER_AGENT, value);
         }
     }
-    Client::builder()
+    crate::engines::ghost::configure_ghost_client(Client::builder())
         .default_headers(headers)
         .timeout(Duration::from_secs(
             config.request_timeout.clamp(5, 600) as u64

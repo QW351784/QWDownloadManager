@@ -1956,12 +1956,13 @@ pub fn run_main_step_with_progress(
 }
 
 fn write_vimeo_source(task: &M3U8Task, config: &M3U8Config) -> Result<String, TaskError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(
-            config.request_timeout.clamp(5, 600) as u64,
-        ))
-        .build()
-        .map_err(|error| TaskError::new(error.to_string()))?;
+    let client =
+        crate::engines::ghost::configure_ghost_client(reqwest::blocking::Client::builder())
+            .timeout(std::time::Duration::from_secs(
+                config.request_timeout.clamp(5, 600) as u64,
+            ))
+            .build()
+            .map_err(|error| TaskError::new(error.to_string()))?;
     let mut request = client.get(&task.url);
     for (key, value) in &task.main_step.headers {
         request = request.header(key, value);

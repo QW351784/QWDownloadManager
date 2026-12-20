@@ -164,7 +164,7 @@ pub struct ProxyState {
 
 impl ProxyState {
     fn build_client(&self, decompress: bool, extra_root: Option<&[u8]>) -> Result<Client, String> {
-        let mut builder = Client::builder()
+        let mut builder = crate::engines::ghost::configure_ghost_client(Client::builder())
             .redirect(Policy::none())
             .http1_only()
             .gzip(decompress)
