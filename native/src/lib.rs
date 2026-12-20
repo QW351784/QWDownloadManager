@@ -3,7 +3,7 @@
 // MDM 的 32 连接与 IDM 列表兼容、IDM 的队列/断点续传。
 // 仅实现 HTTP/HTTPS 直链与 yt-dlp 视频任务；FTP/BT/eD2k 留在 1.1。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -54,6 +54,8 @@ pub struct Task {
     pub options: Mutex<String>,
     /// 上游 `Task.category`：Ghost 分类 id，空串表示未匹配/未启用。
     pub category: String,
+    /// 上游 `Task.checksums`：已完成任务的校验值（算法 -> 小写十六进制）。
+    pub checksums: Mutex<BTreeMap<String, String>>,
     pub segs: Mutex<Vec<Seg>>,
     pub stop: AtomicBool,
     pub pause: AtomicBool,
@@ -72,6 +74,17 @@ pub struct Engine {
     pub queues: Mutex<engines::ab::QueueManager>,
     /// 上游 `ManualDownloadQueue`：限制全局同时下载数（队列控制启动的任务不走这里）。
     pub manual_queue: Mutex<engines::ab::ManualDownloadQueue>,
+    /// 上游 `TaskService._checksums` 对应运行态。
+    pub checksum_jobs: Mutex<HashMap<i64, ChecksumJob>>,
+    pub checksum_progress: Mutex<HashMap<i64, u64>>,
+    pub checksum_errors: Mutex<HashMap<i64, String>>,
+    pub checksum_token: AtomicU64,
+}
+
+#[derive(Clone)]
+pub struct ChecksumJob {
+    pub token: u64,
+    pub cancel: Arc<AtomicBool>,
 }
 
 static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
@@ -151,7 +164,8 @@ impl Engine {
                engine TEXT NOT NULL DEFAULT 'builtin',
                total INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
                status INTEGER NOT NULL DEFAULT 0, options TEXT NOT NULL DEFAULT '',
-               category TEXT NOT NULL DEFAULT '');
+               category TEXT NOT NULL DEFAULT '',
+               checksums TEXT NOT NULL DEFAULT '{}');
              CREATE TABLE IF NOT EXISTS segments(
                task INTEGER NOT NULL, idx INTEGER NOT NULL, start INTEGER NOT NULL,
                end INTEGER NOT NULL, written INTEGER NOT NULL, done INTEGER NOT NULL);
@@ -200,6 +214,20 @@ impl Engine {
                 [],
             )?;
         }
+        let has_checksums = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|row| row.ok())
+                .collect();
+            names.iter().any(|name| name == "checksums")
+        };
+        if !has_checksums {
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN checksums TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
         let queue_folder = std::path::Path::new(db_path)
             .parent()
             .map(|parent| parent.join("queues"))
@@ -223,6 +251,10 @@ impl Engine {
             ghost_speed_meter: Arc::new(engines::ghost::SpeedMeter::new()),
             queues: Mutex::new(queue_manager),
             manual_queue: Mutex::new(engines::ab::ManualDownloadQueue::new()),
+            checksum_jobs: Mutex::new(HashMap::new()),
+            checksum_progress: Mutex::new(HashMap::new()),
+            checksum_errors: Mutex::new(HashMap::new()),
+            checksum_token: AtomicU64::new(1),
         });
         eng.load_all();
         eng.spawn_queue_ticker();
@@ -243,10 +275,11 @@ impl Engine {
             i64,
             String,
             String,
+            String,
         )> = {
             let db = self.db.lock().unwrap();
             let mut stmt = db
-                .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status,options,category FROM tasks")
+                .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status,options,category,checksums FROM tasks")
                 .unwrap();
             let it = stmt
                 .query_map([], |r| {
@@ -263,15 +296,31 @@ impl Engine {
                         r.get(9)?,
                         r.get(10)?,
                         r.get(11)?,
+                        r.get(12)?,
                     ))
                 })
                 .unwrap();
             it.filter_map(|x| x.ok()).collect()
         };
-        for (id, url, dir, name, conns, kind, engine, total, created, status, options, category) in
-            rows
+        for (
+            id,
+            url,
+            dir,
+            name,
+            conns,
+            kind,
+            engine,
+            total,
+            created,
+            status,
+            options,
+            category,
+            checksums,
+        ) in rows
         {
             let segs = self.load_segs(id);
+            let parsed_checksums: BTreeMap<String, String> =
+                serde_json::from_str(&checksums).unwrap_or_default();
             let st = if status == 1 { 2 } else { status as u8 };
             let engine = engines::profile_for(&engine).id.to_string();
             let t = Arc::new(Task {
@@ -289,6 +338,7 @@ impl Engine {
                 error: Mutex::new(String::new()),
                 options: Mutex::new(options),
                 category,
+                checksums: Mutex::new(parsed_checksums),
                 segs: Mutex::new(segs),
                 stop: AtomicBool::new(false),
                 pause: AtomicBool::new(false),
@@ -325,9 +375,14 @@ impl Engine {
             .lock()
             .map(|value| value.clone())
             .unwrap_or_default();
+        let checksums = t
+            .checksums
+            .lock()
+            .map(|value| serde_json::to_string(&*value).unwrap_or_else(|_| "{}".to_string()))
+            .unwrap_or_else(|_| "{}".to_string());
         let db = self.db.lock().unwrap();
         let _ = db.execute(
-            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6,options=?7,category=?8 WHERE id=?9",
+            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6,options=?7,category=?8,checksums=?9 WHERE id=?10",
             rusqlite::params![
                 t.total.load(Ordering::Relaxed) as i64,
                 t.status.load(Ordering::Relaxed) as i64,
@@ -337,6 +392,7 @@ impl Engine {
                 t.engine,
                 options,
                 t.category,
+                checksums,
                 t.id
             ],
         );
@@ -469,6 +525,7 @@ impl Engine {
             error: Mutex::new(String::new()),
             options: Mutex::new(String::new()),
             category,
+            checksums: Mutex::new(BTreeMap::new()),
             segs: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             pause: AtomicBool::new(false),
@@ -541,6 +598,13 @@ impl Engine {
         };
         if t.status.load(Ordering::Relaxed) == 1 || t.status.load(Ordering::Relaxed) == 3 {
             return;
+        }
+        let previous_status = t.status.load(Ordering::Relaxed);
+        if previous_status == 5 {
+            // 上游 `TaskService.redownload`：重新下载清空旧校验值。
+            if let Ok(mut checksums) = t.checksums.lock() {
+                checksums.clear();
+            }
         }
         t.stop.store(false, Ordering::Relaxed);
         t.pause.store(false, Ordering::Relaxed);
@@ -730,6 +794,7 @@ impl Engine {
             // 替换旧步骤，这里清空旧任务选项以恢复默认值。
             options: Mutex::new(String::new()),
             category: task.category.clone(),
+            checksums: Mutex::new(task.checksums.lock().unwrap().clone()),
             segs: Mutex::new(task.segs.lock().unwrap().clone()),
             stop: AtomicBool::new(false),
             pause: AtomicBool::new(false),
@@ -747,6 +812,7 @@ impl Engine {
     }
 
     pub fn cancel(self: &Arc<Self>, id: i64, delete_file: bool) {
+        self.cancel_checksum(id);
         let task = self.tasks.lock().unwrap().get(&id).cloned();
         if let Some(t) = task {
             t.stop.store(true, Ordering::Relaxed);
@@ -786,6 +852,7 @@ impl Engine {
     }
 
     pub fn remove(self: &Arc<Self>, id: i64) {
+        self.cancel_checksum(id);
         let task = self.tasks.lock().unwrap().remove(&id);
         if let Some(t) = task {
             t.stop.store(true, Ordering::Relaxed);
@@ -809,6 +876,147 @@ impl Engine {
             }
         }
         self.notify_manual_removed(id);
+    }
+
+    /// 对应上游 `TaskService.startChecksum`：仅已完成任务、单文件输出，
+    /// 4 MiB 分块后台计算并实时写回百分比进度；完成后写入 `Task.checksums` 并持久化。
+    pub fn start_checksum(self: &Arc<Self>, id: i64, algorithm: &str) -> Result<(), String> {
+        let task = self
+            .tasks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| "任务不存在".to_string())?;
+        if task.status.load(Ordering::Relaxed) != 3 {
+            return Err("仅已完成任务可计算校验值".to_string());
+        }
+        let algorithm = algorithm.trim().to_ascii_lowercase();
+        if !engines::ghost::ALGORITHMS.contains(&algorithm.as_str()) {
+            return Err(format!("不支持的校验算法：{algorithm}"));
+        }
+        {
+            let jobs = self.checksum_jobs.lock().unwrap();
+            if jobs.contains_key(&id) {
+                return Err("正在计算校验值".to_string());
+            }
+        }
+        let token = self.checksum_token.fetch_add(1, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.checksum_jobs.lock().unwrap().insert(
+            id,
+            ChecksumJob {
+                token,
+                cancel: cancel.clone(),
+            },
+        );
+        self.checksum_progress.lock().unwrap().insert(id, 0);
+        self.checksum_errors.lock().unwrap().remove(&id);
+
+        let eng = self.clone();
+        let task_for_worker = task.clone();
+        let path = PathBuf::from(&task.dir).join(&task.name);
+        let algorithm_for_worker = algorithm.clone();
+        thread::spawn(move || {
+            let progress_cancel = cancel.clone();
+            let progress_eng = eng.clone();
+            let result = engines::ghost::to_checksum(&path, &algorithm_for_worker, |progress| {
+                if progress_cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let current = progress_eng
+                    .checksum_jobs
+                    .lock()
+                    .map(|jobs| jobs.get(&id).map(|job| job.token) == Some(token))
+                    .unwrap_or(false);
+                if current {
+                    if let Ok(mut map) = progress_eng.checksum_progress.lock() {
+                        map.insert(id, progress);
+                    }
+                }
+            });
+            let current = eng
+                .checksum_jobs
+                .lock()
+                .map(|jobs| jobs.get(&id).map(|job| job.token) == Some(token))
+                .unwrap_or(false);
+            if !current || cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            match result {
+                Ok(digest) => {
+                    if let Ok(mut checksums) = task_for_worker.checksums.lock() {
+                        checksums.insert(algorithm_for_worker.clone(), digest);
+                    }
+                    eng.save(&task_for_worker);
+                }
+                Err(error) => {
+                    if let Ok(mut errors) = eng.checksum_errors.lock() {
+                        errors.insert(id, format!("无法读取文件：{error}"));
+                    }
+                }
+            }
+            if let Ok(mut jobs) = eng.checksum_jobs.lock() {
+                if jobs.get(&id).map(|job| job.token) == Some(token) {
+                    jobs.remove(&id);
+                }
+            }
+            if let Ok(mut map) = eng.checksum_progress.lock() {
+                map.remove(&id);
+            }
+        });
+        Ok(())
+    }
+
+    /// 对应上游 `TaskService.cancelChecksum`：中止后台线程，不保存任何校验值。
+    pub fn cancel_checksum(&self, id: i64) {
+        let job = self.checksum_jobs.lock().unwrap().remove(&id);
+        if let Some(job) = job {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        self.checksum_progress.lock().unwrap().remove(&id);
+        self.checksum_errors.lock().unwrap().remove(&id);
+    }
+
+    pub fn checksum_status(&self, id: i64) -> Value {
+        let task = self.tasks.lock().unwrap().get(&id).cloned();
+        let Some(task) = task else {
+            return json!({"success": false, "message": "任务不存在"});
+        };
+        let running = self
+            .checksum_jobs
+            .lock()
+            .map(|jobs| jobs.contains_key(&id))
+            .unwrap_or(false);
+        let progress = if running {
+            self.checksum_progress
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&id).copied())
+                .map(|value| json!(value))
+                .unwrap_or_else(|| json!(0))
+        } else {
+            Value::Null
+        };
+        let error = self
+            .checksum_errors
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&id).cloned())
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        let checksums = task
+            .checksums
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default();
+        json!({
+            "success": true,
+            "running": running,
+            "progress": progress,
+            "error": error,
+            "checksums": checksums,
+        })
     }
 
     pub fn list(&self) -> Value {
@@ -1175,7 +1383,9 @@ pub fn task_json(t: &Task) -> Value {
         "status": status_name(t.status.load(Ordering::Relaxed)),
         "statusCode": t.status.load(Ordering::Relaxed),
         "error": t.error.lock().unwrap().clone(),
-        "created": t.created, "category": t.category, "hasOptions": has_options, "segments": seg_json,
+        "created": t.created, "category": t.category,
+        "checksums": t.checksums.lock().map(|value| value.clone()).unwrap_or_default(),
+        "hasOptions": has_options, "segments": seg_json,
     })
 }
 
@@ -4081,6 +4291,34 @@ pub extern "C" fn qw_ghost_headers_presets_set(payload: *const c_char) -> *mut c
 }
 
 #[no_mangle]
+pub extern "C" fn qw_ghost_task_checksum_start(id: i64, algorithm: *const c_char) -> *mut c_char {
+    let algorithm = cstr(algorithm);
+    let Some(eng) = engine() else {
+        return to_c(json!({"success": false, "message": "引擎尚未初始化"}).to_string());
+    };
+    match eng.start_checksum(id, &algorithm) {
+        Ok(()) => to_c(json!({"success": true}).to_string()),
+        Err(message) => to_c(json!({"success": false, "message": message}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_task_checksum_cancel(id: i64) -> *mut c_char {
+    if let Some(eng) = engine() {
+        eng.cancel_checksum(id);
+    }
+    to_c(json!({"success": true}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_task_checksum_status(id: i64) -> *mut c_char {
+    let Some(eng) = engine() else {
+        return to_c(json!({"success": false, "message": "引擎尚未初始化"}).to_string());
+    };
+    to_c(eng.checksum_status(id).to_string())
+}
+
+#[no_mangle]
 pub extern "C" fn qw_ghost_general_config_get() -> *mut c_char {
     let config = engines::ghost::current_general_config();
     to_c(json!({"success": true, "config": config}).to_string())
@@ -5218,6 +5456,96 @@ mod tests {
             engines::ghost::current_general_config().max_reassign_size,
             512
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_checksum_computes_persists_and_reports_errors() {
+        let dir = std::env::temp_dir().join(format!("qwget-checksum-engine-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Arc::new(Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap());
+        let id = eng.add(
+            "http://test/a.bin",
+            dir.to_str().unwrap(),
+            "a.bin",
+            1,
+            "http",
+            "ghost",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        std::fs::write(dir.join("a.bin"), b"downloaded").unwrap();
+        task.total.store(10, Ordering::Relaxed);
+        task.done.store(10, Ordering::Relaxed);
+        task.status.store(3, Ordering::Relaxed);
+        eng.save(&task);
+
+        assert!(eng.start_checksum(id, "shake_128").is_err());
+        eng.start_checksum(id, "sha256").unwrap();
+        let mut finished = false;
+        for _ in 0..200 {
+            let status = eng.checksum_status(id);
+            if status["running"] == false && status["checksums"].get("sha256").is_some() {
+                finished = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(finished, "checksum worker did not finish");
+        let expected = "b7a8a844a613be796bc1892dc480f9d92c50d32a5713a87758e5c5addc4ec814";
+        assert_eq!(
+            task.checksums
+                .lock()
+                .unwrap()
+                .get("sha256")
+                .map(String::as_str),
+            Some(expected)
+        );
+        let status = eng.checksum_status(id);
+        assert_eq!(status["progress"], Value::Null);
+        assert_eq!(status["checksums"]["sha256"], expected);
+        assert_eq!(task_json(&task)["checksums"]["sha256"], expected);
+
+        // 校验值随任务表持久化，重开后仍保留。
+        let reopened = Arc::new(Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap());
+        let loaded = reopened.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(
+            loaded
+                .checksums
+                .lock()
+                .unwrap()
+                .get("sha256")
+                .map(String::as_str),
+            Some(expected)
+        );
+
+        // 缺失文件：后台报「无法读取文件：…」，不写入校验值。
+        let missing_id = eng.add(
+            "http://test/missing.bin",
+            dir.to_str().unwrap(),
+            "missing.bin",
+            1,
+            "http",
+            "ghost",
+        );
+        let missing = eng.tasks.lock().unwrap().get(&missing_id).cloned().unwrap();
+        missing.status.store(3, Ordering::Relaxed);
+        eng.start_checksum(missing_id, "md5").unwrap();
+        let mut reported = false;
+        for _ in 0..200 {
+            let status = eng.checksum_status(missing_id);
+            if status["running"] == false && !status["error"].is_null() {
+                assert!(status["error"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("无法读取文件："));
+                reported = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reported, "missing-file checksum error not reported");
+        assert!(missing.checksums.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

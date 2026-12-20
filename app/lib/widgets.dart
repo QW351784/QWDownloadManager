@@ -209,6 +209,7 @@ class TaskCard extends StatelessWidget {
   final VoidCallback onRemove;
   final VoidCallback? onEditOptions;
   final VoidCallback? onRelink;
+  final VoidCallback? onChecksum;
 
   const TaskCard({
     super.key, required this.name, required this.url, required this.progress,
@@ -218,6 +219,7 @@ class TaskCard extends StatelessWidget {
     required this.onPause, required this.onResume, required this.onOpenFolder, required this.onRemove,
     this.onEditOptions,
     this.onRelink,
+    this.onChecksum,
   });
 
   @override
@@ -264,6 +266,8 @@ class TaskCard extends StatelessWidget {
                   onTap: running ? onPause : onResume,
                 ),
               ],
+              if (onChecksum != null)
+                _MiniAction(icon: Icons.fingerprint_rounded, tip: '计算校验值', onTap: onChecksum!),
               if (onRelink != null)
                 _MiniAction(icon: Icons.link_rounded, tip: '更换链接', onTap: onRelink!),
               if (onEditOptions != null)

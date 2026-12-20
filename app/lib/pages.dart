@@ -227,6 +227,13 @@ class _HomePageState extends State<HomePage> {
         path.contains('playlist.json');
   }
 
+  Future<void> _showChecksumDialog(TaskItem t) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _ChecksumDialog(taskId: t.id, name: t.name, onChanged: _poll),
+    );
+  }
+
   void _pauseAll() {
     final running = _tasks.where((t) => t.running).toList();
     for (final t in running) { QwBridge.instance.pause(t.id); }
@@ -318,6 +325,7 @@ class _HomePageState extends State<HomePage> {
                           onEditOptions: t.engine == 'ghost' && !t.doneAll && _looksLikeManifest(t)
                               ? () => _editM3u8Options(t)
                               : null,
+                          onChecksum: t.doneAll ? () => _showChecksumDialog(t) : null,
                         ),
                       );
                     },
@@ -1215,6 +1223,136 @@ class _CompletedPageState extends State<CompletedPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ChecksumDialog extends StatefulWidget {
+  final int taskId;
+  final String name;
+  final VoidCallback onChanged;
+  const _ChecksumDialog({required this.taskId, required this.name, required this.onChanged});
+
+  @override
+  State<_ChecksumDialog> createState() => _ChecksumDialogState();
+}
+
+class _ChecksumDialogState extends State<_ChecksumDialog> {
+  static const _common = ['md5', 'sha1', 'sha256', 'sha512'];
+  Map<String, dynamic> _status = {'success': true, 'running': false, 'progress': null, 'error': null, 'checksums': {}};
+  String _message = '';
+  bool _wasRunning = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _timer = Timer.periodic(const Duration(milliseconds: 350), (_) => _refresh());
+  }
+
+  void _refresh() {
+    final r = QwBridge.instance.checksumStatus(widget.taskId);
+    if (!mounted || r['success'] != true) return;
+    final nowRunning = r['running'] == true;
+    setState(() {
+      _status = r;
+      if (!nowRunning) _message = '';
+    });
+    if (_wasRunning && !nowRunning) widget.onChanged();
+    _wasRunning = nowRunning;
+  }
+
+  void _start(String algorithm) {
+    final r = QwBridge.instance.checksumStart(widget.taskId, algorithm);
+    if (!mounted) return;
+    if (r['success'] == true) {
+      setState(() {
+        _message = '';
+        _status['running'] = true;
+        _status['progress'] = 0;
+        _status['error'] = null;
+      });
+      _wasRunning = true;
+    } else {
+      setState(() => _message = r['message']?.toString() ?? '启动校验失败');
+    }
+  }
+
+  void _cancel() {
+    QwBridge.instance.checksumCancel(widget.taskId);
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    if (_status['running'] == true) {
+      QwBridge.instance.checksumCancel(widget.taskId);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final running = _status['running'] == true;
+    final progress = (_status['progress'] as num?)?.toInt();
+    final error = _status['error']?.toString() ?? '';
+    final checksums = _status['checksums'] is Map
+        ? Map<String, dynamic>.from(_status['checksums'] as Map)
+        : <String, dynamic>{};
+    final entries = checksums.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return AlertDialog(
+      title: const Text('计算校验值'),
+      content: SizedBox(
+        width: 470,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(widget.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, runSpacing: 6, children: [
+            for (final algorithm in _common)
+              OutlinedButton(
+                onPressed: running ? null : () => _start(algorithm),
+                child: Text(algorithm.toUpperCase()),
+              ),
+            if (running) TextButton(onPressed: _cancel, child: const Text('取消计算')),
+          ]),
+          if (running) ...[
+            const SizedBox(height: 12),
+            LinearProgressIndicator(value: (progress ?? 0) / 100),
+            const SizedBox(height: 6),
+            Text('正在计算… ${progress ?? 0}%', style: const TextStyle(fontSize: 11.5)),
+          ],
+          if (error.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(error, style: const TextStyle(fontSize: 11.5, color: Color(0xFFE5484D))),
+          ],
+          if (_message.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(_message, style: const TextStyle(fontSize: 11.5, color: Color(0xFFE5484D))),
+          ],
+          if (entries.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('已保存校验值', style: TextStyle(fontSize: 11.5, color: dark ? Colors.white60 : Colors.black54)),
+            const SizedBox(height: 4),
+            for (final entry in entries)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(entry.key.toUpperCase(),
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                  SelectableText(entry.value.toString(),
+                      style: const TextStyle(fontSize: 10.5, fontFamily: 'monospace')),
+                ]),
+              ),
+          ],
+        ]),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
     );
   }
 }

@@ -6,6 +6,7 @@
 
 pub mod arxiv;
 pub mod category;
+pub mod checksum;
 pub mod ffmpeg;
 pub mod ffmpeg_container;
 pub mod filesystem;
@@ -38,6 +39,7 @@ pub use category::{
     parse_category_config_json, read_category_config_file, set_category_config_store_path,
     update_category_config, write_category_config_file, Category, CategoryConfig,
 };
+pub use checksum::{match_checksum, parse_checksum, to_checksum, ALGORITHMS, COMMON_ALGORITHMS};
 pub use ffmpeg::{
     build_asset_target, fetch_range, probe_container_index, to_resource_path, FFmpegConfig,
     FFmpegPack, FFmpegRelinkSource, FFmpegResourceStep, FFmpegRuntime, FFmpegStep, FFmpegTask,

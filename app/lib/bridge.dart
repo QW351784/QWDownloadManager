@@ -186,6 +186,9 @@ class QwBridge {
   _CancelD? _cancel;
   _IdD? _remove;
   _IdStrD? _relinkTask;
+  _IdStrD? _checksumStart;
+  _IdPtrD? _checksumCancel;
+  _IdPtrD? _checksumStatus;
   _LimitD? _limit;
   _I64D? _maxConcurrentDownloads;
   _StrD? _clipboard;
@@ -242,6 +245,9 @@ class QwBridge {
     _cancel = lib.lookupFunction<_CancelC, _CancelD>('qw_cancel_task');
     _remove = lib.lookupFunction<_IdC, _IdD>('qw_remove_task');
     _relinkTask = lib.lookupFunction<_IdStrC, _IdStrD>('qw_relink_task');
+    _checksumStart = lib.lookupFunction<_IdStrC, _IdStrD>('qw_ghost_task_checksum_start');
+    _checksumCancel = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_task_checksum_cancel');
+    _checksumStatus = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_task_checksum_status');
     _limit = lib.lookupFunction<_LimitC, _LimitD>('qw_set_speed_limit');
     _maxConcurrentDownloads = lib.lookupFunction<_I64C, _I64D>('qw_set_max_concurrent_downloads');
     _clipboard = lib.lookupFunction<_StrC, _StrD>('qw_clipboard_text');
@@ -537,6 +543,22 @@ class QwBridge {
       malloc.free(a);
     }
   }
+
+  Map<String, dynamic> checksumStart(int id, String algorithm) {
+    if (!open() || _checksumStart == null) return {'success': false};
+    final a = algorithm.toNativeUtf8();
+    try {
+      return _json(_checksumStart!(id, a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> checksumCancel(int id) =>
+      open() && _checksumCancel != null ? _json(_checksumCancel!(id)) : {'success': false};
+
+  Map<String, dynamic> checksumStatus(int id) =>
+      open() && _checksumStatus != null ? _json(_checksumStatus!(id)) : {'success': false};
 
   Map<String, dynamic> categoryConfigGet() =>
       open() && _categoryConfigGet != null ? _json(_categoryConfigGet!()) : {'success': false};
