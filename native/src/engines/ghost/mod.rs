@@ -29,6 +29,7 @@ pub mod parser_chain;
 pub mod runner;
 pub mod task;
 pub mod wrapped_link;
+pub mod yt_dlp;
 pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
