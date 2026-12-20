@@ -5,27 +5,48 @@
 //!
 //! 当前批次：HTTP 模型、响应读取句柄、FAT32/exFAT 预分配。
 
+pub mod ac3_reader;
+pub mod adts_reader;
 pub mod allocation;
+pub mod annexb_reader;
 pub mod audio_frames;
+pub mod box_buf;
 pub mod client;
+pub mod codec_boxes;
+pub mod container_writer;
 pub mod dash;
 pub mod dash_task;
 pub mod downloader;
+pub mod dts_inference;
+pub mod dts_reader;
+pub mod es_common;
+pub mod es_probe;
 pub mod ffmpeg_muxer;
+pub mod h264_reader;
+pub mod h265_reader;
 pub mod hls;
 pub mod hls_task;
 pub mod host;
+pub mod latm_reader;
 pub mod manifest;
 pub mod models;
 pub mod mp4_init_probe;
+pub mod mpeg_audio_reader;
 pub mod mpeg_crc32;
+pub mod mpeg_video_reader;
 pub mod mux_container;
 pub mod muxer;
+pub mod opus_reader;
+pub mod pes_assembler;
 pub mod playlist_folder;
 pub mod progress;
+pub mod remux_check;
 pub mod response;
 pub mod retriever;
 pub mod retry;
+pub mod sample_codec;
+pub mod sample_entries;
+pub mod sample_track;
 pub mod segment_probe;
 pub mod speed;
 pub mod state;
@@ -34,11 +55,21 @@ pub mod streaming_task;
 pub mod subtitle;
 pub mod subtitles;
 pub mod tail_racer;
+pub mod timeline;
+pub mod transmux_io;
+pub mod ts_demuxer;
 pub mod ts_merge;
+pub mod ts_types;
 pub mod ttml;
 
+pub use ac3_reader::Ac3Reader;
+pub use adts_reader::AdtsReader;
 pub use allocation::PartAllocation;
+pub use annexb_reader::{AnnexBHandler, AnnexBReader, NalDecision};
+pub use box_buf::{BoxBuf, TableOut};
 pub use client::ReqwestXdmClient;
+pub use codec_boxes::{CodecBoxes, EsdsRates};
+pub use container_writer::ContainerWriter;
 pub use dash::{
     parse_mpd_manifest, parse_xs_duration, DashSegment, MpdEntry, Representation, SegmentBudget,
     SubtitleTrack, XlinkResolver,
@@ -47,6 +78,10 @@ pub use dash_task::{
     dash_file_ext, dash_is_independent_segment, init_dash_download, make_dash_context,
     post_process_dash_chunks, DashInitInfo, DashTaskSpec,
 };
+pub use dts_reader::DtsReader;
+pub use es_common::{ByteArrayBuilder, ElementaryStreamReader, FrameClock, SampleSink, Vui};
+pub use h264_reader::H264Reader;
+pub use h265_reader::H265Reader;
 pub use hls::{
     parse_attributes, parse_master_playlist, parse_media_segments, resolve_uri, HlsKeyStore,
     HlsMasterPlaylist, HlsMediaSegment, HlsPlaylist, HlsPlaylistStore, HlsSubtitleTrack,
@@ -56,6 +91,7 @@ pub use hls_task::{
     make_hls_context, post_process_chunks, section_numbers, str_to_iv_bytes, unique_chunk_id,
     HlsInitError, HlsInitInfo, HlsInitOutcome, HlsPostProcessError, HlsTaskSpec,
 };
+pub use latm_reader::LatmReader;
 pub use manifest::{
     download_manifest_bytes, fetch_with_retry, FetchFailureFlags, FetchRetryOutcome,
     ManifestFetchResult, MAX_MANIFEST_BYTES,
@@ -67,7 +103,12 @@ pub use models::{
 pub use mp4_init_probe::{
     parse as parse_mp4_init, parse_sidx_box, segment_ranges, Mp4InitInfo, Sidx, SidxRef,
 };
+pub use mpeg_audio_reader::{parse_mpeg_audio_header, MpegAudioFrame, MpegAudioReader};
+pub use mpeg_video_reader::MpegVideoReader;
 pub use mux_container::MuxContainer;
+pub use remux_check::{
+    Check as RemuxCheckKind, Finding as RemuxFinding, RemuxCheck, RemuxCheckException,
+};
 pub use response::{HttpResponseMeta, HttpResponseReader};
 pub use retriever::{
     ChunkController, HttpChunkRetriever, RetrieverConfig, XdmClientError, XdmHttpClient,
@@ -76,6 +117,7 @@ pub use retry::{
     classify, is_link_expired_status, retry_after_ms, DownloadClock, DownloadError, PartRetry,
     RetryDecision, RetryTimings, Trouble,
 };
+pub use sample_entries::{AudioInfo, SampleEntries};
 pub use streaming::{
     DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG,
 };
@@ -92,14 +134,28 @@ pub const RACE_MAX_BYTES: i64 = 256 * 1024;
 /// 上游 `PartAllocation.MIN_BYTES` 的便捷别名。
 pub const MIN_SPLIT_BYTES: i64 = 256 * 1024;
 pub use audio_frames::{audio_frame_at, AudioFrame, AudioKind};
+pub use es_probe as es_probe_api;
 pub use ffmpeg_muxer::FFmpegMuxer;
 pub use mpeg_crc32::mpeg_crc32;
 pub use muxer::{Muxer, OutputKind, SegmentInfo};
+pub use opus_reader::{opus_packet_samples, OpusReader};
+pub use pes_assembler::PesAssembler;
 pub use playlist_folder::{PlaylistFolder, PlaylistSegment, ENTRY as PLAYLIST_ENTRY};
+pub use sample_codec::{Codec, DisplayMatrix};
+pub use sample_track::{upper_median, Sample, SampleSpill, SampleTable, Track};
 pub use segment_probe::{
     extension_of as segment_extension_of, foreign as segment_foreign,
     from_name as segment_from_name, locate as locate_segment, Container as SegmentContainer,
     Foreign as ForeignContainer, Located as SegmentLocation,
 };
 pub use streaming_task::StreamingDownloaderTask;
+pub use timeline::{
+    align_sections, assign_sample_durations, backward_jump, leading_window,
+    prepare as prepare_timeline, presentation_end, presentation_start, typical_step,
+};
+pub use transmux_io::{find_start_code, unescape_rbsp, ParsableBitArray, ParsableByteArray};
+pub use ts_demuxer::TsDemuxer;
 pub use ts_merge::{TsMerge, TsMergeInput};
+pub use ts_types::{
+    StreamMapping, StreamReader, StreamType, TimestampUnwrapper, UnsupportedCodecException,
+};
