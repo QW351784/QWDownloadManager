@@ -6,8 +6,10 @@
 
 pub mod arxiv;
 pub mod bili;
+pub mod bili_account;
 pub mod bili_config;
 pub mod bili_danmaku;
+pub mod bili_pack;
 pub mod bili_stream;
 pub mod bili_task;
 pub mod category;
@@ -45,6 +47,13 @@ pub use bili::{
     parse_qs_first, set_season_selection, set_video_selection, to_https, to_i64, url_host,
     url_path, url_query, BiliPage, BiliUrl, BilibiliParser, BILI_QUERY_KEYS, SHORT_LINK_HOSTS,
 };
+pub use bili_account::{
+    current_mixin_key, fetch_wbi_mixin_key, logout_request, params_to_query,
+    parse_account_info_payload, set_mixin_key, sign_wbi_params, sign_wbi_params_at, to_cookie,
+    to_mixin_key, BiliAccountInfo, BilibiliAccount, COOKIE_ORDER, LOGIN_INFO_API, LOGOUT_API,
+    MIXIN_KEY_ENC_TAB, QR_EXPIRED, QR_GENERATE_API, QR_LOGIN_FAILED, QR_LOGIN_SUCCESS, QR_POLL_API,
+    QR_POLL_INTERVAL, QR_SCANNED, QR_UNSCANNED,
+};
 pub use bili_config::{
     bili_config_to_json, current_bili_config, parse_bili_config_json, read_bili_config_file,
     set_bili_config_store_path, update_bili_config, write_bili_config_file, BiliConfig,
@@ -59,11 +68,16 @@ pub use bili_danmaku::{
     DANMAKU_SEG_API, FIXED_DURATION, MAX_CONCURRENCY, MAX_PROBE_SEGMENTS, SCROLL_DURATION,
     SEGMENT_SECONDS, TRACK_MARGIN_Y, TRACK_SLOT_HEIGHT,
 };
+pub use bili_pack::{
+    fetch_api, fetch_favorite, fetch_view, parse_bili_task, FAVORITE_LIST_API, PAGELIST_API,
+    SEASONS_ARCHIVES_API, VIEW_API,
+};
 pub use bili_stream::{
-    audio_tiers, build_size, current_audio_tier, current_video_tier, extract_header, match_audio,
-    match_stream, parse_dash, parse_segment_base_end_byte, probe_size, subtitle_choices, to_srt,
-    to_srt_time, to_stream_url, to_subtitle_url, video_tiers, ALL_DASH_STREAMS, CODEC_NAMES,
-    DEFAULT_REFERER,
+    audio_tiers, build_size, current_audio_tier, current_video_tier, extract_header, fetch_buvid,
+    fetch_playurl, fetch_subtitle_srt, fetch_subtitles, match_audio, match_stream,
+    open_player_client, parse_dash, parse_segment_base_end_byte, probe_size, query_subtitles,
+    subtitle_choices, to_srt, to_srt_time, to_stream_url, to_subtitle_url, video_tiers,
+    ALL_DASH_STREAMS, BUVID_API, CODEC_NAMES, DEFAULT_REFERER, PLAYER_API, PLAYURL_API,
 };
 pub use bili_task::{
     set_episode_title, set_file_name, set_page_part, set_time_ranges, stream_page,

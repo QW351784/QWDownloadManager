@@ -445,6 +445,327 @@ pub fn parse_segment_base_end_byte(streams: &[Value], url: &str) -> i64 {
     0
 }
 
+pub const PLAYURL_API: &str = "https://api.bilibili.com/x/player/wbi/playurl";
+pub const PLAYER_API: &str = "https://api.bilibili.com/x/player/wbi/v2";
+pub const BUVID_API: &str = "https://api.bilibili.com/x/frontend/finger/spi";
+
+fn player_client_with(referer: &str, cookie: &str) -> Result<reqwest::blocking::Client, TaskError> {
+    configure_ghost_client(reqwest::blocking::Client::builder())
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(60))
+        .default_headers({
+            let mut map = reqwest::header::HeaderMap::new();
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(referer) {
+                map.insert(reqwest::header::REFERER, value);
+            }
+            if !cookie.is_empty() {
+                if let Ok(value) = reqwest::header::HeaderValue::from_str(cookie) {
+                    map.insert(reqwest::header::COOKIE, value);
+                }
+            }
+            map
+        })
+        .build()
+        .map_err(|error| TaskError::new("Bilibili 取流请求失败").with_param("detail", error))
+}
+
+/// 对应上游 `stream.py::openPlayerClient`：附带 referer/cookie，Cookie 缺少 `buvid3` 时补申请。
+pub fn open_player_client(
+    headers: &HashMap<String, String>,
+) -> Result<(reqwest::blocking::Client, String), TaskError> {
+    let mut cookie = extract_header(headers, "cookie", "");
+    let referer = extract_header(headers, "referer", DEFAULT_REFERER);
+    let client = player_client_with(&referer, &cookie)?;
+    if !cookie.is_empty() && !cookie.to_ascii_lowercase().contains("buvid3=") {
+        let buvid = fetch_buvid(&client);
+        if !buvid.is_empty() {
+            cookie = format!("{cookie}; buvid3={buvid}");
+            let rebuilt = player_client_with(&referer, &cookie)?;
+            return Ok((rebuilt, cookie));
+        }
+    }
+    Ok((client, cookie))
+}
+
+/// 对应上游 `stream.py::fetchBuvid`：失败返回空串。
+pub fn fetch_buvid(client: &reqwest::blocking::Client) -> String {
+    let Ok(response) = client.get(BUVID_API).send() else {
+        return String::new();
+    };
+    let Ok(payload) = response.json::<Value>() else {
+        return String::new();
+    };
+    payload
+        .get("data")
+        .and_then(|data| data.get("b_3"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// 对应上游 `stream.py::querySubtitles`。
+pub fn query_subtitles(
+    client: &reqwest::blocking::Client,
+    cid: i64,
+    aid: i64,
+    bvid: &str,
+    sign_params: super::bili_danmaku::SignParams<'_>,
+) -> Result<Vec<Value>, TaskError> {
+    let mut params: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    params.insert("cid".to_string(), cid.to_string());
+    if aid > 0 {
+        params.insert("aid".to_string(), aid.to_string());
+    } else if !bvid.is_empty() {
+        params.insert("bvid".to_string(), bvid.to_string());
+    }
+    let signed = sign_params(params);
+    let url = format!(
+        "{PLAYER_API}?{}",
+        super::bili_account::params_to_query(&signed)
+    );
+    let response = client.get(&url).send().map_err(|error| {
+        TaskError::new("获取 Bilibili 字幕列表失败").with_param("detail", error)
+    })?;
+    let status = response.status();
+    if status.as_u16() == 412 {
+        return Err(TaskError::new(
+            "Bilibili 拦截了字幕请求（412 风控），请稍后再试",
+        ));
+    }
+    if !status.is_success() {
+        return Err(
+            TaskError::new("获取 Bilibili 字幕列表失败").with_param("status", status.as_u16())
+        );
+    }
+    let payload: Value = response.json().map_err(|error| {
+        TaskError::new("解析 Bilibili 字幕列表失败").with_param("detail", error)
+    })?;
+    let code = payload.get("code").and_then(Value::as_i64).unwrap_or(0);
+    if code != 0 {
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("获取 Bilibili 字幕列表失败");
+        return Err(TaskError::new(message));
+    }
+    let data = payload.get("data").unwrap_or(&Value::Null);
+    if let Some(resp_cid) = data.get("cid").and_then(Value::as_i64) {
+        if resp_cid != 0 && resp_cid != cid {
+            return Err(TaskError::new(format!(
+                "字幕响应 cid 不匹配: 期望 {cid}，实际 {resp_cid}"
+            )));
+        }
+    }
+    if aid > 0 {
+        if let Some(resp_aid) = data.get("aid").and_then(Value::as_i64) {
+            if resp_aid != 0 && resp_aid != aid {
+                return Err(TaskError::new(format!(
+                    "字幕响应 aid 不匹配: 期望 {aid}，实际 {resp_aid}"
+                )));
+            }
+        }
+    }
+    let resp_bvid = data.get("bvid").and_then(Value::as_str).unwrap_or("");
+    if !bvid.is_empty() && !resp_bvid.is_empty() && resp_bvid != bvid {
+        return Err(TaskError::new(format!(
+            "字幕响应 bvid 不匹配: 期望 {bvid}，实际 {resp_bvid}"
+        )));
+    }
+    let raw_list = data
+        .get("subtitle")
+        .and_then(|subtitle| subtitle.get("subtitles"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut subtitles = Vec::new();
+    for item in raw_list {
+        let lan = item.get("lan").and_then(Value::as_str).unwrap_or("");
+        let url = item
+            .get("subtitle_url")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if lan.is_empty() || url.is_empty() {
+            continue;
+        }
+        let lan_doc = item.get("lan_doc").and_then(Value::as_str).unwrap_or(lan);
+        let is_ai = item.get("type").and_then(Value::as_i64).unwrap_or(0) == 1;
+        subtitles.push(serde_json::json!({
+            "lan": lan,
+            "lan_doc": lan_doc,
+            "subtitle_url": to_subtitle_url(url),
+            "isAi": is_ai,
+        }));
+    }
+    Ok(subtitles)
+}
+
+/// 对应上游 `stream.py::fetchSubtitles`：未提供签名回调时即时请求 WBI 密钥。
+pub fn fetch_subtitles(
+    cid: i64,
+    aid: i64,
+    bvid: &str,
+    headers: &HashMap<String, String>,
+) -> Result<Vec<Value>, TaskError> {
+    let key = super::bili_account::fetch_wbi_mixin_key()?;
+    let sign = |params: std::collections::BTreeMap<String, String>| {
+        super::bili_account::sign_wbi_params(&params, &key)
+    };
+    let (client, _) = open_player_client(headers)?;
+    query_subtitles(&client, cid, aid, bvid, &sign)
+}
+
+/// 对应上游 `stream.py::fetchSubtitleSrt`。
+pub fn fetch_subtitle_srt(
+    url: &str,
+    headers: Option<&HashMap<String, String>>,
+) -> Result<String, TaskError> {
+    let url = to_subtitle_url(url);
+    if url.is_empty() {
+        return Ok(String::new());
+    }
+    let referer = headers
+        .map(|map| extract_header(map, "referer", DEFAULT_REFERER))
+        .unwrap_or_else(|| DEFAULT_REFERER.to_string());
+    let client = player_client_with(&referer, "")?;
+    let response = client
+        .get(&url)
+        .send()
+        .map_err(|error| TaskError::new("字幕下载失败").with_param("detail", error))?;
+    if !response.status().is_success() {
+        return Err(TaskError::new("字幕下载失败").with_param("status", response.status().as_u16()));
+    }
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("字幕下载失败").with_param("detail", error))?;
+    let body = payload
+        .get("body")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(to_srt(&body))
+}
+
+fn fetch_playurl_with_sign(
+    page: &mut BiliPage,
+    qn: i64,
+    headers: &HashMap<String, String>,
+    sign: super::bili_danmaku::SignParams<'_>,
+    audio_qn: i64,
+) -> Result<(Vec<i64>, Vec<String>, i64), TaskError> {
+    let (client, cookie) = open_player_client(headers)?;
+    if !cookie.is_empty() {
+        page.headers.insert("cookie".to_string(), cookie);
+    }
+    let mut params: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    params.insert("cid".to_string(), page.cid.to_string());
+    params.insert("qn".to_string(), qn.to_string());
+    params.insert("fnval".to_string(), ALL_DASH_STREAMS.to_string());
+    params.insert("fourk".to_string(), "1".to_string());
+    if !page.bvid.is_empty() {
+        params.insert("bvid".to_string(), page.bvid.clone());
+    }
+    let signed = sign(params);
+    let api_url = format!(
+        "{PLAYURL_API}?{}",
+        super::bili_account::params_to_query(&signed)
+    );
+    let response = client.get(&api_url).send().map_err(|error| {
+        TaskError::new("获取 Bilibili 音视频流失败").with_param("detail", error)
+    })?;
+    let status = response.status();
+    if status.as_u16() == 412 {
+        return Err(TaskError::new(
+            "Bilibili 拦截了取流请求（412 风控）。请稍后再试，登录 Cookie 建议带上 buvid3",
+        ));
+    }
+    if !status.is_success() {
+        return Err(
+            TaskError::new("获取 Bilibili 音视频流失败").with_param("status", status.as_u16())
+        );
+    }
+    let payload: Value = response.json().map_err(|error| {
+        TaskError::new("解析 Bilibili 取流响应失败").with_param("detail", error)
+    })?;
+    let code = payload.get("code").and_then(Value::as_i64).unwrap_or(0);
+    if code != 0 {
+        if qn != 80 {
+            return fetch_playurl_with_sign(page, 80, headers, sign, audio_qn);
+        }
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("获取 Bilibili 音视频流失败");
+        return Err(TaskError::new(message));
+    }
+    let page_data = payload.get("data").unwrap_or(&Value::Null);
+    let dash = page_data.get("dash").unwrap_or(&Value::Null);
+    let video_streams = dash
+        .get("video")
+        .and_then(Value::as_array)
+        .map(|items| !items.is_empty())
+        .unwrap_or(false);
+    if !video_streams && qn != 80 {
+        return fetch_playurl_with_sign(page, 80, headers, sign, audio_qn);
+    }
+    let accept_quality: Vec<i64> = page_data
+        .get("accept_quality")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().map(|value| to_i64(Some(value))).collect())
+        .unwrap_or_default();
+    let accept_description: Vec<String> = page_data
+        .get("accept_description")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|value| value.as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let alternative_quality = super::bili_config::current_bili_config().alternative_quality;
+    parse_dash(
+        page,
+        dash,
+        qn,
+        &accept_quality,
+        audio_qn,
+        &alternative_quality,
+    )?;
+    if page.subtitles.is_empty() {
+        let subtitles =
+            query_subtitles(&client, page.cid, page.aid, &page.bvid, sign).unwrap_or_default();
+        page.subtitles = subtitles;
+    }
+    Ok((accept_quality, accept_description, qn))
+}
+
+/// 对应上游 `stream.py::fetchPlayurl`：带 WBI 签名取流、DASH 解析和字幕列表回填；
+/// 非 80 画质失败或没有视频流时按上游回退到 qn=80。
+pub fn fetch_playurl(
+    page: &mut BiliPage,
+    qn: i64,
+    headers: &HashMap<String, String>,
+    sign_params: Option<super::bili_danmaku::SignParams<'_>>,
+    audio_qn: i64,
+) -> Result<(Vec<i64>, Vec<String>, i64), TaskError> {
+    let key = if sign_params.is_none() {
+        Some(super::bili_account::fetch_wbi_mixin_key()?)
+    } else {
+        None
+    };
+    let fallback = |params: std::collections::BTreeMap<String, String>| {
+        super::bili_account::sign_wbi_params(&params, key.as_deref().unwrap_or(""))
+    };
+    let sign: super::bili_danmaku::SignParams<'_> = match sign_params {
+        Some(callback) => callback,
+        None => &fallback,
+    };
+    fetch_playurl_with_sign(page, qn, headers, sign, audio_qn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
