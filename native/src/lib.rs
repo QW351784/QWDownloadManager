@@ -1469,16 +1469,36 @@ fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
                 .collect(),
             _ => engines::ghost::current_headers(),
         };
+    // 对应上游 `TaskOptions.fromOptions`：逐任务选项可覆盖 clientProfile / userAgent /
+    // sourceUserAgent / subworkerCount；未提供时沿用默认值（clientProfile 留空以便
+    // `toPresetOptions` 套用身份预设）。
+    let saved_str = |key: &str| -> Option<String> {
+        saved_value
+            .as_ref()
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string)
+    };
+    let client_profile = saved_str("clientProfile").unwrap_or_default();
+    let user_agent = saved_str("userAgent").unwrap_or_else(|| profile.user_agent.to_string());
+    let source_user_agent = saved_str("sourceUserAgent").unwrap_or_default();
+    let subworker_count = saved_value
+        .as_ref()
+        .and_then(|value| value.get("subworkerCount"))
+        .and_then(Value::as_i64)
+        .filter(|value| *value > 0)
+        .map(|value| value.clamp(1, 1024) as u16)
+        .unwrap_or_else(|| t.conns.min(profile.max_conns).max(1));
     let options = engines::ghost::TaskOptions {
         url: t.url.clone(),
         output_folder: PathBuf::from(&t.dir),
         headers,
-        // 与上游 TaskOptions 默认值一致：留空以便 `toPresetOptions` 按主机套用身份预设，
-        // 未命中预设时执行层按 `auto` 处理。
-        client_profile: String::new(),
-        user_agent: profile.user_agent.to_string(),
-        source_user_agent: String::new(),
-        subworker_count: t.conns.min(profile.max_conns).max(1),
+        client_profile,
+        user_agent,
+        source_user_agent,
+        subworker_count,
         file: None,
     };
     let config = ghost_parser_chain_config();
@@ -1919,7 +1939,7 @@ fn run_ghost_http_task(
     step.url = url.to_string();
     step.file_size = total as i64;
     step.can_use_range_requests = ranges && total > 0;
-    step.subworker_count = t.conns.min(profile.max_conns).max(1);
+    step.subworker_count = options.subworker_count.min(profile.max_conns).max(1);
     // 沿用解析链上已套用身份预设与任务保存请求头的选项（对应上游 buildStep）。
     step.headers = options.headers.clone();
     step.client_profile = options.client_profile.clone();
@@ -5459,6 +5479,57 @@ mod tests {
             assert!(headers
                 .iter()
                 .any(|(k, v)| k == "accept-language" && v == "zh-CN,zh;q=0.9"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghost_task_options_override_identity_and_subworker_count() {
+        let body: Vec<u8> = (0..9000u32).map(|i| (i % 239) as u8).collect();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (addr, stop, th) =
+            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-task-options-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/opts.bin"),
+            dir.to_str().unwrap(),
+            "opts.bin",
+            8,
+            "http",
+            "ghost",
+        );
+        eng.set_task_options(
+            id,
+            r#"{"clientProfile":"raw","userAgent":"CustomUA/9.9","sourceUserAgent":"SourceUA","subworkerCount":1}"#,
+        );
+        eng.start(id);
+        let mut status = 1;
+        let mut error = String::new();
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(100));
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            error = t.error.lock().unwrap().clone();
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "ghost task options failed: {error}");
+        assert_eq!(std::fs::read(dir.join("opts.bin")).unwrap(), body);
+        let log = captured.lock().unwrap().clone();
+        assert_eq!(log.len(), 2, "probe + one subworker request: {log:?}");
+        for headers in &log {
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| k == "user-agent" && v == "CustomUA/9.9"),
+                "custom userAgent missing in {headers:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
