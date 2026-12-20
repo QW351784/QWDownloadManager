@@ -380,6 +380,11 @@ impl Default for SampleTable {
 }
 
 impl SampleTable {
+    /// 底层采样表的稳定身份（克隆共享同一张表），用于按轨道对象身份建索引。
+    pub(crate) fn identity(&self) -> usize {
+        Rc::as_ptr(&self.inner) as usize
+    }
+
     pub fn new() -> Self {
         let inner = Rc::new(RefCell::new(SampleTableInner::new()));
         if let Some(scope) = SampleSpill::current() {
