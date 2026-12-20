@@ -12,6 +12,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::audio_frames::audio_frame_at;
+use super::es_common::SampleSink;
+use super::mp4_demuxer::Mp4Demuxer;
 use super::segment_probe::{locate, Container};
 
 pub const ENTRY: &str = "index.m3u8";
@@ -298,206 +300,35 @@ fn first_pts(file: &Path) -> Option<i64> {
     None
 }
 
-/// 轻量 fMP4 轨道采样时间收集，对应 `PlaylistFolder.fmp4Durations` 消费的 `Mp4Demuxer.tracks[0]`。
-struct Fmp4SampleTrack {
-    timescale: u32,
-    dts: Vec<i64>,
-}
+/// 与上游 `Mp4Demuxer(object : SampleSink { writeSampleData(...) = 0L })` 一致：丢弃采样负载。
+struct DiscardSamples;
 
-impl Fmp4SampleTrack {
-    fn new() -> Self {
-        Self {
-            timescale: 0,
-            dts: Vec::new(),
-        }
-    }
-
-    fn parse_segment(&mut self, file: &Path) {
-        let Ok(data) = fs::read(file) else {
-            return;
-        };
-        let mut pos = 0usize;
-        while pos + 8 <= data.len() {
-            let size = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-            let kind = &data[pos + 4..pos + 8];
-            let (header, box_size) = if size == 1 && pos + 16 <= data.len() {
-                let large =
-                    u64::from_be_bytes(data[pos + 8..pos + 16].try_into().unwrap()) as usize;
-                (16usize, large)
-            } else if size == 0 {
-                (8usize, data.len() - pos)
-            } else {
-                (8usize, size)
-            };
-            if box_size < header || pos + box_size > data.len() {
-                break;
-            }
-            let payload = &data[pos + header..pos + box_size];
-            match kind {
-                b"moov" => self.read_moov(payload),
-                b"moof" => self.read_moof(payload),
-                _ => {}
-            }
-            pos += box_size;
-        }
-    }
-
-    fn read_moov(&mut self, payload: &[u8]) {
-        let mut pos = 0usize;
-        while pos + 8 <= payload.len() {
-            let size = u32::from_be_bytes(payload[pos..pos + 4].try_into().unwrap()) as usize;
-            if size < 8 || pos + size > payload.len() {
-                break;
-            }
-            if &payload[pos + 4..pos + 8] == b"trak" {
-                self.read_trak(&payload[pos + 8..pos + size]);
-                break;
-            }
-            pos += size;
-        }
-    }
-
-    fn read_trak(&mut self, payload: &[u8]) {
-        let mut pos = 0usize;
-        while pos + 8 <= payload.len() {
-            let size = u32::from_be_bytes(payload[pos..pos + 4].try_into().unwrap()) as usize;
-            if size < 8 || pos + size > payload.len() {
-                break;
-            }
-            if &payload[pos + 4..pos + 8] == b"mdia" {
-                self.read_mdia(&payload[pos + 8..pos + size]);
-                return;
-            }
-            pos += size;
-        }
-    }
-
-    fn read_mdia(&mut self, payload: &[u8]) {
-        let mut pos = 0usize;
-        while pos + 8 <= payload.len() {
-            let size = u32::from_be_bytes(payload[pos..pos + 4].try_into().unwrap()) as usize;
-            if size < 8 || pos + size > payload.len() {
-                break;
-            }
-            if &payload[pos + 4..pos + 8] == b"mdhd" && size >= 8 + 12 {
-                let body = &payload[pos + 8..pos + size];
-                let version = body[0];
-                self.timescale = if version == 1 && body.len() >= 24 {
-                    u32::from_be_bytes(body[20..24].try_into().unwrap())
-                } else {
-                    u32::from_be_bytes(body[12..16].try_into().unwrap())
-                };
-                return;
-            }
-            pos += size;
-        }
-    }
-
-    fn read_moof(&mut self, payload: &[u8]) {
-        let mut pos = 0usize;
-        while pos + 8 <= payload.len() {
-            let size = u32::from_be_bytes(payload[pos..pos + 4].try_into().unwrap()) as usize;
-            if size < 8 || pos + size > payload.len() {
-                break;
-            }
-            if &payload[pos + 4..pos + 8] == b"traf" {
-                self.read_traf(&payload[pos + 8..pos + size]);
-            }
-            pos += size;
-        }
-    }
-
-    fn read_traf(&mut self, payload: &[u8]) {
-        let mut default_duration = 0u32;
-        let mut base_time: Option<i64> = None;
-        let mut pos = 0usize;
-        while pos + 8 <= payload.len() {
-            let size = u32::from_be_bytes(payload[pos..pos + 4].try_into().unwrap()) as usize;
-            if size < 8 || pos + size > payload.len() {
-                break;
-            }
-            let kind = &payload[pos + 4..pos + 8];
-            let body = &payload[pos + 8..pos + size];
-            match kind {
-                b"tfhd" if body.len() >= 8 => {
-                    let flags = ((body[1] as u32) << 16) | ((body[2] as u32) << 8) | body[3] as u32;
-                    if flags & 0x000008 != 0 && body.len() >= 12 {
-                        default_duration = u32::from_be_bytes(body[8..12].try_into().unwrap());
-                    }
-                }
-                b"tfdt" if body.len() >= 8 => {
-                    let version = body[0];
-                    base_time = Some(if version == 1 && body.len() >= 12 {
-                        u64::from_be_bytes(body[4..12].try_into().unwrap()) as i64
-                    } else {
-                        u32::from_be_bytes(body[4..8].try_into().unwrap()) as i64
-                    });
-                }
-                b"trun" if body.len() >= 8 => {
-                    let flags = ((body[1] as u32) << 16) | ((body[2] as u32) << 8) | body[3] as u32;
-                    let count = u32::from_be_bytes(body[4..8].try_into().unwrap()) as usize;
-                    let mut cursor = 8usize;
-                    if flags & 0x000001 != 0 {
-                        cursor += 4;
-                    }
-                    if flags & 0x000004 != 0 {
-                        cursor += 4;
-                    }
-                    let has_duration = flags & 0x000100 != 0;
-                    let has_size = flags & 0x000200 != 0;
-                    let has_flags = flags & 0x000400 != 0;
-                    let has_offset = flags & 0x000800 != 0;
-                    let per_sample = (has_duration as usize) * 4
-                        + (has_size as usize) * 4
-                        + (has_flags as usize) * 4
-                        + (has_offset as usize) * 4;
-                    let mut current =
-                        base_time.unwrap_or_else(|| self.dts.last().copied().unwrap_or(0));
-                    for _ in 0..count {
-                        if cursor + per_sample > body.len() {
-                            break;
-                        }
-                        let duration = if has_duration {
-                            let d =
-                                u32::from_be_bytes(body[cursor..cursor + 4].try_into().unwrap());
-                            cursor += 4;
-                            d
-                        } else {
-                            default_duration
-                        };
-                        if has_size {
-                            cursor += 4;
-                        }
-                        if has_flags {
-                            cursor += 4;
-                        }
-                        if has_offset {
-                            cursor += 4;
-                        }
-                        self.dts.push(current);
-                        current += duration as i64;
-                    }
-                    base_time = None;
-                }
-                _ => {}
-            }
-            pos += size;
-        }
+impl SampleSink for DiscardSamples {
+    fn write_sample_data(&mut self, _data: &[u8], _offset: usize, _length: usize) -> i64 {
+        0
     }
 }
 
 fn fmp4_durations(files: &[PathBuf], inits: &[bool]) -> Vec<f64> {
     let mut out = vec![0.0; files.len()];
-    let mut demux = Fmp4SampleTrack::new();
+    let mut demux = Mp4Demuxer::new(Box::new(DiscardSamples));
     let mut first_sample = vec![0usize; files.len()];
     for (index, file) in files.iter().enumerate() {
-        first_sample[index] = demux.dts.len();
-        demux.parse_segment(file);
+        first_sample[index] = demux
+            .tracks()
+            .into_iter()
+            .next()
+            .map(|track| track.samples.size())
+            .unwrap_or(0);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            demux.parse_segment(file, 0);
+        }));
     }
-    if demux.timescale == 0 {
+    let Some(track) = demux.tracks().into_iter().next() else {
         return out;
-    }
-    let samples = &demux.dts;
+    };
+    let samples = track.samples;
+    let count = samples.size();
     for index in 0..files.len() {
         if inits[index] {
             continue;
@@ -506,19 +337,18 @@ fn fmp4_durations(files: &[PathBuf], inits: &[bool]) -> Vec<f64> {
         let to = if index + 1 < files.len() {
             first_sample[index + 1]
         } else {
-            samples.len()
+            count
         };
-        if to < from + 1 {
+        if to < from + 1 || track.timescale <= 0 {
             continue;
         }
-        let end = if to < samples.len() {
-            samples[to]
+        let end = if to < count {
+            samples.dts(to)
         } else {
-            let last = samples[to - 1];
-            let prev = samples[from.max(to.saturating_sub(2))];
-            last + (last - prev).max(0)
+            let last = samples.dts(to - 1);
+            last + (last - samples.dts(from.max(to - 2))).max(0)
         };
-        out[index] = (end - samples[from]) as f64 / demux.timescale as f64;
+        out[index] = (end - samples.dts(from)) as f64 / track.timescale as f64;
     }
     out
 }
@@ -727,6 +557,139 @@ mod tests {
         assert!(playlist.contains("#EXT-X-MAP:URI=\"video_00000.mp4\"\n"));
         assert!(playlist.contains("#EXTINF:1.250,\nvideo_00001.m4s\n"));
         assert!(!playlist.contains("#EXTINF:0.000"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn fmp4_init() -> Vec<u8> {
+        use crate::engines::xdm::box_buf::BoxBuf;
+        use crate::engines::xdm::sample_codec::DisplayMatrix;
+        let mut b = BoxBuf::new();
+        b.boxed("ftyp", |b| {
+            b.fourcc("isom");
+            b.u32(0);
+            b.fourcc("isom");
+        });
+        b.boxed("moov", |b| {
+            b.boxed("mvhd", |b| {
+                b.full_box_header(0, 0);
+                b.u32(0);
+                b.u32(0);
+                b.u32(1000);
+                b.u32(0);
+                for _ in 0..80 {
+                    b.u32(0);
+                }
+            });
+            b.boxed("mvex", |b| {
+                b.boxed("trex", |b| {
+                    b.full_box_header(0, 0);
+                    b.u32(1);
+                    b.u32(1);
+                    b.u32(3000);
+                    b.u32(4);
+                    b.u32(0);
+                });
+            });
+            b.boxed("trak", |b| {
+                b.boxed("tkhd", |b| {
+                    b.full_box_header(0, 3);
+                    for _ in 0..4 {
+                        b.u32(1);
+                    }
+                    for _ in 0..4 {
+                        b.u32(0);
+                    }
+                    for _ in 0..4 {
+                        b.u16(0);
+                    }
+                    for v in DisplayMatrix::UNITY {
+                        b.u32(v as u32 as i64);
+                    }
+                    b.u32((320u32 << 16) as i64);
+                    b.u32((240u32 << 16) as i64);
+                });
+                b.boxed("mdia", |b| {
+                    b.boxed("mdhd", |b| {
+                        b.full_box_header(0, 0);
+                        b.u32(0);
+                        b.u32(0);
+                        b.u32(90000);
+                        b.u32(0);
+                        b.u16(0x55c4);
+                        b.u16(0);
+                    });
+                    b.boxed("hdlr", |b| {
+                        b.full_box_header(0, 0);
+                        b.u32(0);
+                        b.fourcc("vide");
+                        b.u32(0);
+                        b.u32(0);
+                        b.u32(0);
+                        b.fourcc("VideoHandler");
+                        b.u8(0);
+                    });
+                    b.boxed("minf", |b| {
+                        b.boxed("stbl", |b| {
+                            b.boxed("stsd", |b| {
+                                b.full_box_header(0, 0);
+                                b.u32(1);
+                                b.bytes(&[
+                                    0, 0, 0, 16, b'a', b'v', b'c', b'1', 0, 0, 0, 0, 0, 0, 0, 0,
+                                ]);
+                            });
+                        });
+                    });
+                });
+            });
+        });
+        b.to_byte_array()
+    }
+
+    fn fmp4_media(tfdt: i64, sample_count: usize, payload: &[u8]) -> Vec<u8> {
+        use crate::engines::xdm::box_buf::BoxBuf;
+        let build_moof = |offset: usize| {
+            let mut b = BoxBuf::new();
+            b.boxed("moof", |b| {
+                b.boxed("traf", |b| {
+                    b.boxed("tfhd", |b| {
+                        b.full_box_header(0, 0x020000);
+                        b.u32(1);
+                    });
+                    b.boxed("tfdt", |b| {
+                        b.full_box_header(0, 0);
+                        b.u32(tfdt);
+                    });
+                    b.boxed("trun", |b| {
+                        b.full_box_header(0, 0x000001);
+                        b.u32(sample_count as i64);
+                        b.u32_i(offset as i32);
+                    });
+                });
+            });
+            b.to_byte_array()
+        };
+        let moof = build_moof(0);
+        let mut moof = build_moof(moof.len() + 8);
+        moof.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        moof.extend_from_slice(b"mdat");
+        moof.extend_from_slice(payload);
+        moof
+    }
+
+    #[test]
+    fn fmp4_durations_use_mp4_demuxer_sample_times() {
+        let root = temp_root("fmp4-durations");
+        let init_path = root.join("init.mp4");
+        let first = root.join("seg1.m4s");
+        let second = root.join("seg2.m4s");
+        fs::write(&init_path, fmp4_init()).unwrap();
+        fs::write(&first, fmp4_media(9000, 2, &[1, 2, 3, 4, 5, 6, 7, 8])).unwrap();
+        fs::write(&second, fmp4_media(15000, 2, &[1, 2, 3, 4, 5, 6, 7, 8])).unwrap();
+        let files = vec![init_path, first, second];
+        let durations = fmp4_durations(&files, &[true, false, false]);
+        assert_eq!(durations[0], 0.0);
+        assert!((durations[1] - 6000.0 / 90000.0).abs() < 1e-9);
+        assert!((durations[2] - 6000.0 / 90000.0).abs() < 1e-9);
         let _ = fs::remove_dir_all(&root);
     }
 
