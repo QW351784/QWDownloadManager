@@ -19,7 +19,9 @@ use url::Url;
 
 use super::filesystem::to_safe_filename;
 use super::http::{HttpTaskStep, UNKNOWN};
-use super::task::{to_task_error, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskOptions};
+use super::task::{
+    to_task_error, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskOptions, TaskStatus,
+};
 
 pub const DOWNLOADABLE_EXTENSIONS: &[&str] = &[
     ".mp4",
@@ -444,6 +446,174 @@ pub struct BuiltHttpTask {
     pub step: HttpTaskStep,
 }
 
+/// `HttpTask.relink` 可接受的新任务来源：普通 HTTP / GitHub / ZIP / FFmpeg。
+/// 对应上游 `if newTask.packId not in {"http", "github", "zip", "ffmpeg"}` 及
+/// `type(new) is not HttpTaskStep` 时的字段转换。
+pub trait HttpRelinkSource {
+    fn http_relink_pack_id(&self) -> &str;
+    fn http_relink_url(&self) -> &str;
+    fn http_relink_file_size(&self) -> u64;
+    fn http_relink_can_use_range(&self) -> bool;
+    /// 产出绑定到旧任务前的 `HttpTaskStep`；非 HttpTaskStep 来源在这里按上游转换。
+    fn http_relink_step(&self, old_step_index: i32) -> HttpTaskStep;
+}
+
+impl HttpRelinkSource for BuiltHttpTask {
+    fn http_relink_pack_id(&self) -> &str {
+        &self.task.pack_id
+    }
+
+    fn http_relink_url(&self) -> &str {
+        &self.task.url
+    }
+
+    fn http_relink_file_size(&self) -> u64 {
+        self.step.file_size.max(0) as u64
+    }
+
+    fn http_relink_can_use_range(&self) -> bool {
+        self.step.can_use_range_requests
+    }
+
+    fn http_relink_step(&self, _old_step_index: i32) -> HttpTaskStep {
+        self.step.clone()
+    }
+}
+
+impl HttpRelinkSource for super::github::GitHubTask {
+    fn http_relink_pack_id(&self) -> &str {
+        &self.task.pack_id
+    }
+
+    fn http_relink_url(&self) -> &str {
+        &self.task.url
+    }
+
+    fn http_relink_file_size(&self) -> u64 {
+        self.step.step.file_size.max(0) as u64
+    }
+
+    fn http_relink_can_use_range(&self) -> bool {
+        self.step.step.can_use_range_requests
+    }
+
+    fn http_relink_step(&self, _old_step_index: i32) -> HttpTaskStep {
+        self.step.step.clone()
+    }
+}
+
+impl HttpRelinkSource for super::zip::ZipTask {
+    fn http_relink_pack_id(&self) -> &str {
+        &self.task.pack_id
+    }
+
+    fn http_relink_url(&self) -> &str {
+        &self.task.url
+    }
+
+    fn http_relink_file_size(&self) -> u64 {
+        self.archive_step.file_size.max(0) as u64
+    }
+
+    fn http_relink_can_use_range(&self) -> bool {
+        self.archive_step.can_use_range_requests
+    }
+
+    fn http_relink_step(&self, old_step_index: i32) -> HttpTaskStep {
+        let source = &self.archive_step;
+        let mut step = HttpTaskStep::new(old_step_index);
+        step.url = source.url.clone();
+        step.file_size = source.file_size;
+        step.headers = source.headers.clone();
+        step.client_profile = source.client_profile.clone();
+        step.user_agent = source.user_agent.clone();
+        step.subworker_count = source.subworker_count;
+        step.can_use_range_requests = source.can_use_range_requests;
+        step.last_modified = source.last_modified.clone();
+        step
+    }
+}
+
+impl HttpRelinkSource for super::ffmpeg::FFmpegTask {
+    fn http_relink_pack_id(&self) -> &str {
+        &self.task.pack_id
+    }
+
+    fn http_relink_url(&self) -> &str {
+        &self.task.url
+    }
+
+    fn http_relink_file_size(&self) -> u64 {
+        self.video_step.http.file_size.max(0) as u64
+    }
+
+    fn http_relink_can_use_range(&self) -> bool {
+        self.video_step.http.can_use_range_requests
+    }
+
+    fn http_relink_step(&self, old_step_index: i32) -> HttpTaskStep {
+        let source = &self.video_step.http;
+        let mut step = HttpTaskStep::new(old_step_index);
+        step.url = source.url.clone();
+        step.file_size = source.file_size;
+        step.headers = source.headers.clone();
+        step.client_profile = source.client_profile.clone();
+        step.user_agent = source.user_agent.clone();
+        step.subworker_count = source.subworker_count;
+        step.can_use_range_requests = source.can_use_range_requests;
+        step.last_modified = source.last_modified.clone();
+        step
+    }
+}
+
+impl BuiltHttpTask {
+    /// 对应上游 `features/http_pack/task.py::HttpTask.relink`：
+    /// 仅允许 http/github/zip/ffmpeg 且支持 Range、大小与原任务一致的新链接；
+    /// 继承旧步骤状态（运行/失败降为暂停）与进度，保留旧任务名/输出目录，切换到新 URL。
+    pub fn relink<T: HttpRelinkSource>(&mut self, new_task: &T) -> Result<(), TaskError> {
+        let pack_id = new_task.http_relink_pack_id();
+        if !matches!(pack_id, "http" | "github" | "zip" | "ffmpeg") {
+            return Err(TaskError::new("该链接不能用于更换"));
+        }
+        let old_base = self.step.base.clone();
+        if !new_task.http_relink_can_use_range() {
+            return Err(TaskError::new("该链接不能用于更换"));
+        }
+        if self.task.file_size == 0 || new_task.http_relink_file_size() != self.task.file_size {
+            return Err(TaskError::new("新链接的内容与原任务不同，请重新添加任务"));
+        }
+
+        let mut step = new_task.http_relink_step(old_base.step_index);
+        step.base.status = if matches!(old_base.status, TaskStatus::Running | TaskStatus::Failed) {
+            TaskStatus::Paused
+        } else {
+            old_base.status
+        };
+        step.base.error = if step.base.status == TaskStatus::Paused {
+            None
+        } else {
+            old_base.error.clone()
+        };
+        step.base.progress = old_base.progress;
+        step.base.received_bytes = old_base.received_bytes;
+        step.base.speed = 0;
+        // 上游 `new._bindTask(self)`：输出路径改绑到原任务（原文件名/目录）。
+        step.task_output_path = self.task.output_path();
+        step.base.output_path = step.output_path().to_string_lossy().into_owned();
+
+        self.step = step;
+        self.task.url = new_task.http_relink_url().to_string();
+        self.task.pack_id = if pack_id == "github" {
+            "github".to_string()
+        } else {
+            "http".to_string()
+        };
+        self.task.steps = vec![self.step.base.clone()];
+        self.task.update_status();
+        Ok(())
+    }
+}
+
 /// 对应 `features/http_pack/pack.py::buildTask`（options.file 必须已探测）。
 pub fn build_task(options: &TaskOptions) -> Result<BuiltHttpTask, TaskError> {
     let file = options
@@ -456,6 +626,7 @@ pub fn build_task(options: &TaskOptions) -> Result<BuiltHttpTask, TaskError> {
     let mut step = build_step(1, &options.url, options, Some(file));
     step.task_output_path = task.output_path();
     step.base.output_path = step.output_path().to_string_lossy().to_string();
+    step.base.can_pause = step.can_pause();
     task.steps.push(step.base.clone());
     task.update_status();
     Ok(BuiltHttpTask { task, step })
@@ -502,6 +673,7 @@ pub fn build_resource_task(options: &ResourceTaskOptions) -> Result<BuiltHttpTas
     let mut step = build_step(1, &options.base.url, &options.base, Some(&file));
     step.task_output_path = task.output_path();
     step.base.output_path = step.output_path().to_string_lossy().to_string();
+    step.base.can_pause = step.can_pause();
     task.steps.push(step.base.clone());
     task.update_status();
     Ok(BuiltHttpTask { task, step })
@@ -651,5 +823,79 @@ mod tests {
         assert!(built.step.can_use_range_requests);
         assert_eq!(built.step.last_modified, "Wed, 01 Jan 2025 00:00:00 GMT");
         assert_eq!(built.task.steps.len(), 1);
+    }
+
+    fn built_task(url: &str, size: u64, ranges: bool, headers: &[(&str, &str)]) -> BuiltHttpTask {
+        let mut options = TaskOptions::new(url);
+        options.output_folder = std::path::PathBuf::from("/downloads");
+        for (key, value) in headers {
+            options.headers.insert((*key).into(), (*value).into());
+        }
+        options.client_profile = "chrome124".into();
+        options.subworker_count = 6;
+        options.file = Some(RemoteFile::new(
+            "original.bin",
+            size,
+            ranges,
+            "Wed, 01 Jan 2025 00:00:00 GMT",
+            "application/octet-stream",
+        ));
+        build_task(&options).unwrap()
+    }
+
+    #[test]
+    fn relink_same_file_updates_url_and_inherits_progress() {
+        let mut task = built_task("https://old.example/a.bin", 1000, true, &[("X-Old", "1")]);
+        task.step.base.status = TaskStatus::Running;
+        task.step.base.progress = 42.0;
+        task.step.base.received_bytes = 420;
+        let new_task = built_task("https://new.example/b.bin", 1000, true, &[("X-New", "2")]);
+        task.relink(&new_task).unwrap();
+        assert_eq!(task.task.url, "https://new.example/b.bin");
+        assert_eq!(task.task.name, "original.bin");
+        assert_eq!(
+            task.task.output_folder,
+            std::path::PathBuf::from("/downloads")
+        );
+        assert_eq!(task.task.pack_id, "http");
+        assert_eq!(task.step.url, "https://new.example/b.bin");
+        assert_eq!(
+            task.step.headers.get("X-New").map(String::as_str),
+            Some("2")
+        );
+        assert_eq!(task.step.client_profile, "chrome124");
+        assert_eq!(task.step.subworker_count, 6);
+        assert_eq!(task.step.base.status, TaskStatus::Paused);
+        assert_eq!(task.step.base.progress, 42.0);
+        assert_eq!(task.step.base.received_bytes, 420);
+        assert_eq!(task.step.task_output_path, task.task.output_path());
+        assert_eq!(
+            task.step.base.output_path,
+            task.task.output_path().to_string_lossy()
+        );
+        assert_eq!(task.task.status, TaskStatus::Paused);
+        assert_eq!(task.task.steps[0].status, TaskStatus::Paused);
+    }
+
+    #[test]
+    fn relink_rejects_size_and_range_and_pack_mismatch() {
+        let mut task = built_task("https://old.example/a.bin", 1000, true, &[]);
+        let smaller = built_task("https://new.example/a.bin", 500, true, &[]);
+        assert_eq!(
+            task.relink(&smaller).unwrap_err().message,
+            "新链接的内容与原任务不同，请重新添加任务"
+        );
+        let no_range = built_task("https://new.example/a.bin", 1000, false, &[]);
+        assert_eq!(
+            task.relink(&no_range).unwrap_err().message,
+            "该链接不能用于更换"
+        );
+        let mut unsupported = built_task("https://new.example/a.bin", 1000, true, &[]);
+        unsupported.task.pack_id = "ftp".into();
+        assert_eq!(
+            task.relink(&unsupported).unwrap_err().message,
+            "该链接不能用于更换"
+        );
+        assert_eq!(task.task.url, "https://old.example/a.bin");
     }
 }

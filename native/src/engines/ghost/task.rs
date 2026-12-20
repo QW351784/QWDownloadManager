@@ -712,8 +712,51 @@ impl Task {
         }
     }
 
-    pub fn relink(&self, _new_task: &Task) -> Result<(), TaskError> {
-        Err(TaskError::new("该链接不能用于更换"))
+    /// 模型层 relink；HTTP 执行步骤的完整切换见 `pack.rs::BuiltHttpTask::relink`。
+    pub fn relink(&mut self, new_task: &Task) -> Result<(), TaskError> {
+        if !matches!(
+            new_task.pack_id.as_str(),
+            "http" | "github" | "zip" | "ffmpeg"
+        ) {
+            return Err(TaskError::new("该链接不能用于更换"));
+        }
+        let old = self
+            .steps
+            .first()
+            .cloned()
+            .ok_or_else(|| TaskError::new("该链接不能用于更换"))?;
+        let new = new_task
+            .steps
+            .first()
+            .cloned()
+            .ok_or_else(|| TaskError::new("该链接不能用于更换"))?;
+        if !new.can_pause {
+            return Err(TaskError::new("该链接不能用于更换"));
+        }
+        if self.file_size == 0 || new_task.file_size != self.file_size {
+            return Err(TaskError::new("新链接的内容与原任务不同，请重新添加任务"));
+        }
+        let mut new = new;
+        new.status = if matches!(old.status, TaskStatus::Running | TaskStatus::Failed) {
+            TaskStatus::Paused
+        } else {
+            old.status
+        };
+        new.progress = old.progress;
+        new.received_bytes = old.received_bytes;
+        new.speed = 0;
+        if new.status == TaskStatus::Paused {
+            new.error = None;
+        }
+        self.url = new_task.url.clone();
+        self.pack_id = if new_task.pack_id == "github" {
+            "github".to_string()
+        } else {
+            "http".to_string()
+        };
+        self.steps[0] = new;
+        self.update_status();
+        Ok(())
     }
 }
 
@@ -762,6 +805,46 @@ mod tests {
         let (progress, _, received) = task.current_snapshot();
         assert_eq!(progress, 50.0);
         assert_eq!(received, 0);
+    }
+
+    #[test]
+    fn model_relink_updates_url_pack_and_status() {
+        let mut task = Task::new("old.bin", "https://old.example/a.bin", "http");
+        task.file_size = 1000;
+        let mut old_step = step(1, TaskStatus::Failed);
+        old_step.progress = 35.0;
+        old_step.received_bytes = 350;
+        task.add_step(old_step);
+        let mut new_task = Task::new("new.bin", "https://new.example/a.bin", "github");
+        new_task.file_size = 1000;
+        let mut new_step = step(1, TaskStatus::Waiting);
+        new_step.can_pause = true;
+        new_task.add_step(new_step);
+        task.relink(&new_task).unwrap();
+        assert_eq!(task.url, "https://new.example/a.bin");
+        assert_eq!(task.pack_id, "github");
+        assert_eq!(task.steps[0].status, TaskStatus::Paused);
+        assert_eq!(task.steps[0].progress, 35.0);
+        assert_eq!(task.steps[0].received_bytes, 350);
+        assert_eq!(task.status, TaskStatus::Paused);
+    }
+
+    #[test]
+    fn model_relink_rejects_other_file_and_unsupported_pack() {
+        let mut task = Task::new("old.bin", "https://old.example/a.bin", "http");
+        task.file_size = 1000;
+        task.add_step(step(1, TaskStatus::Waiting));
+        let mut other = Task::new("other.bin", "https://new.example/a.bin", "http");
+        other.file_size = 999;
+        other.add_step(step(1, TaskStatus::Waiting));
+        assert_eq!(
+            task.relink(&other).unwrap_err().message,
+            "新链接的内容与原任务不同，请重新添加任务"
+        );
+        let mut ftp = Task::new("ftp.bin", "ftp://example.com/a", "ftp");
+        ftp.file_size = 1000;
+        ftp.add_step(step(1, TaskStatus::Waiting));
+        assert_eq!(task.relink(&ftp).unwrap_err().message, "该链接不能用于更换");
     }
 
     #[test]

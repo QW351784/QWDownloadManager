@@ -4911,6 +4911,47 @@ mod tests {
     }
 
     #[test]
+    fn ghost_http_relink_downloads_same_file_from_new_url() {
+        use engines::ghost::{build_task, RemoteFile, RunHooks, TaskOptions, TaskStatus};
+        let body = vec![b'R'; 4096];
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (old_addr, old_stop, old_th) = serve_ghost_range_body(body.clone());
+        let (new_addr, new_stop, new_th) =
+            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-relink-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let make = |addr: &str| {
+            let mut options = TaskOptions::new(format!("{addr}/same.bin"));
+            options.output_folder = dir.clone();
+            options.file = Some(RemoteFile::new(
+                "same.bin",
+                body.len() as u64,
+                true,
+                "",
+                "application/octet-stream",
+            ));
+            build_task(&options).unwrap()
+        };
+        let mut old_task = make(&old_addr);
+        let new_task = make(&new_addr);
+        old_task.relink(&new_task).unwrap();
+        assert_eq!(old_task.task.url, new_task.task.url);
+        assert_eq!(old_task.step.base.status, TaskStatus::Waiting);
+        let outcome = old_task.step.run(RunHooks::default()).unwrap();
+        assert_eq!(outcome, engines::ghost::RunOutcome::Completed);
+        assert_eq!(std::fs::read(dir.join("same.bin")).unwrap(), body);
+        assert!(
+            !captured.lock().unwrap().is_empty(),
+            "download should hit the new URL after relink"
+        );
+        old_stop.store(true, Ordering::Relaxed);
+        new_stop.store(true, Ordering::Relaxed);
+        let _ = old_th.join();
+        let _ = new_th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ghost_chain_runs_zip_parser_and_downloads_archive() {
         use std::io::Write as _;
         use zip::write::SimpleFileOptions;

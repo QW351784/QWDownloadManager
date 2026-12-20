@@ -837,6 +837,7 @@ impl ZipTask {
     }
 
     fn sync_base(&mut self) {
+        self.archive_step.base.can_pause = self.archive_step.can_pause();
         self.archive_step.task_output_path = self.output_path();
         self.archive_step.base.output_path = self
             .archive_step
