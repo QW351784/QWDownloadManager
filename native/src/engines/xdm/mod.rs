@@ -56,6 +56,7 @@ pub mod sample_track;
 pub mod segment_probe;
 pub mod speed;
 pub mod state;
+pub mod stream_select;
 pub mod streaming;
 pub mod streaming_task;
 pub mod subtitle;
@@ -160,6 +161,9 @@ pub use segment_probe::{
     extension_of as segment_extension_of, foreign as segment_foreign,
     from_name as segment_from_name, locate as locate_segment, Container as SegmentContainer,
     Foreign as ForeignContainer, Located as SegmentLocation,
+};
+pub use stream_select::{
+    detect_stream_type, select_dash, select_hls, DashSelection, HlsSelection, StreamKind,
 };
 pub use streaming_task::StreamingDownloaderTask;
 pub use timeline::{

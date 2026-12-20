@@ -50,6 +50,8 @@ pub struct Task {
     pub status: AtomicU8, // 0 queued 1 running 2 paused 3 done 4 error 5 canceled
     pub speed: AtomicU64,
     pub error: Mutex<String>,
+    /// 发布后实际文件名（容器改写扩展名、播放列表文件夹等）；None 时用创建时的 `name`。
+    pub resolved_name: Mutex<Option<String>>,
     /// 逐任务选项（JSON 文本）；当前用于 Ghost m3u8_pack 的轨道/字幕/裁剪/解密/直播等草稿选项。
     pub options: Mutex<String>,
     /// 上游 `Task.category`：Ghost 分类 id，空串表示未匹配/未启用。
@@ -61,6 +63,21 @@ pub struct Task {
     pub pause: AtomicBool,
     pub created: i64,
     pub handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Task {
+    /// 当前显示/发布文件名：成功提交后的实际文件名优先，否则是创建时的名字。
+    pub fn output_name(&self) -> String {
+        self.resolved_name
+            .lock()
+            .ok()
+            .and_then(|value| value.clone())
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    pub fn set_output_name(&self, name: impl Into<String>) {
+        *self.resolved_name.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.into());
+    }
 }
 
 pub struct Engine {
@@ -336,6 +353,7 @@ impl Engine {
                 status: AtomicU8::new(st),
                 speed: AtomicU64::new(0),
                 error: Mutex::new(String::new()),
+                resolved_name: Mutex::new(None),
                 options: Mutex::new(options),
                 category,
                 checksums: Mutex::new(parsed_checksums),
@@ -386,7 +404,7 @@ impl Engine {
             rusqlite::params![
                 t.total.load(Ordering::Relaxed) as i64,
                 t.status.load(Ordering::Relaxed) as i64,
-                t.name,
+                t.output_name(),
                 t.dir,
                 t.conns as i64,
                 t.engine,
@@ -523,6 +541,7 @@ impl Engine {
             status: AtomicU8::new(0),
             speed: AtomicU64::new(0),
             error: Mutex::new(String::new()),
+            resolved_name: Mutex::new(None),
             options: Mutex::new(String::new()),
             category,
             checksums: Mutex::new(BTreeMap::new()),
@@ -790,6 +809,7 @@ impl Engine {
             status: AtomicU8::new(new_status),
             speed: AtomicU64::new(0),
             error: Mutex::new(error),
+            resolved_name: Mutex::new(Some(task.output_name())),
             // 上游 `task.relink(newTask)` 用新解析出的步骤（默认当前请求头/身份预设）
             // 替换旧步骤，这里清空旧任务选项以恢复默认值。
             options: Mutex::new(String::new()),
@@ -1377,7 +1397,7 @@ pub fn task_json(t: &Task) -> Value {
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false);
     json!({
-        "id": t.id, "url": t.url, "dir": t.dir, "name": t.name, "conns": t.conns,
+        "id": t.id, "url": t.url, "dir": t.dir, "name": t.output_name(), "conns": t.conns,
         "kind": t.kind, "engine": t.engine, "total": total, "done": done,
         "speed": speed, "eta": eta,
         "status": status_name(t.status.load(Ordering::Relaxed)),
@@ -2782,6 +2802,126 @@ fn xdm_task_info_from_task(t: &Task, max_piece: i32) -> engines::xdm::host::Http
     }
 }
 
+/// 上游 `partFileName(id)`（XDM `downloaders/Models.kt`）：流式输出的部分文件名。
+fn xdm_part_file_name(id: i64) -> String {
+    format!(".{:x}.xdm-part", id as u64)
+}
+
+/// 上游 `FileNameHelper.getExtension(file)`：含点扩展名；没有前置字符的点返回空。
+fn xdm_name_extension(file: &str) -> String {
+    match file.rfind('.') {
+        Some(index) if index > 0 => file[index..].to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 上游 `FileNameHelper.getFileNameWithoutExtension(name)`。
+fn xdm_name_without_extension(name: &str) -> String {
+    match name.rfind('.') {
+        Some(index) if index > 0 => name[..index].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// 上游 `uniqueFileName(name, taken)`：已占用时为 `stem_1.ext`、`stem_2.ext`……
+fn xdm_unique_name(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
+    if !taken(name) {
+        return name.to_string();
+    }
+    let base = xdm_name_without_extension(name);
+    let ext = xdm_name_extension(name);
+    let mut n = 0u32;
+    loop {
+        n += 1;
+        let candidate = format!("{base}_{n}{ext}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+}
+
+/// 上游 `moveTree(from, to)`：同卷改名，否则递归复制后删除源。
+fn xdm_move_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        let meta = std::fs::metadata(from)?;
+        if meta.is_dir() {
+            std::fs::create_dir_all(to)?;
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            }
+        } else {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(from, to)?;
+        }
+        Ok(())
+    }
+    copy_tree(from, to)?;
+    let removed = if from.is_dir() {
+        std::fs::remove_dir_all(from)
+    } else {
+        std::fs::remove_file(from)
+    };
+    if let Err(err) = removed {
+        let _ = if to.is_dir() {
+            std::fs::remove_dir_all(to)
+        } else {
+            std::fs::remove_file(to)
+        };
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn xdm_is_out_of_space(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "enospc",
+        "no space left on device",
+        "not enough space on the disk",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// 等 XDM 流式任务结束、被停止或暂停，并把最终状态写回 QW 任务。
+fn monitor_xdm_stream_task(
+    eng: Arc<Engine>,
+    t: Arc<Task>,
+    task: Arc<engines::xdm::StreamingDownloaderTask>,
+) {
+    loop {
+        let status = t.status.load(Ordering::Relaxed);
+        if status == 2 || status == 3 || status == 4 {
+            break;
+        }
+        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
+            // 停止/暂停由 `stop()` 等工作线程收尾并回报 Paused；等它回报后再清理。
+            task.stop();
+            loop {
+                let status = t.status.load(Ordering::Relaxed);
+                if status == 2 || status == 3 || status == 4 || status == 5 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if t.stop.load(Ordering::Relaxed) {
+        t.status.store(5, Ordering::Relaxed);
+        t.speed.store(0, Ordering::Relaxed);
+        task.delete_temp();
+    }
+    eng.save(&t);
+}
+
 /// XDM 执行层接入：上游 `HttpDownloaderTask` 的分片拆分、尾块抢占、暂停恢复与发布。
 fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::xdm::downloader::HttpDownloaderTask;
@@ -2798,6 +2938,41 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         eng: Arc<Engine>,
         t: Arc<Task>,
         limit_kbps: u64,
+    }
+
+    impl XdmTaskHost {
+        /// 上游 `DownloadManager.publishInFolder`：在目标目录内改成最终名，冲突时按 `uniqueFileName` 避让。
+        fn publish_file(
+            &self,
+            part: &std::path::Path,
+            download_type: DownloadType,
+            container: Option<&str>,
+        ) -> CommitResult {
+            let base = self.t.output_name();
+            let candidate = match download_type {
+                DownloadType::Hls | DownloadType::Dash => container
+                    .map(|value| engines::xdm::MuxContainer::with_extension(&base, value))
+                    .unwrap_or(base),
+                _ => base,
+            };
+            let folder = std::path::PathBuf::from(&self.t.dir);
+            if std::fs::create_dir_all(&folder).is_err() {
+                return CommitResult::Failed(DownloadError::OutputWriteError);
+            }
+            let final_name = xdm_unique_name(&candidate, &|name| folder.join(name).exists());
+            let target = folder.join(&final_name);
+            match xdm_move_tree(part, &target) {
+                Ok(()) => {
+                    self.t.set_output_name(final_name.clone());
+                    self.eng.save(&self.t);
+                    CommitResult::Success {
+                        file_name: final_name,
+                        output_dir: self.t.dir.clone(),
+                    }
+                }
+                Err(_) => CommitResult::Failed(DownloadError::OutputWriteError),
+            }
+        }
     }
 
     impl DownloadHost for XdmTaskHost {
@@ -2831,6 +3006,9 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                 .store(event.speed.max(0.0) as u64, Ordering::Relaxed);
         }
         fn on_download_success(&self, event: &FinalInfo) {
+            if !event.final_file_name.is_empty() {
+                self.t.set_output_name(event.final_file_name.clone());
+            }
             self.t
                 .total
                 .store(event.file_size.max(0) as u64, Ordering::Relaxed);
@@ -2874,23 +3052,115 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
             &self,
             _id: i64,
             part: &std::path::Path,
+            download_type: DownloadType,
+        ) -> CommitResult {
+            self.publish_file(part, download_type, None)
+        }
+
+        fn commit_output_file_with_container(
+            &self,
+            _id: i64,
+            part: &std::path::Path,
+            download_type: DownloadType,
+            container: Option<&str>,
+        ) -> CommitResult {
+            self.publish_file(part, download_type, container)
+        }
+
+        fn commit_output_folder(
+            &self,
+            _id: i64,
+            folder: &std::path::Path,
+            entry: &str,
             _download_type: DownloadType,
         ) -> CommitResult {
-            let target = std::path::PathBuf::from(&self.t.dir).join(&self.t.name);
-            match std::fs::rename(part, &target) {
-                Ok(()) => CommitResult::Success {
-                    file_name: self.t.name.clone(),
-                    output_dir: self.t.dir.clone(),
-                },
-                Err(_) => CommitResult::Failed(DownloadError::OutputWriteError),
+            let target_dir = std::path::PathBuf::from(&self.t.dir);
+            let base = xdm_name_without_extension(&self.t.output_name());
+            let base = if base.trim().is_empty() {
+                "video".to_string()
+            } else {
+                base
+            };
+            let name = xdm_unique_name(&base, &|candidate| target_dir.join(candidate).exists());
+            let destination = target_dir.join(&name);
+            if let Err(err) = std::fs::create_dir_all(&target_dir) {
+                let _ = err;
+                return CommitResult::Failed(DownloadError::OutputWriteError);
             }
+            let playlist = format!("{name}.m3u8");
+            let result = (|| -> std::io::Result<()> {
+                xdm_move_tree(folder, &destination)?;
+                let entry_path = destination.join(entry);
+                if entry_path != destination.join(&playlist) {
+                    std::fs::rename(entry_path, destination.join(&playlist))?;
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    let relative = format!("{name}/{playlist}");
+                    self.t.set_output_name(relative.clone());
+                    self.eng.save(&self.t);
+                    CommitResult::Success {
+                        file_name: relative,
+                        output_dir: self.t.dir.clone(),
+                    }
+                }
+                Err(err) => CommitResult::Failed(if xdm_is_out_of_space(&err.to_string()) {
+                    DownloadError::DiskSpaceError
+                } else {
+                    DownloadError::OutputWriteError
+                }),
+            }
+        }
+
+        fn commit_sidecar(
+            &self,
+            _id: i64,
+            file: &std::path::Path,
+            output_dir: &str,
+            main_file_name: &str,
+            suffix: &str,
+        ) -> Option<String> {
+            let dir = std::path::PathBuf::from(output_dir);
+            let ext = xdm_name_extension(&file.to_string_lossy());
+            let stem = xdm_name_without_extension(main_file_name);
+            let candidate = format!("{stem}.{suffix}{ext}");
+            let name = xdm_unique_name(&candidate, &|item| dir.join(item).exists());
+            xdm_move_tree(file, &dir.join(&name)).ok()?;
+            Some(name)
+        }
+
+        fn output_file(
+            &self,
+            id: i64,
+            download_type: DownloadType,
+            ext: &str,
+        ) -> Option<std::path::PathBuf> {
+            match download_type {
+                DownloadType::Hls | DownloadType::Dash => {
+                    Some(std::path::PathBuf::from(&self.t.dir).join(format!(
+                        "{}{}",
+                        xdm_part_file_name(id),
+                        ext
+                    )))
+                }
+                _ => None,
+            }
+        }
+
+        fn on_assemble_start(&self, _id: i64) {
+            self.t.speed.store(0, Ordering::Relaxed);
+        }
+
+        fn on_assemble_progress(&self, _id: i64, _progress: i32) {
+            self.t.speed.store(0, Ordering::Relaxed);
         }
     }
 
     let profile = engines::profile_for(&t.engine);
     let conns = t.conns.max(1) as i32;
     let limit = eng.limit_kbps.load(Ordering::Relaxed);
-    let info = xdm_task_info_from_task(&t, conns);
     let config = CoreConfig {
         speed_limiter_enabled: limit > 0,
         speed_limit: limit as i64,
@@ -2903,6 +3173,140 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     });
     let client = Arc::new(ReqwestXdmClient::new(profile.user_agent));
     let config_dir = PathBuf::from(&t.dir).join(".qwget-xdm");
+    let stream_kind = engines::xdm::detect_stream_type(&t.url);
+    if stream_kind != engines::xdm::StreamKind::Http {
+        use engines::xdm::dash_task::DashTaskSpec;
+        use engines::xdm::hls_task::HlsTaskSpec;
+        use engines::xdm::{
+            make_dash_context, make_hls_context, select_dash, select_hls, Muxer, RetryTimings,
+            StreamingDownloaderTask, TransmuxingMuxer,
+        };
+        let work_dir = config_dir.join(t.id.to_string());
+        let work_dir_str = work_dir.to_string_lossy().into_owned();
+        let request_options = task_request_options(&t);
+        if t.stop.load(Ordering::Relaxed) {
+            t.status.store(5, Ordering::Relaxed);
+            t.speed.store(0, Ordering::Relaxed);
+            eng.save(&t);
+            return;
+        }
+        let streaming: Result<Arc<StreamingDownloaderTask>, String> = match stream_kind {
+            engines::xdm::StreamKind::Hls => match select_hls(
+                client.as_ref(),
+                &t.url,
+                request_options.headers.as_ref(),
+                request_options.cookie.as_deref(),
+                &t.stop,
+            ) {
+                Ok(selection) => {
+                    let spec = HlsTaskSpec {
+                        id: t.id,
+                        temp_dir: work_dir_str.clone(),
+                        url: selection.url,
+                        audio_url: selection.audio_url,
+                        audio_only: selection.audio_only,
+                        independent: selection.independent,
+                        headers: request_options.headers.clone(),
+                        cookie: request_options.cookie.clone(),
+                        subtitle_playlist_url: None,
+                    };
+                    let context = make_hls_context(&spec, &work_dir_str);
+                    let muxer: Box<dyn Muxer> =
+                        Box::new(TransmuxingMuxer::new(&work_dir_str, None));
+                    Ok(StreamingDownloaderTask::new_hls(
+                        context,
+                        work_dir_str.clone(),
+                        client.clone(),
+                        muxer,
+                        host.clone(),
+                        config,
+                        5,
+                        RetryTimings::default(),
+                        0,
+                        None,
+                        false,
+                        None,
+                    ))
+                }
+                Err(message) => Err(message),
+            },
+            engines::xdm::StreamKind::Dash => match select_dash(
+                client.as_ref(),
+                &t.url,
+                request_options.headers.as_ref(),
+                request_options.cookie.as_deref(),
+                &t.stop,
+            ) {
+                Ok(selection) => {
+                    let audio_mime = selection
+                        .audio
+                        .as_ref()
+                        .map(|rep| rep.mime_type.clone())
+                        .unwrap_or_default();
+                    let video_mime = selection
+                        .video
+                        .as_ref()
+                        .map(|rep| rep.mime_type.clone())
+                        .unwrap_or_default();
+                    let spec = DashTaskSpec {
+                        id: t.id,
+                        temp_dir: work_dir_str.clone(),
+                        url: t.url.clone(),
+                        audio_mime,
+                        video_mime,
+                        headers: request_options.headers.clone(),
+                        cookie: request_options.cookie.clone(),
+                        audio_segments: selection
+                            .audio
+                            .as_ref()
+                            .map(|rep| rep.segments.clone())
+                            .unwrap_or_default(),
+                        video_segments: selection
+                            .video
+                            .as_ref()
+                            .map(|rep| rep.segments.clone())
+                            .unwrap_or_default(),
+                        subtitles: selection.subtitles,
+                    };
+                    let context = make_dash_context(&spec, &work_dir_str);
+                    let muxer: Box<dyn Muxer> =
+                        Box::new(TransmuxingMuxer::new(&work_dir_str, None));
+                    Ok(StreamingDownloaderTask::new_dash(
+                        context,
+                        work_dir_str.clone(),
+                        client.clone(),
+                        muxer,
+                        host.clone(),
+                        config,
+                        5,
+                        RetryTimings::default(),
+                        0,
+                        None,
+                    ))
+                }
+                Err(message) => Err(message),
+            },
+            engines::xdm::StreamKind::Http => unreachable!(),
+        };
+        match streaming {
+            Ok(task) => {
+                t.status.store(1, Ordering::Relaxed);
+                task.start();
+                monitor_xdm_stream_task(eng, t, task);
+            }
+            Err(message) => {
+                if t.stop.load(Ordering::Relaxed) {
+                    t.status.store(5, Ordering::Relaxed);
+                    t.speed.store(0, Ordering::Relaxed);
+                    eng.save(&t);
+                } else {
+                    fail_task(&eng, &t, format!("XDM: {message}"));
+                }
+            }
+        }
+        return;
+    }
+    let info = xdm_task_info_from_task(&t, conns);
     let downloader = HttpDownloaderTask::new(
         &info,
         host,
