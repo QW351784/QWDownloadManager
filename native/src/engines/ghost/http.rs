@@ -205,7 +205,8 @@ impl HttpTaskStep {
 
     /// 生成一个只覆盖 start..=end 的子步骤，用于慢分片再拆分。
     pub fn range_step(&self, start: i64, end: i64, path: &Path) -> Self {
-        let is_small = end - start < MAX_REASSIGN_SIZE_KB * 1024;
+        let is_small =
+            end - start < crate::engines::ghost::current_general_config().max_reassign_size * 1024;
         let mut step = Self::new(self.base.step_index);
         step.url = self.url.clone();
         step.headers = self.headers.clone();

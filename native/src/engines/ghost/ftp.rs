@@ -1035,7 +1035,7 @@ impl FtpStep {
             accel_check_time: Mutex::new(None),
             accel_initial_workers: AtomicUsize::new(0),
             accel_initial_speed: Mutex::new(0.0),
-            max_reassign_size_kb: MAX_REASSIGN_SIZE_KB,
+            max_reassign_size_kb: crate::engines::ghost::current_general_config().max_reassign_size,
             retry_delay: FTP_RETRY_DELAY,
         });
 

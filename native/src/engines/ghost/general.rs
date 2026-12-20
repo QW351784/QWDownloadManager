@@ -1,0 +1,331 @@
+//! 上游 `app/config/cfg.py` 中 GeneralDownload / Network 相关配置项：
+//! `ProxyValidator`、`RecentCustomProxyValidator`、`StringListValidator`、
+//! `RangeValidator` 以及 `cfg` 的默认值。
+//!
+//! 已接入执行层：`autoSpeedUp`、`maxReassignSize`、`shouldPreserveLastModified`；
+//! 其余字段先保持配置模型与界面一致，后续逐项接入。
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use regex::Regex;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+pub const MAX_TASK_NUM_RANGE: (i64, i64) = (1, 10);
+pub const PRE_BLOCK_NUM_RANGE: (i64, i64) = (1, 256);
+pub const MAX_REASSIGN_SIZE_RANGE: (i64, i64) = (64, 102400);
+pub const SPEED_LIMITATION_RANGE: (i64, i64) = (1024, 104857600);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GeneralConfig {
+    pub max_task_num: i64,
+    pub name_conflict: String,
+    pub pre_block_num: i64,
+    pub auto_speed_up: bool,
+    pub preserve_last_modified: bool,
+    pub delete_files_on_remove: bool,
+    pub max_reassign_size: i64,
+    pub speed_limit_enabled: bool,
+    pub speed_limitation: i64,
+    pub verify_ssl: bool,
+    pub proxy_server: String,
+    pub recent_custom_proxy: String,
+    pub use_last_folder: bool,
+    pub last_output_folder: String,
+    #[serde(deserialize_with = "deserialize_string_list")]
+    pub recent_folders: Vec<String>,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            // 上游 cfg.py 默认值。
+            max_task_num: 3,
+            name_conflict: "keepBoth".to_string(),
+            pre_block_num: 8,
+            auto_speed_up: true,
+            preserve_last_modified: false,
+            delete_files_on_remove: false,
+            max_reassign_size: 512,
+            speed_limit_enabled: false,
+            speed_limitation: 4194304,
+            verify_ssl: false,
+            proxy_server: "Auto".to_string(),
+            recent_custom_proxy: String::new(),
+            use_last_folder: false,
+            last_output_folder: String::new(),
+            recent_folders: Vec::new(),
+        }
+    }
+}
+
+fn proxy_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(
+            r"^(?:http|https|socks4|socks5|socks5h)://(?:\w+:[\w!@#$%^&*()]+@)?(?:(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,6}):(\d{1,5})$",
+        )
+        .expect("proxy regex")
+    })
+}
+
+/// 对应上游 `ProxyValidator.validate`：`Auto`/`Off` 或带协议和端口的代理地址。
+pub fn is_valid_proxy(value: &str) -> bool {
+    if value == "Auto" || value == "Off" {
+        return true;
+    }
+    let Some(captures) = proxy_pattern().captures(value) else {
+        return false;
+    };
+    captures
+        .get(1)
+        .and_then(|port| port.as_str().parse::<i64>().ok())
+        .is_some_and(|port| (1..=65535).contains(&port))
+}
+
+/// 对应上游 `ProxyValidator.correct`：非法值回落 `Auto`。
+pub fn correct_proxy(value: &str) -> String {
+    if is_valid_proxy(value) {
+        value.to_string()
+    } else {
+        "Auto".to_string()
+    }
+}
+
+/// 对应上游 `RecentCustomProxyValidator`：空串或非 `Auto`/`Off` 的合法代理。
+pub fn is_valid_recent_custom_proxy(value: &str) -> bool {
+    value.is_empty() || (value != "Auto" && value != "Off" && is_valid_proxy(value))
+}
+
+pub fn correct_recent_custom_proxy(value: &str) -> String {
+    if is_valid_recent_custom_proxy(value) {
+        value.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// 对应上游 `StringListValidator.correct`。
+pub fn correct_string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn deserialize_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(correct_string_list(&value))
+}
+
+fn clamp(value: i64, range: (i64, i64)) -> i64 {
+    value.clamp(range.0, range.1)
+}
+
+impl GeneralConfig {
+    /// 对应上游各校验器的 `correct`：枚举/代理回退默认值，数值钳制到范围。
+    pub fn normalized(&self) -> Self {
+        Self {
+            max_task_num: clamp(self.max_task_num, MAX_TASK_NUM_RANGE),
+            name_conflict: match self.name_conflict.as_str() {
+                "keepBoth" | "overwrite" | "ask" => self.name_conflict.clone(),
+                _ => "keepBoth".to_string(),
+            },
+            pre_block_num: clamp(self.pre_block_num, PRE_BLOCK_NUM_RANGE),
+            auto_speed_up: self.auto_speed_up,
+            preserve_last_modified: self.preserve_last_modified,
+            delete_files_on_remove: self.delete_files_on_remove,
+            max_reassign_size: clamp(self.max_reassign_size, MAX_REASSIGN_SIZE_RANGE),
+            speed_limit_enabled: self.speed_limit_enabled,
+            speed_limitation: clamp(self.speed_limitation, SPEED_LIMITATION_RANGE),
+            verify_ssl: self.verify_ssl,
+            proxy_server: correct_proxy(&self.proxy_server),
+            recent_custom_proxy: correct_recent_custom_proxy(&self.recent_custom_proxy),
+            use_last_folder: self.use_last_folder,
+            last_output_folder: self.last_output_folder.clone(),
+            recent_folders: self
+                .recent_folders
+                .iter()
+                .map(|item| item.clone())
+                .collect(),
+        }
+    }
+}
+
+pub fn parse_general_config_json(text: &str) -> Result<GeneralConfig, serde_json::Error> {
+    let config: GeneralConfig = serde_json::from_str(text)?;
+    Ok(config.normalized())
+}
+
+pub fn general_config_to_json(config: &GeneralConfig) -> String {
+    serde_json::to_string(&config.normalized()).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn read_general_config_file(path: &Path) -> GeneralConfig {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| parse_general_config_json(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn write_general_config_file(path: &Path, config: &GeneralConfig) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, general_config_to_json(config))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&temp, path)
+}
+
+static CONFIG_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static CONFIG: OnceLock<Mutex<GeneralConfig>> = OnceLock::new();
+
+fn config_path_slot() -> &'static Mutex<Option<PathBuf>> {
+    CONFIG_PATH.get_or_init(|| Mutex::new(None))
+}
+
+fn config_slot() -> &'static Mutex<GeneralConfig> {
+    CONFIG.get_or_init(|| Mutex::new(GeneralConfig::default()))
+}
+
+pub fn set_general_config_store_path(path: PathBuf) {
+    let loaded = read_general_config_file(&path);
+    if let Ok(mut slot) = config_slot().lock() {
+        *slot = loaded;
+    }
+    if let Ok(mut slot) = config_path_slot().lock() {
+        *slot = Some(path);
+    }
+}
+
+pub fn current_general_config() -> GeneralConfig {
+    config_slot()
+        .lock()
+        .map(|value| value.normalized())
+        .unwrap_or_default()
+}
+
+pub fn update_general_config(config: GeneralConfig) -> Result<GeneralConfig, String> {
+    let normalized = config.normalized();
+    let path = config_path_slot().lock().ok().and_then(|slot| slot.clone());
+    if let Some(path) = path {
+        write_general_config_file(&path, &normalized).map_err(|error| error.to_string())?;
+    }
+    if let Ok(mut slot) = config_slot().lock() {
+        *slot = normalized.clone();
+    }
+    Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn defaults_match_upstream_cfg() {
+        let c = GeneralConfig::default();
+        assert_eq!(c.max_task_num, 3);
+        assert_eq!(c.name_conflict, "keepBoth");
+        assert_eq!(c.pre_block_num, 8);
+        assert!(c.auto_speed_up);
+        assert!(!c.preserve_last_modified);
+        assert!(!c.delete_files_on_remove);
+        assert_eq!(c.max_reassign_size, 512);
+        assert!(!c.speed_limit_enabled);
+        assert_eq!(c.speed_limitation, 4_194_304);
+        assert!(!c.verify_ssl);
+        assert_eq!(c.proxy_server, "Auto");
+        assert!(!c.use_last_folder);
+    }
+
+    #[test]
+    fn proxy_validator_matches_upstream_pattern() {
+        assert!(is_valid_proxy("Auto"));
+        assert!(is_valid_proxy("Off"));
+        assert!(is_valid_proxy("http://127.0.0.1:7890"));
+        assert!(is_valid_proxy("socks5://user:p@ss@proxy.example.com:1080"));
+        assert!(!is_valid_proxy("socks5://user:p@ss:1080"));
+        assert!(is_valid_proxy("socks5h://proxy.example.com:1080"));
+        assert!(!is_valid_proxy("http://127.0.0.1:0"));
+        assert!(!is_valid_proxy("http://127.0.0.1:65536"));
+        assert!(!is_valid_proxy("ftp://127.0.0.1:21"));
+        assert!(!is_valid_proxy("127.0.0.1:7890"));
+        assert_eq!(correct_proxy("bad"), "Auto");
+        assert_eq!(correct_proxy("Off"), "Off");
+        assert!(is_valid_recent_custom_proxy(""));
+        assert!(!is_valid_recent_custom_proxy("Auto"));
+        assert!(!is_valid_recent_custom_proxy("Off"));
+        assert_eq!(correct_recent_custom_proxy("Auto"), "");
+    }
+
+    #[test]
+    fn normalization_clamps_ranges_and_filters_lists() {
+        let config = GeneralConfig {
+            max_task_num: 99,
+            name_conflict: "weird".into(),
+            pre_block_num: 0,
+            max_reassign_size: 10,
+            speed_limitation: 200_000_000,
+            proxy_server: "bad".into(),
+            recent_custom_proxy: "http://1.1.1.1:7890".into(),
+            recent_folders: vec!["/a".into(), "/b".into()],
+            ..GeneralConfig::default()
+        }
+        .normalized();
+        assert_eq!(config.max_task_num, 10);
+        assert_eq!(config.name_conflict, "keepBoth");
+        assert_eq!(config.pre_block_num, 1);
+        assert_eq!(config.max_reassign_size, 64);
+        assert_eq!(config.speed_limitation, 104857600);
+        assert_eq!(config.proxy_server, "Auto");
+        assert_eq!(config.recent_custom_proxy, "http://1.1.1.1:7890");
+        assert_eq!(config.recent_folders, vec!["/a", "/b"]);
+        assert_eq!(
+            correct_string_list(&json!(["a", 1, null, "b"])),
+            vec!["a", "b"]
+        );
+    }
+
+    #[test]
+    fn json_roundtrip_and_corrupt_file_fallback() {
+        let dir = std::env::temp_dir().join(format!("qwget-general-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("ghost_general_config.json");
+        let mut config = GeneralConfig::default();
+        config.max_reassign_size = 1024;
+        config.preserve_last_modified = true;
+        config.auto_speed_up = false;
+        write_general_config_file(&path, &config).unwrap();
+        assert_eq!(read_general_config_file(&path), config.normalized());
+        let text = general_config_to_json(&config);
+        assert_eq!(
+            parse_general_config_json(&text).unwrap(),
+            config.normalized()
+        );
+        // 缺失字段走默认值。
+        let partial = parse_general_config_json(r#"{"maxReassignSize":2048}"#).unwrap();
+        assert_eq!(partial.max_reassign_size, 2048);
+        assert_eq!(partial.pre_block_num, 8);
+        assert!(partial.auto_speed_up);
+        std::fs::write(&path, b"{broken").unwrap();
+        assert_eq!(read_general_config_file(&path), GeneralConfig::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

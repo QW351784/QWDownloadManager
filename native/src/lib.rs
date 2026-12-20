@@ -1723,7 +1723,7 @@ fn ghost_run_hooks(eng: Arc<Engine>, t: Arc<Task>) -> engines::ghost::RunHooks {
         wait_speed_limit,
         cancelled,
         progress,
-        auto_speed_up: true,
+        auto_speed_up: engines::ghost::current_general_config().auto_speed_up,
     }
 }
 
@@ -2987,6 +2987,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_headers_presets.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_headers_presets.json"));
             engines::ghost::set_headers_presets_store_path(headers_path);
+            let general_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_general_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_general_config.json"));
+            engines::ghost::set_general_config_store_path(general_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -3747,6 +3752,28 @@ pub extern "C" fn qw_ghost_headers_presets_set(payload: *const c_char) -> *mut c
                 })
                 .to_string(),
             ),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_general_config_get() -> *mut c_char {
+    let config = engines::ghost::current_general_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_general_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_general_config_json(&text) {
+        Ok(config) => match engines::ghost::update_general_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
             Err(error) => to_c(
                 json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
             ),
@@ -4791,6 +4818,65 @@ mod tests {
         assert_eq!(
             engines::ghost::current_headers(),
             engines::ghost::base_headers()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_general_config_roundtrip_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("qwget-general-ffi-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ghost_general_config.json");
+        engines::ghost::set_general_config_store_path(path.clone());
+        engines::ghost::update_general_config(Default::default()).unwrap();
+        let payload = CString::new(
+            r#"{"maxTaskNum":99,"nameConflict":"overwrite","preBlockNum":4,"autoSpeedUp":false,"preserveLastModified":true,"maxReassignSize":10,"speedLimitation":104857600,"proxyServer":"bad","recentCustomProxy":"http://127.0.0.1:7890","recentFolders":["/a",3,"/b"]}"#,
+        )
+        .unwrap();
+        let set_raw = qw_ghost_general_config_set(payload.as_ptr());
+        let set_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(set_raw);
+        assert_eq!(set_json["success"], true);
+        assert_eq!(set_json["config"]["maxTaskNum"], 10);
+        assert_eq!(set_json["config"]["maxReassignSize"], 64);
+        assert_eq!(set_json["config"]["nameConflict"], "overwrite");
+        assert_eq!(set_json["config"]["autoSpeedUp"], false);
+        assert_eq!(set_json["config"]["preserveLastModified"], true);
+        assert_eq!(set_json["config"]["proxyServer"], "Auto");
+        assert_eq!(
+            set_json["config"]["recentCustomProxy"],
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(set_json["config"]["recentFolders"], json!(["/a", "/b"]));
+
+        let get_raw = qw_ghost_general_config_get();
+        let get_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(get_raw);
+        assert_eq!(get_json["success"], true);
+        assert_eq!(get_json["config"], set_json["config"]);
+        assert_eq!(
+            engines::ghost::read_general_config_file(&path),
+            engines::ghost::current_general_config()
+        );
+
+        let bad = CString::new("{broken").unwrap();
+        let bad_raw = qw_ghost_general_config_set(bad.as_ptr());
+        let bad_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(bad_raw);
+        assert_eq!(bad_json["success"], false);
+        assert!(!engines::ghost::current_general_config().auto_speed_up);
+
+        let reset =
+            CString::new(engines::ghost::general_config_to_json(&Default::default())).unwrap();
+        let reset_raw = qw_ghost_general_config_set(reset.as_ptr());
+        qw_free_string(reset_raw);
+        assert!(engines::ghost::current_general_config().auto_speed_up);
+        assert_eq!(
+            engines::ghost::current_general_config().max_reassign_size,
+            512
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

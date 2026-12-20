@@ -9,6 +9,7 @@ pub mod ffmpeg;
 pub mod ffmpeg_container;
 pub mod filesystem;
 pub mod ftp;
+pub mod general;
 pub mod github;
 pub mod headers;
 pub mod http;
@@ -45,6 +46,13 @@ pub use ftp::{
     FtpConnectionInfo, FtpEncoding, FtpFile, FtpParser, FtpStep, FtpSubworker, FtpTask,
     FtpTimeouts, FTPS_DEFAULT_PORT, FTP_CONNECTION_TIMEOUT, FTP_DEFAULT_PORT, FTP_PATH_TIMEOUT,
     FTP_RETRY_DELAY, FTP_SOCKET_TIMEOUT, MAX_REASSIGN_SIZE_KB, PROXY_SCHEMES,
+};
+pub use general::{
+    correct_proxy, correct_recent_custom_proxy, correct_string_list, current_general_config,
+    general_config_to_json, is_valid_proxy, is_valid_recent_custom_proxy,
+    parse_general_config_json, read_general_config_file, set_general_config_store_path,
+    update_general_config, write_general_config_file, GeneralConfig, MAX_REASSIGN_SIZE_RANGE,
+    MAX_TASK_NUM_RANGE, PRE_BLOCK_NUM_RANGE, SPEED_LIMITATION_RANGE,
 };
 pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTask};
 pub use headers::{

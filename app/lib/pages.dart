@@ -1523,6 +1523,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _M3u8Section(),
         const SizedBox(height: 12),
+        const _GeneralDownloadSection(),
+        const SizedBox(height: 12),
         const _HeadersPresetsSection(),
         const SizedBox(height: 12),
         const _IdentityPresetsSection(),
@@ -2017,6 +2019,151 @@ class AboutPage extends StatelessWidget {
               style: TextStyle(fontSize: 11, color: textColor)),
           ],
         ),
+      ],
+    );
+  }
+}
+
+class _GeneralDownloadSection extends StatefulWidget {
+  const _GeneralDownloadSection();
+  @override
+  State<_GeneralDownloadSection> createState() => _GeneralDownloadSectionState();
+}
+
+class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _load() {
+    final r = QwBridge.instance.generalConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  int _int(String key, int fallback) {
+    final v = _cfg[key];
+    return v is int ? v : fallback;
+  }
+
+  bool _bool(String key, bool fallback) {
+    final v = _cfg[key];
+    return v is bool ? v : fallback;
+  }
+
+  void _setLocal(String key, dynamic value) {
+    setState(() => _cfg[key] = value);
+  }
+
+  void _save() {
+    final r = QwBridge.instance.generalConfigSet(_cfg);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(r['message']?.toString() ?? '保存下载配置失败')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_loaded || !_available) return const SizedBox.shrink();
+    final hintColor = dark ? Colors.white54 : Colors.black45;
+    final maxReassign = _int('maxReassignSize', 512).clamp(64, 102400);
+    final preBlock = _int('preBlockNum', 8).clamp(1, 256);
+    final maxTask = _int('maxTaskNum', 3).clamp(1, 10);
+    final conflict = _cfg['nameConflict']?.toString() ?? 'keepBoth';
+    return _Section(
+      title: '通用下载（Ghost）',
+      children: [
+        Text(
+          '对应上游 GeneralDownload 配置；慢分片阈值、自动加速与保留 Last-Modified 已直接作用于 Ghost 下载执行层。',
+          style: TextStyle(fontSize: 11.5, height: 1.6, color: hintColor),
+        ),
+        const SizedBox(height: 6),
+        _SliderRow(
+          label: '慢分片再拆分阈值（KB）',
+          value: '$maxReassign KB',
+          min: 64,
+          max: 102400,
+          divisions: 1599,
+          current: maxReassign.toDouble(),
+          onChanged: (v) => _setLocal('maxReassignSize', v.round()),
+          onChangeEnd: (_) => _save(),
+        ),
+        _SliderRow(
+          label: '预分配线程数',
+          value: '$preBlock',
+          min: 1,
+          max: 256,
+          divisions: 255,
+          current: preBlock.toDouble(),
+          onChanged: (v) => _setLocal('preBlockNum', v.round()),
+          onChangeEnd: (_) => _save(),
+        ),
+        _SliderRow(
+          label: '同时任务数',
+          value: '$maxTask',
+          min: 1,
+          max: 10,
+          divisions: 9,
+          current: maxTask.toDouble(),
+          onChanged: (v) => _setLocal('maxTaskNum', v.round()),
+          onChangeEnd: (_) => _save(),
+        ),
+        _SwitchRow(
+          title: '自动加速',
+          subtitle: '速度稳定时自动拆分慢分片（autoSpeedUp）',
+          value: _bool('autoSpeedUp', true),
+          onChanged: (v) {
+            _setLocal('autoSpeedUp', v);
+            _save();
+          },
+        ),
+        _SwitchRow(
+          title: '保留文件修改时间',
+          subtitle: '完成后回写 Last-Modified 到文件 mtime（shouldPreserveLastModified）',
+          value: _bool('preserveLastModified', false),
+          onChanged: (v) {
+            _setLocal('preserveLastModified', v);
+            _save();
+          },
+        ),
+        Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('重名处理策略', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              Text('nameConflict（keepBoth / overwrite / ask）',
+                style: TextStyle(fontSize: 10, color: hintColor)),
+            ]),
+          ),
+          DropdownButton<String>(
+            value: ['keepBoth', 'overwrite', 'ask'].contains(conflict) ? conflict : 'keepBoth',
+            items: const [
+              DropdownMenuItem(value: 'keepBoth', child: Text('保留两者')),
+              DropdownMenuItem(value: 'overwrite', child: Text('覆盖')),
+              DropdownMenuItem(value: 'ask', child: Text('询问')),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              _setLocal('nameConflict', v);
+              _save();
+            },
+          ),
+        ]),
       ],
     );
   }

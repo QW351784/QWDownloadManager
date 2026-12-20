@@ -208,6 +208,8 @@ class QwBridge {
   _Str1D? _identityPresetsSet;
   _StrD? _headersPresetsGet;
   _Str1D? _headersPresetsSet;
+  _StrD? _generalConfigGet;
+  _Str1D? _generalConfigSet;
   _StrD? _m3u8RuntimeStatus;
   _StrD? _m3u8Install;
   _StrD? _m3u8InstallStatus;
@@ -259,6 +261,8 @@ class QwBridge {
     _identityPresetsSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_identity_presets_set');
     _headersPresetsGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_headers_presets_get');
     _headersPresetsSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_headers_presets_set');
+    _generalConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_general_config_get');
+    _generalConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_general_config_set');
     _m3u8RuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_runtime_status');
     _m3u8Install = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install');
     _m3u8InstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install_status');
@@ -495,6 +499,19 @@ class QwBridge {
     final a = jsonEncode(presets).toNativeUtf8();
     try {
       return _json(_identityPresetsSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> generalConfigGet() =>
+      open() && _generalConfigGet != null ? _json(_generalConfigGet!()) : {'success': false};
+
+  Map<String, dynamic> generalConfigSet(Map<String, dynamic> config) {
+    if (!open() || _generalConfigSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_generalConfigSet!(a));
     } finally {
       malloc.free(a);
     }

@@ -201,6 +201,7 @@ struct Ctx {
     offset: i64,
     is_range_step: bool,
     subworker_count: u16,
+    max_reassign_size_kb: i64,
     record_path: PathBuf,
 }
 
@@ -837,7 +838,7 @@ fn reassign(ctx: &Arc<Ctx>) {
             .max()
             .unwrap_or(0)
     };
-    if slowest_remaining < MAX_REASSIGN_SIZE_KB * 1024 {
+    if slowest_remaining < ctx.max_reassign_size_kb * 1024 {
         return;
     }
     for cell in split_slowest(ctx, 2) {
@@ -956,6 +957,26 @@ fn start_supervise(ctx: Arc<Ctx>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
         .expect("supervise thread")
 }
 
+/// 对应上游 `HttpTaskStep.run` finally 分支：开启 `shouldPreserveLastModified`
+/// 且响应带 Last-Modified 时，把文件修改时间回写为服务器时间。
+fn apply_preserved_last_modified(path: &std::path::Path, last_modified: &str) {
+    if !crate::engines::ghost::current_general_config().preserve_last_modified {
+        return;
+    }
+    apply_last_modified_time(path, last_modified);
+}
+
+fn apply_last_modified_time(path: &std::path::Path, last_modified: &str) {
+    if last_modified.trim().is_empty() {
+        return;
+    }
+    let Ok(time) = httpdate::parse_http_date(last_modified) else {
+        return;
+    };
+    let modified = filetime::FileTime::from_system_time(time);
+    let _ = filetime::set_file_times(path, modified, modified);
+}
+
 impl HttpTaskStep {
     /// 对应上游 `HttpTaskStep.run()`。返回 `Completed` 表示正常结束，
     /// `Cancelled` 表示被暂停/取消，断点已落盘。
@@ -1030,6 +1051,8 @@ impl HttpTaskStep {
                 offset: self.http_byte_offset,
                 is_range_step: self.is_range_step,
                 subworker_count: self.subworker_count,
+                max_reassign_size_kb: crate::engines::ghost::current_general_config()
+                    .max_reassign_size,
                 record_path: self.record_path(),
             });
 
@@ -1074,6 +1097,8 @@ impl HttpTaskStep {
 
             if failures.is_empty() {
                 self.delete_record();
+                let _ = ctx.writer.flush();
+                apply_preserved_last_modified(&path, &self.last_modified);
                 self.base.progress = 100.0;
                 if self.file_size > 0 {
                     self.base.received_bytes = self.file_size as u64;
@@ -1191,6 +1216,7 @@ mod tests {
             offset: 0,
             is_range_step: false,
             subworker_count: 8,
+            max_reassign_size_kb: 512,
             record_path: dir.join("split.bin.ghd"),
         };
         let ctx = Arc::new(ctx);
@@ -1387,6 +1413,41 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserved_last_modified_sets_file_mtime() {
+        let dir = std::env::temp_dir().join(format!("qwget-ghost-mtime-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("mtime.bin");
+        std::fs::write(&path, b"hello").unwrap();
+        // 上游 finally 用 httpdate 解析后 os.utime 回写；非法/空值忽略。
+        apply_last_modified_time(&path, "Wed, 21 Oct 2015 07:28:00 GMT");
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let expected = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        assert_eq!(
+            mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            expected
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        );
+        apply_last_modified_time(&path, "not-a-date");
+        let unchanged = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(
+            unchanged
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            expected
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
