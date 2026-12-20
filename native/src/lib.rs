@@ -348,24 +348,86 @@ impl Engine {
         let profile = engines::profile_for(engine);
         let conns = conns.clamp(1, 1024).min(profile.max_conns).max(1);
         let engine = profile.id;
+        let resolved_dir = if dir.trim().is_empty() {
+            self.dir.clone()
+        } else {
+            dir.to_string()
+        };
+        // Ghost 遵循上游 TaskStore.add 的 nameConflict：已存在同名文件/目录或
+        // 被未完成任务占用时，按 keepBoth 生成 `stem(1)ext`；overwrite 仅在
+        // 不占用未完成任务时尝试删除旧文件后复用原名。
+        let mut replaced_completed: Vec<i64> = Vec::new();
+        let resolved_name = if engine == "ghost" {
+            let choice = engines::ghost::current_general_config().name_conflict;
+            let (reserved, completed) = {
+                let map = self.tasks.lock().unwrap();
+                let reserved: Vec<PathBuf> = map
+                    .values()
+                    .filter(|t| t.status.load(Ordering::Relaxed) != 3)
+                    .map(|t| PathBuf::from(&t.dir).join(&t.name))
+                    .collect();
+                let target = PathBuf::from(&resolved_dir).join(name);
+                let completed: Vec<i64> = map
+                    .values()
+                    .filter(|t| {
+                        t.status.load(Ordering::Relaxed) == 3
+                            && PathBuf::from(&t.dir).join(&t.name) == target
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                (reserved, completed)
+            };
+            let resolved = engines::ghost::resolve_name_conflict(
+                &PathBuf::from(&resolved_dir),
+                name,
+                &choice,
+                |path| reserved.iter().any(|item| item == path),
+            );
+            if resolved == name && choice == "overwrite" {
+                replaced_completed = completed;
+            }
+            // 与上游 `_createPlaceholders` 一致：新占位路径旁的旧 `.ghd` 断点记录必须清掉。
+            let _ = std::fs::remove_file(format!(
+                "{}.ghd",
+                PathBuf::from(&resolved_dir).join(&resolved).display()
+            ));
+            resolved
+        } else {
+            name.to_string()
+        };
         let (id, dir2) = {
             let db = self.db.lock().unwrap();
-            let dir = if dir.trim().is_empty() {
-                self.dir.clone()
-            } else {
-                dir.to_string()
-            };
+            let dir = resolved_dir;
             db.execute(
                 "INSERT INTO tasks(url,dir,name,conns,kind,engine,total,created,status) VALUES(?1,?2,?3,?4,?5,?6,0,?7,0)",
-                rusqlite::params![url, dir, name, conns as i64, kind, engine, created],
+                rusqlite::params![url, dir, resolved_name, conns as i64, kind, engine, created],
             ).unwrap();
             (db.last_insert_rowid(), dir)
         };
+        if !replaced_completed.is_empty() {
+            let mut map = self.tasks.lock().unwrap();
+            let removed: Vec<Arc<Task>> = replaced_completed
+                .iter()
+                .filter_map(|old_id| map.remove(old_id))
+                .collect();
+            drop(map);
+            if let Ok(db) = self.db.lock() {
+                for old_id in &replaced_completed {
+                    let _ = db.execute("DELETE FROM tasks WHERE id=?1", [old_id]);
+                    let _ = db.execute("DELETE FROM segments WHERE task=?1", [old_id]);
+                }
+            }
+            for old in removed {
+                // 文件已被新任务覆盖占用，仅清理旧任务的 .ghd 旁车与快照。
+                delete_ghost_record(&old);
+                engines::gopeed::remove_snapshot(&PathBuf::from(&old.dir).join(&old.name));
+            }
+        }
         let t = Arc::new(Task {
             id,
             url: url.to_string(),
             dir: dir2,
-            name: name.to_string(),
+            name: resolved_name,
             conns,
             kind: kind.to_string(),
             engine: engine.to_string(),

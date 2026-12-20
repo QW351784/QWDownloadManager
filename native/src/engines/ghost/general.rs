@@ -7,6 +7,8 @@
 //! 其余字段先保持配置模型与界面一致，后续逐项接入。
 
 use std::path::{Path, PathBuf};
+
+use super::filesystem::split_stem_ext;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -246,6 +248,46 @@ pub fn update_general_config(config: GeneralConfig) -> Result<GeneralConfig, Str
     Ok(normalized)
 }
 
+/// 对应上游 `TaskStore.add` 的文件名冲突处理：`keepBoth` 生成 `stem(1)ext` 递增后缀，
+/// `overwrite` 尝试删除已存在的文件/目录后复用原名（失败回落 `keepBoth`）。
+/// `ask` 尚未接冲突确认弹窗，当前保守按 `keepBoth` 处理，避免覆盖用户数据。
+pub fn resolve_name_conflict<F>(dir: &Path, name: &str, choice: &str, reserved: F) -> String
+where
+    F: Fn(&Path) -> bool,
+{
+    let (stem, ext) = split_stem_ext(name);
+    let mut candidate = name.to_string();
+    let mut choice = choice;
+    let mut index = 0u64;
+    loop {
+        let path = dir.join(&candidate);
+        let is_reserved = reserved(&path);
+        let exists = path.symlink_metadata().is_ok();
+        if !is_reserved && !exists {
+            return candidate;
+        }
+        if !is_reserved && exists && choice == "overwrite" {
+            let removed = match path.symlink_metadata() {
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                    std::fs::remove_dir_all(&path).is_ok()
+                }
+                Ok(_) => std::fs::remove_file(&path).is_ok(),
+                Err(_) => false,
+            };
+            if removed {
+                let _ = std::fs::remove_file(format!("{}.ghd", path.display()));
+                if path.symlink_metadata().is_err() {
+                    return candidate;
+                }
+            }
+            // 删除失败：上游同样回落保留两者，避免静默覆盖。
+            choice = "keepBoth";
+        }
+        index += 1;
+        candidate = format!("{stem}({index}){ext}");
+    }
+}
+
 /// 对应上游 `app/services/speed_meter.py::SpeedMeter`：
 /// 每秒汇总所有下载任务新增字节数，读取时超过限额则等待下一次 1 秒 tick 清零。
 pub struct SpeedMeter {
@@ -416,6 +458,53 @@ mod tests {
         assert!(partial.auto_speed_up);
         std::fs::write(&path, b"{broken").unwrap();
         assert_eq!(read_general_config_file(&path), GeneralConfig::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn name_conflict_keep_both_overwrite_and_reserved() {
+        let dir = std::env::temp_dir().join(format!("qwget-name-conflict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file.tar.gz"), b"old").unwrap();
+        std::fs::write(dir.join("file.tar.gz.ghd"), b"rec").unwrap();
+        assert_eq!(
+            resolve_name_conflict(&dir, "file.tar.gz", "keepBoth", |_| false),
+            "file(1).tar.gz"
+        );
+        std::fs::write(dir.join("file(1).tar.gz"), b"old1").unwrap();
+        assert_eq!(
+            resolve_name_conflict(&dir, "file.tar.gz", "keepBoth", |_| false),
+            "file(2).tar.gz"
+        );
+        // 未完成任务占用的路径即使 overwrite 也不能删除，必须改名。
+        assert_eq!(
+            resolve_name_conflict(&dir, "file.tar.gz", "overwrite", |path| {
+                path.ends_with("file.tar.gz")
+            }),
+            "file(1).tar.gz"
+        );
+        assert_eq!(
+            resolve_name_conflict(&dir, "other.bin", "ask", |_| false),
+            "other.bin"
+        );
+        std::fs::write(dir.join("other.bin"), b"x").unwrap();
+        assert_eq!(
+            resolve_name_conflict(&dir, "other.bin", "ask", |_| false),
+            "other(1).bin"
+        );
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder/child"), b"x").unwrap();
+        assert_eq!(
+            resolve_name_conflict(&dir, "folder", "overwrite", |_| false),
+            "folder"
+        );
+        assert!(!dir.join("folder").exists());
+        assert_eq!(
+            resolve_name_conflict(&dir, "file.tar.gz", "overwrite", |_| false),
+            "file.tar.gz"
+        );
+        assert!(!dir.join("file.tar.gz.ghd").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

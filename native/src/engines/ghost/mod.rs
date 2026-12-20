@@ -50,9 +50,10 @@ pub use ftp::{
 pub use general::{
     configure_ghost_client, correct_proxy, correct_recent_custom_proxy, correct_string_list,
     current_general_config, general_config_to_json, is_valid_proxy, is_valid_recent_custom_proxy,
-    parse_general_config_json, read_general_config_file, set_general_config_store_path,
-    update_general_config, write_general_config_file, GeneralConfig, SpeedMeter,
-    MAX_REASSIGN_SIZE_RANGE, MAX_TASK_NUM_RANGE, PRE_BLOCK_NUM_RANGE, SPEED_LIMITATION_RANGE,
+    parse_general_config_json, read_general_config_file, resolve_name_conflict,
+    set_general_config_store_path, update_general_config, write_general_config_file, GeneralConfig,
+    SpeedMeter, MAX_REASSIGN_SIZE_RANGE, MAX_TASK_NUM_RANGE, PRE_BLOCK_NUM_RANGE,
+    SPEED_LIMITATION_RANGE,
 };
 pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTask};
 pub use headers::{
