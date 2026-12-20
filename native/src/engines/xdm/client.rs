@@ -36,14 +36,13 @@ impl ReqwestXdmClient {
     }
 }
 
-impl XdmHttpClient for ReqwestXdmClient {
-    fn get_response(
+impl ReqwestXdmClient {
+    fn send_request(
         &self,
         url: &str,
         headers: Option<&HeaderMap>,
         cookie: Option<&str>,
-        start: i64,
-        end: Option<i64>,
+        range_header: Option<String>,
     ) -> Result<HttpResponseReader, XdmClientError> {
         let mut request = self
             .client
@@ -60,23 +59,19 @@ impl XdmHttpClient for ReqwestXdmClient {
         if let Some(cookie) = cookie {
             request = request.header(reqwest::header::COOKIE, cookie);
         }
-        let range = match end {
-            Some(end) => format!("bytes={start}-{}", end.saturating_sub(1)),
-            None => format!("bytes={start}-"),
-        };
-        let response = request
-            .header(reqwest::header::RANGE, range)
-            .send()
-            .map_err(|error| {
-                let message = error.to_string();
-                if message.to_ascii_lowercase().contains("certificate")
-                    || message.to_ascii_lowercase().contains("tls")
-                {
-                    XdmClientError::Tls(message)
-                } else {
-                    XdmClientError::Network(message)
-                }
-            })?;
+        if let Some(range_header) = range_header {
+            request = request.header(reqwest::header::RANGE, range_header);
+        }
+        let response = request.send().map_err(|error| {
+            let message = error.to_string();
+            if message.to_ascii_lowercase().contains("certificate")
+                || message.to_ascii_lowercase().contains("tls")
+            {
+                XdmClientError::Tls(message)
+            } else {
+                XdmClientError::Network(message)
+            }
+        })?;
 
         let status_code = response.status().as_u16() as i32;
         let final_url = response.url().to_string();
@@ -129,6 +124,38 @@ impl XdmHttpClient for ReqwestXdmClient {
             },
             source,
         ))
+    }
+}
+
+impl XdmHttpClient for ReqwestXdmClient {
+    fn get_response(
+        &self,
+        url: &str,
+        headers: Option<&HeaderMap>,
+        cookie: Option<&str>,
+        start: i64,
+        end: Option<i64>,
+    ) -> Result<HttpResponseReader, XdmClientError> {
+        let range = match end {
+            Some(end) => format!("bytes={start}-{}", end.saturating_sub(1)),
+            None => format!("bytes={start}-"),
+        };
+        self.send_request(url, headers, cookie, Some(range))
+    }
+
+    fn get_response_range(
+        &self,
+        url: &str,
+        headers: Option<&HeaderMap>,
+        cookie: Option<&str>,
+        range: Option<(i64, Option<i64>)>,
+    ) -> Result<HttpResponseReader, XdmClientError> {
+        let range_header = match range {
+            None => None,
+            Some((start, Some(end))) if end > 0 => Some(format!("bytes={start}-{end}")),
+            Some((start, _)) => Some(format!("bytes={start}-")),
+        };
+        self.send_request(url, headers, cookie, range_header)
     }
 }
 

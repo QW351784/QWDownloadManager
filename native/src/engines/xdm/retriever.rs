@@ -35,6 +35,24 @@ pub trait XdmHttpClient: Send + Sync {
         start: i64,
         end: Option<i64>,
     ) -> Result<HttpResponseReader, XdmClientError>;
+
+    /// 上游 `httpClient.getResponse(url, headers, cookie, range: Range?)`：
+    /// `None` 表示完全不发 `Range` 头（整段请求从 0 开始）。`range` 的 `(start, end)` 为闭区间，
+    /// `end == None` 表示 `bytes=start-`。默认实现退回 `get_response`。
+    fn get_response_range(
+        &self,
+        url: &str,
+        headers: Option<&HeaderMap>,
+        cookie: Option<&str>,
+        range: Option<(i64, Option<i64>)>,
+    ) -> Result<HttpResponseReader, XdmClientError> {
+        let (start, end_exclusive) = match range {
+            Some((start, Some(end))) if end > 0 => (start, Some(end + 1)),
+            Some((start, _)) => (start, None),
+            None => (0, None),
+        };
+        self.get_response(url, headers, cookie, start, end_exclusive)
+    }
 }
 
 #[derive(Debug)]
