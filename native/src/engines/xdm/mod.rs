@@ -18,6 +18,7 @@ pub mod host;
 pub mod manifest;
 pub mod models;
 pub mod mp4_init_probe;
+pub mod mpeg_crc32;
 pub mod mux_container;
 pub mod muxer;
 pub mod playlist_folder;
@@ -33,6 +34,7 @@ pub mod streaming_task;
 pub mod subtitle;
 pub mod subtitles;
 pub mod tail_racer;
+pub mod ts_merge;
 pub mod ttml;
 
 pub use allocation::PartAllocation;
@@ -91,6 +93,7 @@ pub const RACE_MAX_BYTES: i64 = 256 * 1024;
 pub const MIN_SPLIT_BYTES: i64 = 256 * 1024;
 pub use audio_frames::{audio_frame_at, AudioFrame, AudioKind};
 pub use ffmpeg_muxer::FFmpegMuxer;
+pub use mpeg_crc32::mpeg_crc32;
 pub use muxer::{Muxer, OutputKind, SegmentInfo};
 pub use playlist_folder::{PlaylistFolder, PlaylistSegment, ENTRY as PLAYLIST_ENTRY};
 pub use segment_probe::{
@@ -99,3 +102,4 @@ pub use segment_probe::{
     Foreign as ForeignContainer, Located as SegmentLocation,
 };
 pub use streaming_task::StreamingDownloaderTask;
+pub use ts_merge::{TsMerge, TsMergeInput};
