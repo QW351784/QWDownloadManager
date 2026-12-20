@@ -163,7 +163,8 @@ pub use segment_probe::{
     Foreign as ForeignContainer, Located as SegmentLocation,
 };
 pub use stream_select::{
-    detect_stream_type, select_dash, select_hls, DashSelection, HlsSelection, StreamKind,
+    detect_stream_type, inspect_stream, select_dash, select_dash_with, select_hls, DashPreference,
+    DashSelection, DashTrackInfo, HlsSelection, HlsVariantInfo, StreamInspection, StreamKind,
 };
 pub use streaming_task::StreamingDownloaderTask;
 pub use timeline::{

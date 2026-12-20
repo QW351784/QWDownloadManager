@@ -3184,6 +3184,13 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         let work_dir = config_dir.join(t.id.to_string());
         let work_dir_str = work_dir.to_string_lossy().into_owned();
         let request_options = task_request_options(&t);
+        let xdm_options = t
+            .options
+            .lock()
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|value| value.get("xdm").cloned())
+            .unwrap_or(Value::Null);
         if t.stop.load(Ordering::Relaxed) {
             t.status.store(5, Ordering::Relaxed);
             t.speed.store(0, Ordering::Relaxed);
@@ -3191,13 +3198,36 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
             return;
         }
         let streaming: Result<Arc<StreamingDownloaderTask>, String> = match stream_kind {
-            engines::xdm::StreamKind::Hls => match select_hls(
-                client.as_ref(),
-                &t.url,
-                request_options.headers.as_ref(),
-                request_options.cookie.as_deref(),
-                &t.stop,
-            ) {
+            engines::xdm::StreamKind::Hls => match xdm_options
+                .get("hlsUrl")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(|url| engines::xdm::HlsSelection {
+                    url: url.to_string(),
+                    audio_url: xdm_options
+                        .get("audioUrl")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .map(str::to_string),
+                    audio_only: xdm_options
+                        .get("audioOnly")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    independent: xdm_options
+                        .get("independent")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                })
+                .map(Ok)
+                .unwrap_or_else(|| {
+                    select_hls(
+                        client.as_ref(),
+                        &t.url,
+                        request_options.headers.as_ref(),
+                        request_options.cookie.as_deref(),
+                        &t.stop,
+                    )
+                }) {
                 Ok(selection) => {
                     let spec = HlsTaskSpec {
                         id: t.id,
@@ -3230,13 +3260,41 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                 }
                 Err(message) => Err(message),
             },
-            engines::xdm::StreamKind::Dash => match select_dash(
-                client.as_ref(),
-                &t.url,
-                request_options.headers.as_ref(),
-                request_options.cookie.as_deref(),
-                &t.stop,
-            ) {
+            engines::xdm::StreamKind::Dash => match {
+                let preference = engines::xdm::DashPreference {
+                    video_height: xdm_options
+                        .get("dashVideoHeight")
+                        .and_then(Value::as_i64)
+                        .map(|value| value as i32),
+                    video_bandwidth: xdm_options
+                        .get("dashVideoBandwidth")
+                        .and_then(Value::as_i64),
+                    audio_bandwidth: xdm_options
+                        .get("dashAudioBandwidth")
+                        .and_then(Value::as_i64),
+                };
+                if preference.video_height.is_none()
+                    && preference.video_bandwidth.is_none()
+                    && preference.audio_bandwidth.is_none()
+                {
+                    select_dash(
+                        client.as_ref(),
+                        &t.url,
+                        request_options.headers.as_ref(),
+                        request_options.cookie.as_deref(),
+                        &t.stop,
+                    )
+                } else {
+                    engines::xdm::select_dash_with(
+                        client.as_ref(),
+                        &t.url,
+                        request_options.headers.as_ref(),
+                        request_options.cookie.as_deref(),
+                        &t.stop,
+                        Some(&preference),
+                    )
+                }
+            } {
                 Ok(selection) => {
                     let audio_mime = selection
                         .audio
@@ -4079,6 +4137,181 @@ pub extern "C" fn qw_add_task_queued(
         queue_id,
     ) {
         Ok(id) => to_c(json!({"ok":true,"id":id,"engine":engine,"queueId":queue_id}).to_string()),
+        Err(error) => to_c(json!({"ok":false,"error":error}).to_string()),
+    }
+}
+
+// ---------------- XDM 流式任务（画质解析 / 带选项创建） FFI ----------------
+
+#[derive(Clone)]
+struct XdmInspectState {
+    id: u64,
+    running: bool,
+    result: Option<Value>,
+}
+
+static XDM_INSPECT_STATE: OnceLock<Mutex<XdmInspectState>> = OnceLock::new();
+
+fn xdm_inspect_slot() -> &'static Mutex<XdmInspectState> {
+    XDM_INSPECT_STATE.get_or_init(|| {
+        Mutex::new(XdmInspectState {
+            id: 0,
+            running: false,
+            result: None,
+        })
+    })
+}
+
+/// 后台抓取 XDM 的 HLS/DASH 清单并返回可选画质（避免阻塞 Flutter UI）。
+#[no_mangle]
+pub extern "C" fn qw_xdm_stream_inspect_start(url: *const c_char) -> *mut c_char {
+    let url = cstr(url);
+    if url.trim().is_empty() {
+        return to_c(json!({"success": false, "message": "链接为空"}).to_string());
+    }
+    let id = {
+        let mut state = match xdm_inspect_slot().lock() {
+            Ok(state) => state,
+            Err(_) => {
+                return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string())
+            }
+        };
+        state.id = state.id.wrapping_add(1).max(1);
+        state.running = true;
+        state.result = None;
+        state.id
+    };
+    thread::spawn(move || {
+        let profile = engines::profile_for("xdm");
+        let client = engines::xdm::ReqwestXdmClient::new(profile.user_agent);
+        let stop = AtomicBool::new(false);
+        let result = match engines::xdm::inspect_stream(&client, &url, None, None, &stop) {
+            Ok(inspection) => json!({"success": true, "inspection": inspection}),
+            Err(message) => json!({"success": false, "message": message}),
+        };
+        if let Ok(mut state) = xdm_inspect_slot().lock() {
+            if state.id == id {
+                state.running = false;
+                state.result = Some(result);
+            }
+        }
+    });
+    to_c(json!({"success": true, "id": id}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_xdm_stream_inspect_poll() -> *mut c_char {
+    let snapshot = match xdm_inspect_slot().lock() {
+        Ok(state) => state.clone(),
+        Err(_) => {
+            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
+        }
+    };
+    to_c(
+        json!({
+            "success": true,
+            "id": snapshot.id,
+            "running": snapshot.running,
+            "result": snapshot.result,
+        })
+        .to_string(),
+    )
+}
+
+fn xdm_task_options_json(options_json: &str) -> Option<String> {
+    if options_json.trim().is_empty() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(options_json).ok()?;
+    let object = value.as_object()?;
+    if object.is_empty() {
+        return None;
+    }
+    Some(json!({"xdm": value}).to_string())
+}
+
+/// 创建 XDM 任务并保存画质选择（`options_json` 为 `xdm` 子对象：hlsUrl/audioUrl/audioOnly/
+/// independent 或 dashVideoHeight/dashVideoBandwidth/dashAudioBandwidth）。
+#[no_mangle]
+pub extern "C" fn qw_add_xdm_task(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    kind: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok":false,"error":"未初始化"}).to_string()),
+    };
+    let u = cstr(url);
+    let d = cstr(dir);
+    let mut n = cstr(name);
+    if n.trim().is_empty() {
+        n = sanitize_name(&u);
+    }
+    let k = {
+        let k = cstr(kind);
+        if k.is_empty() {
+            "http".into()
+        } else {
+            k
+        }
+    };
+    let options = xdm_task_options_json(&cstr(options_json));
+    let id = e.add(&u, &d, &n, conns.max(1).min(1024) as u16, &k, "xdm");
+    if let Some(text) = options {
+        e.set_task_options(id, &text);
+    }
+    e.start(id);
+    to_c(json!({"ok":true,"id":id,"engine":"xdm"}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_add_xdm_task_queued(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    kind: *const c_char,
+    options_json: *const c_char,
+    queue_id: i64,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok":false,"error":"未初始化"}).to_string()),
+    };
+    let u = cstr(url);
+    let d = cstr(dir);
+    let mut n = cstr(name);
+    if n.trim().is_empty() {
+        n = sanitize_name(&u);
+    }
+    let k = {
+        let k = cstr(kind);
+        if k.is_empty() {
+            "http".into()
+        } else {
+            k
+        }
+    };
+    let options = xdm_task_options_json(&cstr(options_json));
+    match e.add_queued(
+        &u,
+        &d,
+        &n,
+        conns.max(1).min(1024) as u16,
+        &k,
+        "xdm",
+        queue_id,
+    ) {
+        Ok(id) => {
+            if let Some(text) = options {
+                e.set_task_options(id, &text);
+            }
+            to_c(json!({"ok":true,"id":id,"engine":"xdm","queueId":queue_id}).to_string())
+        }
         Err(error) => to_c(json!({"ok":false,"error":error}).to_string()),
     }
 }

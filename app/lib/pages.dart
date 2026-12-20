@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'bridge.dart';
 import 'm3u8_options.dart';
 import 'bili_options.dart';
+import 'xdm_options.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'update_util.dart';
@@ -3915,6 +3916,12 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   bool _inspecting = false;
   int _inspectSeq = 0;
   Timer? _inspectTimer;
+  bool _xdmInspecting = false;
+  int _xdmInspectSeq = 0;
+  Timer? _xdmInspectTimer;
+  Map<String, dynamic>? _xdmOptions;
+  String _xdmSummary = '';
+  String _xdmUrl = '';
   Map<String, dynamic>? _m3u8Options;
   String _m3u8Summary = '';
   String _m3u8Url = '';
@@ -3981,6 +3988,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   void dispose() {
     _inspectSeq++;
     _inspectTimer?.cancel();
+    _xdmInspectSeq++;
+    _xdmInspectTimer?.cancel();
     _url.dispose();
     _name.dispose();
     _dir.dispose();
@@ -4059,6 +4068,68 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未识别为 M3U8/DASH 链接，将按普通任务处理')));
       } else {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
+      }
+    });
+  }
+
+  Future<void> _inspectXdm() async {
+    final url = _url.text.trim();
+    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
+      return;
+    }
+    final start = QwBridge.instance.xdmStreamInspectStart(url);
+    if (start['success'] != true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
+      }
+      return;
+    }
+    _xdmInspectSeq++;
+    final seq = _xdmInspectSeq;
+    _xdmInspectTimer?.cancel();
+    setState(() {
+      _xdmInspecting = true;
+      _xdmOptions = null;
+      _xdmSummary = '';
+      _xdmUrl = '';
+    });
+    var ticks = 0;
+    _xdmInspectTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) async {
+      if (!mounted || seq != _xdmInspectSeq) {
+        timer.cancel();
+        return;
+      }
+      ticks++;
+      if (ticks > 240) {
+        timer.cancel();
+        setState(() => _xdmInspecting = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('解析 XDM 清单超时，请稍后重试')));
+        return;
+      }
+      final poll = QwBridge.instance.xdmStreamInspectPoll();
+      if (poll['success'] != true || poll['running'] == true) return;
+      timer.cancel();
+      final result = poll['result'];
+      if (!mounted || seq != _xdmInspectSeq) return;
+      setState(() => _xdmInspecting = false);
+      if (result is! Map) return;
+      final res = result.cast<String, dynamic>();
+      if (res['success'] == true && res['inspection'] is Map) {
+        final picked = await showXdmOptionsDialog(context, res);
+        if (picked == null || !mounted) return;
+        final options = picked['options'] is Map
+            ? (picked['options'] as Map).cast<String, dynamic>()
+            : const <String, dynamic>{};
+        setState(() {
+          _xdmOptions = options;
+          _xdmSummary = picked['summary']?.toString() ?? '';
+          _xdmUrl = url;
+        });
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(res['message']?.toString() ?? '解析失败（仅 HLS/DASH 支持画质选择）')));
       }
     });
   }
@@ -4163,7 +4234,20 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     if (name.isEmpty) name = 'download-${DateTime.now().millisecondsSinceEpoch}';
     final useBili = _engine == 'ghost' && _kind == 'http' && _biliOptions != null && _biliUrl == url;
     final useM3u8 = _engine == 'ghost' && _kind == 'http' && !useBili && _m3u8Options != null && _m3u8Url == url;
-    if (useBili) {
+    final useXdm = _engine == 'xdm' && _kind == 'http' && _xdmOptions != null && _xdmUrl == url;
+    if (useXdm) {
+      final res = QwBridge.instance.addXdmTask(
+        url: url, dir: dir, name: name, conns: _conns, kind: _kind,
+        options: _xdmOptions, queueId: _queueChoice >= 0 ? _queueChoice : null,
+      );
+      if (res['ok'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+        }
+        return;
+      }
+    } else if (useBili) {
       final res = QwBridge.instance.addGhostBiliTask(
         url: url, dir: dir, name: name, conns: _conns, options: _biliOptions!,
         queueId: _queueChoice >= 0 ? _queueChoice : null,
@@ -4259,6 +4343,11 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                     _biliOptions = null;
                     _biliSummary = '';
                     _biliUrl = '';
+                  }
+                  if (_xdmOptions != null && _xdmUrl != v.trim()) {
+                    _xdmOptions = null;
+                    _xdmSummary = '';
+                    _xdmUrl = '';
                   }
                   setState(() {});
                 }),
@@ -4388,6 +4477,38 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                       ),
                   ]);
                 }),
+              ],
+              if (_engine == 'xdm' && _kind == 'http') ...[
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      _xdmOptions != null
+                          ? '已选择 XDM 画质${_xdmSummary.isEmpty ? '' : '：$_xdmSummary'}'
+                          : 'XDM 支持 HLS / DASH 流式任务，可先解析并选择画质与音轨（默认自动最高）。',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: _xdmOptions != null ? const Color(0xFF4B96FF) : hint,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_xdmInspecting)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: _inspectXdm,
+                      icon: const Icon(Icons.high_quality_rounded, size: 14),
+                      label: Text(_xdmOptions == null ? '解析画质' : '重选画质', style: const TextStyle(fontSize: 11)),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        minimumSize: const Size(0, 30),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                ]),
               ],
               const SizedBox(height: 4),
               Row(children: [

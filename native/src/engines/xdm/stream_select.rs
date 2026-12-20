@@ -17,6 +17,47 @@ use super::models::HeaderMap;
 use super::retriever::XdmHttpClient;
 use super::retry::{DownloadClock, RetryTimings};
 
+/// DASH 画质/音质偏好（对应 Flutter 任务创建页的格式选择；缺省自动选最高）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DashPreference {
+    pub video_height: Option<i32>,
+    pub video_bandwidth: Option<i64>,
+    pub audio_bandwidth: Option<i64>,
+}
+
+/// 任务创建页「解析画质」返回给 Flutter 的 HLS 变体。
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct HlsVariantInfo {
+    pub label: String,
+    pub url: String,
+    pub audio_url: Option<String>,
+    pub audio_only: bool,
+    pub independent: bool,
+    pub height: i64,
+    pub bandwidth: i64,
+}
+
+/// 任务创建页「解析画质」返回给 Flutter 的 DASH 轨道。
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct DashTrackInfo {
+    pub label: String,
+    pub height: i32,
+    pub bandwidth: i64,
+    pub codec: String,
+    pub mime_type: String,
+    pub language: String,
+}
+
+/// 上游 `StreamChoices` 的「探测后可选项」摘要（不含分段数据，避免把大清单塞进任务选项）。
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct StreamInspection {
+    pub kind: String,
+    pub hls_variants: Vec<HlsVariantInfo>,
+    pub dash_video: Vec<DashTrackInfo>,
+    pub dash_audio: Vec<DashTrackInfo>,
+    pub dash_subtitles: usize,
+}
+
 /// 上游 Headless `detectType(url)`：按 URL 路径 / 全串判定 HLS、DASH 或普通 HTTP。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind {
@@ -193,18 +234,57 @@ pub fn select_hls(
 
 /// 从已抓到的 MPD 文本选流：最高高度/码率视频 + 最高码率音频；保留首组非空字幕。
 pub(crate) fn choose_dash_text(xml: &str, manifest_url: &str) -> Result<DashSelection, String> {
+    choose_dash_text_with(xml, manifest_url, None)
+}
+
+pub(crate) fn choose_dash_text_with(
+    xml: &str,
+    manifest_url: &str,
+    preference: Option<&DashPreference>,
+) -> Result<DashSelection, String> {
     let entries = parse_mpd_manifest(xml, manifest_url, None)?;
-    let video = entries
+    let videos: Vec<&Representation> = entries
         .iter()
         .filter_map(|entry| entry.video.as_ref())
         .filter(|rep| !rep.segments.is_empty())
-        .max_by_key(|rep| (rep.height, rep.bandwidth))
-        .cloned();
-    let audio = entries
+        .collect();
+    let audios: Vec<&Representation> = entries
         .iter()
         .filter_map(|entry| entry.audio.as_ref())
         .filter(|rep| !rep.segments.is_empty())
-        .max_by_key(|rep| rep.bandwidth)
+        .collect();
+    let video = preference
+        .and_then(|pref| {
+            if pref.video_height.is_none() && pref.video_bandwidth.is_none() {
+                return None;
+            }
+            videos.iter().copied().find(|rep| {
+                pref.video_height
+                    .map(|height| rep.height == height)
+                    .unwrap_or(true)
+                    && pref
+                        .video_bandwidth
+                        .map(|bandwidth| rep.bandwidth == bandwidth)
+                        .unwrap_or(true)
+            })
+        })
+        .or_else(|| {
+            videos
+                .iter()
+                .copied()
+                .max_by_key(|rep| (rep.height, rep.bandwidth))
+        })
+        .cloned();
+    let audio = preference
+        .and_then(|pref| {
+            pref.audio_bandwidth.and_then(|bandwidth| {
+                audios
+                    .iter()
+                    .copied()
+                    .find(|rep| rep.bandwidth == bandwidth)
+            })
+        })
+        .or_else(|| audios.iter().copied().max_by_key(|rep| rep.bandwidth))
         .cloned();
     if video.is_none() && audio.is_none() {
         return Err("No playable stream".to_string());
@@ -228,8 +308,207 @@ pub fn select_dash(
     cookie: Option<&str>,
     stop_flag: &AtomicBool,
 ) -> Result<DashSelection, String> {
+    select_dash_with(client, url, headers, cookie, stop_flag, None)
+}
+
+pub fn select_dash_with(
+    client: &dyn XdmHttpClient,
+    url: &str,
+    headers: Option<&HeaderMap>,
+    cookie: Option<&str>,
+    stop_flag: &AtomicBool,
+    preference: Option<&DashPreference>,
+) -> Result<DashSelection, String> {
     let text = fetch_manifest_text(client, url, headers, cookie, stop_flag)?;
-    choose_dash_text(&text, url)
+    choose_dash_text_with(&text, url, preference)
+}
+
+fn human_bandwidth(bandwidth: i64) -> String {
+    if bandwidth >= 1_000_000 {
+        format!("{:.1} Mbps", bandwidth as f64 / 1_000_000.0)
+    } else if bandwidth >= 1_000 {
+        format!("{} kbps", bandwidth / 1_000)
+    } else {
+        format!("{bandwidth} bps")
+    }
+}
+
+pub(crate) fn inspect_hls_text(
+    text: &str,
+    playlist_url: &str,
+) -> Result<Vec<HlsVariantInfo>, String> {
+    if !is_master_playlist(text) {
+        let playlist = parse_media_segments(text, playlist_url)?;
+        return Ok(vec![HlsVariantInfo {
+            label: "媒体清单（自动）".to_string(),
+            url: playlist_url.to_string(),
+            audio_url: None,
+            audio_only: false,
+            independent: playlist.independent,
+            height: 0,
+            bandwidth: 0,
+        }]);
+    }
+    let entries = parse_master_playlist(text, playlist_url)?;
+    let mut variants = Vec::new();
+    for entry in &entries {
+        let height = hls_height(entry);
+        let bandwidth = hls_bandwidth(entry);
+        let video_label = match (height, bandwidth) {
+            (h, b) if h > 0 => format!("{h}p · {}", human_bandwidth(b)),
+            (_, b) if b > 0 => format!("视频 · {}", human_bandwidth(b)),
+            _ => "视频".to_string(),
+        };
+        if let Some(video) = &entry.video_playlist {
+            variants.push(HlsVariantInfo {
+                label: video_label,
+                url: video.clone(),
+                audio_url: entry.audio_playlist.clone(),
+                audio_only: false,
+                independent: entry.independent,
+                height,
+                bandwidth,
+            });
+        } else if let Some(audio) = &entry.audio_playlist {
+            let label = match bandwidth {
+                0 => "仅音频".to_string(),
+                b => format!("仅音频 · {}", human_bandwidth(b)),
+            };
+            variants.push(HlsVariantInfo {
+                label,
+                url: audio.clone(),
+                audio_url: None,
+                audio_only: true,
+                independent: entry.independent,
+                height: 0,
+                bandwidth,
+            });
+        }
+    }
+    if variants.is_empty() {
+        return Err("No playable stream".to_string());
+    }
+    variants.sort_by(|a, b| {
+        (b.height, b.bandwidth, !b.audio_only).cmp(&(a.height, a.bandwidth, !a.audio_only))
+    });
+    Ok(variants)
+}
+
+pub(crate) fn inspect_dash_text(xml: &str, manifest_url: &str) -> Result<StreamInspection, String> {
+    let entries = parse_mpd_manifest(xml, manifest_url, None)?;
+    let mut videos = Vec::new();
+    let mut audios = Vec::new();
+    let mut subtitles = 0usize;
+    for entry in &entries {
+        if let Some(rep) = &entry.video {
+            if rep.segments.is_empty() {
+                continue;
+            }
+            let info = DashTrackInfo {
+                label: format!(
+                    "{}p · {} · {}",
+                    rep.height,
+                    human_bandwidth(rep.bandwidth),
+                    if rep.codec.is_empty() {
+                        "video"
+                    } else {
+                        &rep.codec
+                    }
+                ),
+                height: rep.height,
+                bandwidth: rep.bandwidth,
+                codec: rep.codec.clone(),
+                mime_type: rep.mime_type.clone(),
+                language: rep.language.clone(),
+            };
+            if !videos.iter().any(|v: &DashTrackInfo| {
+                v.height == info.height
+                    && v.bandwidth == info.bandwidth
+                    && v.codec == info.codec
+                    && v.mime_type == info.mime_type
+            }) {
+                videos.push(info);
+            }
+        }
+        if let Some(rep) = &entry.audio {
+            if rep.segments.is_empty() {
+                continue;
+            }
+            let info = DashTrackInfo {
+                label: format!(
+                    "{} · {}{}",
+                    human_bandwidth(rep.bandwidth),
+                    if rep.codec.is_empty() {
+                        "audio"
+                    } else {
+                        &rep.codec
+                    },
+                    if rep.language.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", rep.language)
+                    }
+                ),
+                height: 0,
+                bandwidth: rep.bandwidth,
+                codec: rep.codec.clone(),
+                mime_type: rep.mime_type.clone(),
+                language: rep.language.clone(),
+            };
+            if !audios.iter().any(|a: &DashTrackInfo| {
+                a.bandwidth == info.bandwidth
+                    && a.codec == info.codec
+                    && a.mime_type == info.mime_type
+                    && a.language == info.language
+            }) {
+                audios.push(info);
+            }
+        }
+        if subtitles == 0 && !entry.subtitles.is_empty() {
+            subtitles = entry.subtitles.len();
+        }
+    }
+    if videos.is_empty() && audios.is_empty() {
+        return Err("No playable stream".to_string());
+    }
+    videos.sort_by(|a, b| (b.height, b.bandwidth).cmp(&(a.height, a.bandwidth)));
+    audios.sort_by(|a, b| b.bandwidth.cmp(&a.bandwidth));
+    Ok(StreamInspection {
+        kind: "dash".to_string(),
+        hls_variants: Vec::new(),
+        dash_video: videos,
+        dash_audio: audios,
+        dash_subtitles: subtitles,
+    })
+}
+
+/// Flutter 任务创建页的「解析画质」：同步抓取清单并返回可选 HLS 变体 / DASH 音视频轨。
+pub fn inspect_stream(
+    client: &dyn XdmHttpClient,
+    url: &str,
+    headers: Option<&HeaderMap>,
+    cookie: Option<&str>,
+    stop_flag: &AtomicBool,
+) -> Result<StreamInspection, String> {
+    match detect_stream_type(url) {
+        StreamKind::Hls => {
+            let text = fetch_manifest_text(client, url, headers, cookie, stop_flag)?;
+            let hls_variants = inspect_hls_text(&text, url)?;
+            let dash_subtitles = 0;
+            Ok(StreamInspection {
+                kind: "hls".to_string(),
+                hls_variants,
+                dash_video: Vec::new(),
+                dash_audio: Vec::new(),
+                dash_subtitles,
+            })
+        }
+        StreamKind::Dash => {
+            let text = fetch_manifest_text(client, url, headers, cookie, stop_flag)?;
+            inspect_dash_text(&text, url)
+        }
+        StreamKind::Http => Err("Not a streaming URL".to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -266,6 +545,62 @@ https://cdn/720.m3u8\n";
         assert_eq!(choice.url, "https://cdn/media.m3u8");
         assert!(choice.audio_url.is_none());
         assert!(choice.independent);
+    }
+
+    #[test]
+    fn inspects_hls_variants_and_dash_tracks_with_preference() {
+        let master = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"https://cdn/en.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,CODECS=\"avc1.64001f\",AUDIO=\"aud\"\n\
+https://cdn/360.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS=\"avc1.64001f\",AUDIO=\"aud\"\n\
+https://cdn/720.m3u8\n";
+        let variants = inspect_hls_text(master, "https://cdn/master.m3u8").unwrap();
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].height, 720);
+        assert_eq!(variants[0].url, "https://cdn/720.m3u8");
+        assert_eq!(
+            variants[0].audio_url.as_deref(),
+            Some("https://cdn/en.m3u8")
+        );
+        assert_eq!(variants[1].height, 360);
+
+        let mpd = r#"<MPD type="static" mediaPresentationDuration="PT5S" xmlns="urn:mpeg:dash:schema:mpd:2011">
+  <Period>
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="v0" bandwidth="1000000" width="640" height="360" codecs="avc1.42c00d">
+        <SegmentTemplate media="v360-$Number$.m4s" initialization="v360-init.mp4" duration="1000" timescale="1000" startNumber="0"/>
+      </Representation>
+      <Representation id="v1" bandwidth="2000000" width="1280" height="720" codecs="avc1.64001f">
+        <SegmentTemplate media="v720-$Number$.m4s" initialization="v720-init.mp4" duration="1000" timescale="1000" startNumber="0"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" lang="en">
+      <Representation id="a0" bandwidth="64000" codecs="mp4a.40.2">
+        <SegmentTemplate media="a-$Number$.m4s" initialization="a-init.mp4" duration="1000" timescale="1000" startNumber="0"/>
+      </Representation>
+      <Representation id="a1" bandwidth="128000" codecs="mp4a.40.2">
+        <SegmentTemplate media="b-$Number$.m4s" initialization="b-init.mp4" duration="1000" timescale="1000" startNumber="0"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let inspection = inspect_dash_text(mpd, "https://cdn/manifest.mpd").unwrap();
+        assert_eq!(inspection.dash_video.len(), 2);
+        assert_eq!(inspection.dash_video[0].height, 720);
+        assert_eq!(inspection.dash_audio.len(), 2);
+        assert_eq!(inspection.dash_audio[0].bandwidth, 128000);
+        assert!(inspection.dash_video[0].label.contains("720p"));
+
+        let preference = DashPreference {
+            video_height: Some(360),
+            video_bandwidth: Some(1_000_000),
+            audio_bandwidth: Some(64_000),
+        };
+        let chosen =
+            choose_dash_text_with(mpd, "https://cdn/manifest.mpd", Some(&preference)).unwrap();
+        assert_eq!(chosen.video.unwrap().height, 360);
+        assert_eq!(chosen.audio.unwrap().bandwidth, 64_000);
     }
 
     #[test]

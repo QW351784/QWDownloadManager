@@ -39,6 +39,10 @@ typedef _M3u8AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer
 typedef _M3u8AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
 typedef _M3u8AddQueuedC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Int64);
 typedef _M3u8AddQueuedD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, int);
+typedef _XdmAddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>);
+typedef _XdmAddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>);
+typedef _XdmAddQueuedC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>, Int64);
+typedef _XdmAddQueuedD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int);
 typedef _RegionC = Int32 Function(Int32);
 typedef _RegionD = int Function(int);
 typedef _RegionClearC = Int32 Function();
@@ -240,6 +244,10 @@ class QwBridge {
   _IdPtrD? _queueStart;
   _IdPtrD? _queueStop;
   _IdStrD? _queueUpdate;
+  _Str1D? _xdmInspectStart;
+  _StrD? _xdmInspectPoll;
+  _XdmAddD? _xdmAddTask;
+  _XdmAddQueuedD? _xdmAddTaskQueued;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -306,6 +314,10 @@ class QwBridge {
     _queueStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_start');
     _queueStop = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_stop');
     _queueUpdate = lib.lookupFunction<_IdStrC, _IdStrD>('qw_queue_update');
+    _xdmInspectStart = lib.lookupFunction<_Str1C, _Str1D>('qw_xdm_stream_inspect_start');
+    _xdmInspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_xdm_stream_inspect_poll');
+    _xdmAddTask = lib.lookupFunction<_XdmAddC, _XdmAddD>('qw_add_xdm_task');
+    _xdmAddTaskQueued = lib.lookupFunction<_XdmAddQueuedC, _XdmAddQueuedD>('qw_add_xdm_task_queued');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -728,6 +740,45 @@ class QwBridge {
     } finally {
       malloc.free(o);
     }
+  }
+
+  Map<String, dynamic> xdmStreamInspectStart(String url) {
+    if (!open() || _xdmInspectStart == null) return {'success': false};
+    final u = url.toNativeUtf8();
+    try {
+      return _json(_xdmInspectStart!(u));
+    } finally {
+      malloc.free(u);
+    }
+  }
+
+  Map<String, dynamic> xdmStreamInspectPoll() =>
+      open() && _xdmInspectPoll != null ? _json(_xdmInspectPoll!()) : {'success': false};
+
+  Map<String, dynamic> addXdmTask({
+    required String url,
+    required String dir,
+    required String name,
+    required int conns,
+    required String kind,
+    Map<String, dynamic>? options,
+    int? queueId,
+  }) {
+    if (!open() || _xdmAddTask == null) return {'ok': false, 'error': '未初始化'};
+    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8();
+    final k = kind.toNativeUtf8();
+    final o = jsonEncode(options ?? const <String, dynamic>{}).toNativeUtf8();
+    try {
+      final raw = queueId != null && _xdmAddTaskQueued != null
+          ? _take(_xdmAddTaskQueued!(u, d, n, conns, k, o, queueId))
+          : _take(_xdmAddTask!(u, d, n, conns, k, o));
+      final j = jsonDecode(raw);
+      if (j is Map<String, dynamic>) return j;
+    } catch (_) {}
+    finally {
+      malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k); malloc.free(o);
+    }
+    return {'ok': false, 'error': '调用失败'};
   }
 
   List<QueueInfo> queueList() {
