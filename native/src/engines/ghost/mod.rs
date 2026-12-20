@@ -49,11 +49,16 @@ pub use bili::{
     url_path, url_query, BiliPage, BiliUrl, BilibiliParser, BILI_QUERY_KEYS, SHORT_LINK_HOSTS,
 };
 pub use bili_account::{
-    current_mixin_key, fetch_wbi_mixin_key, logout_request, params_to_query,
-    parse_account_info_payload, set_mixin_key, sign_wbi_params, sign_wbi_params_at, to_cookie,
-    to_mixin_key, BiliAccountInfo, BilibiliAccount, COOKIE_ORDER, LOGIN_INFO_API, LOGOUT_API,
-    MIXIN_KEY_ENC_TAB, QR_EXPIRED, QR_GENERATE_API, QR_LOGIN_FAILED, QR_LOGIN_SUCCESS, QR_POLL_API,
-    QR_POLL_INTERVAL, QR_SCANNED, QR_UNSCANNED,
+    cookie_from_qr_url, current_mixin_key, fetch_wbi_mixin_key, logout_request, params_to_query,
+    parse_account_info_payload, parse_captcha_payload, parse_country_list_payload,
+    parse_qr_generate_payload, parse_qr_poll_payload, parse_sms_login_payload,
+    parse_sms_send_payload, parse_zone_payload, poll_qr_login, request_qr_login, set_mixin_key,
+    sign_wbi_params, sign_wbi_params_at, to_cookie, to_mixin_key, BiliAccountInfo, BiliCaptcha,
+    BiliCountry, BiliCountryList, BiliQrCode, BilibiliAccount, CaptchaSolution, QrPollOutcome,
+    CAPTCHA_API, COOKIE_ORDER, COUNTRY_LIST_API, DEFAULT_ZONE, LOGIN_INFO_API, LOGOUT_API,
+    MIXIN_KEY_ENC_TAB, QR_EXPIRED, QR_GENERATE_API, QR_GOT_URL, QR_LOGIN_FAILED, QR_LOGIN_SUCCESS,
+    QR_POLL_API, QR_POLL_INTERVAL, QR_SCANNED, QR_UNSCANNED, SMS_LOGIN_API, SMS_SEND_API,
+    SMS_SOURCE, ZONE_API,
 };
 pub use bili_config::{
     bili_config_to_json, current_bili_config, parse_bili_config_json, read_bili_config_file,
