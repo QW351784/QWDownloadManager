@@ -2200,6 +2200,7 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
     final maxReassign = _int('maxReassignSize', 512).clamp(64, 102400);
     final preBlock = _int('preBlockNum', 8).clamp(1, 256);
     final maxTask = _int('maxTaskNum', 3).clamp(1, 10);
+    final speedKb = (_int('speedLimitation', 4194304) ~/ 1024).clamp(1, 102400);
     final conflict = _cfg['nameConflict']?.toString() ?? 'keepBoth';
     final proxy = _cfg['proxyServer']?.toString() ?? 'Auto';
     final proxyMode = ['Auto', 'Off'].contains(proxy) ? proxy : 'Custom';
@@ -2207,7 +2208,7 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
       title: '通用下载（Ghost）',
       children: [
         Text(
-          '对应上游 GeneralDownload 配置；慢分片阈值、自动加速、保留 Last-Modified、代理与证书校验已直接作用于 Ghost 下载执行层。',
+          '对应上游 GeneralDownload 配置；慢分片阈值、自动加速、全局限速、保留 Last-Modified、代理与证书校验已直接作用于 Ghost 下载执行层。',
           style: TextStyle(fontSize: 11.5, height: 1.6, color: hintColor),
         ),
         const SizedBox(height: 6),
@@ -2239,6 +2240,25 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
           divisions: 9,
           current: maxTask.toDouble(),
           onChanged: (v) => _setLocal('maxTaskNum', v.round()),
+          onChangeEnd: (_) => _save(),
+        ),
+        _SwitchRow(
+          title: '启用速度限制',
+          subtitle: '所有 Ghost 任务共享 1 秒窗口汇总限速（isSpeedLimitEnabled / speedLimitation）',
+          value: _bool('speedLimitEnabled', false),
+          onChanged: (v) {
+            _setLocal('speedLimitEnabled', v);
+            _save();
+          },
+        ),
+        _SliderRow(
+          label: 'Ghost 全局限速（KB/s）',
+          value: '$speedKb KB/s',
+          min: 1,
+          max: 102400,
+          divisions: 1023,
+          current: speedKb.toDouble(),
+          onChanged: (v) => _setLocal('speedLimitation', v.round().clamp(1, 102400) * 1024),
           onChangeEnd: (_) => _save(),
         ),
         _SwitchRow(

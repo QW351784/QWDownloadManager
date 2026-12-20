@@ -2,11 +2,15 @@
 //! `ProxyValidator`、`RecentCustomProxyValidator`、`StringListValidator`、
 //! `RangeValidator` 以及 `cfg` 的默认值。
 //!
-//! 已接入执行层：`autoSpeedUp`、`maxReassignSize`、`shouldPreserveLastModified`；
+//! 已接入执行层：`autoSpeedUp`、`maxReassignSize`、`shouldPreserveLastModified`、
+//! `isSpeedLimitEnabled`/`speedLimitation`（全局 SpeedMeter）；
 //! 其余字段先保持配置模型与界面一致，后续逐项接入。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -242,6 +246,61 @@ pub fn update_general_config(config: GeneralConfig) -> Result<GeneralConfig, Str
     Ok(normalized)
 }
 
+/// 对应上游 `app/services/speed_meter.py::SpeedMeter`：
+/// 每秒汇总所有下载任务新增字节数，读取时超过限额则等待下一次 1 秒 tick 清零。
+pub struct SpeedMeter {
+    bytes: AtomicU64,
+    current_speed: AtomicU64,
+}
+
+impl Default for SpeedMeter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpeedMeter {
+    pub fn new() -> Self {
+        Self {
+            bytes: AtomicU64::new(0),
+            current_speed: AtomicU64::new(0),
+        }
+    }
+
+    pub fn add_speed(&self, byte_count: u64) {
+        self.bytes.fetch_add(byte_count, Ordering::Relaxed);
+    }
+
+    pub fn tick(&self) -> u64 {
+        let speed = self.bytes.swap(0, Ordering::Relaxed);
+        self.current_speed.store(speed, Ordering::Relaxed);
+        speed
+    }
+
+    pub fn current_speed(&self) -> u64 {
+        self.current_speed.load(Ordering::Relaxed)
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// 上游 `waitForSpeedLimit`：开关开启且本轮累计字节超过限额时，每 0.1 秒重查配置，
+    /// 直到 1 秒 tick 清零或任务被暂停/取消。
+    pub fn wait_for_speed_limit(&self, cancelled: &(dyn Fn() -> bool + Send + Sync)) {
+        loop {
+            let config = current_general_config();
+            if !config.speed_limit_enabled
+                || self.bytes() <= config.speed_limitation.max(0) as u64
+                || cancelled()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 /// 对应上游 `app/client.py::buildClient` 的网络配置：`shouldVerifySsl` 默认关闭证书校验，
 /// `proxyServer` 为 `Off` 时不走代理、`Auto` 时沿用系统/环境代理、具体地址时显式配置代理。
 pub fn configure_ghost_client(
@@ -358,6 +417,20 @@ mod tests {
         std::fs::write(&path, b"{broken").unwrap();
         assert_eq!(read_general_config_file(&path), GeneralConfig::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speed_meter_aggregates_and_resets_each_tick() {
+        let meter = SpeedMeter::new();
+        meter.add_speed(1500);
+        meter.add_speed(500);
+        assert_eq!(meter.bytes(), 2000);
+        assert_eq!(meter.current_speed(), 0);
+        assert_eq!(meter.tick(), 2000);
+        assert_eq!(meter.current_speed(), 2000);
+        assert_eq!(meter.bytes(), 0);
+        assert_eq!(meter.tick(), 0);
+        assert_eq!(meter.current_speed(), 0);
     }
 
     #[test]

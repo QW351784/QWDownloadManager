@@ -64,6 +64,8 @@ pub struct Engine {
     pub dir: String,
     pub tasks: Mutex<HashMap<i64, Arc<Task>>>,
     pub limit_kbps: AtomicU64,
+    /// 上游 Ghost `SpeedMeter`：1 秒窗口内所有 Ghost 任务累计字节，用于 GeneralConfig 限速。
+    pub ghost_speed_meter: Arc<engines::ghost::SpeedMeter>,
     /// AB 队列子系统（QueueManager + 文件队列存储），由后台 ticker 推进定时/防抖。
     pub queues: Mutex<engines::ab::QueueManager>,
     /// 上游 `ManualDownloadQueue`：限制全局同时下载数（队列控制启动的任务不走这里）。
@@ -201,6 +203,7 @@ impl Engine {
             dir: download_dir.to_string(),
             tasks: Mutex::new(HashMap::new()),
             limit_kbps: AtomicU64::new(0),
+            ghost_speed_meter: Arc::new(engines::ghost::SpeedMeter::new()),
             queues: Mutex::new(queue_manager),
             manual_queue: Mutex::new(engines::ab::ManualDownloadQueue::new()),
         });
@@ -781,6 +784,10 @@ impl Engine {
                 };
                 eng.tick_ab_queues();
                 ticks = ticks.wrapping_add(1);
+                if ticks % 10 == 0 {
+                    // 对应上游 SpeedMeter 的 1 秒 tick：结算当前速度并清零窗口字节。
+                    eng.ghost_speed_meter.tick();
+                }
                 if ticks % 20 == 0 {
                     eng.remove_missing_tasks(
                         engines::ghost::current_general_config().should_remove_missing_tasks,
@@ -1868,13 +1875,25 @@ fn ghost_run_parser(
 fn ghost_run_hooks(eng: Arc<Engine>, t: Arc<Task>) -> engines::ghost::RunHooks {
     let chunk = Arc::new(AtomicU64::new(0));
     let report_chunk = chunk.clone();
+    let report_meter = eng.ghost_speed_meter.clone();
     let report_speed: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |bytes: u64| {
+        report_meter.add_speed(bytes);
         report_chunk.store(bytes, Ordering::Relaxed);
     });
 
+    let wait_meter = eng.ghost_speed_meter.clone();
+    let wait_task = t.clone();
     let limit_eng = eng.clone();
     let limit_chunk = chunk.clone();
     let wait_speed_limit: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let config = engines::ghost::current_general_config();
+        if config.speed_limit_enabled {
+            // 上游 GeneralDownload 限速：跨所有 Ghost 任务共享 1 秒窗口。
+            wait_meter.wait_for_speed_limit(&|| {
+                wait_task.stop.load(Ordering::Relaxed) || wait_task.pause.load(Ordering::Relaxed)
+            });
+            return;
+        }
         let limit = limit_eng.limit_kbps.load(Ordering::Relaxed);
         if limit > 0 {
             let bytes = limit_chunk.load(Ordering::Relaxed);
