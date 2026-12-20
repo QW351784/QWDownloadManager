@@ -512,6 +512,142 @@ impl Engine {
         }
     }
 
+    /// 对应上游 `TaskService.edit(task, {}, newTask)` 的换链部分：
+    /// 仅接受 Ghost HTTP 任务；新链接需支持 Range 且大小与原任务一致，
+    /// 保留原任务名/目录与断点记录，运行/失败任务按上游降为暂停，切换 URL 后落库。
+    pub fn relink(self: &Arc<Self>, id: i64, new_url: &str) -> Result<(), String> {
+        let new_url = new_url.trim();
+        if new_url.is_empty()
+            || !(new_url.starts_with("http://") || new_url.starts_with("https://"))
+        {
+            return Err("请输入 http/https 链接".to_string());
+        }
+        let task = self
+            .tasks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| "任务不存在".to_string())?;
+        if task.engine != "ghost" || task.kind != "http" {
+            return Err("该链接不能用于更换".to_string());
+        }
+        let saved_options = task
+            .options
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default();
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&saved_options) {
+            const HTTP_OPTION_KEYS: &[&str] = &[
+                "headers",
+                "clientProfile",
+                "userAgent",
+                "subworkerCount",
+                "cookie",
+                "authInfo",
+                "auth_info",
+                "username",
+                "password",
+            ];
+            if map
+                .keys()
+                .any(|key| !HTTP_OPTION_KEYS.contains(&key.as_str()))
+            {
+                // M3U8 / 视频等其它 Ghost pack 的步骤不适用 HttpTask.relink。
+                return Err("该链接不能用于更换".to_string());
+            }
+        }
+        let old_status = task.status.load(Ordering::Relaxed);
+        if old_status == 5 {
+            return Err("已取消的任务无法更换链接".to_string());
+        }
+        let old_total = task.total.load(Ordering::Relaxed);
+        if old_total == 0 {
+            return Err("新链接的内容与原任务不同，请重新添加任务".to_string());
+        }
+        let profile = engines::profile_for(&task.engine);
+        let mut options = engines::ghost::TaskOptions {
+            url: new_url.to_string(),
+            output_folder: PathBuf::from(&task.dir),
+            headers: engines::ghost::current_headers(),
+            client_profile: String::new(),
+            user_agent: String::new(),
+            source_user_agent: String::new(),
+            subworker_count: task.conns.min(profile.max_conns).max(1),
+            file: None,
+        };
+        options = engines::ghost::to_preset_options(
+            &options,
+            &engines::ghost::current_identity_presets(),
+        );
+        let remote = engines::ghost::probe(&options).map_err(|error| error.to_string())?;
+        if !remote.can_use_range_requests {
+            return Err("该链接不能用于更换".to_string());
+        }
+        if remote.file_size == 0 || remote.file_size != old_total {
+            return Err("新链接的内容与原任务不同，请重新添加任务".to_string());
+        }
+        if task.status.load(Ordering::Relaxed) == 1 {
+            self.pause(id);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while task.status.load(Ordering::Relaxed) == 1 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+            if task.status.load(Ordering::Relaxed) == 1 {
+                return Err("任务暂停超时，请稍后重试".to_string());
+            }
+        }
+        let handle = task.handle.lock().unwrap().take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+        let mut tasks = self.tasks.lock().unwrap();
+        if !tasks.contains_key(&id) {
+            return Err("任务不存在".to_string());
+        }
+        let old_status = task.status.load(Ordering::Relaxed);
+        let new_status = if old_status == 1 || old_status == 4 {
+            2
+        } else {
+            old_status
+        };
+        let error = if new_status == 2 || new_status == 0 {
+            String::new()
+        } else {
+            task.error.lock().unwrap().clone()
+        };
+        let new_task = Arc::new(Task {
+            id,
+            url: new_url.to_string(),
+            dir: task.dir.clone(),
+            name: task.name.clone(),
+            conns: task.conns,
+            kind: task.kind.clone(),
+            engine: task.engine.clone(),
+            total: AtomicU64::new(remote.file_size),
+            done: AtomicU64::new(task.done.load(Ordering::Relaxed)),
+            status: AtomicU8::new(new_status),
+            speed: AtomicU64::new(0),
+            error: Mutex::new(error),
+            // 上游 `task.relink(newTask)` 用新解析出的步骤（默认当前请求头/身份预设）
+            // 替换旧步骤，这里清空旧任务选项以恢复默认值。
+            options: Mutex::new(String::new()),
+            segs: Mutex::new(task.segs.lock().unwrap().clone()),
+            stop: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
+            created: task.created,
+            handle: Mutex::new(None),
+        });
+        tasks.insert(id, new_task.clone());
+        drop(tasks);
+        self.save(&new_task);
+        let _ = self.db.lock().unwrap().execute(
+            "UPDATE tasks SET url=?1 WHERE id=?2",
+            rusqlite::params![new_url, id],
+        );
+        Ok(())
+    }
+
     pub fn cancel(self: &Arc<Self>, id: i64, delete_file: bool) {
         let task = self.tasks.lock().unwrap().get(&id).cloned();
         if let Some(t) = task {
@@ -3134,6 +3270,17 @@ pub extern "C" fn qw_cancel_task(id: i64, delete_file: c_int) {
 }
 
 #[no_mangle]
+pub extern "C" fn qw_relink_task(id: i64, new_url: *const c_char) -> *mut c_char {
+    let Some(e) = engine() else {
+        return to_c(json!({"success": false, "message": "未初始化"}).to_string());
+    };
+    match e.relink(id, &cstr(new_url)) {
+        Ok(()) => to_c(json!({"success": true}).to_string()),
+        Err(message) => to_c(json!({"success": false, "message": message}).to_string()),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn qw_remove_task(id: i64) {
     if let Some(e) = engine() {
         e.remove(id);
@@ -5325,6 +5472,86 @@ mod tests {
         new_stop.store(true, Ordering::Relaxed);
         let _ = old_th.join();
         let _ = new_th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_relink_validates_size_and_downloads_from_new_url() {
+        let body = vec![b'L'; 4096];
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (old_addr, old_stop, old_th) = serve_ghost_range_body(body.clone());
+        let (new_addr, new_stop, new_th) =
+            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let (other_addr, other_stop, other_th) = serve_ghost_range_body(vec![b'X'; 2048]);
+        let dir = std::env::temp_dir().join(format!("qwget-engine-relink-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{old_addr}/same.bin"),
+            dir.to_str().unwrap(),
+            "same.bin",
+            2,
+            "http",
+            "ghost",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        task.total.store(body.len() as u64, Ordering::Relaxed);
+        task.status.store(2, Ordering::Relaxed);
+
+        let error = eng
+            .relink(id, &format!("{other_addr}/other.bin"))
+            .unwrap_err();
+        assert!(error.contains("新链接的内容与原任务不同"), "{error}");
+        assert!(eng
+            .tasks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .url
+            .starts_with(&old_addr));
+
+        eng.relink(id, &format!("{new_addr}/renamed.bin")).unwrap();
+        {
+            let tasks = eng.tasks.lock().unwrap();
+            let updated = tasks.get(&id).unwrap();
+            assert_eq!(updated.url, format!("{new_addr}/renamed.bin"));
+            assert_eq!(updated.name, "same.bin");
+            assert_eq!(updated.status.load(Ordering::Relaxed), 2);
+            assert!(!updated.options.lock().unwrap().contains("headers"));
+        }
+        let db_url: String = eng
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT url FROM tasks WHERE id=?1", [id], |row| row.get(0))
+            .unwrap();
+        assert_eq!(db_url, format!("{new_addr}/renamed.bin"));
+
+        eng.start(id);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut status = 2;
+        while Instant::now() < deadline {
+            let current = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            status = current.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert_eq!(status, 3);
+        assert_eq!(std::fs::read(dir.join("same.bin")).unwrap(), body);
+        assert!(
+            !captured.lock().unwrap().is_empty(),
+            "resumed download should hit the new URL"
+        );
+        old_stop.store(true, Ordering::Relaxed);
+        new_stop.store(true, Ordering::Relaxed);
+        other_stop.store(true, Ordering::Relaxed);
+        let _ = old_th.join();
+        let _ = new_th.join();
+        let _ = other_th.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

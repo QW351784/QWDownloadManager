@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
@@ -184,6 +185,7 @@ class QwBridge {
   _IdD? _resume;
   _CancelD? _cancel;
   _IdD? _remove;
+  _IdStrD? _relinkTask;
   _LimitD? _limit;
   _I64D? _maxConcurrentDownloads;
   _StrD? _clipboard;
@@ -237,6 +239,7 @@ class QwBridge {
     _resume = lib.lookupFunction<_IdC, _IdD>('qw_resume_task');
     _cancel = lib.lookupFunction<_CancelC, _CancelD>('qw_cancel_task');
     _remove = lib.lookupFunction<_IdC, _IdD>('qw_remove_task');
+    _relinkTask = lib.lookupFunction<_IdStrC, _IdStrD>('qw_relink_task');
     _limit = lib.lookupFunction<_LimitC, _LimitD>('qw_set_speed_limit');
     _maxConcurrentDownloads = lib.lookupFunction<_I64C, _I64D>('qw_set_max_concurrent_downloads');
     _clipboard = lib.lookupFunction<_StrC, _StrD>('qw_clipboard_text');
@@ -380,6 +383,20 @@ class QwBridge {
 
   void start(int id) { if (open()) _start!(id); }
   void pause(int id) { if (open()) _pause!(id); }
+
+  Map<String, dynamic> relinkTask(int id, String url) {
+    if (!open() || _relinkTask == null) return {'success': false, 'message': '未初始化'};
+    final u = url.toNativeUtf8();
+    try {
+      return _json(_relinkTask!(id, u));
+    } finally {
+      malloc.free(u);
+    }
+  }
+
+  /// 换链需要探测新地址，放到后台 isolate 里执行，避免阻塞界面。
+  Future<Map<String, dynamic>> relinkTaskAsync(int id, String url) =>
+      Isolate.run(() => QwBridge.instance.relinkTask(id, url));
   void resume(int id) { if (open()) _resume!(id); }
   void cancel(int id, bool deleteFile) { if (open()) _cancel!(id, deleteFile ? 1 : 0); }
   void remove(int id) { if (open()) _remove!(id); }

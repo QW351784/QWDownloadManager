@@ -208,6 +208,7 @@ class TaskCard extends StatelessWidget {
   final VoidCallback onOpenFolder;
   final VoidCallback onRemove;
   final VoidCallback? onEditOptions;
+  final VoidCallback? onRelink;
 
   const TaskCard({
     super.key, required this.name, required this.url, required this.progress,
@@ -216,6 +217,7 @@ class TaskCard extends StatelessWidget {
     required this.sizeText, required this.conns, required this.kind,
     required this.onPause, required this.onResume, required this.onOpenFolder, required this.onRemove,
     this.onEditOptions,
+    this.onRelink,
   });
 
   @override
@@ -262,6 +264,8 @@ class TaskCard extends StatelessWidget {
                   onTap: running ? onPause : onResume,
                 ),
               ],
+              if (onRelink != null)
+                _MiniAction(icon: Icons.link_rounded, tip: '更换链接', onTap: onRelink!),
               if (onEditOptions != null)
                 _MiniAction(icon: Icons.tune_rounded, tip: 'M3U8 选项', onTap: onEditOptions!),
               _MiniAction(icon: Icons.folder_open_rounded, tip: '文件夹', onTap: onOpenFolder),

@@ -150,6 +150,46 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _relinkTask(TaskItem t) async {
+    final ctrl = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('更换链接'),
+        content: SizedBox(
+          width: 460,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('仅接受与原任务大小一致且支持 Range 的新链接；原文件名与已下载进度保留。',
+                style: TextStyle(fontSize: 11.5)),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: '新的下载链接',
+                hintText: 'http:// 或 https:// 开头',
+              ),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('更换')),
+        ],
+      ),
+    );
+    if (value == null || value.isEmpty) return;
+    _toast('正在核对新链接内容…');
+    final res = await QwBridge.instance.relinkTaskAsync(t.id, value);
+    if (!mounted) return;
+    if (res['success'] == true) {
+      _toast('已更换链接，继续任务将从新地址下载');
+      _poll();
+    } else {
+      _toast(res['message']?.toString() ?? '更换链接失败');
+    }
+  }
+
   /// 只有清单类链接或已存过 m3u8 选项的任务才显示「M3U8 选项」，避免普通直链误触。
   bool _looksLikeManifest(TaskItem t) {
     if (t.hasOptions) return true;
@@ -246,6 +286,9 @@ class _HomePageState extends State<HomePage> {
                           onResume: () { QwBridge.instance.resume(t.id); _poll(); },
                           onOpenFolder: () => _openFolder(t),
                           onRemove: () => _remove(t),
+                          onRelink: t.engine == 'ghost' && !t.doneAll && t.statusCode != 5 && !_looksLikeManifest(t)
+                              ? () => _relinkTask(t)
+                              : null,
                           onEditOptions: t.engine == 'ghost' && !t.doneAll && _looksLikeManifest(t)
                               ? () => _editM3u8Options(t)
                               : null,
