@@ -2202,6 +2202,8 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
     final maxTask = _int('maxTaskNum', 3).clamp(1, 10);
     final speedKb = (_int('speedLimitation', 4194304) ~/ 1024).clamp(1, 102400);
     final conflict = _cfg['nameConflict']?.toString() ?? 'keepBoth';
+    final recentFolders = ((_cfg['recentFolders'] as List?) ?? const [])
+        .whereType<String>().where((e) => e.trim().isNotEmpty).toList();
     final proxy = _cfg['proxyServer']?.toString() ?? 'Auto';
     final proxyMode = ['Auto', 'Off'].contains(proxy) ? proxy : 'Custom';
     return _Section(
@@ -2336,6 +2338,36 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
             _save();
           },
         ),
+        _SwitchRow(
+          title: '记住上次保存目录',
+          subtitle: '新建 Ghost 任务默认填入上次保存目录（useLastFolder）',
+          value: _bool('useLastFolder', false),
+          onChanged: (v) {
+            _setLocal('useLastFolder', v);
+            _save();
+          },
+        ),
+        Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('最近保存目录', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              Text(
+                recentFolders.isEmpty ? '暂无（新建 Ghost 任务后自动记录）' : recentFolders.take(3).join(' · '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10, color: hintColor),
+              ),
+            ]),
+          ),
+          if (recentFolders.isNotEmpty)
+            TextButton(
+              onPressed: () {
+                _setLocal('recentFolders', <String>[]);
+                _save();
+              },
+              child: const Text('清空'),
+            ),
+        ]),
         Row(children: [
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -3385,11 +3417,53 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   String _m3u8Url = '';
   List<QueueInfo> _queues = const [];
   int _queueChoice = -1;
+  Map<String, dynamic> _ghostGeneralCfg = const {};
+  List<String> _recentFolders = const [];
 
   @override
   void initState() {
     super.initState();
     _queues = QwBridge.instance.queueList();
+    final cfgRes = QwBridge.instance.generalConfigGet();
+    if (cfgRes['success'] == true && cfgRes['config'] is Map) {
+      _ghostGeneralCfg = Map<String, dynamic>.from(cfgRes['config'] as Map);
+      _recentFolders = ((_ghostGeneralCfg['recentFolders'] as List?) ?? const [])
+          .whereType<String>()
+          .where((folder) => folder.trim().isNotEmpty)
+          .toList();
+      if (_engine == 'ghost' && _ghostGeneralCfg['useLastFolder'] == true) {
+        final last = _ghostGeneralCfg['lastOutputFolder']?.toString().trim() ?? '';
+        if (last.isNotEmpty) _dir.text = last;
+      }
+    }
+  }
+
+  String _normFolder(String folder) {
+    var value = folder.trim().replaceAll('\\', '/');
+    while (value.length > 1 && value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    return value;
+  }
+
+  void _rememberOutputFolder(String folder) {
+    if (_engine != 'ghost' || _ghostGeneralCfg.isEmpty) return;
+    final normalized = _normFolder(folder);
+    final next = Map<String, dynamic>.from(_ghostGeneralCfg);
+    next['lastOutputFolder'] = folder;
+    final old = ((next['recentFolders'] as List?) ?? const []).whereType<String>();
+    final merged = <String>[folder];
+    for (final item in old) {
+      if (_normFolder(item) != normalized) merged.add(item);
+    }
+    next['recentFolders'] = merged.take(20).toList();
+    final res = QwBridge.instance.generalConfigSet(next);
+    if (res['success'] == true && res['config'] is Map) {
+      _ghostGeneralCfg = Map<String, dynamic>.from(res['config'] as Map);
+      _recentFolders = ((_ghostGeneralCfg['recentFolders'] as List?) ?? const [])
+          .whereType<String>()
+          .toList();
+    }
   }
 
   @override
@@ -3529,6 +3603,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     } else {
       QwBridge.instance.add(url: url, dir: dir, name: name, conns: _conns, kind: _kind, engine: _engine);
     }
+    _rememberOutputFolder(dir);
     if (mounted) Navigator.pop(context, true);
   }
 
@@ -3590,6 +3665,40 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 const SizedBox(width: 10),
                 Expanded(child: TextField(controller: _dir, decoration: deco('保存目录'), style: const TextStyle(fontSize: 12))),
               ]),
+              if (_engine == 'ghost' && _recentFolders.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: SizedBox(
+                    height: 30,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _recentFolders.length > 5 ? 5 : _recentFolders.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 6),
+                      itemBuilder: (_, index) {
+                        final folder = _recentFolders[index];
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => setState(() => _dir.text = folder),
+                          child: Container(
+                            constraints: const BoxConstraints(maxWidth: 210),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: dark ? Colors.white12 : Colors.black12),
+                            ),
+                            child: Row(mainAxisSize: MainAxisSize.min, children: [
+                              Icon(Icons.folder_outlined, size: 13, color: hint),
+                              const SizedBox(width: 4),
+                              Flexible(child: Text(folder, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10.5, color: dark ? Colors.white60 : Colors.black54))),
+                            ]),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
               const SizedBox(height: 14),
               Row(children: [
                 _KindChip(text: '普通直链', selected: _kind == 'http', onTap: () => setState(() => _kind = 'http')),
