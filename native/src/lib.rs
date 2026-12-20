@@ -1870,6 +1870,7 @@ fn ghost_run_parser(
 ) -> GhostParserRun {
     use engines::ghost::GhostParserId as Id;
     match parser {
+        Id::Bili => GhostParserRun::Retry("Bilibili 解析器执行层尚未接入".to_string()),
         Id::WrappedLink => {
             // 对应上游 `WrappedLinkParser.parse`：解包后 `self.pack.parse` 重新走整条链。
             match engines::ghost::WrappedLinkParser::new().unwrap_options(options) {

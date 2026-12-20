@@ -5,6 +5,9 @@
 //! 当前批次：任务模型、状态机、文件名处理；HTTP 分段任务随后接入。
 
 pub mod arxiv;
+pub mod bili;
+pub mod bili_danmaku;
+pub mod bili_stream;
 pub mod category;
 pub mod checksum;
 pub mod ffmpeg;
@@ -34,6 +37,25 @@ pub mod yt_dlp;
 pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
+pub use bili::{
+    build_favorite_pages, build_page, build_pages, build_season_pages, fetch_redirect_url,
+    match_favorite_video, match_short_url, normalize_redirect_url, parse_bili_url, parse_page_spec,
+    parse_qs_first, set_season_selection, set_video_selection, to_https, to_i64, url_host,
+    url_path, url_query, BiliPage, BiliUrl, BilibiliParser, BILI_QUERY_KEYS, SHORT_LINK_HOSTS,
+};
+pub use bili_danmaku::{
+    build_filtered_items, build_style_overrides, fetch_danmaku, fetch_segment, parse_elem,
+    parse_segment, parse_varint, pick_track, to_ass, to_ass_text, to_ass_time, to_text_width,
+    to_xml, to_xml_text, DanmakuFetchOptions, DanmakuItem, SignParams, BASE_FONT_SIZE,
+    DANMAKU_SEG_API, FIXED_DURATION, MAX_CONCURRENCY, MAX_PROBE_SEGMENTS, SCROLL_DURATION,
+    SEGMENT_SECONDS, TRACK_MARGIN_Y, TRACK_SLOT_HEIGHT,
+};
+pub use bili_stream::{
+    audio_tiers, build_size, current_audio_tier, current_video_tier, extract_header, match_audio,
+    match_stream, parse_dash, parse_segment_base_end_byte, probe_size, subtitle_choices, to_srt,
+    to_srt_time, to_stream_url, to_subtitle_url, video_tiers, ALL_DASH_STREAMS,
+    AUDIO_QUALITY_LABELS, AUDIO_QUALITY_VALUES, CODEC_NAMES, DEFAULT_REFERER,
+};
 pub use category::{
     category_config_to_json, current_category_config, default_categories, default_category_presets,
     parse_category_config_json, read_category_config_file, set_category_config_store_path,

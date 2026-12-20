@@ -4,7 +4,7 @@
 //! `http → arxiv → ffmpeg(Merge, Video) → bili → bittorrent → ed2k → ftp → github →
 //! huggingface → jack_yao → m3u8 → wrapped_link → yt_dlp → zip`，
 //! 再把每个 pack 的 `parsers` 按 `priority` 稳定排序。本模块只登记已移植的解析器，
-//! 未移植的槽位（ed2k 45 / bili 50 / yt_dlp 70 / bittorrent 85）以注释保留，
+//! 已登记 bili 50（仅匹配，执行层待接）并保留未移植槽位（ed2k 45 / yt_dlp 70 / bittorrent 85）的注释，
 //! 同优先级仍保持上游的注册先后（arxiv 早于 m3u8、bittorrent 早于 huggingface）。
 //!
 //! `_parse` 语义：
@@ -22,6 +22,7 @@ use std::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use super::arxiv::ArxivParser;
+use super::bili::BilibiliParser;
 use super::ffmpeg::VideoParser;
 use super::ftp::FtpParser;
 use super::github::{
@@ -39,6 +40,7 @@ use super::wrapped_link::WrappedLinkParser;
 use super::zip::ZipParser;
 
 pub const WRAPPED_LINK_PARSER_PRIORITY: i32 = 10;
+pub const BILI_PARSER_PRIORITY: i32 = 50;
 pub const MERGE_PARSER_PRIORITY: i32 = 60;
 pub const GITHUB_PARSER_PRIORITY: i32 = 75;
 pub const ARXIV_PARSER_PRIORITY: i32 = 80;
@@ -53,6 +55,8 @@ pub const HTTP_PARSER_PRIORITY: i32 = 100;
 pub enum GhostParserId {
     /// `wrapped_link_pack::WrappedLinkParser`（10）。
     WrappedLink,
+    /// `bili_pack::BilibiliParser`（50），已移植匹配逻辑，解析/下载执行层待接。
+    Bili,
     /// `ffmpeg_pack::MergeParser`（60），只匹配 `MergeTaskOptions`。
     Merge,
     /// `github_pack::GitHubParser`（75）。
@@ -78,6 +82,7 @@ impl GhostParserId {
     pub fn pack_id(self) -> &'static str {
         match self {
             Self::WrappedLink => "wrapped_link",
+            Self::Bili => "bili",
             Self::Merge | Self::Video => "ffmpeg",
             Self::GitHub => "github",
             Self::Arxiv => "arxiv",
@@ -92,6 +97,7 @@ impl GhostParserId {
     pub fn parser_id(self) -> &'static str {
         match self {
             Self::WrappedLink => "WrappedLinkParser",
+            Self::Bili => "BilibiliParser",
             Self::Merge => "MergeParser",
             Self::GitHub => "GitHubParser",
             Self::Arxiv => "ArxivParser",
@@ -107,6 +113,7 @@ impl GhostParserId {
     pub fn priority(self) -> i32 {
         match self {
             Self::WrappedLink => WRAPPED_LINK_PARSER_PRIORITY,
+            Self::Bili => BILI_PARSER_PRIORITY,
             Self::Merge => MERGE_PARSER_PRIORITY,
             Self::GitHub => GITHUB_PARSER_PRIORITY,
             Self::Arxiv => ARXIV_PARSER_PRIORITY,
@@ -121,9 +128,10 @@ impl GhostParserId {
 }
 
 /// 上游解析器注册顺序按 `priority` 稳定排序后的结果。
-/// 未移植槽位：45 ed2k、50 bili、70 yt_dlp、85 bittorrent（注册早于 huggingface）。
+/// 未移植槽位：45 ed2k、70 yt_dlp、85 bittorrent（注册早于 huggingface）。
 pub const PARSER_CHAIN_ORDER: &[GhostParserId] = &[
     GhostParserId::WrappedLink,
+    GhostParserId::Bili,
     GhostParserId::Merge,
     GhostParserId::GitHub,
     GhostParserId::Arxiv,
@@ -200,6 +208,8 @@ impl ParserChainConfig {
     pub fn matches(&self, parser: GhostParserId, options: &TaskOptions) -> bool {
         match parser {
             GhostParserId::WrappedLink => WrappedLinkParser::new().match_options(options),
+            // 上游 `BilibiliParser.match`：`api.` 主机跳过，其余 bilibili.com/b23.tv 等命中。
+            GhostParserId::Bili => BilibiliParser::new().match_options(options),
             // 上游 `isinstance(options, MergeTaskOptions)`：普通 URL 任务不会命中。
             GhostParserId::Merge => false,
             GhostParserId::GitHub => self.github_enabled && self.github.match_url(options),
@@ -355,6 +365,7 @@ mod tests {
         assert!(priorities.windows(2).all(|pair| pair[0] <= pair[1]));
         // 与上游各 pack.py 的 priority 常量一致。
         assert_eq!(WrappedLinkParser::PRIORITY, 10);
+        assert_eq!(BilibiliParser::PRIORITY, 50);
         assert_eq!(MergeParser::PRIORITY, 60);
         assert_eq!(GitHubParser::PRIORITY, 75);
         assert_eq!(ArxivParser::PRIORITY, 80);
@@ -529,6 +540,25 @@ mod tests {
             matched_parsers(&model, &config),
             vec![GhostParserId::HuggingFace, GhostParserId::Http]
         );
+    }
+
+    #[test]
+    fn bilibili_links_match_bili_before_http_but_skip_api_hosts() {
+        let config = ParserChainConfig::default();
+        let page = options("https://www.bilibili.com/video/BV1eugW6DEYT/");
+        assert_eq!(
+            matched_parsers(&page, &config),
+            vec![GhostParserId::Bili, GhostParserId::Http]
+        );
+        // 未 probe 只尝试第一个（bili 执行层尚未接入时将回落后续解析器）。
+        assert_eq!(plan_parse(&page, &config), vec![GhostParserId::Bili]);
+        let short = options("https://b23.tv/eRp4567");
+        assert_eq!(
+            matched_parsers(&short, &config),
+            vec![GhostParserId::Bili, GhostParserId::Http]
+        );
+        let api = options("https://api.live.bilibili.com/xlive/play-gateway/master/url?cid=1");
+        assert_eq!(matched_parsers(&api, &config), vec![GhostParserId::Http]);
     }
 
     #[test]
