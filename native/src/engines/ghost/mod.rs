@@ -9,6 +9,7 @@ pub mod bili;
 pub mod bili_config;
 pub mod bili_danmaku;
 pub mod bili_stream;
+pub mod bili_task;
 pub mod category;
 pub mod checksum;
 pub mod ffmpeg;
@@ -63,6 +64,10 @@ pub use bili_stream::{
     match_stream, parse_dash, parse_segment_base_end_byte, probe_size, subtitle_choices, to_srt,
     to_srt_time, to_stream_url, to_subtitle_url, video_tiers, ALL_DASH_STREAMS, CODEC_NAMES,
     DEFAULT_REFERER,
+};
+pub use bili_task::{
+    set_episode_title, set_file_name, set_page_part, set_time_ranges, stream_page,
+    stream_page_position, BiliStep, BiliStepKind, BilibiliTask, DANMAKU_OPTIONS,
 };
 pub use category::{
     category_config_to_json, current_category_config, default_categories, default_category_presets,
