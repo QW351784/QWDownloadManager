@@ -36,6 +36,8 @@ typedef _IdStrC = Pointer<Utf8> Function(Int64, Pointer<Utf8>);
 typedef _IdStrD = Pointer<Utf8> Function(int, Pointer<Utf8>);
 typedef _M3u8AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>);
 typedef _M3u8AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
+typedef _M3u8AddQueuedC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Int64);
+typedef _M3u8AddQueuedD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, int);
 typedef _RegionC = Int32 Function(Int32);
 typedef _RegionD = int Function(int);
 typedef _RegionClearC = Int32 Function();
@@ -210,6 +212,7 @@ class QwBridge {
   _Str3D? _m3u8InspectStart;
   _StrD? _m3u8InspectPoll;
   _M3u8AddD? _m3u8AddTask;
+  _M3u8AddQueuedD? _m3u8AddTaskQueued;
   _IdPtrD? _m3u8TaskInspectStart;
   _IdPtrD? _m3u8TaskOptionsGet;
   _IdStrD? _m3u8TaskOptionsSet;
@@ -258,6 +261,7 @@ class QwBridge {
     _m3u8InspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_m3u8_inspect_start');
     _m3u8InspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_inspect_poll');
     _m3u8AddTask = lib.lookupFunction<_M3u8AddC, _M3u8AddD>('qw_add_ghost_m3u8_task');
+    _m3u8AddTaskQueued = lib.lookupFunction<_M3u8AddQueuedC, _M3u8AddQueuedD>('qw_add_ghost_m3u8_task_queued');
     _m3u8TaskInspectStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_inspect_start');
     _m3u8TaskOptionsGet = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_options_get');
     _m3u8TaskOptionsSet = lib.lookupFunction<_IdStrC, _IdStrD>('qw_ghost_m3u8_task_options_set');
@@ -520,12 +524,15 @@ class QwBridge {
     required String name,
     required int conns,
     required Map<String, dynamic> options,
+    int? queueId,
   }) {
     if (!open() || _m3u8AddTask == null) return {'ok': false, 'error': '未初始化'};
     final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8();
     final o = jsonEncode(options).toNativeUtf8();
     try {
-      final raw = _take(_m3u8AddTask!(u, d, n, conns, o));
+      final raw = queueId != null && _m3u8AddTaskQueued != null
+          ? _take(_m3u8AddTaskQueued!(u, d, n, conns, o, queueId))
+          : _take(_m3u8AddTask!(u, d, n, conns, o));
       final j = jsonDecode(raw);
       if (j is Map<String, dynamic>) return j;
     } catch (_) {}

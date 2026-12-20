@@ -3609,6 +3609,46 @@ pub extern "C" fn qw_add_ghost_m3u8_task(
     to_c(json!({"ok": true, "id": id, "engine": "ghost"}).to_string())
 }
 
+/// 对应 `qw_add_ghost_m3u8_task` + `Engine::add_queued`：M3U8 任务也遵守队列启动与并发。
+#[no_mangle]
+pub extern "C" fn qw_add_ghost_m3u8_task_queued(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    options_json: *const c_char,
+    queue_id: i64,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let u = cstr(url);
+    let d = cstr(dir);
+    let mut n = cstr(name);
+    if n.trim().is_empty() {
+        n = sanitize_name(&u);
+    }
+    let options = cstr(options_json);
+    match e.add_queued(
+        &u,
+        &d,
+        &n,
+        conns.max(1).min(1024) as u16,
+        "http",
+        "ghost",
+        queue_id,
+    ) {
+        Ok(id) => {
+            if !options.trim().is_empty() {
+                e.set_task_options(id, &options);
+            }
+            to_c(json!({"ok": true, "id": id, "engine": "ghost", "queueId": queue_id}).to_string())
+        }
+        Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn qw_ghost_m3u8_config_get() -> *mut c_char {
     let config = engines::ghost::current_m3u8_config();
@@ -6041,6 +6081,47 @@ mod tests {
         }
         assert!(drained, "queue not drained: {}", eng.queues_json());
         assert_eq!(eng.queues_json()[0]["isActive"], true);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ghost_m3u8_queued_task_saves_options_and_waits_for_queue_start() {
+        let root = std::env::temp_dir().join(format!("qwget-m3u8-queued-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let options = r#"{"url":"https://example.com/live.m3u8","m3u8Options":{"format":"mp4"}}"#;
+        let id = eng
+            .add_queued(
+                "https://example.com/live.m3u8",
+                downloads.to_str().unwrap(),
+                "live.m3u8",
+                2,
+                "http",
+                "ghost",
+                0,
+            )
+            .unwrap();
+        eng.set_task_options(id, options);
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(task.status.load(Ordering::Relaxed), 0);
+        assert_eq!(*task.options.lock().unwrap(), options);
+        let info = eng.queues_json()[0].clone();
+        assert_eq!(info["isActive"], false);
+        assert_eq!(info["queueItems"], json!([id]));
+        assert_eq!(info["active"], json!([]));
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(
+            task.status.load(Ordering::Relaxed),
+            0,
+            "M3U8 queued task must not auto-start"
+        );
+        // 关闭引擎后再打开，确认 options 已随任务落库。
+        drop(eng);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(*task.options.lock().unwrap(), options);
         let _ = std::fs::remove_dir_all(&root);
     }
 
