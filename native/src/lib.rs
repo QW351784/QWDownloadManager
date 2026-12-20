@@ -772,13 +772,42 @@ impl engines::ab::QueueControl for EngineQueueControl {
 impl Engine {
     fn spawn_queue_ticker(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        thread::spawn(move || loop {
-            thread::sleep(Duration::from_millis(100));
-            let Some(eng) = weak.upgrade() else {
-                return;
-            };
-            eng.tick_ab_queues();
+        thread::spawn(move || {
+            let mut ticks = 0u64;
+            loop {
+                thread::sleep(Duration::from_millis(100));
+                let Some(eng) = weak.upgrade() else {
+                    return;
+                };
+                eng.tick_ab_queues();
+                ticks = ticks.wrapping_add(1);
+                if ticks % 20 == 0 {
+                    eng.remove_missing_tasks(
+                        engines::ghost::current_general_config().should_remove_missing_tasks,
+                    );
+                }
+            }
         });
+    }
+
+    /// 对应上游 `shouldRemoveMissingTasks`：已完成的输出文件被删除/移走后从列表移除。
+    fn remove_missing_tasks(self: &Arc<Self>, enabled: bool) {
+        if !enabled {
+            return;
+        }
+        let missing: Vec<i64> = {
+            let map = self.tasks.lock().unwrap();
+            map.values()
+                .filter(|t| {
+                    t.status.load(Ordering::Relaxed) == 3
+                        && !PathBuf::from(&t.dir).join(&t.name).exists()
+                })
+                .map(|t| t.id)
+                .collect()
+        };
+        for id in missing {
+            self.remove(id);
+        }
     }
 
     /// 把队列 active 集中的任务终态回灌给队列状态机（对应上游事件监听）。
@@ -5472,6 +5501,44 @@ mod tests {
         new_stop.store(true, Ordering::Relaxed);
         let _ = old_th.join();
         let _ = new_th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_completed_tasks_removed_only_when_enabled() {
+        let dir = std::env::temp_dir().join(format!("qwget-missing-task-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let missing_id = eng.add(
+            "https://example.com/missing.bin",
+            dir.to_str().unwrap(),
+            "missing.bin",
+            1,
+            "http",
+            "ghost",
+        );
+        let kept_id = eng.add(
+            "https://example.com/kept.bin",
+            dir.to_str().unwrap(),
+            "kept.bin",
+            1,
+            "http",
+            "ghost",
+        );
+        std::fs::write(dir.join("kept.bin"), b"ok").unwrap();
+        for id in [missing_id, kept_id] {
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            t.status.store(3, Ordering::Relaxed);
+            t.total.store(2, Ordering::Relaxed);
+        }
+        eng.remove_missing_tasks(false);
+        assert_eq!(eng.tasks.lock().unwrap().len(), 2);
+        eng.remove_missing_tasks(true);
+        let tasks = eng.tasks.lock().unwrap();
+        assert!(!tasks.contains_key(&missing_id));
+        assert!(tasks.contains_key(&kept_id));
+        drop(tasks);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

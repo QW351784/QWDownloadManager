@@ -30,6 +30,9 @@ pub struct GeneralConfig {
     pub speed_limit_enabled: bool,
     pub speed_limitation: i64,
     pub verify_ssl: bool,
+    pub should_use_system_dns: bool,
+    pub should_remove_missing_tasks: bool,
+    pub should_delete_files_on_remove: bool,
     pub proxy_server: String,
     pub recent_custom_proxy: String,
     pub use_last_folder: bool,
@@ -52,6 +55,9 @@ impl Default for GeneralConfig {
             speed_limit_enabled: false,
             speed_limitation: 4194304,
             verify_ssl: false,
+            should_use_system_dns: true,
+            should_remove_missing_tasks: false,
+            should_delete_files_on_remove: false,
             proxy_server: "Auto".to_string(),
             recent_custom_proxy: String::new(),
             use_last_folder: false,
@@ -150,6 +156,9 @@ impl GeneralConfig {
             speed_limit_enabled: self.speed_limit_enabled,
             speed_limitation: clamp(self.speed_limitation, SPEED_LIMITATION_RANGE),
             verify_ssl: self.verify_ssl,
+            should_use_system_dns: self.should_use_system_dns,
+            should_remove_missing_tasks: self.should_remove_missing_tasks,
+            should_delete_files_on_remove: self.should_delete_files_on_remove,
             proxy_server: correct_proxy(&self.proxy_server),
             recent_custom_proxy: correct_recent_custom_proxy(&self.recent_custom_proxy),
             use_last_folder: self.use_last_folder,
@@ -270,6 +279,9 @@ mod tests {
         assert!(!c.speed_limit_enabled);
         assert_eq!(c.speed_limitation, 4_194_304);
         assert!(!c.verify_ssl);
+        assert!(c.should_use_system_dns);
+        assert!(!c.should_remove_missing_tasks);
+        assert!(!c.should_delete_files_on_remove);
         assert_eq!(c.proxy_server, "Auto");
         assert!(!c.use_last_folder);
     }

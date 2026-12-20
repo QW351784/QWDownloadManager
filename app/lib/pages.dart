@@ -57,16 +57,42 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _remove(TaskItem t) async {
+    final cfgRes = QwBridge.instance.generalConfigGet();
+    final cfg = cfgRes['success'] == true && cfgRes['config'] is Map
+        ? Map<String, dynamic>.from(cfgRes['config'] as Map)
+        : <String, dynamic>{};
+    var deleteFiles = cfg['shouldDeleteFilesOnRemove'] == true;
     final ok = await showDialog<bool>(
       context: context,
       barrierColor: Colors.black.withOpacity(0.35),
-      builder: (c) => _ConfirmDialog(
-        title: t.doneAll ? '从列表移除？' : '取消这个下载？',
-        body: t.doneAll ? '文件已经下载完成，只会从列表移除，不会删除文件。' : '未完成的临时文件会保留，下次可以继续。',
-        okText: t.doneAll ? '移除' : '取消下载',
+      builder: (c) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(t.doneAll ? '从列表移除？' : '取消这个下载？'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(t.doneAll ? '确定要从列表移除该任务吗？' : '确定要取消并移除该任务吗？'),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                value: deleteFiles,
+                onChanged: (v) => setState(() => deleteFiles = v ?? false),
+                title: const Text('同时删除已下载的文件', style: TextStyle(fontSize: 12.5)),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('再想想')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t.doneAll ? '移除' : '取消下载')),
+          ],
+        ),
       ),
     );
     if (ok == true) {
+      if (deleteFiles) QwBridge.instance.cancel(t.id, true);
       QwBridge.instance.remove(t.id);
       _poll();
     }
@@ -2269,6 +2295,24 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
           value: _bool('verifySsl', false),
           onChanged: (v) {
             _setLocal('verifySsl', v);
+            _save();
+          },
+        ),
+        _SwitchRow(
+          title: '自动移除缺失的已完成任务',
+          subtitle: '文件被删除或移走后自动从列表移除（shouldRemoveMissingTasks）',
+          value: _bool('shouldRemoveMissingTasks', false),
+          onChanged: (v) {
+            _setLocal('shouldRemoveMissingTasks', v);
+            _save();
+          },
+        ),
+        _SwitchRow(
+          title: '移除任务时默认删除文件',
+          subtitle: '删除确认框的默认勾选状态（shouldDeleteFilesOnRemove）',
+          value: _bool('shouldDeleteFilesOnRemove', false),
+          onChanged: (v) {
+            _setLocal('shouldDeleteFilesOnRemove', v);
             _save();
           },
         ),
