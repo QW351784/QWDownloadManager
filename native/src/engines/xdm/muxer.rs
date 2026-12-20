@@ -31,10 +31,11 @@ pub struct SegmentInfo {
     pub init: bool,
 }
 
-/// 上游 `Muxer` 接口。
-pub trait Muxer: Send {
+/// 上游 `Muxer` 接口。方法接收 `&self`：上游 `stop()` 可从其它线程与正在进行的
+/// `mux()` 并发调用（子类内部用原子量/互斥量保存可变状态）。
+pub trait Muxer: Send + Sync {
     fn mux(
-        &mut self,
+        &self,
         segments: &[String],
         output: &Path,
         progress: &mut dyn FnMut(i32),
@@ -45,7 +46,7 @@ pub trait Muxer: Send {
     ) -> bool;
 
     fn mux_two_files(
-        &mut self,
+        &self,
         file1: &str,
         file2: &str,
         output: &Path,
@@ -54,7 +55,7 @@ pub trait Muxer: Send {
     ) -> bool;
 
     fn mux_streams(
-        &mut self,
+        &self,
         audio_segments: &[String],
         video_segments: &[String],
         output: &Path,
@@ -65,7 +66,7 @@ pub trait Muxer: Send {
         discontinuous: bool,
     ) -> bool;
 
-    fn stop(&mut self);
+    fn stop(&self);
 
     /// 上次成功合并的时间零点（源时间轴秒）；字幕据此平移。
     fn timeline_start_sec(&self) -> Option<f64> {
@@ -86,7 +87,7 @@ pub trait Muxer: Send {
         OutputKind::Remuxed
     }
 
-    fn set_segment_info(&mut self, _info: BTreeMap<String, SegmentInfo>) {}
+    fn set_segment_info(&self, _info: BTreeMap<String, SegmentInfo>) {}
 
-    fn set_keep_original_format(&mut self, _keep: bool) {}
+    fn set_keep_original_format(&self, _keep: bool) {}
 }

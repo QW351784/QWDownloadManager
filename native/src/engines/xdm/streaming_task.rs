@@ -329,7 +329,7 @@ pub struct StreamingDownloaderTask {
     context: Mutex<StreamingTaskContext>,
     config_dir: String,
     client: Arc<dyn XdmHttpClient>,
-    muxer: Mutex<Box<dyn Muxer>>,
+    muxer: Arc<dyn Muxer>,
     host: Arc<dyn DownloadHost>,
     core: CoreConfig,
     max_retries: u32,
@@ -440,7 +440,7 @@ impl StreamingDownloaderTask {
             context: Mutex::new(context),
             config_dir,
             client,
-            muxer: Mutex::new(muxer),
+            muxer: Arc::from(muxer),
             host,
             core: core.clone(),
             max_retries,
@@ -548,7 +548,7 @@ impl StreamingDownloaderTask {
                     .unwrap_or_else(|e| e.into_inner())
                     .stop_flag()
                     .store(true, Ordering::SeqCst);
-                me.muxer.lock().unwrap_or_else(|e| e.into_inner()).stop();
+                me.muxer.stop();
                 me.client.close();
                 {
                     let context = me.context.lock().unwrap_or_else(|e| e.into_inner());
@@ -1123,9 +1123,9 @@ impl StreamingDownloaderTask {
             }
             {
                 let info = self.segment_info();
-                let mut muxer = self.muxer.lock().unwrap_or_else(|e| e.into_inner());
-                muxer.set_segment_info(info);
-                muxer.set_keep_original_format(self.keep_original_format);
+                self.muxer.set_segment_info(info);
+                self.muxer
+                    .set_keep_original_format(self.keep_original_format);
             }
             let separate = self
                 .context
@@ -1146,12 +1146,7 @@ impl StreamingDownloaderTask {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone()
-                    .or_else(|| {
-                        self.muxer
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .last_error()
-                    });
+                    .or_else(|| self.muxer.last_error());
                 if is_out_of_space(error.as_deref()) {
                     self.host
                         .on_download_failed(id, DownloadError::DiskSpaceError);
@@ -1160,10 +1155,7 @@ impl StreamingDownloaderTask {
                 }
                 return;
             }
-            let (container, kind) = {
-                let muxer = self.muxer.lock().unwrap_or_else(|e| e.into_inner());
-                (muxer.output_container(), muxer.output_kind())
-            };
+            let (container, kind) = (self.muxer.output_container(), self.muxer.output_kind());
             self.context
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1270,20 +1262,16 @@ impl StreamingDownloaderTask {
         };
         let is_mp4 = self.is_mp4();
         let mut progress = |value: i32| self.on_assemble_progress(value);
-        let ok = self
-            .muxer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .mux_streams(
-                &audio,
-                &video,
-                output,
-                &mut progress,
-                &temp_folder,
-                independent,
-                is_mp4,
-                discontinuous,
-            );
+        let ok = self.muxer.mux_streams(
+            &audio,
+            &video,
+            output,
+            &mut progress,
+            &temp_folder,
+            independent,
+            is_mp4,
+            discontinuous,
+        );
         if ok {
             self.context
                 .lock()
@@ -1312,7 +1300,7 @@ impl StreamingDownloaderTask {
         };
         let is_mp4 = self.is_mp4();
         let mut progress = |value: i32| self.on_assemble_progress(value);
-        let ok = self.muxer.lock().unwrap_or_else(|e| e.into_inner()).mux(
+        let ok = self.muxer.mux(
             &temp_files,
             output,
             &mut progress,
@@ -1344,11 +1332,7 @@ impl StreamingDownloaderTask {
                 .cloned()
                 .collect();
             chunks.sort_by_key(|chunk| chunk.sequence);
-            let timeline_start = self
-                .muxer
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .timeline_start_sec();
+            let timeline_start = self.muxer.timeline_start_sec();
             (chunks, context.download_type(), timeline_start)
         };
         if chunks.is_empty() {
@@ -1741,7 +1725,7 @@ mod tests {
 
     impl Muxer for FakeMuxer {
         fn mux(
-            &mut self,
+            &self,
             segments: &[String],
             output: &Path,
             progress: &mut dyn FnMut(i32),
@@ -1765,7 +1749,7 @@ mod tests {
         }
 
         fn mux_two_files(
-            &mut self,
+            &self,
             _file1: &str,
             _file2: &str,
             _output: &Path,
@@ -1776,7 +1760,7 @@ mod tests {
         }
 
         fn mux_streams(
-            &mut self,
+            &self,
             audio_segments: &[String],
             video_segments: &[String],
             output: &Path,
@@ -1791,7 +1775,7 @@ mod tests {
             self.mux(&segments, output, progress, "", false, true, false)
         }
 
-        fn stop(&mut self) {}
+        fn stop(&self) {}
 
         fn timeline_start_sec(&self) -> Option<f64> {
             self.timeline_start

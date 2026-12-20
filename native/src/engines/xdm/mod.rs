@@ -11,6 +11,7 @@ pub mod client;
 pub mod dash;
 pub mod dash_task;
 pub mod downloader;
+pub mod ffmpeg_muxer;
 pub mod hls;
 pub mod hls_task;
 pub mod host;
@@ -89,6 +90,7 @@ pub const RACE_MAX_BYTES: i64 = 256 * 1024;
 /// 上游 `PartAllocation.MIN_BYTES` 的便捷别名。
 pub const MIN_SPLIT_BYTES: i64 = 256 * 1024;
 pub use audio_frames::{audio_frame_at, AudioFrame, AudioKind};
+pub use ffmpeg_muxer::FFmpegMuxer;
 pub use muxer::{Muxer, OutputKind, SegmentInfo};
 pub use playlist_folder::{PlaylistFolder, PlaylistSegment, ENTRY as PLAYLIST_ENTRY};
 pub use segment_probe::{
