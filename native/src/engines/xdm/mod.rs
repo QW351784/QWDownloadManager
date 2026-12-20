@@ -46,7 +46,9 @@ pub use retry::{
     classify, is_link_expired_status, retry_after_ms, DownloadClock, DownloadError, PartRetry,
     RetryDecision, RetryTimings, Trouble,
 };
-pub use streaming::{StreamingChunk, StreamingChunkRetriever, SUBS_TAG};
+pub use streaming::{
+    DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG,
+};
 pub use subtitle::{subtitle_file_name, to_srt, Cue, TimestampMap};
 
 /// 上游 `RACE_MAX_BYTES`：尾块抢占最多读这么多（正好是不能拆分的上限）。

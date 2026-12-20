@@ -9,7 +9,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -144,6 +144,206 @@ impl StreamingChunk {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+}
+
+/// 上游 `HlsTaskContext`（去掉客户端/宿主引用，由调用方另行持有）。
+#[derive(Debug)]
+pub struct HlsTaskContext {
+    pub id: i64,
+    pub temp_folder: String,
+    pub temp_file_name: String,
+    pub chunks: Vec<Arc<StreamingChunk>>,
+    pub init: AtomicBool,
+    pub total_size: Mutex<Option<i64>>,
+    pub downloaded: AtomicI64,
+    pub content_type: Mutex<Option<String>>,
+    pub headers: Option<HeaderMap>,
+    pub cookie: Option<String>,
+    pub stop_flag: AtomicBool,
+    pub completed: AtomicBool,
+    pub disk_error: AtomicBool,
+    pub has_separate_streams: AtomicBool,
+    pub piece_completed_count: AtomicI32,
+    pub assembling: AtomicBool,
+    pub mux_output_path: Mutex<Option<String>>,
+    pub muxed_container: Mutex<Option<String>>,
+    pub url: String,
+    pub audio_url: Option<String>,
+    pub audio_only: bool,
+    pub independent: AtomicBool,
+    pub encrypted: AtomicBool,
+    pub discontinuous: AtomicBool,
+}
+
+impl HlsTaskContext {
+    pub fn new(
+        id: i64,
+        chunks: Vec<Arc<StreamingChunk>>,
+        temp_folder: impl Into<String>,
+        temp_file_name: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            temp_folder: temp_folder.into(),
+            temp_file_name: temp_file_name.into(),
+            chunks,
+            init: AtomicBool::new(false),
+            total_size: Mutex::new(None),
+            downloaded: AtomicI64::new(0),
+            content_type: Mutex::new(None),
+            headers: None,
+            cookie: None,
+            stop_flag: AtomicBool::new(false),
+            completed: AtomicBool::new(false),
+            disk_error: AtomicBool::new(false),
+            has_separate_streams: AtomicBool::new(false),
+            piece_completed_count: AtomicI32::new(0),
+            assembling: AtomicBool::new(false),
+            mux_output_path: Mutex::new(None),
+            muxed_container: Mutex::new(None),
+            url: url.into(),
+            audio_url: None,
+            audio_only: false,
+            independent: AtomicBool::new(false),
+            encrypted: AtomicBool::new(false),
+            discontinuous: AtomicBool::new(false),
+        }
+    }
+
+    pub fn total_size(&self) -> Option<i64> {
+        *self.total_size.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_total_size(&self, size: Option<i64>) {
+        *self.total_size.lock().unwrap_or_else(|e| e.into_inner()) = size;
+    }
+
+    pub fn mux_output_path(&self) -> Option<String> {
+        self.mux_output_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_mux_output_path(&self, path: Option<String>) {
+        *self
+            .mux_output_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = path;
+    }
+
+    pub fn muxed_container(&self) -> Option<String> {
+        self.muxed_container
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_muxed_container(&self, container: Option<String>) {
+        *self
+            .muxed_container
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = container;
+    }
+}
+
+/// 上游 `DashTaskContext`（去掉客户端/宿主引用，由调用方另行持有）。
+#[derive(Debug)]
+pub struct DashTaskContext {
+    pub id: i64,
+    pub temp_folder: String,
+    pub temp_file_name: String,
+    pub chunks: Vec<Arc<StreamingChunk>>,
+    pub init: AtomicBool,
+    pub total_size: Mutex<Option<i64>>,
+    pub downloaded: AtomicI64,
+    pub content_type: Mutex<Option<String>>,
+    pub headers: Option<HeaderMap>,
+    pub cookie: Option<String>,
+    pub stop_flag: AtomicBool,
+    pub completed: AtomicBool,
+    pub disk_error: AtomicBool,
+    pub has_separate_streams: AtomicBool,
+    pub piece_completed_count: AtomicI32,
+    pub assembling: AtomicBool,
+    pub mux_output_path: Mutex<Option<String>>,
+    pub muxed_container: Mutex<Option<String>>,
+    pub url: String,
+    pub audio_mime: String,
+    pub video_mime: String,
+}
+
+impl DashTaskContext {
+    pub fn new(
+        id: i64,
+        chunks: Vec<Arc<StreamingChunk>>,
+        temp_folder: impl Into<String>,
+        temp_file_name: impl Into<String>,
+        url: impl Into<String>,
+        audio_mime: impl Into<String>,
+        video_mime: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            temp_folder: temp_folder.into(),
+            temp_file_name: temp_file_name.into(),
+            chunks,
+            init: AtomicBool::new(false),
+            total_size: Mutex::new(None),
+            downloaded: AtomicI64::new(0),
+            content_type: Mutex::new(None),
+            headers: None,
+            cookie: None,
+            stop_flag: AtomicBool::new(false),
+            completed: AtomicBool::new(false),
+            disk_error: AtomicBool::new(false),
+            has_separate_streams: AtomicBool::new(false),
+            piece_completed_count: AtomicI32::new(0),
+            assembling: AtomicBool::new(false),
+            mux_output_path: Mutex::new(None),
+            muxed_container: Mutex::new(None),
+            url: url.into(),
+            audio_mime: audio_mime.into(),
+            video_mime: video_mime.into(),
+        }
+    }
+
+    pub fn total_size(&self) -> Option<i64> {
+        *self.total_size.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_total_size(&self, size: Option<i64>) {
+        *self.total_size.lock().unwrap_or_else(|e| e.into_inner()) = size;
+    }
+
+    pub fn mux_output_path(&self) -> Option<String> {
+        self.mux_output_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_mux_output_path(&self, path: Option<String>) {
+        *self
+            .mux_output_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = path;
+    }
+
+    pub fn muxed_container(&self) -> Option<String> {
+        self.muxed_container
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_muxed_container(&self, container: Option<String>) {
+        *self
+            .muxed_container
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = container;
     }
 }
 
