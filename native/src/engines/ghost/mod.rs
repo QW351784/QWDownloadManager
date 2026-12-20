@@ -9,6 +9,7 @@ pub mod bili;
 pub mod bili_account;
 pub mod bili_config;
 pub mod bili_danmaku;
+pub mod bili_exec;
 pub mod bili_pack;
 pub mod bili_stream;
 pub mod bili_task;
@@ -68,6 +69,7 @@ pub use bili_danmaku::{
     DANMAKU_SEG_API, FIXED_DURATION, MAX_CONCURRENCY, MAX_PROBE_SEGMENTS, SCROLL_DURATION,
     SEGMENT_SECONDS, TRACK_MARGIN_Y, TRACK_SLOT_HEIGHT,
 };
+pub use bili_exec::run_bilibili_task;
 pub use bili_pack::{
     fetch_api, fetch_favorite, fetch_view, parse_bili_task, FAVORITE_LIST_API, PAGELIST_API,
     SEASONS_ARCHIVES_API, VIEW_API,

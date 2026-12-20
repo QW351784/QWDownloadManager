@@ -643,6 +643,21 @@ impl BilibiliParser {
         self.match_url(&options.url)
     }
 
+    /// 对应上游 `BilibiliParser.parse`（账号状态每次解析新建，WBI 密钥按需拉取）。
+    pub fn parse_options(
+        &self,
+        options: &TaskOptions,
+    ) -> Result<super::bili_task::BilibiliTask, TaskError> {
+        let mut account = super::bili_account::BilibiliAccount::new();
+        super::bili_pack::parse_bili_task(
+            &options.url,
+            &options.headers,
+            options.output_folder.clone(),
+            i64::from(options.subworker_count),
+            &mut account,
+        )
+    }
+
     /// 对应 `BilibiliParser.matchPassive`。
     pub fn match_passive(&self, url: &str) -> bool {
         if !self.match_url(url) {

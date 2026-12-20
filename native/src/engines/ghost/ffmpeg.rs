@@ -621,7 +621,8 @@ impl FFmpegStep {
         )
     }
 
-    fn run(
+    /// 对应上游 `FFmpegStep.run()`；供 FFmpegTask 与 BilibiliMergeStep 等复用。
+    pub fn run(
         &mut self,
         resource_steps: &[&FFmpegResourceStep],
         hooks: &RunHooks,

@@ -1745,6 +1745,7 @@ fn ghost_parser_wired(parser: engines::ghost::GhostParserId) -> bool {
     matches!(
         parser,
         Id::WrappedLink
+            | Id::Bili
             | Id::GitHub
             | Id::M3U8
             | Id::Arxiv
@@ -1870,7 +1871,50 @@ fn ghost_run_parser(
 ) -> GhostParserRun {
     use engines::ghost::GhostParserId as Id;
     match parser {
-        Id::Bili => GhostParserRun::Retry("Bilibili 解析器执行层尚未接入".to_string()),
+        Id::Bili => {
+            let parser = engines::ghost::BilibiliParser::new();
+            match parser.parse_options(options) {
+                Ok(mut task) => {
+                    // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
+                    // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
+                    let total = task.file_size.max(0) as u64;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    let runtime = engines::ghost::FFmpegRuntime::default();
+                    match engines::ghost::run_bilibili_task(&mut task, hooks, &runtime) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            let total = task.file_size.max(0) as u64;
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            let received: u64 = task
+                                .steps
+                                .iter()
+                                .map(|step| step.received_bytes.max(0) as u64)
+                                .sum();
+                            t.done.store(received, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
         Id::WrappedLink => {
             // 对应上游 `WrappedLinkParser.parse`：解包后 `self.pack.parse` 重新走整条链。
             match engines::ghost::WrappedLinkParser::new().unwrap_options(options) {

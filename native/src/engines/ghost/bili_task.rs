@@ -2,7 +2,7 @@
 //! `BilibiliTask` 文件/步骤生成、命名与路径规则、选集/画质/音质/字幕/弹幕设置、
 //! `videoTiers`/`audioTiers` 关联的流切换，以及页级编辑辅助函数。
 //!
-//! 实际 HttpTaskStep/FFmpeg 执行（取流、合并、字幕/弹幕落盘）仍需后续批次接入。
+//! 实际 HttpTaskStep/FFmpeg 执行见 `bili_exec.rs`（取流、合并、字幕/弹幕落盘）。
 //!
 //! 上游：https://github.com/XiaoYouChR/Ghost-Downloader-3 （GPL-3.0）
 //! 与本体一致按 AGPL-3.0-or-later 兼容方式移植，保留上游版权。
