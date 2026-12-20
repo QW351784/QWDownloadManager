@@ -208,6 +208,7 @@ class TaskCard extends StatelessWidget {
   final VoidCallback onOpenFolder;
   final VoidCallback onRemove;
   final VoidCallback? onEditOptions;
+  final String editOptionsTip;
   final VoidCallback? onRelink;
   final VoidCallback? onChecksum;
 
@@ -218,6 +219,7 @@ class TaskCard extends StatelessWidget {
     required this.sizeText, required this.conns, required this.kind,
     required this.onPause, required this.onResume, required this.onOpenFolder, required this.onRemove,
     this.onEditOptions,
+    this.editOptionsTip = 'M3U8 选项',
     this.onRelink,
     this.onChecksum,
   });
@@ -271,7 +273,7 @@ class TaskCard extends StatelessWidget {
               if (onRelink != null)
                 _MiniAction(icon: Icons.link_rounded, tip: '更换链接', onTap: onRelink!),
               if (onEditOptions != null)
-                _MiniAction(icon: Icons.tune_rounded, tip: 'M3U8 选项', onTap: onEditOptions!),
+                _MiniAction(icon: Icons.tune_rounded, tip: editOptionsTip, onTap: onEditOptions!),
               _MiniAction(icon: Icons.folder_open_rounded, tip: '文件夹', onTap: onOpenFolder),
               _MiniAction(icon: Icons.close_rounded, tip: '移除', onTap: onRemove),
             ],

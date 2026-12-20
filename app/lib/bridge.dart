@@ -229,6 +229,11 @@ class QwBridge {
   _IdPtrD? _m3u8TaskInspectStart;
   _IdPtrD? _m3u8TaskOptionsGet;
   _IdStrD? _m3u8TaskOptionsSet;
+  _Str3D? _biliInspectStart;
+  _StrD? _biliInspectPoll;
+  _IdPtrD? _biliTaskInspectStart;
+  _IdPtrD? _biliTaskOptionsGet;
+  _IdStrD? _biliTaskOptionsSet;
   _StrD? _queueList;
   _Str1D? _queueAdd;
   _IdPtrD? _queueDelete;
@@ -290,6 +295,11 @@ class QwBridge {
     _m3u8TaskInspectStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_inspect_start');
     _m3u8TaskOptionsGet = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_m3u8_task_options_get');
     _m3u8TaskOptionsSet = lib.lookupFunction<_IdStrC, _IdStrD>('qw_ghost_m3u8_task_options_set');
+    _biliInspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_bili_inspect_start');
+    _biliInspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_ghost_bili_inspect_poll');
+    _biliTaskInspectStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_bili_task_inspect_start');
+    _biliTaskOptionsGet = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_bili_task_options_get');
+    _biliTaskOptionsSet = lib.lookupFunction<_IdStrC, _IdStrD>('qw_ghost_bili_task_options_set');
     _queueList = lib.lookupFunction<_StrC, _StrD>('qw_queue_list');
     _queueAdd = lib.lookupFunction<_Str1C, _Str1D>('qw_queue_add');
     _queueDelete = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_delete');
@@ -664,6 +674,57 @@ class QwBridge {
     final o = jsonEncode(options).toNativeUtf8();
     try {
       return _json(_m3u8TaskOptionsSet!(id, o));
+    } finally {
+      malloc.free(o);
+    }
+  }
+
+  Map<String, dynamic> biliInspectStart(String url, String dir, String name) {
+    if (!open() || _biliInspectStart == null) return {'success': false};
+    final u = url.toNativeUtf8(); final d = dir.toNativeUtf8(); final n = name.toNativeUtf8();
+    try {
+      return _json(_biliInspectStart!(u, d, n));
+    } finally {
+      malloc.free(u); malloc.free(d); malloc.free(n);
+    }
+  }
+
+  Map<String, dynamic> biliInspectPoll() =>
+      open() && _biliInspectPoll != null ? _json(_biliInspectPoll!()) : {'success': false};
+
+  Map<String, dynamic> addGhostBiliTask({
+    required String url,
+    required String dir,
+    required String name,
+    required int conns,
+    required Map<String, dynamic> options,
+    int? queueId,
+  }) {
+    return addGhostM3u8Task(
+      url: url,
+      dir: dir,
+      name: name,
+      conns: conns,
+      options: {'bili': options},
+      queueId: queueId,
+    );
+  }
+
+  Map<String, dynamic> biliTaskInspectStart(int id) =>
+      open() && _biliTaskInspectStart != null
+          ? _json(_biliTaskInspectStart!(id))
+          : {'success': false};
+
+  Map<String, dynamic> biliTaskOptionsGet(int id) =>
+      open() && _biliTaskOptionsGet != null
+          ? _json(_biliTaskOptionsGet!(id))
+          : {'success': false};
+
+  Map<String, dynamic> biliTaskOptionsSet(int id, Map<String, dynamic> options) {
+    if (!open() || _biliTaskOptionsSet == null) return {'success': false};
+    final o = jsonEncode(options).toNativeUtf8();
+    try {
+      return _json(_biliTaskOptionsSet!(id, o));
     } finally {
       malloc.free(o);
     }

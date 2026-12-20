@@ -710,6 +710,216 @@ impl BilibiliTask {
         self.update();
     }
 
+    /// 导出草稿卡片可编辑的选项（与 `apply_options_json` 互逆）。
+    pub fn to_options_json(&self) -> Value {
+        let pages: Vec<Value> = self
+            .files
+            .iter()
+            .map(|page| {
+                serde_json::json!({
+                    "index": page.index,
+                    "selected": page.selected,
+                    "episodeTitle": page.episode_title,
+                    "pagePart": page.page_part,
+                    "startTime": page.start_time,
+                    "endTime": page.end_time,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "videoEnabled": self.is_video_enabled,
+            "audioEnabled": self.is_audio_enabled,
+            "coverEnabled": self.is_cover_enabled,
+            "subtitleLanguages": self.subtitle_languages,
+            "danmakuFormat": self.danmaku_format,
+            "videoQuality": self.requested_qn,
+            "videoCodecid": self.requested_codecid,
+            "audioQuality": self.requested_audio_qn,
+            "baseName": self.base_name,
+            "acceptQualities": self.accept_qualities,
+            "qualityLabels": self.quality_labels,
+            "pages": pages,
+        })
+    }
+
+    /// 应用草稿卡片保存的选项（对应上游 `BilibiliDraftCard` 中对任务的编辑操作）。
+    /// 未提供的字段保持解析结果，返回是否应用了任何可识别字段。
+    pub fn apply_options_json(&mut self, options: &Value) -> bool {
+        let Some(object) = options.as_object() else {
+            return false;
+        };
+        let mut applied = false;
+        if let Some(base) = object
+            .get("baseName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let fallback = self.base_name.clone();
+            self.base_name = to_safe_filename(base, &fallback, 200);
+            applied = true;
+        }
+        if let Some(value) = object.get("videoEnabled").and_then(Value::as_bool) {
+            self.is_video_enabled = value;
+            applied = true;
+        }
+        if let Some(value) = object.get("audioEnabled").and_then(Value::as_bool) {
+            self.is_audio_enabled = value;
+            applied = true;
+        }
+        if let Some(value) = object.get("coverEnabled").and_then(Value::as_bool) {
+            self.is_cover_enabled = value;
+            applied = true;
+        }
+        if let Some(languages) = object.get("subtitleLanguages").and_then(Value::as_array) {
+            self.subtitle_languages = languages
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            applied = true;
+        }
+        if let Some(format) = object.get("danmakuFormat").and_then(Value::as_str) {
+            self.danmaku_format = if matches!(format, "ass" | "xml") {
+                format.to_string()
+            } else {
+                String::new()
+            };
+            applied = true;
+        }
+        if let Some(pages) = object.get("pages").and_then(Value::as_array) {
+            for entry in pages {
+                let Some(index) = entry.get("index").and_then(Value::as_i64) else {
+                    continue;
+                };
+                let Some(page) = self.page_by_index_mut(index as usize) else {
+                    continue;
+                };
+                if let Some(selected) = entry.get("selected").and_then(Value::as_bool) {
+                    page.selected = selected;
+                    applied = true;
+                }
+                if let Some(title) = entry.get("episodeTitle").and_then(Value::as_str) {
+                    page.episode_title = title.trim().to_string();
+                    applied = true;
+                }
+                if let Some(part) = entry.get("pagePart").and_then(Value::as_str) {
+                    page.page_part = part.trim().to_string();
+                    applied = true;
+                }
+                if let Some(start) = entry.get("startTime").and_then(Value::as_i64) {
+                    page.start_time = start.max(0);
+                    applied = true;
+                }
+                if let Some(end) = entry.get("endTime").and_then(Value::as_i64) {
+                    page.end_time = end.max(0);
+                    applied = true;
+                }
+            }
+        }
+        if let Some(qn) = object
+            .get("videoQuality")
+            .and_then(Value::as_i64)
+            .filter(|value| *value > 0)
+        {
+            let codecid = object
+                .get("videoCodecid")
+                .and_then(Value::as_i64)
+                .unwrap_or(self.requested_codecid);
+            self.set_video_quality(qn, codecid);
+            applied = true;
+        }
+        if let Some(qn) = object
+            .get("audioQuality")
+            .and_then(Value::as_i64)
+            .filter(|value| *value > 0)
+        {
+            self.set_audio_quality(qn);
+            applied = true;
+        }
+        if applied {
+            self.update();
+        }
+        applied
+    }
+
+    /// 导出前端草稿卡片所需的完整视图（选项 + 页面列表 + 可选轨道/字幕）。
+    pub fn to_draft_json(&self) -> Value {
+        let pages: Vec<Value> = self
+            .files
+            .iter()
+            .map(|page| {
+                serde_json::json!({
+                    "index": page.index,
+                    "selected": page.selected,
+                    "bvid": page.bvid,
+                    "pagePart": page.page_part,
+                    "episodeTitle": page.episode_title,
+                    "sectionTitle": page.section_title,
+                    "coverUrl": page.cover_url,
+                    "width": page.width,
+                    "height": page.height,
+                    "rotate": page.rotate,
+                    "duration": page.duration,
+                    "size": page.size,
+                    "startTime": page.start_time,
+                    "endTime": page.end_time,
+                    "displayPath": self.to_display_path(page),
+                })
+            })
+            .collect();
+        let pairs = |items: Vec<(String, String)>| -> Vec<Value> {
+            items
+                .into_iter()
+                .map(|(value, label)| serde_json::json!({"value": value, "label": label}))
+                .collect()
+        };
+        let (video_tiers_json, audio_tiers_json, current_video, current_audio) =
+            match stream_page_position(self) {
+                Some(position) => {
+                    let page = &self.files[position];
+                    (
+                        pairs(super::bili_stream::video_tiers(
+                            page,
+                            &self.accept_qualities,
+                            &self.quality_labels,
+                        )),
+                        pairs(super::bili_stream::audio_tiers(page)),
+                        super::bili_stream::current_video_tier(page),
+                        super::bili_stream::current_audio_tier(page),
+                    )
+                }
+                None => (Vec::new(), Vec::new(), String::new(), String::new()),
+            };
+        let subtitle_choices = pairs(super::bili_stream::subtitle_choices(
+            &self.files,
+            "（自动生成）",
+        ));
+        let (selected_count, total_count) = self.video_counts();
+        serde_json::json!({
+            "name": self.name,
+            "url": self.url,
+            "fileSize": self.file_size,
+            "hasVideo": self.is_video_enabled,
+            "hasAudio": self.has_audio(),
+            "hasMedia": self.has_media(),
+            "canSelectFiles": self.can_select_files(),
+            "hasManyVideos": self.has_many_videos(),
+            "videoCounts": [selected_count, total_count],
+            "hasCover": !self.cover_url.is_empty(),
+            "coverUrl": self.cover_url,
+            "bili": self.to_options_json(),
+            "pages": pages,
+            "videoTiers": video_tiers_json,
+            "audioTiers": audio_tiers_json,
+            "currentVideoTier": current_video,
+            "currentAudioTier": current_audio,
+            "subtitleChoices": subtitle_choices,
+        })
+    }
+
     fn update_files_from_steps(&mut self) {
         if self.files.is_empty() {
             return;
@@ -1319,5 +1529,120 @@ mod tests {
         let _ = BiliUrl::default();
         let _ = to_stream_url(&json!({"baseUrl": "https://v"}));
         let _ = parse_bili_url;
+    }
+
+    fn options_task() -> BilibiliTask {
+        let page = |index: usize, bvid: &str, selected: bool| BiliPage {
+            index,
+            relative_path: format!("p{index}.mp4"),
+            bvid: bvid.to_string(),
+            page_part: format!("P{}", index + 1),
+            selected,
+            duration: 120,
+            subworker_count: 8,
+            video_url: "https://v80".to_string(),
+            video_streams: vec![
+                json!({"id": 80, "codecid": 7, "bandwidth": 2000000, "baseUrl": "https://v80", "codecs": "avc1"}),
+                json!({"id": 64, "codecid": 7, "bandwidth": 1000000, "baseUrl": "https://v64", "codecs": "avc1"}),
+            ],
+            audio_url: "https://a30280".to_string(),
+            audio_streams: vec![
+                json!({"id": 30280, "bandwidth": 192000, "baseUrl": "https://a30280"}),
+                json!({"id": 30216, "bandwidth": 64000, "baseUrl": "https://a30216"}),
+            ],
+            subtitles: vec![
+                json!({"lan": "zh-CN", "lan_doc": "中文", "subtitle_url": "https://sub"}),
+            ],
+            ..BiliPage::default()
+        };
+        let mut task = task_with(
+            "合集.mp4",
+            vec![page(0, "BV1", true), page(1, "BV2", false)],
+        );
+        task.cover_url = "https://cover".to_string();
+        task.cover_size = 123;
+        task.accept_qualities = vec![80, 64];
+        task.quality_labels = vec!["1080P".to_string(), "720P".to_string()];
+        task.requested_qn = 80;
+        task.requested_codecid = 7;
+        task.requested_audio_qn = 30280;
+        task.update();
+        task
+    }
+
+    #[test]
+    fn task_options_round_trip_and_draft_view() {
+        let mut task = options_task();
+        let draft = task.to_draft_json();
+        assert_eq!(draft["videoCounts"], json!([1, 2]));
+        assert_eq!(draft["pages"].as_array().unwrap().len(), 2);
+        assert_eq!(draft["videoTiers"].as_array().unwrap().len(), 2);
+        assert_eq!(draft["videoTiers"][0]["value"], json!("80-7"));
+        assert_eq!(draft["audioTiers"][0]["value"], json!("30280"));
+        assert_eq!(draft["subtitleChoices"][0]["value"], json!("zh-CN"));
+        assert_eq!(draft["currentVideoTier"], json!("80-7"));
+        assert_eq!(draft["currentAudioTier"], json!("30280"));
+        assert_eq!(draft["hasCover"], json!(true));
+
+        let saved = json!({
+            "baseName": "新名字",
+            "videoEnabled": true,
+            "audioEnabled": false,
+            "coverEnabled": true,
+            "subtitleLanguages": ["zh-CN"],
+            "danmakuFormat": "xml",
+            "videoQuality": 64,
+            "videoCodecid": 7,
+            "audioQuality": 30216,
+            "pages": [
+                {"index": 0, "selected": false, "episodeTitle": "", "pagePart": "第一集", "startTime": 0, "endTime": 0},
+                {"index": 1, "selected": true, "episodeTitle": "标题", "pagePart": "第二集", "startTime": 10, "endTime": 55}
+            ]
+        });
+        assert!(task.apply_options_json(&saved));
+        assert_eq!(task.base_name, "新名字");
+        assert!(!task.is_audio_enabled);
+        assert!(task.is_cover_enabled);
+        assert_eq!(task.subtitle_languages, vec!["zh-CN".to_string()]);
+        assert_eq!(task.danmaku_format, "xml");
+        assert_eq!(task.requested_qn, 64);
+        assert_eq!(task.requested_audio_qn, 30216);
+        assert_eq!(task.files[0].page_part, "第一集");
+        assert!(!task.files[0].selected);
+        assert_eq!(task.files[1].episode_title, "标题");
+        assert_eq!(task.files[1].start_time, 10);
+        assert_eq!(task.files[1].end_time, 55);
+        assert_eq!(task.files[1].video_url, "https://v64");
+        assert_eq!(task.files[1].audio_url, "https://a30216");
+        assert_eq!(task.name, "新名字.mp4");
+        // 重建后的步骤只属于选中的第二页，并包含封面/弹幕/字幕步骤。
+        assert!(task
+            .steps
+            .iter()
+            .filter_map(|step| step.file_index)
+            .all(|index| index == 1));
+        assert!(task
+            .steps
+            .iter()
+            .any(|step| step.kind == BiliStepKind::Cover));
+        assert!(task
+            .steps
+            .iter()
+            .any(|step| matches!(&step.kind, BiliStepKind::Danmaku { format } if format == "xml")));
+        assert!(task.steps.iter().any(
+            |step| matches!(&step.kind, BiliStepKind::Subtitle { language } if language == "zh-CN")
+        ));
+
+        let exported = task.to_options_json();
+        let mut fresh = options_task();
+        assert!(fresh.apply_options_json(&exported));
+        assert_eq!(fresh.base_name, "新名字");
+        assert_eq!(fresh.requested_qn, 64);
+        assert_eq!(fresh.requested_audio_qn, 30216);
+        assert!(!fresh.files[0].selected);
+        assert_eq!(fresh.files[1].start_time, 10);
+        assert_eq!(fresh.files[1].end_time, 55);
+        assert_eq!(fresh.to_draft_json()["videoCounts"], json!([1, 2]));
+        assert!(!fresh.apply_options_json(&json!([])));
     }
 }

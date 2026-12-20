@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
 import 'm3u8_options.dart';
+import 'bili_options.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'update_util.dart';
@@ -216,8 +217,21 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  bool _looksLikeBiliUrl(String url) {
+    final host = Uri.tryParse(url.trim())?.host.toLowerCase() ?? '';
+    return host == 'bilibili.com' ||
+        host.endsWith('.bilibili.com') ||
+        host == 'b23.tv' ||
+        host.endsWith('.b23.tv') ||
+        host == 'bili2233.cn' ||
+        host.endsWith('.bili2233.cn');
+  }
+
+  bool _looksLikeBili(TaskItem t) => _looksLikeBiliUrl(t.url);
+
   /// 只有清单类链接或已存过 m3u8 选项的任务才显示「M3U8 选项」，避免普通直链误触。
   bool _looksLikeManifest(TaskItem t) {
+    if (_looksLikeBili(t)) return false;
     if (t.hasOptions) return true;
     final path = t.url.toLowerCase().split('?').first.split('#').first;
     return path.contains('.m3u8') ||
@@ -225,6 +239,72 @@ class _HomePageState extends State<HomePage> {
         path.contains('.mpd') ||
         path.contains('.ism/manifest') ||
         path.contains('playlist.json');
+  }
+
+  /// 已存在 Bilibili 任务：重新解析草稿并保存选集/画质/字幕/弹幕/裁剪选项。
+  Future<void> _editBiliOptions(TaskItem t) async {
+    if (_editingOptions) return;
+    if (t.doneAll) {
+      _toast('任务已完成，无需编辑选项');
+      return;
+    }
+    final bridge = QwBridge.instance;
+    _editingOptions = true;
+    try {
+      if (t.engine != 'ghost') {
+        _toast('仅 Ghost 引擎任务支持 Bilibili 选项');
+        return;
+      }
+      if (t.running) {
+        bridge.pause(t.id);
+        _toast('已暂停任务，正在解析当前选项…');
+        for (var i = 0; i < 24; i++) {
+          await Future.delayed(const Duration(milliseconds: 250));
+          final now = bridge.list().where((x) => x.id == t.id).toList();
+          if (now.isEmpty || !now.first.running) break;
+        }
+      }
+      if (!mounted) return;
+      final start = bridge.biliTaskInspectStart(t.id);
+      if (start['success'] != true) {
+        _toast(start['message']?.toString() ?? '解析启动失败');
+        return;
+      }
+      Map<String, dynamic>? res;
+      for (var i = 0; i < 160; i++) {
+        await Future.delayed(const Duration(milliseconds: 250));
+        if (!mounted) return;
+        final poll = bridge.biliInspectPoll();
+        if (poll['success'] != true || poll['running'] == true) continue;
+        final result = poll['result'];
+        if (result is Map) res = result.cast<String, dynamic>();
+        break;
+      }
+      if (!mounted) return;
+      if (res == null) {
+        _toast('解析超时，稍后再试');
+        return;
+      }
+      if (res['success'] != true) {
+        _toast(res['message']?.toString() ?? '解析失败');
+        return;
+      }
+      if (res['matched'] != true) {
+        _toast('该任务不是 Bilibili 链接，暂无选项可编辑');
+        return;
+      }
+      final picked = await showBiliOptionsDialog(context, res);
+      if (picked == null || !mounted) return;
+      final saved = bridge.biliTaskOptionsSet(t.id, picked);
+      if (saved['success'] == true) {
+        _toast('Bilibili 选项已保存，继续下载时生效');
+        _poll();
+      } else {
+        _toast(saved['message']?.toString() ?? '保存失败');
+      }
+    } finally {
+      _editingOptions = false;
+    }
   }
 
   Future<void> _showChecksumDialog(TaskItem t) async {
@@ -322,8 +402,11 @@ class _HomePageState extends State<HomePage> {
                           onRelink: t.engine == 'ghost' && !t.doneAll && t.statusCode != 5 && !_looksLikeManifest(t)
                               ? () => _relinkTask(t)
                               : null,
-                          onEditOptions: t.engine == 'ghost' && !t.doneAll && _looksLikeManifest(t)
-                              ? () => _editM3u8Options(t)
+                          editOptionsTip: _looksLikeBili(t) ? 'Bili 选项' : 'M3U8 选项',
+                          onEditOptions: t.engine == 'ghost' && !t.doneAll
+                              ? (_looksLikeBili(t)
+                                  ? () => _editBiliOptions(t)
+                                  : (_looksLikeManifest(t) ? () => _editM3u8Options(t) : null))
                               : null,
                           onChecksum: t.doneAll ? () => _showChecksumDialog(t) : null,
                         ),
@@ -3835,6 +3918,9 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   Map<String, dynamic>? _m3u8Options;
   String _m3u8Summary = '';
   String _m3u8Url = '';
+  Map<String, dynamic>? _biliOptions;
+  String _biliSummary = '';
+  String _biliUrl = '';
   List<QueueInfo> _queues = const [];
   int _queueChoice = -1;
   Map<String, dynamic> _ghostGeneralCfg = const {};
@@ -3977,6 +4063,81 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     });
   }
 
+  bool _isBiliUrl(String url) {
+    final host = Uri.tryParse(url.trim())?.host.toLowerCase() ?? '';
+    return host == 'bilibili.com' ||
+        host.endsWith('.bilibili.com') ||
+        host == 'b23.tv' ||
+        host.endsWith('.b23.tv') ||
+        host == 'bili2233.cn' ||
+        host.endsWith('.bili2233.cn');
+  }
+
+  Future<void> _inspectBili() async {
+    final url = _url.text.trim();
+    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
+      return;
+    }
+    final dir = await _resolveDir();
+    if (!mounted) return;
+    final name = _name.text.trim();
+    final start = QwBridge.instance.biliInspectStart(url, dir, name);
+    if (start['success'] != true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
+      }
+      return;
+    }
+    _inspectSeq++;
+    final seq = _inspectSeq;
+    _inspectTimer?.cancel();
+    setState(() {
+      _inspecting = true;
+      _biliOptions = null;
+      _biliSummary = '';
+      _biliUrl = '';
+    });
+    var ticks = 0;
+    _inspectTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) async {
+      if (!mounted || seq != _inspectSeq) {
+        timer.cancel();
+        return;
+      }
+      ticks++;
+      if (ticks > 160) {
+        timer.cancel();
+        setState(() => _inspecting = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('解析 Bilibili 链接超时，请稍后重试')));
+        return;
+      }
+      final poll = QwBridge.instance.biliInspectPoll();
+      if (poll['success'] != true || poll['running'] == true) return;
+      timer.cancel();
+      final result = poll['result'];
+      if (!mounted || seq != _inspectSeq) return;
+      setState(() => _inspecting = false);
+      if (result is! Map) return;
+      final res = result.cast<String, dynamic>();
+      if (res['success'] == true && res['matched'] == true) {
+        final picked = await showBiliOptionsDialog(context, res);
+        if (picked == null || !mounted) return;
+        final pages = picked['pages'] is List ? picked['pages'] as List : const [];
+        final selected = pages.where((p) => p is Map && p['selected'] == true).length;
+        final baseName = picked['baseName']?.toString() ?? '';
+        setState(() {
+          _biliOptions = picked;
+          _biliSummary = '${baseName.isEmpty ? (res['name']?.toString() ?? '') : baseName} · 已选 $selected/${pages.length}';
+          _biliUrl = url;
+        });
+      } else if (res['matched'] == false) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未识别为 Bilibili 链接，将按普通任务处理')));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
+      }
+    });
+  }
+
   String _guessName(String url) {
     final p = Uri.tryParse(url.trim());
     if (p == null) return '';
@@ -4000,8 +4161,20 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     var name = _name.text.trim();
     if (name.isEmpty) name = _guessName(url);
     if (name.isEmpty) name = 'download-${DateTime.now().millisecondsSinceEpoch}';
-    final useM3u8 = _engine == 'ghost' && _kind == 'http' && _m3u8Options != null && _m3u8Url == url;
-    if (useM3u8) {
+    final useBili = _engine == 'ghost' && _kind == 'http' && _biliOptions != null && _biliUrl == url;
+    final useM3u8 = _engine == 'ghost' && _kind == 'http' && !useBili && _m3u8Options != null && _m3u8Url == url;
+    if (useBili) {
+      final res = QwBridge.instance.addGhostBiliTask(
+        url: url, dir: dir, name: name, conns: _conns, options: _biliOptions!,
+        queueId: _queueChoice >= 0 ? _queueChoice : null,
+      );
+      if (res['ok'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+        }
+        return;
+      }
+    } else if (useM3u8) {
       final res = QwBridge.instance.addGhostM3u8Task(
         url: url, dir: dir, name: name, conns: _conns, options: _m3u8Options!,
         queueId: _queueChoice >= 0 ? _queueChoice : null,
@@ -4081,6 +4254,11 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                     _m3u8Options = null;
                     _m3u8Summary = '';
                     _m3u8Url = '';
+                  }
+                  if (_biliOptions != null && _biliUrl != v.trim()) {
+                    _biliOptions = null;
+                    _biliSummary = '';
+                    _biliUrl = '';
                   }
                   setState(() {});
                 }),
@@ -4167,33 +4345,49 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 Slider(value: _conns.toDouble(), min: 1, max: 1024, divisions: 127,
                   onChanged: (v) => setState(() => _conns = v.round())),
               if (_engine == 'ghost' && _kind == 'http') ...[
-                Row(children: [
-                  Expanded(
-                    child: Text(
-                      _m3u8Options != null
-                          ? '已配置 M3U8 选项${_m3u8Summary.isEmpty ? '' : '：$_m3u8Summary'}'
-                          : 'M3U8 / DASH / 直播链接可先解析，编辑轨道、字幕、裁剪、解密密钥与录制限制。',
-                      style: TextStyle(fontSize: 10, color: _m3u8Options != null ? const Color(0xFF4B96FF) : hint),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (_inspecting)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 10),
-                      child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                    )
-                  else
-                    TextButton.icon(
-                      onPressed: _inspectM3u8,
-                      icon: const Icon(Icons.tune_rounded, size: 14),
-                      label: Text(_m3u8Options == null ? '解析选项' : '重编选项', style: const TextStyle(fontSize: 11)),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        minimumSize: const Size(0, 30),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                Builder(builder: (context) {
+                  final biliUrl = _isBiliUrl(_url.text.trim());
+                  final activeOptions = biliUrl ? _biliOptions : _m3u8Options;
+                  final summary = biliUrl ? _biliSummary : _m3u8Summary;
+                  final hintText = biliUrl
+                      ? 'Bilibili 链接可先解析，编辑选集、画质音质、字幕弹幕与裁剪。'
+                      : 'M3U8 / DASH / 直播链接可先解析，编辑轨道、字幕、裁剪、解密密钥与录制限制。';
+                  final statusText = biliUrl
+                      ? (activeOptions != null
+                          ? '已配置 Bilibili 选项${summary.isEmpty ? '' : '：$summary'}'
+                          : hintText)
+                      : (activeOptions != null
+                          ? '已配置 M3U8 选项${summary.isEmpty ? '' : '：$summary'}'
+                          : hintText);
+                  return Row(children: [
+                    Expanded(
+                      child: Text(
+                        statusText,
+                        style: TextStyle(fontSize: 10, color: activeOptions != null ? const Color(0xFF4B96FF) : hint),
                       ),
                     ),
-                ]),
+                    const SizedBox(width: 8),
+                    if (_inspecting)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 10),
+                        child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                      )
+                    else
+                      TextButton.icon(
+                        onPressed: biliUrl ? _inspectBili : _inspectM3u8,
+                        icon: const Icon(Icons.tune_rounded, size: 14),
+                        label: Text(
+                          activeOptions == null ? (biliUrl ? '解析 Bili 选项' : '解析选项') : '重编选项',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          minimumSize: const Size(0, 30),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                  ]);
+                }),
               ],
               const SizedBox(height: 4),
               Row(children: [

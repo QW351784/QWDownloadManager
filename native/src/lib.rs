@@ -1877,7 +1877,22 @@ fn ghost_run_parser(
                 Ok(mut task) => {
                     // 应用侧新建任务时填写的文件名优先：覆盖解析器生成的默认名，保持
                     // 任务表里的 name 与实际落盘路径一致（打开文件夹、续传都依赖它）。
-                    if !t.name.trim().is_empty() {
+                    let mut has_saved_base_name = false;
+                    if let Ok(raw) = t.options.lock() {
+                        if let Ok(saved) = serde_json::from_str::<Value>(&raw) {
+                            if let Some(options) =
+                                saved.get("bili").or_else(|| saved.get("biliOptions"))
+                            {
+                                has_saved_base_name = options
+                                    .get("baseName")
+                                    .and_then(Value::as_str)
+                                    .map(|value| !value.trim().is_empty())
+                                    .unwrap_or(false);
+                                task.apply_options_json(options);
+                            }
+                        }
+                    }
+                    if !has_saved_base_name && !t.name.trim().is_empty() {
                         task.set_name(&t.name);
                     }
                     let total = task.file_size.max(0) as u64;
@@ -4170,6 +4185,328 @@ pub extern "C" fn qw_ghost_m3u8_inspect_poll() -> *mut c_char {
     )
 }
 
+// ---------------- Ghost bili_pack 草稿解析与任务选项 FFI ----------------
+
+#[derive(Clone)]
+struct BiliInspectState {
+    id: u64,
+    running: bool,
+    result: Option<Value>,
+}
+
+static BILI_INSPECT_STATE: OnceLock<Mutex<BiliInspectState>> = OnceLock::new();
+
+fn bili_inspect_slot() -> &'static Mutex<BiliInspectState> {
+    BILI_INSPECT_STATE.get_or_init(|| {
+        Mutex::new(BiliInspectState {
+            id: 0,
+            running: false,
+            result: None,
+        })
+    })
+}
+
+fn sanitize_bili_options(parsed: &Value) -> Value {
+    let Some(object) = parsed.as_object() else {
+        return json!({});
+    };
+    let root = object
+        .get("bili")
+        .and_then(Value::as_object)
+        .unwrap_or(object);
+    let scalar_keys = [
+        "videoEnabled",
+        "audioEnabled",
+        "coverEnabled",
+        "subtitleLanguages",
+        "danmakuFormat",
+        "videoQuality",
+        "videoCodecid",
+        "audioQuality",
+        "baseName",
+        "acceptQualities",
+        "qualityLabels",
+    ];
+    let mut sanitized = serde_json::Map::new();
+    for key in scalar_keys {
+        if let Some(value) = root.get(key) {
+            sanitized.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(pages) = root.get("pages").and_then(Value::as_array) {
+        let cleaned: Vec<Value> = pages
+            .iter()
+            .filter_map(|entry| {
+                let object = entry.as_object()?;
+                let mut page = serde_json::Map::new();
+                for key in [
+                    "index",
+                    "selected",
+                    "episodeTitle",
+                    "pagePart",
+                    "startTime",
+                    "endTime",
+                ] {
+                    if let Some(value) = object.get(key) {
+                        page.insert(key.to_string(), value.clone());
+                    }
+                }
+                Some(Value::Object(page))
+            })
+            .collect();
+        sanitized.insert("pages".to_string(), Value::Array(cleaned));
+    }
+    Value::Object(sanitized)
+}
+
+fn inspect_ghost_bili_with(
+    url: &str,
+    dir: &str,
+    name: &str,
+    conns: u16,
+    headers: HashMap<String, String>,
+    existing_options: Option<&Value>,
+    task_id: Option<i64>,
+) -> Value {
+    let profile = engines::profile_for("ghost");
+    let options = engines::ghost::TaskOptions {
+        url: url.to_string(),
+        output_folder: PathBuf::from(dir),
+        headers,
+        client_profile: "auto".to_string(),
+        user_agent: profile.user_agent.to_string(),
+        source_user_agent: String::new(),
+        subworker_count: conns.clamp(1, profile.max_conns),
+        file: None,
+    };
+    let parser = engines::ghost::BilibiliParser::new();
+    if !parser.match_options(&options) {
+        return json!({"success": true, "matched": false});
+    }
+    match parser.parse_options(&options) {
+        Ok(mut task) => {
+            let mut has_saved_base_name = false;
+            if let Some(existing) = existing_options {
+                let bili = existing.get("bili").unwrap_or(existing);
+                has_saved_base_name = bili
+                    .get("baseName")
+                    .and_then(Value::as_str)
+                    .map(|value| !value.trim().is_empty())
+                    .unwrap_or(false);
+                task.apply_options_json(bili);
+            }
+            if !has_saved_base_name && !name.trim().is_empty() {
+                task.set_name(name);
+            }
+            let mut payload = json!({
+                "success": true,
+                "matched": true,
+                "name": task.name,
+                "fileSize": task.file_size,
+                "draft": task.to_draft_json(),
+                "edit": task.to_options_json(),
+            });
+            if let Some(task_id) = task_id {
+                payload["taskId"] = json!(task_id);
+            }
+            payload
+        }
+        Err(error) => json!({
+            "success": false,
+            "matched": true,
+            "message": error.to_string(),
+        }),
+    }
+}
+
+fn inspect_ghost_bili(url: &str, dir: &str, name: &str) -> Value {
+    inspect_ghost_bili_with(url, dir, name, 8, HashMap::new(), None, None)
+}
+
+fn begin_bili_inspect<F>(job: F) -> Value
+where
+    F: FnOnce() -> Value + Send + 'static,
+{
+    let id = {
+        let mut state = match bili_inspect_slot().lock() {
+            Ok(state) => state,
+            Err(_) => return json!({"success": false, "message": "解析状态不可用"}),
+        };
+        state.id = state.id.wrapping_add(1).max(1);
+        state.running = true;
+        state.result = None;
+        state.id
+    };
+    thread::spawn(move || {
+        let result = job();
+        if let Ok(mut state) = bili_inspect_slot().lock() {
+            if state.id == id {
+                state.running = false;
+                state.result = Some(result);
+            }
+        }
+    });
+    json!({"success": true, "id": id})
+}
+
+/// 解析 Bilibili 链接并返回草稿视图与可编辑选项（后台线程执行）。
+#[no_mangle]
+pub extern "C" fn qw_ghost_bili_inspect_start(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
+    let url = cstr(url);
+    let dir = cstr(dir);
+    let name = cstr(name);
+    let outcome = begin_bili_inspect(move || inspect_ghost_bili(&url, &dir, &name));
+    to_c(outcome.to_string())
+}
+
+/// 对已有 Bilibili 任务按已保存选项重新解析草稿。
+#[no_mangle]
+pub extern "C" fn qw_ghost_bili_task_inspect_start(task_id: i64) -> *mut c_char {
+    let eng = match engine() {
+        Some(eng) => eng,
+        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    };
+    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
+        Some(t) => t,
+        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
+    };
+    if t.engine != "ghost" {
+        return to_c(
+            json!({"success": false, "message": "仅 Ghost 引擎任务支持 Bilibili 选项"}).to_string(),
+        );
+    }
+    let saved = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let saved_value = serde_json::from_str::<Value>(&saved).ok();
+    let headers: HashMap<String, String> = saved_value
+        .as_ref()
+        .and_then(|value| value.get("headers"))
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let url = t.url.clone();
+    let dir = t.dir.clone();
+    let name = t.name.clone();
+    let conns = t.conns;
+    let outcome = begin_bili_inspect(move || {
+        inspect_ghost_bili_with(
+            &url,
+            &dir,
+            &name,
+            conns,
+            headers,
+            saved_value.as_ref(),
+            Some(task_id),
+        )
+    });
+    to_c(outcome.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_bili_task_options_get(task_id: i64) -> *mut c_char {
+    let eng = match engine() {
+        Some(eng) => eng,
+        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    };
+    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
+        Some(t) => t,
+        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
+    };
+    let raw = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let options = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| json!({}));
+    let bili = options.get("bili").cloned().unwrap_or_else(|| json!({}));
+    to_c(json!({"success": true, "engine": t.engine, "options": options, "bili": bili}).to_string())
+}
+
+/// 仅保存等待/暂停/失败/已停止任务的 Bilibili 草稿选项，下一次继续下载时生效。
+#[no_mangle]
+pub extern "C" fn qw_ghost_bili_task_options_set(
+    task_id: i64,
+    options_json: *const c_char,
+) -> *mut c_char {
+    let eng = match engine() {
+        Some(eng) => eng,
+        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    };
+    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
+        Some(t) => t,
+        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
+    };
+    if t.engine != "ghost" {
+        return to_c(
+            json!({"success": false, "message": "仅 Ghost 引擎任务支持 Bilibili 选项"}).to_string(),
+        );
+    }
+    let status = t.status.load(Ordering::Relaxed);
+    if status == 1 {
+        return to_c(
+            json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string(),
+        );
+    }
+    if status == 3 {
+        return to_c(json!({"success": false, "message": "任务已完成，无需编辑选项"}).to_string());
+    }
+    if status != 0 && status != 2 && status != 4 && status != 5 {
+        return to_c(
+            json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string(),
+        );
+    }
+    let raw = cstr(options_json);
+    let parsed: Value = match serde_json::from_str::<Value>(&raw) {
+        Ok(value) if value.is_object() => value,
+        _ => return to_c(json!({"success": false, "message": "选项格式错误"}).to_string()),
+    };
+    let normalized = sanitize_bili_options(&parsed);
+    let mut merged = t
+        .options
+        .lock()
+        .ok()
+        .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    merged.insert("bili".to_string(), normalized.clone());
+    let merged_value = Value::Object(merged);
+    eng.set_task_options(task_id, &merged_value.to_string());
+    to_c(json!({"success": true, "options": normalized, "bili": normalized}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_bili_inspect_poll() -> *mut c_char {
+    let snapshot = match bili_inspect_slot().lock() {
+        Ok(state) => state.clone(),
+        Err(_) => {
+            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
+        }
+    };
+    to_c(
+        json!({
+            "success": true,
+            "id": snapshot.id,
+            "running": snapshot.running,
+            "result": snapshot.result,
+        })
+        .to_string(),
+    )
+}
+
 /// 带 m3u8 草稿选项创建 Ghost 任务并立即启动。
 #[no_mangle]
 pub extern "C" fn qw_add_ghost_m3u8_task(
@@ -4775,6 +5112,40 @@ mod tests {
         let result = inspect_ghost_m3u8("https://example.com/file.zip", "/tmp", "");
         assert_eq!(result["success"], true);
         assert_eq!(result["matched"], false);
+    }
+
+    #[test]
+    fn inspect_ghost_bili_rejects_plain_url_and_sanitizes_options() {
+        let result = inspect_ghost_bili("https://example.com/file.zip", "/tmp", "");
+        assert_eq!(result["success"], true);
+        assert_eq!(result["matched"], false);
+
+        let sanitized = sanitize_bili_options(&json!({
+            "headers": {"x": "y"},
+            "bili": {
+                "baseName": "标题",
+                "videoEnabled": false,
+                "videoQuality": 64,
+                "videoCodecid": 7,
+                "danmakuFormat": "ass",
+                "subtitleLanguages": ["zh-CN"],
+                "unknown": 1,
+                "pages": [
+                    {"index": 0, "selected": true, "episodeTitle": "一", "pagePart": "P1", "startTime": 1, "endTime": 9, "size": 100, "extra": "x"},
+                    "bad"
+                ]
+            }
+        }));
+        assert_eq!(sanitized.get("unknown"), None);
+        assert_eq!(sanitized.get("headers"), None);
+        assert_eq!(sanitized["baseName"], json!("标题"));
+        assert_eq!(sanitized["videoQuality"], json!(64));
+        assert_eq!(sanitized["subtitleLanguages"], json!(["zh-CN"]));
+        let pages = sanitized["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0]["selected"], json!(true));
+        assert_eq!(pages[0].get("size"), None);
+        assert_eq!(pages[0].get("extra"), None);
     }
 
     #[test]
