@@ -5,6 +5,7 @@
 //! 当前批次：任务模型、状态机、文件名处理；HTTP 分段任务随后接入。
 
 pub mod arxiv;
+pub mod category;
 pub mod ffmpeg;
 pub mod ffmpeg_container;
 pub mod filesystem;
@@ -31,6 +32,11 @@ pub mod wrapped_link;
 pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
+pub use category::{
+    category_config_to_json, current_category_config, default_categories, default_category_presets,
+    parse_category_config_json, read_category_config_file, set_category_config_store_path,
+    update_category_config, write_category_config_file, Category, CategoryConfig,
+};
 pub use ffmpeg::{
     build_asset_target, fetch_range, probe_container_index, to_resource_path, FFmpegConfig,
     FFmpegPack, FFmpegRelinkSource, FFmpegResourceStep, FFmpegRuntime, FFmpegStep, FFmpegTask,

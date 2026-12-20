@@ -212,6 +212,8 @@ class QwBridge {
   _Str1D? _headersPresetsSet;
   _StrD? _generalConfigGet;
   _Str1D? _generalConfigSet;
+  _StrD? _categoryConfigGet;
+  _Str1D? _categoryConfigSet;
   _StrD? _m3u8RuntimeStatus;
   _StrD? _m3u8Install;
   _StrD? _m3u8InstallStatus;
@@ -266,6 +268,8 @@ class QwBridge {
     _headersPresetsSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_headers_presets_set');
     _generalConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_general_config_get');
     _generalConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_general_config_set');
+    _categoryConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_category_config_get');
+    _categoryConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_category_config_set');
     _m3u8RuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_runtime_status');
     _m3u8Install = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install');
     _m3u8InstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install_status');
@@ -529,6 +533,19 @@ class QwBridge {
     final a = jsonEncode(config).toNativeUtf8();
     try {
       return _json(_generalConfigSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> categoryConfigGet() =>
+      open() && _categoryConfigGet != null ? _json(_categoryConfigGet!()) : {'success': false};
+
+  Map<String, dynamic> categoryConfigSet(Map<String, dynamic> config) {
+    if (!open() || _categoryConfigSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_categoryConfigSet!(a));
     } finally {
       malloc.free(a);
     }

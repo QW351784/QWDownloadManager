@@ -1594,6 +1594,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _GeneralDownloadSection(),
         const SizedBox(height: 12),
+        const _CategorySection(),
+        const SizedBox(height: 12),
         const _HeadersPresetsSection(),
         const SizedBox(height: 12),
         const _IdentityPresetsSection(),
@@ -2390,6 +2392,95 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
             },
           ),
         ]),
+      ],
+    );
+  }
+}
+
+class _CategorySection extends StatefulWidget {
+  const _CategorySection();
+  @override
+  State<_CategorySection> createState() => _CategorySectionState();
+}
+
+class _CategorySectionState extends State<_CategorySection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final r = QwBridge.instance.categoryConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _save(Map<String, dynamic> next) {
+    final r = QwBridge.instance.categoryConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(r['message']?.toString() ?? '保存分类配置失败')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_loaded || !_available) return const SizedBox.shrink();
+    final hintColor = dark ? Colors.white54 : Colors.black45;
+    final enabled = _cfg['isCategoryEnabled'] == true;
+    final categories = ((_cfg['categories'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+    return _Section(
+      title: '下载分类（Ghost）',
+      children: [
+        Text(
+          '对应上游 Category / CategoryRules；启用后新建 Ghost 任务按扩展名归入分类子目录，用户自定义保存目录保持不动。',
+          style: TextStyle(fontSize: 11.5, height: 1.6, color: hintColor),
+        ),
+        const SizedBox(height: 6),
+        _SwitchRow(
+          title: '按扩展名自动分类',
+          subtitle: 'isCategoryEnabled（默认关闭，与上游一致）',
+          value: enabled,
+          onChanged: (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['isCategoryEnabled'] = v;
+            _save(next);
+          },
+        ),
+        if (enabled)
+          for (final category in categories)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(children: [
+                Expanded(
+                  child: Text(
+                    '${category['name'] ?? ''}',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Flexible(
+                  child: Text(
+                    (category['folder']?.toString() ?? '').replaceAll('{default}', '默认目录'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10.5, color: hintColor),
+                  ),
+                ),
+              ]),
+            ),
       ],
     );
   }

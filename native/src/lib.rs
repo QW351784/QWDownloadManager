@@ -52,6 +52,8 @@ pub struct Task {
     pub error: Mutex<String>,
     /// 逐任务选项（JSON 文本）；当前用于 Ghost m3u8_pack 的轨道/字幕/裁剪/解密/直播等草稿选项。
     pub options: Mutex<String>,
+    /// 上游 `Task.category`：Ghost 分类 id，空串表示未匹配/未启用。
+    pub category: String,
     pub segs: Mutex<Vec<Seg>>,
     pub stop: AtomicBool,
     pub pause: AtomicBool,
@@ -148,7 +150,8 @@ impl Engine {
                name TEXT NOT NULL, conns INTEGER NOT NULL, kind TEXT NOT NULL,
                engine TEXT NOT NULL DEFAULT 'builtin',
                total INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
-               status INTEGER NOT NULL DEFAULT 0, options TEXT NOT NULL DEFAULT '');
+               status INTEGER NOT NULL DEFAULT 0, options TEXT NOT NULL DEFAULT '',
+               category TEXT NOT NULL DEFAULT '');
              CREATE TABLE IF NOT EXISTS segments(
                task INTEGER NOT NULL, idx INTEGER NOT NULL, start INTEGER NOT NULL,
                end INTEGER NOT NULL, written INTEGER NOT NULL, done INTEGER NOT NULL);
@@ -180,6 +183,20 @@ impl Engine {
         if !has_options {
             conn.execute(
                 "ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let has_category = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|row| row.ok())
+                .collect();
+            names.iter().any(|name| name == "category")
+        };
+        if !has_category {
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
         }
@@ -225,10 +242,11 @@ impl Engine {
             i64,
             i64,
             String,
+            String,
         )> = {
             let db = self.db.lock().unwrap();
             let mut stmt = db
-                .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status,options FROM tasks")
+                .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status,options,category FROM tasks")
                 .unwrap();
             let it = stmt
                 .query_map([], |r| {
@@ -244,12 +262,15 @@ impl Engine {
                         r.get(8)?,
                         r.get(9)?,
                         r.get(10)?,
+                        r.get(11)?,
                     ))
                 })
                 .unwrap();
             it.filter_map(|x| x.ok()).collect()
         };
-        for (id, url, dir, name, conns, kind, engine, total, created, status, options) in rows {
+        for (id, url, dir, name, conns, kind, engine, total, created, status, options, category) in
+            rows
+        {
             let segs = self.load_segs(id);
             let st = if status == 1 { 2 } else { status as u8 };
             let engine = engines::profile_for(&engine).id.to_string();
@@ -267,6 +288,7 @@ impl Engine {
                 speed: AtomicU64::new(0),
                 error: Mutex::new(String::new()),
                 options: Mutex::new(options),
+                category,
                 segs: Mutex::new(segs),
                 stop: AtomicBool::new(false),
                 pause: AtomicBool::new(false),
@@ -305,7 +327,7 @@ impl Engine {
             .unwrap_or_default();
         let db = self.db.lock().unwrap();
         let _ = db.execute(
-            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6,options=?7 WHERE id=?8",
+            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6,options=?7,category=?8 WHERE id=?9",
             rusqlite::params![
                 t.total.load(Ordering::Relaxed) as i64,
                 t.status.load(Ordering::Relaxed) as i64,
@@ -314,6 +336,7 @@ impl Engine {
                 t.conns as i64,
                 t.engine,
                 options,
+                t.category,
                 t.id
             ],
         );
@@ -348,11 +371,19 @@ impl Engine {
         let profile = engines::profile_for(engine);
         let conns = conns.clamp(1, 1024).min(profile.max_conns).max(1);
         let engine = profile.id;
-        let resolved_dir = if dir.trim().is_empty() {
+        let mut resolved_dir = if dir.trim().is_empty() {
             self.dir.clone()
         } else {
             dir.to_string()
         };
+        // 上游 `TaskService.add`：Ghost 开启分类时按扩展名决定 category 与分类子目录。
+        let mut category = String::new();
+        if engine == "ghost" {
+            let (resolved_category, target_dir) = engines::ghost::current_category_config()
+                .output_folder_of(name, &resolved_dir, &self.dir, None);
+            category = resolved_category;
+            resolved_dir = target_dir;
+        }
         // Ghost 遵循上游 TaskStore.add 的 nameConflict：已存在同名文件/目录或
         // 被未完成任务占用时，按 keepBoth 生成 `stem(1)ext`；overwrite 仅在
         // 不占用未完成任务时尝试删除旧文件后复用原名。
@@ -399,8 +430,8 @@ impl Engine {
             let db = self.db.lock().unwrap();
             let dir = resolved_dir;
             db.execute(
-                "INSERT INTO tasks(url,dir,name,conns,kind,engine,total,created,status) VALUES(?1,?2,?3,?4,?5,?6,0,?7,0)",
-                rusqlite::params![url, dir, resolved_name, conns as i64, kind, engine, created],
+                "INSERT INTO tasks(url,dir,name,conns,kind,engine,total,created,status,category) VALUES(?1,?2,?3,?4,?5,?6,0,?7,0,?8)",
+                rusqlite::params![url, dir, resolved_name, conns as i64, kind, engine, created, category],
             ).unwrap();
             (db.last_insert_rowid(), dir)
         };
@@ -437,6 +468,7 @@ impl Engine {
             speed: AtomicU64::new(0),
             error: Mutex::new(String::new()),
             options: Mutex::new(String::new()),
+            category,
             segs: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             pause: AtomicBool::new(false),
@@ -697,6 +729,7 @@ impl Engine {
             // 上游 `task.relink(newTask)` 用新解析出的步骤（默认当前请求头/身份预设）
             // 替换旧步骤，这里清空旧任务选项以恢复默认值。
             options: Mutex::new(String::new()),
+            category: task.category.clone(),
             segs: Mutex::new(task.segs.lock().unwrap().clone()),
             stop: AtomicBool::new(false),
             pause: AtomicBool::new(false),
@@ -1142,7 +1175,7 @@ pub fn task_json(t: &Task) -> Value {
         "status": status_name(t.status.load(Ordering::Relaxed)),
         "statusCode": t.status.load(Ordering::Relaxed),
         "error": t.error.lock().unwrap().clone(),
-        "created": t.created, "hasOptions": has_options, "segments": seg_json,
+        "created": t.created, "category": t.category, "hasOptions": has_options, "segments": seg_json,
     })
 }
 
@@ -3261,6 +3294,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_general_config.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_general_config.json"));
             engines::ghost::set_general_config_store_path(general_path);
+            let category_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_category_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_category_config.json"));
+            engines::ghost::set_category_config_store_path(category_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -4053,6 +4091,28 @@ pub extern "C" fn qw_ghost_general_config_set(payload: *const c_char) -> *mut c_
     let text = cstr(payload);
     match engines::ghost::parse_general_config_json(&text) {
         Ok(config) => match engines::ghost::update_general_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_category_config_get() -> *mut c_char {
+    let config = engines::ghost::current_category_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_category_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_category_config_json(&text) {
+        Ok(config) => match engines::ghost::update_category_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
             Err(error) => to_c(
                 json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
@@ -5157,6 +5217,71 @@ mod tests {
         assert_eq!(
             engines::ghost::current_general_config().max_reassign_size,
             512
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_category_config_roundtrip_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("qwget-category-ffi-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ghost_category_config.json");
+        engines::ghost::set_category_config_store_path(path.clone());
+        engines::ghost::update_category_config(Default::default()).unwrap();
+        let payload = CString::new(
+            r#"{"isCategoryEnabled":false,"categories":[{"categoryId":"cat_custom","name":"电子书","icon":"BOOK","extensions":[".EPUB"," epub "],"folder":"{default}/Books"}]}"#,
+        )
+        .unwrap();
+        let set_raw = qw_ghost_category_config_set(payload.as_ptr());
+        let set_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(set_raw);
+        assert_eq!(set_json["success"], true);
+        assert_eq!(set_json["config"]["isCategoryEnabled"], false);
+        assert_eq!(
+            set_json["config"]["categories"][0]["categoryId"],
+            "cat_custom"
+        );
+        assert_eq!(
+            set_json["config"]["categories"][0]["extensions"],
+            json!(["epub"])
+        );
+        assert_eq!(
+            set_json["config"]["categories"][0]["folder"],
+            "{default}/Books"
+        );
+
+        let get_raw = qw_ghost_category_config_get();
+        let get_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(get_raw);
+        assert_eq!(get_json["success"], true);
+        assert_eq!(get_json["config"], set_json["config"]);
+        assert_eq!(
+            engines::ghost::read_category_config_file(&path),
+            engines::ghost::current_category_config()
+        );
+
+        let bad = CString::new("{broken").unwrap();
+        let bad_raw = qw_ghost_category_config_set(bad.as_ptr());
+        let bad_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(bad_raw);
+        assert_eq!(bad_json["success"], false);
+        assert_eq!(
+            engines::ghost::current_category_config().categories.len(),
+            1
+        );
+
+        // 空分类列表按上游回落 8 组默认分类。
+        let reset = CString::new(r#"{"isCategoryEnabled":false,"categories":[]}"#).unwrap();
+        let reset_raw = qw_ghost_category_config_set(reset.as_ptr());
+        let reset_json: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(reset_raw).to_str().unwrap() }).unwrap();
+        qw_free_string(reset_raw);
+        assert_eq!(
+            reset_json["config"]["categories"].as_array().unwrap().len(),
+            8
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
