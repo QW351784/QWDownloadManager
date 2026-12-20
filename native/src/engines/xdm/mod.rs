@@ -12,6 +12,7 @@ pub mod downloader;
 pub mod hls;
 pub mod host;
 pub mod models;
+pub mod mux_container;
 pub mod progress;
 pub mod response;
 pub mod retriever;
@@ -19,6 +20,7 @@ pub mod retry;
 pub mod speed;
 pub mod state;
 pub mod streaming;
+pub mod subtitle;
 pub mod tail_racer;
 
 pub use allocation::PartAllocation;
@@ -35,6 +37,7 @@ pub use models::{
     AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap,
     HttpTaskContext, Refusal, RequestData,
 };
+pub use mux_container::MuxContainer;
 pub use response::{HttpResponseMeta, HttpResponseReader};
 pub use retriever::{
     ChunkController, HttpChunkRetriever, RetrieverConfig, XdmClientError, XdmHttpClient,
@@ -44,6 +47,7 @@ pub use retry::{
     RetryDecision, RetryTimings, Trouble,
 };
 pub use streaming::{StreamingChunk, StreamingChunkRetriever, SUBS_TAG};
+pub use subtitle::{subtitle_file_name, to_srt, Cue, TimestampMap};
 
 /// 上游 `RACE_MAX_BYTES`：尾块抢占最多读这么多（正好是不能拆分的上限）。
 pub const RACE_MAX_BYTES: i64 = 256 * 1024;
