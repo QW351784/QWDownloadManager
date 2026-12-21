@@ -104,7 +104,12 @@ class _XdmOptionsDialogState extends State<XdmOptionsDialog> {
     if (_hls.isEmpty) return '自动（最高画质）';
     final item = _hls[_hlsIndex.clamp(0, _hls.length - 1)];
     final parts = <String>[_text(item['label'])];
-    if (_text(item['audio_url']).isNotEmpty) parts.add('独立音轨');
+    final audioLabel = _text(item['audio_label']);
+    if (audioLabel.isNotEmpty) {
+      parts.add('音轨：$audioLabel');
+    } else if (_text(item['audio_url']).isNotEmpty) {
+      parts.add('独立音轨');
+    }
     return parts.join(' · ');
   }
 
@@ -181,7 +186,12 @@ class _XdmOptionsDialogState extends State<XdmOptionsDialog> {
                     final item = _hls[index];
                     final tags = <String>[];
                     if (_bool(item['audio_only'])) tags.add('仅音频');
-                    if (_text(item['audio_url']).isNotEmpty) tags.add('含独立音轨');
+                    final audioLabel = _text(item['audio_label']);
+                    if (audioLabel.isNotEmpty) {
+                      tags.add('音轨：$audioLabel');
+                    } else if (_text(item['audio_url']).isNotEmpty) {
+                      tags.add('含独立音轨');
+                    }
                     if (_bool(item['independent'])) tags.add('独立分段');
                     return _optionTile(
                       selected: _hlsIndex == index,

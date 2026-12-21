@@ -29,6 +29,7 @@ pub struct DashPreference {
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
 pub struct HlsVariantInfo {
     pub label: String,
+    pub audio_label: Option<String>,
     pub url: String,
     pub audio_url: Option<String>,
     pub audio_only: bool,
@@ -333,6 +334,38 @@ fn human_bandwidth(bandwidth: i64) -> String {
     }
 }
 
+fn hls_audio_label(entry: &super::hls::HlsMasterPlaylist) -> Option<String> {
+    if entry.audio_playlist.is_none() {
+        return None;
+    }
+    let name = entry
+        .attributes
+        .get("NAME")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    let language = entry
+        .attributes
+        .get("LANGUAGE")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty() && Some(*value) != name);
+    let is_default = hls_default_audio(entry);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(value) = name {
+        parts.push(value.to_string());
+    }
+    if let Some(value) = language {
+        parts.push(value.to_string());
+    }
+    if is_default {
+        parts.push("默认".to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
 pub(crate) fn inspect_hls_text(
     text: &str,
     playlist_url: &str,
@@ -341,6 +374,7 @@ pub(crate) fn inspect_hls_text(
         let playlist = parse_media_segments(text, playlist_url)?;
         return Ok(vec![HlsVariantInfo {
             label: "媒体清单（自动）".to_string(),
+            audio_label: None,
             url: playlist_url.to_string(),
             audio_url: None,
             audio_only: false,
@@ -362,6 +396,7 @@ pub(crate) fn inspect_hls_text(
         if let Some(video) = &entry.video_playlist {
             variants.push(HlsVariantInfo {
                 label: video_label,
+                audio_label: hls_audio_label(entry),
                 url: video.clone(),
                 audio_url: entry.audio_playlist.clone(),
                 audio_only: false,
@@ -376,6 +411,7 @@ pub(crate) fn inspect_hls_text(
             };
             variants.push(HlsVariantInfo {
                 label,
+                audio_label: None,
                 url: audio.clone(),
                 audio_url: None,
                 audio_only: true,
@@ -548,6 +584,23 @@ https://cdn/720.m3u8\n";
     }
 
     #[test]
+    fn hls_variants_label_alternate_audio_tracks() {
+        let master = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"https://cdn/en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Spanish\",LANGUAGE=\"es\",URI=\"https://cdn/es.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,AUDIO=\"aud\"\n\
+https://cdn/720.m3u8\n";
+        let variants = inspect_hls_text(master, "https://cdn/master.m3u8").unwrap();
+        assert_eq!(variants.len(), 2);
+        assert_eq!(
+            variants[0].audio_label.as_deref(),
+            Some("English · en · 默认")
+        );
+        assert_eq!(variants[1].audio_label.as_deref(), Some("Spanish · es"));
+        assert_eq!(variants[0].url, variants[1].url);
+    }
+
+    #[test]
     fn inspects_hls_variants_and_dash_tracks_with_preference() {
         let master = "#EXTM3U\n\
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"https://cdn/en.m3u8\"\n\
@@ -562,6 +615,10 @@ https://cdn/720.m3u8\n";
         assert_eq!(
             variants[0].audio_url.as_deref(),
             Some("https://cdn/en.m3u8")
+        );
+        assert_eq!(
+            variants[0].audio_label.as_deref(),
+            Some("English · en · 默认")
         );
         assert_eq!(variants[1].height, 360);
 
