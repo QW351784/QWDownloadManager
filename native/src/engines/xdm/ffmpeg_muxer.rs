@@ -41,6 +41,7 @@ static RX_TIME: LazyLock<Regex> = LazyLock::new(|| {
 /// 上游 `FFmpegMuxer`。`app_dir` 是其构造参数（ffmpeg 可执行文件查找起点）。
 pub struct FFmpegMuxer {
     app_dir: String,
+    ffmpeg_path: Option<String>,
     duration: AtomicI64,
     time: AtomicI64,
     last_tick: AtomicI64,
@@ -52,12 +53,37 @@ impl FFmpegMuxer {
     pub fn new(app_dir: impl Into<String>) -> Self {
         Self {
             app_dir: app_dir.into(),
+            ffmpeg_path: None,
             duration: AtomicI64::new(0),
             time: AtomicI64::new(0),
             last_tick: AtomicI64::new(0),
             ffmpeg_process: Mutex::new(None),
             stop_flag: AtomicBool::new(false),
         }
+    }
+
+    /// 上游桌面端 `FFmpegMuxer` 的 `ffmpegPath` 配置：显式指定可执行文件时优先使用。
+    pub fn with_ffmpeg_path(mut self, path: impl Into<String>) -> Self {
+        let path = path.into();
+        let path = path.trim();
+        if !path.is_empty() {
+            self.ffmpeg_path = Some(path.to_string());
+        }
+        self
+    }
+
+    fn ffmpeg_binary(&self) -> Result<String, std::io::Error> {
+        if let Some(path) = &self.ffmpeg_path {
+            let file = Path::new(path);
+            if file.is_file() {
+                return Ok(path.clone());
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("ffmpeg not found: {path}"),
+            ));
+        }
+        find_ffmpeg_binary(&self.app_dir)
     }
 
     fn should_append(&self, segments: &[String], independent_segment: bool, is_mp4: bool) -> bool {
@@ -134,7 +160,7 @@ impl FFmpegMuxer {
         })();
         let mut ok = false;
         if written.is_ok() {
-            if let Ok(ffmpeg) = find_ffmpeg_binary(&self.app_dir) {
+            if let Ok(ffmpeg) = self.ffmpeg_binary() {
                 let args = [
                     "-f",
                     "concat",
@@ -167,7 +193,7 @@ impl FFmpegMuxer {
         _temp_dir: &str,
     ) -> bool {
         let mut ok = false;
-        if let Ok(ffmpeg) = find_ffmpeg_binary(&self.app_dir) {
+        if let Ok(ffmpeg) = self.ffmpeg_binary() {
             let args = [
                 "-i",
                 file1,

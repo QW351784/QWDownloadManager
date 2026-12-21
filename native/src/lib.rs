@@ -3241,8 +3241,12 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                         subtitle_playlist_url: None,
                     };
                     let context = make_hls_context(&spec, &work_dir_str);
-                    let muxer: Box<dyn Muxer> =
-                        Box::new(TransmuxingMuxer::new(&work_dir_str, None));
+                    let muxer: Box<dyn Muxer> = match xdm_stream_ffmpeg_path(&xdm_options) {
+                        Some(path) => Box::new(
+                            engines::xdm::FFmpegMuxer::new(&work_dir_str).with_ffmpeg_path(path),
+                        ),
+                        None => Box::new(TransmuxingMuxer::new(&work_dir_str, None)),
+                    };
                     Ok(StreamingDownloaderTask::new_hls(
                         context,
                         work_dir_str.clone(),
@@ -3327,8 +3331,12 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                         subtitles: selection.subtitles,
                     };
                     let context = make_dash_context(&spec, &work_dir_str);
-                    let muxer: Box<dyn Muxer> =
-                        Box::new(TransmuxingMuxer::new(&work_dir_str, None));
+                    let muxer: Box<dyn Muxer> = match xdm_stream_ffmpeg_path(&xdm_options) {
+                        Some(path) => Box::new(
+                            engines::xdm::FFmpegMuxer::new(&work_dir_str).with_ffmpeg_path(path),
+                        ),
+                        None => Box::new(TransmuxingMuxer::new(&work_dir_str, None)),
+                    };
                     Ok(StreamingDownloaderTask::new_dash(
                         context,
                         work_dir_str.clone(),
@@ -4216,6 +4224,24 @@ pub extern "C" fn qw_xdm_stream_inspect_poll() -> *mut c_char {
         })
         .to_string(),
     )
+}
+
+/// 上游 `DesktopPlatformHooks.muxerFor`：`useFfmpegMuxer` 且有 `ffmpegPath` 时改用外部
+/// ffmpeg 合并，否则使用内置 `TransmuxingMuxer`。
+fn xdm_stream_ffmpeg_path(options: &Value) -> Option<String> {
+    if !options
+        .get("useFfmpegMuxer")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    options
+        .get("ffmpegPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
 }
 
 fn xdm_task_options_json(options_json: &str) -> Option<String> {
@@ -8532,5 +8558,18 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xdm_stream_ffmpeg_path_requires_toggle_and_path() {
+        let off = json!({"ffmpegPath": "/usr/bin/ffmpeg"});
+        assert_eq!(xdm_stream_ffmpeg_path(&off), None);
+        let blank = json!({"useFfmpegMuxer": true, "ffmpegPath": "   "});
+        assert_eq!(xdm_stream_ffmpeg_path(&blank), None);
+        let on = json!({"useFfmpegMuxer": true, "ffmpegPath": " /opt/ffmpeg/bin/ffmpeg "});
+        assert_eq!(
+            xdm_stream_ffmpeg_path(&on),
+            Some("/opt/ffmpeg/bin/ffmpeg".to_string())
+        );
     }
 }
