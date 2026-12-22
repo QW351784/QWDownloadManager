@@ -1,0 +1,1053 @@
+//! DirectHTTP `requestFileInformation` 的阻塞 HTTP 执行层：把 `connection.rs`/`probe.rs`/
+//! `headers.rs` 的纯决策接到可测试的 `ProbeTransport`（生产用 reqwest，单测用内存桩），
+//! 覆盖重试、403/405 autoReferer→selfReferer、HEAD→GET 校验、html/pls 跳转、
+//! Content-Disposition 文件名、响应头 HashInfo 与元数据落盘。
+//! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use super::connection::PrepareIoAction;
+use super::connection::{
+    upgrade_http_to_https, PrepareRequestPlan, RequestMethod, SESSION_TRUST_HEAD,
+};
+use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
+use super::direct_http::{
+    DirectHttp, FIXNAME, IOEXCEPTIONS, PROPERTY_AVOID_HEAD_REQUEST, PROPERTY_OPTION_SET,
+    PROPERTY_REQUEST_TYPE, TRY_ALL,
+};
+use super::filetype::FiletypeExtension;
+use super::headers::{parse_content_range, parse_disposition_header, ResponseHeaders};
+use super::plugin::{get_file_name_extension_from_string, get_file_name_extension_from_url};
+use super::probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind};
+
+/// 与网络解耦的单次 HTTP 响应视图。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProbeHttpResponse {
+    pub status: Option<u16>,
+    pub final_url: String,
+    /// 保序响应头（名称大小写不敏感查询）。
+    pub headers: Vec<(String, String)>,
+    /// 仅 GET 文本型响应（html/json/pls）读取的响应体。
+    pub body: Option<String>,
+}
+
+impl ProbeHttpResponse {
+    pub fn header_values(&self, name: &str) -> Vec<String> {
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+
+    pub fn header_first(&self, name: &str) -> Option<String> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    }
+
+    pub fn content_length(&self) -> i64 {
+        self.header_first("content-length")
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .unwrap_or(-1)
+    }
+
+    pub fn content_type(&self) -> Option<String> {
+        self.header_first("content-type")
+    }
+
+    pub fn url_or<'a>(&'a self, fallback: &'a str) -> &'a str {
+        if self.final_url.is_empty() {
+            fallback
+        } else {
+            &self.final_url
+        }
+    }
+}
+
+/// 传输错误分类（Connect/UnknownHost 触发上游超过 2 次后 ERROR_FILE_NOT_FOUND）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeTransportError {
+    pub kind: ProbeIoErrorKind,
+    pub message: Option<String>,
+}
+
+impl ProbeTransportError {
+    pub fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: ProbeIoErrorKind::Other,
+            message: Some(message.into()),
+        }
+    }
+}
+
+pub trait ProbeTransport {
+    fn execute(&self, plan: &PrepareRequestPlan) -> Result<ProbeHttpResponse, ProbeTransportError>;
+}
+
+/// 默认生产传输：reqwest 阻塞客户端，自动跟随重定向。
+pub struct ReqwestProbeTransport {
+    client: reqwest::blocking::Client,
+}
+
+impl ReqwestProbeTransport {
+    pub fn new() -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .timeout(Duration::from_secs(120))
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(Self { client })
+    }
+}
+
+impl ProbeTransport for ReqwestProbeTransport {
+    fn execute(&self, plan: &PrepareRequestPlan) -> Result<ProbeHttpResponse, ProbeTransportError> {
+        let method = match plan.method {
+            RequestMethod::Head => reqwest::Method::HEAD,
+            RequestMethod::Get => reqwest::Method::GET,
+            RequestMethod::Post => reqwest::Method::POST,
+        };
+        let mut request = self.client.request(method, &plan.url);
+        for (name, value) in &plan.headers {
+            request = request.header(name, value);
+        }
+        if let Some(post_data) = &plan.post_data {
+            request = request.body(post_data.clone());
+        }
+        let mut response = request.send().map_err(|error| {
+            let kind = if error.is_connect() {
+                ProbeIoErrorKind::Connect
+            } else {
+                ProbeIoErrorKind::Other
+            };
+            ProbeTransportError {
+                kind,
+                message: Some(error.to_string()),
+            }
+        })?;
+        let status = Some(response.status().as_u16());
+        let final_url = response.url().to_string();
+        let headers: Vec<(String, String)> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_string(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let body_needed = plan.method != RequestMethod::Head
+            && content_type.starts_with("text/html")
+            || plan.method != RequestMethod::Head && content_type.starts_with("application/json")
+            || plan.method != RequestMethod::Head && content_type.starts_with("application/pls");
+        let body = if body_needed {
+            response.text().ok()
+        } else {
+            None
+        };
+        Ok(ProbeHttpResponse {
+            status,
+            final_url,
+            headers,
+            body,
+        })
+    }
+}
+
+struct PendingHeadValidation {
+    head_final_name: Option<String>,
+    head_fixname: Option<String>,
+    head_file_size: i64,
+    prefer_head_before: bool,
+}
+
+fn force_get_next(options: &mut HashSet<String>, link: &mut DownloadLink) {
+    if link
+        .get_string_property(PROPERTY_REQUEST_TYPE, None)
+        .as_deref()
+        == Some("HEAD")
+    {
+        link.remove_property(PROPERTY_REQUEST_TYPE);
+    }
+    options.insert(PROPERTY_AVOID_HEAD_REQUEST.to_string());
+}
+
+fn url_path_of(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|parsed| parsed.path().to_string())
+        .unwrap_or_else(|_| url.split(['?', '#']).next().unwrap_or("").to_string())
+}
+
+fn find_video_mp4_source(page: &str) -> Option<String> {
+    let regex = regex::Regex::new(r#"source type="video/mp4"\s*src="(https?://.*)""#).ok()?;
+    regex
+        .captures(page)
+        .and_then(|captures| captures.get(1))
+        .map(|value| value.as_str().to_string())
+}
+
+fn parse_html_refresh(page: &str, base_url: &str) -> Option<String> {
+    let regex = regex::Regex::new(
+        r#"(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']([^"']*)["']"#,
+    )
+    .ok()?;
+    let content = regex
+        .captures(page)
+        .and_then(|captures| captures.get(1))
+        .map(|value| value.as_str().to_string())
+        .or_else(|| {
+            let regex = regex::Regex::new(
+                r#"(?is)<meta[^>]*content\s*=\s*["']([^"']*)["'][^>]*http-equiv\s*=\s*["']?refresh["']?"#,
+            )
+            .ok()?;
+            regex
+                .captures(page)
+                .and_then(|captures| captures.get(1))
+                .map(|value| value.as_str().to_string())
+        })?;
+    let lower = content.to_ascii_lowercase();
+    let index = lower.find("url=")?;
+    let raw = content[index + 4..]
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'');
+    if raw.is_empty() {
+        return None;
+    }
+    url::Url::parse(base_url)
+        .ok()
+        .and_then(|base| base.join(raw).ok())
+        .map(|url| url.to_string())
+        .or_else(|| url::Url::parse(raw).ok().map(|url| url.to_string()))
+}
+
+impl DirectHttp {
+    fn execute_prepare_round<T: ProbeTransport>(
+        &mut self,
+        link: &mut DownloadLink,
+        options: &mut HashSet<String>,
+        transport: &T,
+        io_exceptions: i32,
+    ) -> Result<(RequestMethod, PrepareRequestPlan, ProbeHttpResponse), PluginException> {
+        let mut round = 0;
+        loop {
+            round += 1;
+            if round > 10 {
+                return Err(PluginException::new(
+                    link_status::ERROR_TEMPORARILY_UNAVAILABLE,
+                ));
+            }
+            let plan = self.plan_prepare_connection(link, options)?;
+            let method = plan.method;
+            match transport.execute(&plan) {
+                Ok(response) => {
+                    if let Some(status) = response.status {
+                        match self.classify_prepare_response(link, options, method, status) {
+                            super::connection::PrepareResponseAction::Return => {
+                                return Ok((method, plan, response));
+                            }
+                            super::connection::PrepareResponseAction::RetrySameMethod => {
+                                continue;
+                            }
+                            super::connection::PrepareResponseAction::RetryGet => {
+                                force_get_next(options, link);
+                                continue;
+                            }
+                        }
+                    }
+                    return Ok((method, plan, response));
+                }
+                Err(error) => match Self::prepare_io_error_action(method, &plan.url) {
+                    PrepareIoAction::TryGet {
+                        upgrade_https_on_failure,
+                    } => {
+                        let mut get_plan = plan.clone();
+                        get_plan.method = RequestMethod::Get;
+                        get_plan.post_data = None;
+                        match transport.execute(&get_plan) {
+                            Ok(response) => {
+                                self.remember_head_fallback_to_get(link);
+                                return Ok((RequestMethod::Get, get_plan, response));
+                            }
+                            Err(get_error) => {
+                                if upgrade_https_on_failure {
+                                    if let Some(upgraded) = upgrade_http_to_https(&plan.url) {
+                                        self.set_download_url(&upgraded, Some(link))?;
+                                        continue;
+                                    }
+                                }
+                                return Err(self.handle_probe_io_exception(
+                                    link,
+                                    io_exceptions,
+                                    false,
+                                    get_error.kind,
+                                    get_error.message.as_deref(),
+                                ));
+                            }
+                        }
+                    }
+                    PrepareIoAction::UpgradeHttps => {
+                        if let Some(upgraded) = upgrade_http_to_https(&plan.url) {
+                            self.set_download_url(&upgraded, Some(link))?;
+                            continue;
+                        }
+                        return Err(self.handle_probe_io_exception(
+                            link,
+                            io_exceptions,
+                            false,
+                            error.kind,
+                            error.message.as_deref(),
+                        ));
+                    }
+                    PrepareIoAction::Propagate => {
+                        return Err(self.handle_probe_io_exception(
+                            link,
+                            io_exceptions,
+                            false,
+                            error.kind,
+                            error.message.as_deref(),
+                        ));
+                    }
+                },
+            }
+        }
+    }
+
+    /// 对应 `requestFileInformation(downloadLink, 0, optionSet)` 的阻塞执行层。
+    pub fn probe_request_file_information<T: ProbeTransport>(
+        &mut self,
+        link: &mut DownloadLink,
+        transport: &T,
+    ) -> Result<AvailableStatus, PluginException> {
+        let mut options = Self::get_option_set(link);
+        let pre_set_final_name = link.get_final_file_name().map(ToString::to_string);
+        let pre_set_fixname = link.get_string_property(FIXNAME, None);
+        let io_exceptions = link.get_integer_property(IOEXCEPTIONS, 0);
+        link.remove_property(IOEXCEPTIONS);
+        let mut retry: i32 = 0;
+        let mut pending_head: Option<PendingHeadValidation> = None;
+        loop {
+            if link.get_boolean_property("OFFLINE", false)
+                || link.get_boolean_property("offline", false)
+                || retry == 5
+            {
+                return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
+            }
+            let (method, plan, response) =
+                self.execute_prepare_round(link, &mut options, transport, io_exceptions)?;
+            let status = response.status;
+            if status == Some(401) {
+                if response.header_first("www-authenticate").is_none() {
+                    return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
+                }
+                return Err(PluginException::with_message(
+                    link_status::ERROR_FATAL,
+                    "HTTP 401 authentication required",
+                ));
+            }
+            DirectHttp::classify_probe_response_code(status, None)?;
+
+            let response_url = response.url_or(&plan.url).to_string();
+            let content_type = response.content_type();
+            let content_type_lower = content_type.as_deref().unwrap_or("").to_ascii_lowercase();
+            let disposition =
+                parse_disposition_header(response.header_first("content-disposition").as_deref());
+            let disposition_present = disposition.is_some();
+            let disposition_filename = disposition
+                .as_ref()
+                .and_then(|header| header.filename.clone());
+            let url_path = url_path_of(&response_url);
+
+            // application/pls + .mp3 分支（先于元数据处理）。
+            let is_pls_content = content_type_lower.starts_with("application/pls");
+            if is_pls_content && url_path.to_ascii_lowercase().ends_with(".mp3") {
+                if method == RequestMethod::Head {
+                    force_get_next(&mut options, link);
+                    retry += 1;
+                    continue;
+                }
+                let action = Self::classify_pls_probe(
+                    content_type.as_deref(),
+                    &url_path,
+                    response.body.as_deref().unwrap_or(""),
+                    self.has_custom_download_url(),
+                );
+                match action {
+                    PlsProbeAction::FollowMp3(mp3_url) => {
+                        self.set_download_url(&mp3_url, None)?;
+                        retry += 1;
+                        continue;
+                    }
+                    PlsProbeAction::FileNotFound => {
+                        return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
+                    }
+                    PlsProbeAction::Continue => {}
+                }
+            }
+
+            // text/html / application/json 且无 Content-Disposition：解析跳转/嵌入链接。
+            let html_like = content_type_lower.starts_with("text/html")
+                || content_type_lower.starts_with("application/json");
+            if html_like && !disposition_present && !link.get_boolean_property(TRY_ALL, false) {
+                if method == RequestMethod::Head {
+                    force_get_next(&mut options, link);
+                    retry += 1;
+                    continue;
+                }
+                let page_content = response.body.as_deref().unwrap_or("");
+                if response_url.to_ascii_lowercase().ends_with("mp4") {
+                    if let Some(video_url) = find_video_mp4_source(page_content) {
+                        if !self.has_custom_download_url() {
+                            self.set_download_url(&video_url, None)?;
+                            link.set_string_set_property(PROPERTY_OPTION_SET, options);
+                            return Ok(AvailableStatus::True);
+                        }
+                    }
+                }
+                if self.has_custom_download_url() {
+                    return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
+                }
+                if let Some(refresh_url) = parse_html_refresh(page_content, &response_url) {
+                    self.set_download_url(&refresh_url, None)?;
+                    retry += 1;
+                    continue;
+                }
+                let embedded_links = Self::find_urls(page_content);
+                let original_url = self.get_download_url(link)?;
+                let possible_params = Self::get_possible_url_params(link);
+                match Self::select_embedded_link(
+                    &original_url,
+                    &embedded_links,
+                    possible_params.as_deref(),
+                ) {
+                    EmbeddedLinkResult::Found(embedded_link) => {
+                        self.set_download_url(&embedded_link, Some(link))?;
+                        retry += 1;
+                        continue;
+                    }
+                    EmbeddedLinkResult::RetryWithUrlParams(new_url) => {
+                        link.remove_property(super::direct_http::POSSIBLE_URLPARAM);
+                        self.set_download_url(&new_url, Some(link))?;
+                        retry += 1;
+                        continue;
+                    }
+                    EmbeddedLinkResult::FileNotFound => {
+                        return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
+                    }
+                }
+            }
+
+            let response_headers = ResponseHeaders {
+                x_goog_hash: response.header_values("x-goog-hash"),
+                x_amz_meta_md5_hash: response.header_values("x-amz-meta-md5-hash"),
+                content_encoding: response.header_first("content-encoding"),
+                request_range_header: plan
+                    .headers
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("range"))
+                    .map(|(_, value)| value.clone()),
+                has_x_mod_h264_streaming: response.header_first("x-mod-h264-streaming").is_some(),
+                response_range: parse_content_range(
+                    response.header_first("content-range").as_deref(),
+                ),
+                content_length: response.content_length(),
+                is_ok: matches!(status, Some(200 | 206)),
+                content_sha1: response.header_first("content-sha1"),
+                content_md5: response.header_first("content-md5"),
+            };
+            let complete_length = response_headers.complete_content_length(false);
+            let connection_hash_info = response_headers.hash_info_from_headers();
+            let connection_extension = disposition_filename
+                .as_deref()
+                .and_then(|name| get_file_name_extension_from_string(Some(name), None))
+                .or_else(|| {
+                    content_type
+                        .as_deref()
+                        .and_then(FiletypeExtension::extension_from_mime_type)
+                })
+                .or_else(|| get_file_name_extension_from_url(&response_url, None));
+            self.apply_probe_metadata(
+                link,
+                complete_length,
+                connection_hash_info,
+                response_headers.content_encoding.as_deref(),
+                response_headers.has_x_mod_h264_streaming,
+            );
+            self.apply_probe_file_name(
+                link,
+                &response_url,
+                disposition_present,
+                disposition_filename.as_deref(),
+                connection_extension.as_deref(),
+            );
+            let last_referer = plan
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("referer"))
+                .map(|(_, value)| value.clone());
+            let allow_origin = response.header_first("access-control-allow-origin");
+            let accept_ranges = response.header_first("accept-ranges");
+            self.apply_probe_response_headers(
+                link,
+                last_referer.as_deref(),
+                allow_origin.as_deref(),
+                accept_ranges.as_deref(),
+            );
+
+            if method == RequestMethod::Head {
+                let trust_session = matches!(
+                    self.get_session_value(link, SESSION_TRUST_HEAD),
+                    Some(PropertyValue::Bool(true))
+                );
+                let has_stored_request_type = link
+                    .get_string_property(PROPERTY_REQUEST_TYPE, None)
+                    .is_some();
+                if !trust_session && !has_stored_request_type {
+                    let pending = PendingHeadValidation {
+                        head_final_name: link.get_final_file_name().map(ToString::to_string),
+                        head_fixname: link.get_string_property(FIXNAME, None),
+                        head_file_size: link.get_verified_file_size(),
+                        prefer_head_before: DirectHttp::is_prefer_head_request(Some(&options)),
+                    };
+                    link.final_file_name = pre_set_final_name.clone();
+                    match &pre_set_fixname {
+                        Some(value) => {
+                            link.set_property(FIXNAME, PropertyValue::Str(value.clone()));
+                        }
+                        None => link.remove_property(FIXNAME),
+                    }
+                    link.set_verified_file_size(-1);
+                    force_get_next(&mut options, link);
+                    pending_head = Some(pending);
+                    retry += 1;
+                    continue;
+                }
+            } else if let Some(pending) = pending_head.take() {
+                let mut trust = true;
+                if pending.head_file_size != link.get_verified_file_size() {
+                    trust = false;
+                }
+                if pre_set_final_name.is_none()
+                    && pending.head_final_name.as_deref() != link.get_final_file_name()
+                {
+                    trust = false;
+                }
+                if pending.prefer_head_before {
+                    options.remove(PROPERTY_AVOID_HEAD_REQUEST);
+                } else {
+                    options.insert(PROPERTY_AVOID_HEAD_REQUEST.to_string());
+                }
+                if trust {
+                    link.set_property(
+                        PROPERTY_REQUEST_TYPE,
+                        PropertyValue::Str("HEAD".to_string()),
+                    );
+                    link.set_verified_file_size(pending.head_file_size);
+                    if pre_set_final_name.is_none() {
+                        if let Some(name) = pending.head_final_name {
+                            link.set_final_file_name(name);
+                        }
+                    }
+                    if pre_set_fixname.is_none() {
+                        match pending.head_fixname {
+                            Some(name) => {
+                                link.set_property(FIXNAME, PropertyValue::Str(name));
+                            }
+                            None => link.remove_property(FIXNAME),
+                        }
+                    }
+                    self.put_session_value(
+                        link,
+                        Some(SESSION_TRUST_HEAD),
+                        Some(PropertyValue::Bool(true)),
+                    );
+                } else {
+                    link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+                    self.put_session_value(
+                        link,
+                        Some(SESSION_TRUST_HEAD),
+                        Some(PropertyValue::Bool(false)),
+                    );
+                }
+            } else {
+                link.set_property(
+                    PROPERTY_REQUEST_TYPE,
+                    PropertyValue::Str(method.as_str().to_string()),
+                );
+            }
+            link.set_string_set_property(PROPERTY_OPTION_SET, options);
+            return Ok(AvailableStatus::True);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::jdownloader::connection::{OPEN_RANGE_HEADER_NAME, SESSION_TRUST_HEAD};
+    use crate::engines::jdownloader::direct_http::{
+        PROPERTY_AUTO_REFERER, PROPERTY_DISABLE_PREFIX, PROPERTY_ENABLE_PREFIX,
+    };
+    use std::cell::RefCell;
+
+    struct MockTransport {
+        responses: RefCell<Vec<Result<ProbeHttpResponse, ProbeTransportError>>>,
+        requests: RefCell<Vec<PrepareRequestPlan>>,
+    }
+
+    impl MockTransport {
+        fn new(responses: Vec<Result<ProbeHttpResponse, ProbeTransportError>>) -> Self {
+            Self {
+                responses: RefCell::new(responses.into_iter().rev().collect()),
+                requests: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn requests(&self) -> Vec<PrepareRequestPlan> {
+            self.requests.borrow().clone()
+        }
+    }
+
+    impl ProbeTransport for MockTransport {
+        fn execute(
+            &self,
+            plan: &PrepareRequestPlan,
+        ) -> Result<ProbeHttpResponse, ProbeTransportError> {
+            self.requests.borrow_mut().push(plan.clone());
+            self.responses
+                .borrow_mut()
+                .pop()
+                .unwrap_or_else(|| Err(ProbeTransportError::other("no mock response")))
+        }
+    }
+
+    fn response(
+        status: u16,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> ProbeHttpResponse {
+        ProbeHttpResponse {
+            status: Some(status),
+            final_url: url.to_string(),
+            headers: headers
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+            body: body.map(ToString::to_string),
+        }
+    }
+
+    #[test]
+    fn get_probe_applies_metadata_filename_hash_and_headers() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback.bin",
+            "https://get-probe.example.com/download?id=1",
+            "get-probe.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(
+            "Referer",
+            PropertyValue::Str("https://ref.example/".to_string()),
+        );
+        let transport = MockTransport::new(vec![Ok(response(
+            200,
+            "https://get-probe.example.com/download?id=1",
+            &[
+                ("Content-Length", "5"),
+                ("Content-Type", "video/mp4"),
+                (
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87.mp4",
+                ),
+                ("Content-MD5", "XUFAKrxLKna5cZ2REBfFkg=="),
+                ("Accept-Ranges", "none"),
+                ("Access-Control-Allow-Origin", "*"),
+            ],
+            None,
+        ))]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        assert_eq!(link.get_final_file_name(), Some("中文.mp4"));
+        assert_eq!(
+            link.get_string_property(FIXNAME, None).as_deref(),
+            Some("中文.mp4")
+        );
+        assert_eq!(link.get_download_size(), 5);
+        assert_eq!(link.get_verified_file_size(), 5);
+        assert_eq!(
+            link.get_hash_info().unwrap().hash(),
+            "5d41402abc4b2a76b9719d911017c592"
+        );
+        assert!(link.get_hash_info().unwrap().is_connection_hash());
+        assert_eq!(
+            link.get_string_property(PROPERTY_REQUEST_TYPE, None)
+                .as_deref(),
+            Some("GET")
+        );
+        assert_eq!(
+            link.get_string_property("lastRefURL", None).as_deref(),
+            Some("https://ref.example/")
+        );
+        assert_eq!(
+            link.get_string_property("allowOrigin", None).as_deref(),
+            Some("*")
+        );
+        assert!(link.get_boolean_property(super::super::direct_http::NORESUME, false));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, RequestMethod::Get);
+        assert!(requests[0]
+            .headers
+            .get("Referer")
+            .is_some_and(|value| value == "https://ref.example/"));
+    }
+
+    #[test]
+    fn head_validation_fetches_get_and_restores_head_when_matching() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://head-mismatch.example.com/file",
+            "head-mismatch.example.com",
+        );
+        let headers = [
+            ("Content-Length", "5"),
+            ("Content-Type", "video/mp4"),
+            ("Content-Disposition", "attachment; filename=\"clip.mp4\""),
+        ];
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://head-mismatch.example.com/file",
+                &headers,
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://head-mismatch.example.com/file",
+                &headers,
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, RequestMethod::Head);
+        assert_eq!(requests[1].method, RequestMethod::Get);
+        assert_eq!(link.get_final_file_name(), Some("clip.mp4"));
+        assert_eq!(link.get_verified_file_size(), 5);
+        assert_eq!(
+            link.get_string_property(PROPERTY_REQUEST_TYPE, None)
+                .as_deref(),
+            Some("HEAD")
+        );
+        assert!(matches!(
+            plugin.get_session_value(&link, SESSION_TRUST_HEAD),
+            Some(PropertyValue::Bool(true))
+        ));
+        plugin.put_session_value(&link, None, None);
+    }
+
+    #[test]
+    fn head_validation_mismatch_prefers_get_results() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://head-mismatch.example.com/file",
+            "head-mismatch.example.com",
+        );
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://head-mismatch.example.com/file",
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "video/mp4"),
+                    ("Content-Disposition", "attachment; filename=\"clip.mp4\""),
+                ],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://head-mismatch.example.com/file",
+                &[
+                    ("Content-Length", "6"),
+                    ("Content-Type", "video/mp4"),
+                    ("Content-Disposition", "attachment; filename=\"clip.mp4\""),
+                ],
+                None,
+            )),
+        ]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(link.get_verified_file_size(), 6);
+        assert_eq!(link.get_download_size(), 6);
+        assert_eq!(
+            link.get_string_property(PROPERTY_REQUEST_TYPE, None)
+                .as_deref(),
+            Some("GET")
+        );
+        assert!(matches!(
+            plugin.get_session_value(&link, SESSION_TRUST_HEAD),
+            Some(PropertyValue::Bool(false))
+        ));
+        plugin.put_session_value(&link, None, None);
+    }
+
+    #[test]
+    fn html_probe_follows_embedded_link_and_refresh() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "page.html",
+            "https://html-embed.example.com/page",
+            "html-embed.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://html-embed.example.com/page",
+                &[("Content-Type", "text/html; charset=utf-8")],
+                Some(r#"<a href="https://cdn.example/file.bin">download</a>"#),
+            )),
+            Ok(response(
+                200,
+                "https://cdn.example/file.bin",
+                &[
+                    ("Content-Length", "1234"),
+                    ("Content-Type", "application/octet-stream"),
+                    ("Content-Disposition", "attachment; filename=\"file.bin\""),
+                ],
+                None,
+            )),
+        ]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].url, "https://html-embed.example.com/page");
+        assert_eq!(requests[1].url, "https://cdn.example/file.bin");
+        assert_eq!(link.get_final_file_name(), Some("file.bin"));
+        assert_eq!(link.get_verified_file_size(), 1234);
+
+        let mut plugin2 = DirectHttp::default();
+        let mut link2 = DownloadLink::new(
+            "page.html",
+            "https://html-refresh.example.com/start",
+            "html-refresh.example.com",
+        );
+        link2.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let refresh_page =
+            r#"<meta http-equiv="refresh" content="0; url=https://cdn.example/real.zip">"#;
+        let transport2 = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://html-refresh.example.com/start",
+                &[("Content-Type", "text/html")],
+                Some(refresh_page),
+            )),
+            Ok(response(
+                200,
+                "https://cdn.example/real.zip",
+                &[("Content-Length", "7")],
+                None,
+            )),
+        ]);
+        plugin2
+            .probe_request_file_information(&mut link2, &transport2)
+            .unwrap();
+        let requests2 = transport2.requests();
+        assert_eq!(requests2.len(), 2);
+        assert_eq!(requests2[1].url, "https://cdn.example/real.zip");
+        assert_eq!(link2.get_final_file_name(), Some("real.zip"));
+        assert_eq!(link2.get_verified_file_size(), 7);
+    }
+
+    #[test]
+    fn probe_retries_403_with_auto_referer_chain() {
+        let mut plugin = DirectHttp::default();
+        let mut link =
+            DownloadLink::new("a.bin", "https://referer.example.com/a.bin", "example.com");
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(
+            PROPERTY_AUTO_REFERER,
+            PropertyValue::Str("https://ref.example/".to_string()),
+        );
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                403,
+                "https://referer.example.com/a.bin",
+                &[],
+                None,
+            )),
+            Ok(response(
+                403,
+                "https://referer.example.com/a.bin",
+                &[],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://referer.example.com/a.bin",
+                &[("Content-Length", "3")],
+                None,
+            )),
+        ]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 3);
+        let options = DirectHttp::get_option_set(&mut link);
+        assert!(options.contains(&format!("{PROPERTY_DISABLE_PREFIX}{PROPERTY_AUTO_REFERER}")));
+        assert!(options.contains(&format!("{PROPERTY_ENABLE_PREFIX}selfReferer")));
+        assert_eq!(link.get_verified_file_size(), 3);
+    }
+
+    #[test]
+    fn probe_head_io_error_falls_back_to_get_then_https() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "a.bin",
+            "http://io-upgrade.example.com/a.bin",
+            "io-upgrade.example.com",
+        );
+        let transport = MockTransport::new(vec![
+            Err(ProbeTransportError::other("head failed")),
+            Err(ProbeTransportError::other("get failed")),
+            Ok(response(
+                200,
+                "https://io-upgrade.example.com/a.bin",
+                &[("Content-Length", "5")],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://io-upgrade.example.com/a.bin",
+                &[("Content-Length", "5")],
+                None,
+            )),
+        ]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[0].url, "http://io-upgrade.example.com/a.bin");
+        assert_eq!(requests[0].method, RequestMethod::Head);
+        assert_eq!(requests[1].method, RequestMethod::Get);
+        assert_eq!(requests[2].url, "https://io-upgrade.example.com/a.bin");
+        assert_eq!(requests[2].method, RequestMethod::Head);
+        assert_eq!(requests[3].method, RequestMethod::Get);
+        assert_eq!(
+            link.get_download_url(),
+            "https://io-upgrade.example.com/a.bin"
+        );
+        plugin.put_session_value(&link, None, None);
+    }
+
+    #[test]
+    fn pls_probe_follows_mp3_url_and_503_is_temporarily_unavailable() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "radio",
+            "https://pls-probe.example.com/radio.mp3",
+            "pls-probe.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://pls-probe.example.com/radio.mp3",
+                &[("Content-Type", "application/pls+xml")],
+                Some("[playlist]\nFile1=https://cdn.example/stream.mp3\n"),
+            )),
+            Ok(response(
+                200,
+                "https://cdn.example/stream.mp3",
+                &[("Content-Length", "10"), ("Content-Type", "audio/mpeg")],
+                None,
+            )),
+        ]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].url, "https://cdn.example/stream.mp3");
+        assert_eq!(link.get_verified_file_size(), 10);
+        assert_eq!(link.get_final_file_name(), Some("stream.mp3"));
+        plugin.reset_direct_http();
+
+        let mut plugin2 = DirectHttp::default();
+        let mut link2 = DownloadLink::new(
+            "a.bin",
+            "https://probe-503.example.com/a.bin",
+            "probe-503.example.com",
+        );
+        link2.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport2 = MockTransport::new(vec![Ok(response(
+            503,
+            "https://probe-503.example.com/a.bin",
+            &[],
+            None,
+        ))]);
+        let error = plugin2
+            .probe_request_file_information(&mut link2, &transport2)
+            .unwrap_err();
+        assert_eq!(
+            error.link_status.status,
+            link_status::ERROR_TEMPORARILY_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn probe_stream_mod_request_uses_temporary_range_header_without_persisting() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "a.bin",
+            "https://stream-probe.example.com/a.bin",
+            "example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property("streamMod", PropertyValue::Bool(true));
+        let transport = MockTransport::new(vec![Ok(response(
+            200,
+            "https://stream-probe.example.com/a.bin",
+            &[("Content-Length", "5")],
+            None,
+        ))]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        let requests = transport.requests();
+        assert_eq!(
+            requests[0]
+                .headers
+                .get(OPEN_RANGE_HEADER_NAME)
+                .map(String::as_str),
+            Some("bytes=0-")
+        );
+        assert!(requests[0].temporary_range_header);
+    }
+}

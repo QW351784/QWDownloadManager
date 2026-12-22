@@ -7,8 +7,10 @@ pub mod direct_http;
 pub mod download;
 pub mod filetype;
 pub mod hash;
+pub mod headers;
 pub mod plugin;
 pub mod probe;
+pub mod probe_executor;
 
 pub use contract::{
     current_time_millis, link_status, AccountView, AvailableStatus, DownloadLink, Feature,
@@ -43,3 +45,12 @@ pub use connection::{
 };
 
 pub use probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind, IP_PATTERN};
+
+pub use headers::{
+    is_none_content_encoding, parse_amazon_hash, parse_request_range, parse_x_goog_hash,
+    ResponseHeaders,
+};
+
+pub use probe_executor::{
+    ProbeHttpResponse, ProbeTransport, ProbeTransportError, ReqwestProbeTransport,
+};

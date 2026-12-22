@@ -206,13 +206,17 @@ mod tests {
     use crate::engines::jdownloader::direct_http::DirectHttp;
 
     fn link(url: &str) -> DownloadLink {
-        DownloadLink::new("x", url.to_string(), "example.com")
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(ToString::to_string))
+            .unwrap_or_else(|| "example.invalid".to_string());
+        DownloadLink::new("x", url.to_string(), host)
     }
 
     #[test]
     fn plan_selects_method_and_temporary_range_header() {
         let plugin = DirectHttp::default();
-        let mut dl = link("http://example.com/file.bin");
+        let mut dl = link("http://plan.example.com/file.bin");
         let mut options = HashSet::new();
         let plan = plugin.plan_prepare_connection(&dl, &options).unwrap();
         assert_eq!(plan.method, RequestMethod::Head);
@@ -295,7 +299,7 @@ mod tests {
     #[test]
     fn response_rules_escalate_auto_referer_then_self_referer_then_head_fallback() {
         let plugin = DirectHttp::default();
-        let mut dl = link("https://example.com/file.bin");
+        let mut dl = link("https://resp.example.com/file.bin");
         let mut options = HashSet::new();
         dl.set_property(
             PROPERTY_AUTO_REFERER,
@@ -317,7 +321,7 @@ mod tests {
             PrepareResponseAction::Return
         );
         // 无 autoReferer 时直接进入 selfReferer。
-        let mut dl2 = link("https://example.com/file.bin");
+        let mut dl2 = link("https://resp.example.com/file.bin");
         let mut options2 = HashSet::new();
         assert_eq!(
             plugin.classify_prepare_response(&dl2, &mut options2, RequestMethod::Head, 404),
@@ -331,7 +335,7 @@ mod tests {
         );
         // 401/429 的 HEAD 返回连接交给上层认证/限流；其余 >=300 降级 GET。
         let mut options3 = HashSet::new();
-        let mut dl3 = link("https://example.com/file.bin");
+        let mut dl3 = link("https://resp.example.com/file.bin");
         assert_eq!(
             plugin.classify_prepare_response(&dl3, &mut options3, RequestMethod::Head, 401),
             PrepareResponseAction::Return
@@ -386,7 +390,7 @@ mod tests {
             PrepareIoAction::Propagate
         );
         let plugin = DirectHttp::default();
-        let mut dl = link("https://example.com/a");
+        let mut dl = link("https://io.example.com/a");
         plugin.put_session_value(
             &dl,
             Some(SESSION_TRUST_HEAD),

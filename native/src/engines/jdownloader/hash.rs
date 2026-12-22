@@ -114,6 +114,7 @@ pub struct HashInfo {
     hash_type: HashType,
     trustworthy: bool,
     forced: bool,
+    connection: bool,
 }
 
 impl PartialEq for HashInfo {
@@ -145,6 +146,7 @@ impl HashInfo {
                 hash_type,
                 trustworthy,
                 forced,
+                connection: false,
             });
         }
         if hash.is_empty() {
@@ -188,7 +190,20 @@ impl HashInfo {
             hash_type,
             trustworthy,
             forced,
+            connection: false,
         })
+    }
+
+    /// 对应 `HTTPDownloader.ConnectionHashInfo(hash, type)`：
+    /// trustworthy=true、forced=false，且 `isStrongerThan` 对任何普通 HashInfo 恒为 true。
+    pub fn new_connection(hash: &str, hash_type: HashType) -> Result<Self, String> {
+        let mut info = Self::new(hash, hash_type, true, false)?;
+        info.connection = true;
+        Ok(info)
+    }
+
+    pub fn is_connection_hash(&self) -> bool {
+        self.connection
     }
 
     pub fn with_defaults(hash: &str, hash_type: HashType) -> Result<Self, String> {
@@ -224,10 +239,17 @@ impl HashInfo {
         self.forced
     }
 
-    /// 对应 `isStrongerThan`（类型 ordinal 更小更强；任何 HashInfo 强于 null）。
+    /// 对应 `isStrongerThan`：ConnectionHashInfo 对任何非 ConnectionHashInfo 恒为 true；
+    /// 其余情况按 TYPE ordinal 更小更强；任何 HashInfo 强于 null。
     pub fn is_stronger_than(&self, other: Option<&HashInfo>) -> bool {
         match other {
-            Some(other) => self.hash_type < other.hash_type,
+            Some(other) => {
+                if self.connection && !other.connection {
+                    true
+                } else {
+                    self.hash_type < other.hash_type
+                }
+            }
             None => true,
         }
     }
