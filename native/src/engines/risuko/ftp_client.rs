@@ -197,6 +197,7 @@ pub(crate) struct FtpClient {
     data_open: bool,
     connect_timeout: Duration,
     io_timeout: Duration,
+    socks: Option<SocksProxy>,
 }
 
 pub(crate) struct DataStream {
@@ -257,6 +258,212 @@ fn tcp_connect(
     }))
 }
 
+/// Ghost FTP `socks_host`/`socks_port`/`socks_version` 阻塞版桥接。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SocksProxy {
+    pub version: u8,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+impl SocksProxy {
+    /// 解析上游配置里的 `socks4|socks4a|socks5|socks5h://[user:pass@]host:port`。
+    pub(crate) fn parse(url: &str) -> Option<Self> {
+        let parsed = url::Url::parse(url.trim()).ok()?;
+        let version = match parsed.scheme().to_ascii_lowercase().as_str() {
+            "socks4" | "socks4a" => 4,
+            "socks5" | "socks5h" => 5,
+            _ => return None,
+        };
+        let host = parsed.host_str()?.to_string();
+        let port = parsed.port()?;
+        let username = if parsed.username().is_empty() && parsed.password().is_none() {
+            None
+        } else {
+            Some(percent_decode(parsed.username()))
+        };
+        let password = parsed.password().map(percent_decode);
+        Some(Self {
+            version,
+            host,
+            port,
+            username,
+            password,
+        })
+    }
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn socks_error(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, message.into())
+}
+
+fn split_host_port(addr: &str) -> io::Result<(String, u16)> {
+    if let Ok(sock) = addr.parse::<SocketAddr>() {
+        return Ok((sock.ip().to_string(), sock.port()));
+    }
+    let (host, port) = addr
+        .rsplit_once(':')
+        .ok_or_else(|| socks_error("SOCKS target address missing port"))?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port: u16 = port
+        .parse()
+        .map_err(|_| socks_error("SOCKS target port invalid"))?;
+    Ok((host.to_string(), port))
+}
+
+pub(crate) fn tcp_connect_via_socks(
+    addr: &str,
+    proxy: &SocksProxy,
+    connect_timeout: Duration,
+    io_timeout: Duration,
+) -> io::Result<TcpStream> {
+    let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
+    let mut stream = tcp_connect(&proxy_addr, connect_timeout, io_timeout)?;
+    let (host, port) = split_host_port(addr)?;
+    if proxy.version == 4 {
+        let mut request = Vec::with_capacity(16 + host.len());
+        request.push(4);
+        request.push(1);
+        request.extend_from_slice(&port.to_be_bytes());
+        match host.parse::<Ipv4Addr>() {
+            Ok(ip) => request.extend_from_slice(&ip.octets()),
+            Err(_) => {
+                // socks4a：0.0.0.x + 空 userid + 以 NUL 结尾的主机名。
+                request.extend_from_slice(&[0, 0, 0, 1]);
+                request.push(0);
+                request.extend_from_slice(host.as_bytes());
+                request.push(0);
+                stream.write_all(&request)?;
+                stream.flush()?;
+                let mut reply = [0u8; 8];
+                stream.read_exact(&mut reply)?;
+                if reply[1] != 90 {
+                    return Err(socks_error(format!("SOCKS4 连接失败（{}）", reply[1])));
+                }
+                return Ok(stream);
+            }
+        }
+        request.push(0);
+        stream.write_all(&request)?;
+        stream.flush()?;
+        let mut reply = [0u8; 8];
+        stream.read_exact(&mut reply)?;
+        if reply[1] != 90 {
+            return Err(socks_error(format!("SOCKS4 连接失败（{}）", reply[1])));
+        }
+        return Ok(stream);
+    }
+
+    let has_auth = proxy.username.is_some() || proxy.password.is_some();
+    let greeting: &[u8] = if has_auth { &[5, 2, 0, 2] } else { &[5, 1, 0] };
+    stream.write_all(greeting)?;
+    stream.flush()?;
+    let mut choice = [0u8; 2];
+    stream.read_exact(&mut choice)?;
+    if choice[0] != 5 {
+        return Err(socks_error("SOCKS5 代理协议版本不符"));
+    }
+    match choice[1] {
+        0 => {}
+        2 => {
+            let username = proxy
+                .username
+                .clone()
+                .ok_or_else(|| socks_error("SOCKS5 代理要求认证"))?;
+            let password = proxy.password.clone().unwrap_or_default();
+            if username.len() > 255 || password.len() > 255 {
+                return Err(socks_error("SOCKS5 用户名或密码过长"));
+            }
+            let mut auth = Vec::with_capacity(3 + username.len() + password.len());
+            auth.push(1);
+            auth.push(username.len() as u8);
+            auth.extend_from_slice(username.as_bytes());
+            auth.push(password.len() as u8);
+            auth.extend_from_slice(password.as_bytes());
+            stream.write_all(&auth)?;
+            stream.flush()?;
+            let mut reply = [0u8; 2];
+            stream.read_exact(&mut reply)?;
+            if reply[1] != 0 {
+                return Err(socks_error("SOCKS5 代理认证失败"));
+            }
+        }
+        _ => return Err(socks_error("SOCKS5 代理不接受认证方式")),
+    }
+    let mut request = Vec::with_capacity(7 + host.len());
+    request.extend_from_slice(&[5, 1, 0]);
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            request.push(1);
+            request.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            request.push(4);
+            request.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            if host.len() > 255 {
+                return Err(socks_error("SOCKS5 目标域名过长"));
+            }
+            request.push(3);
+            request.push(host.len() as u8);
+            request.extend_from_slice(host.as_bytes());
+        }
+    }
+    request.extend_from_slice(&port.to_be_bytes());
+    stream.write_all(&request)?;
+    stream.flush()?;
+    let mut head = [0u8; 4];
+    stream.read_exact(&mut head)?;
+    if head[0] != 5 {
+        return Err(socks_error("SOCKS5 代理响应版本不符"));
+    }
+    if head[1] != 0 {
+        return Err(socks_error(format!("SOCKS5 连接失败（{}）", head[1])));
+    }
+    let addr_len = match head[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut len = [0u8; 1];
+            stream.read_exact(&mut len)?;
+            len[0] as usize
+        }
+        _ => return Err(socks_error("SOCKS5 代理响应地址类型无效")),
+    };
+    let mut skip = vec![0u8; addr_len + 2];
+    stream.read_exact(&mut skip)?;
+    Ok(stream)
+}
+
 fn check_clean_arg(arg: &str) -> FtpResult<()> {
     check_clean_line(arg.as_bytes())
 }
@@ -288,6 +495,18 @@ impl FtpClient {
         Self::connect_with_stream_timeouts(tcp, CONNECT_TIMEOUT, IO_TIMEOUT)
     }
 
+    pub(crate) fn connect_with_stream_and_timeouts(
+        tcp: TcpStream,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> FtpResult<Self> {
+        Self::connect_with_stream_timeouts(tcp, connect_timeout, io_timeout)
+    }
+
+    pub(crate) fn set_socks_proxy(&mut self, proxy: Option<SocksProxy>) {
+        self.socks = proxy;
+    }
+
     fn connect_with_stream_timeouts(
         tcp: TcpStream,
         connect_timeout: Duration,
@@ -301,6 +520,7 @@ impl FtpClient {
             data_open: false,
             connect_timeout,
             io_timeout,
+            socks: None,
         };
         client.expect_reply(&[220])?;
         Ok(client)
@@ -327,8 +547,24 @@ impl FtpClient {
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> FtpResult<Self> {
-        let config = tls_config(insecure);
         let tcp = tcp_connect(addr, connect_timeout, io_timeout)?;
+        Self::connect_secure_implicit_with_stream_timeouts(
+            tcp,
+            domain,
+            insecure,
+            connect_timeout,
+            io_timeout,
+        )
+    }
+
+    pub(crate) fn connect_secure_implicit_with_stream_timeouts(
+        tcp: TcpStream,
+        domain: &str,
+        insecure: bool,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> FtpResult<Self> {
+        let config = tls_config(insecure);
         let tls_stream = wrap_tls(tcp, domain, config.clone())?;
         let mut client = Self {
             reader: BufReader::new(tls_stream),
@@ -341,6 +577,7 @@ impl FtpClient {
             data_open: false,
             connect_timeout,
             io_timeout,
+            socks: None,
         };
         client.expect_reply(&[220])?;
         client.command("PBSZ 0", &[200])?;
@@ -507,7 +744,15 @@ impl FtpClient {
         }
         check_clean_line(line)?;
         let target = self.negotiate_passive()?;
-        let tcp = tcp_connect(&target.to_string(), self.connect_timeout, self.io_timeout)?;
+        let tcp = match &self.socks {
+            Some(proxy) => tcp_connect_via_socks(
+                &target.to_string(),
+                proxy,
+                self.connect_timeout,
+                self.io_timeout,
+            )?,
+            None => tcp_connect(&target.to_string(), self.connect_timeout, self.io_timeout)?,
+        };
         let _ = tcp.set_read_timeout(Some(data_timeout));
         let _ = tcp.set_write_timeout(Some(data_timeout));
         let resp = self.send_raw_line(line)?;

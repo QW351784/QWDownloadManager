@@ -8,6 +8,7 @@ use serde_json::json;
 pub mod ab;
 pub mod ghost;
 pub mod gopeed;
+pub mod jdownloader;
 pub mod risuko;
 pub mod timeout_reader;
 pub mod xdm;

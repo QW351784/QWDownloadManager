@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,7 +23,9 @@ use super::filesystem::to_safe_filename;
 use super::http::{NOT_SUPPORTED, UNKNOWN};
 use super::runner::{RunHooks, RunOutcome};
 use super::task::{to_scheme, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep};
-use crate::engines::risuko::ftp_client::{DataStream, FtpClient, FtpError, Response};
+use crate::engines::risuko::ftp_client::{
+    tcp_connect_via_socks, DataStream, FtpClient, FtpError, Response, SocksProxy,
+};
 
 /// 对应上游 `FATAL_IO_ERRNO`；同时兼容 Windows 磁盘错误码。
 pub const FATAL_IO_ERRNO: &[i32] = &[5, 28, 30, 122];
@@ -177,6 +180,34 @@ fn socket_addr_string(host: &str, port: u16) -> String {
     }
 }
 
+/// 对应上游 `cfg.proxy(PROXY_SCHEMES)`：`Auto` 读取环境代理，自定义值只接受 SOCKS 协议。
+fn select_ftp_proxy(proxy_server: &str, auto_url: Option<&str>) -> Option<SocksProxy> {
+    let trimmed = proxy_server.trim();
+    if trimmed.is_empty() || trimmed == "Off" {
+        return None;
+    }
+    let candidate = if trimmed.eq_ignore_ascii_case("Auto") {
+        auto_url?.trim()
+    } else {
+        trimmed
+    };
+    let scheme = candidate.split_once("://")?.0.to_ascii_lowercase();
+    if !PROXY_SCHEMES.contains(&scheme.as_str()) {
+        return None;
+    }
+    SocksProxy::parse(candidate)
+}
+
+fn current_ftp_proxy() -> Option<SocksProxy> {
+    let auto_url = std::env::var("ALL_PROXY")
+        .ok()
+        .or_else(|| std::env::var("all_proxy").ok());
+    select_ftp_proxy(
+        &super::current_general_config().proxy_server,
+        auto_url.as_deref(),
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct FtpConnectionInfo {
     pub scheme: String,
@@ -240,28 +271,88 @@ impl FtpConnectionInfo {
             ]
         };
 
+        let proxy = current_ftp_proxy();
         let mut connected: Option<FtpClient> = None;
         for (index, (port, mode)) in attempts.iter().enumerate() {
             let address = socket_addr_string(&self.host, *port);
-            let result = match mode {
-                TlsMode::Plain => FtpClient::connect_with_timeouts(
+            let connect_tcp = || -> Result<TcpStream, FtpError> {
+                let tcp = tcp_connect_via_socks(
                     &address,
-                    self.timeouts.connection_timeout,
-                    self.timeouts.socket_timeout,
-                ),
-                TlsMode::Implicit => FtpClient::connect_secure_implicit_with_timeouts(
-                    &address,
-                    &self.host,
-                    !self.verify_ssl,
-                    self.timeouts.connection_timeout,
-                    self.timeouts.socket_timeout,
-                ),
-                TlsMode::Explicit => FtpClient::connect_with_timeouts(
-                    &address,
+                    proxy.as_ref().expect("proxy checked"),
                     self.timeouts.connection_timeout,
                     self.timeouts.socket_timeout,
                 )
-                .and_then(|client| client.into_secure(&self.host, !self.verify_ssl)),
+                .map_err(FtpError::ConnectionError)?;
+                Ok(tcp)
+            };
+            let result = match mode {
+                TlsMode::Plain => {
+                    let mut result = if proxy.is_some() {
+                        connect_tcp().and_then(|tcp| {
+                            FtpClient::connect_with_stream_and_timeouts(
+                                tcp,
+                                self.timeouts.connection_timeout,
+                                self.timeouts.socket_timeout,
+                            )
+                        })
+                    } else {
+                        FtpClient::connect_with_timeouts(
+                            &address,
+                            self.timeouts.connection_timeout,
+                            self.timeouts.socket_timeout,
+                        )
+                    };
+                    if let (Ok(client), Some(proxy)) = (result.as_mut(), proxy.clone()) {
+                        client.set_socks_proxy(Some(proxy));
+                    }
+                    result
+                }
+                TlsMode::Implicit => {
+                    let mut result = if proxy.is_some() {
+                        connect_tcp().and_then(|tcp| {
+                            FtpClient::connect_secure_implicit_with_stream_timeouts(
+                                tcp,
+                                &self.host,
+                                !self.verify_ssl,
+                                self.timeouts.connection_timeout,
+                                self.timeouts.socket_timeout,
+                            )
+                        })
+                    } else {
+                        FtpClient::connect_secure_implicit_with_timeouts(
+                            &address,
+                            &self.host,
+                            !self.verify_ssl,
+                            self.timeouts.connection_timeout,
+                            self.timeouts.socket_timeout,
+                        )
+                    };
+                    if let (Ok(client), Some(proxy)) = (result.as_mut(), proxy.clone()) {
+                        client.set_socks_proxy(Some(proxy));
+                    }
+                    result
+                }
+                TlsMode::Explicit => {
+                    let mut result = if proxy.is_some() {
+                        connect_tcp().and_then(|tcp| {
+                            FtpClient::connect_with_stream_and_timeouts(
+                                tcp,
+                                self.timeouts.connection_timeout,
+                                self.timeouts.socket_timeout,
+                            )
+                        })
+                    } else {
+                        FtpClient::connect_with_timeouts(
+                            &address,
+                            self.timeouts.connection_timeout,
+                            self.timeouts.socket_timeout,
+                        )
+                    };
+                    if let (Ok(client), Some(proxy)) = (result.as_mut(), proxy.clone()) {
+                        client.set_socks_proxy(Some(proxy));
+                    }
+                    result.and_then(|client| client.into_secure(&self.host, !self.verify_ssl))
+                }
             };
             match result {
                 Ok(client) => {

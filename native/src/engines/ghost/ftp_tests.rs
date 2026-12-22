@@ -813,3 +813,196 @@ fn pause_preserves_gbd_record_and_resume_completes() {
     assert!(!record_path.exists());
     assert_eq!(task.task.status, TaskStatus::Completed);
 }
+
+struct TestSocksProxy {
+    port: u16,
+    connections: Arc<AtomicUsize>,
+}
+
+impl TestSocksProxy {
+    fn start(credentials: Option<(&'static str, &'static str)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&connections);
+        thread::spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(mut client) = incoming else { break };
+                counter.fetch_add(1, Ordering::SeqCst);
+                thread::spawn(move || {
+                    let mut head = [0u8; 2];
+                    client.read_exact(&mut head).unwrap();
+                    let mut methods = vec![0u8; head[1] as usize];
+                    client.read_exact(&mut methods).unwrap();
+                    if let Some((user, pass)) = credentials {
+                        client.write_all(&[5, 2]).unwrap();
+                        let mut auth_head = [0u8; 2];
+                        client.read_exact(&mut auth_head).unwrap();
+                        let mut username = vec![0u8; auth_head[1] as usize];
+                        client.read_exact(&mut username).unwrap();
+                        let mut plen = [0u8; 1];
+                        client.read_exact(&mut plen).unwrap();
+                        let mut password = vec![0u8; plen[0] as usize];
+                        client.read_exact(&mut password).unwrap();
+                        if username != user.as_bytes() || password != pass.as_bytes() {
+                            client.write_all(&[1, 1]).unwrap();
+                            return;
+                        }
+                        client.write_all(&[1, 0]).unwrap();
+                    } else {
+                        client.write_all(&[5, 0]).unwrap();
+                    }
+                    let mut request = [0u8; 4];
+                    client.read_exact(&mut request).unwrap();
+                    let host = match request[3] {
+                        1 => {
+                            let mut octets = [0u8; 4];
+                            client.read_exact(&mut octets).unwrap();
+                            std::net::Ipv4Addr::from(octets).to_string()
+                        }
+                        3 => {
+                            let mut len = [0u8; 1];
+                            client.read_exact(&mut len).unwrap();
+                            let mut name = vec![0u8; len[0] as usize];
+                            client.read_exact(&mut name).unwrap();
+                            String::from_utf8(name).unwrap()
+                        }
+                        4 => {
+                            let mut octets = [0u8; 16];
+                            client.read_exact(&mut octets).unwrap();
+                            format!("[{}]", std::net::Ipv6Addr::from(octets))
+                        }
+                        _ => return,
+                    };
+                    let mut port = [0u8; 2];
+                    client.read_exact(&mut port).unwrap();
+                    let port = u16::from_be_bytes(port);
+                    let Ok(mut upstream) = TcpStream::connect(format!("{host}:{port}")) else {
+                        client.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                        return;
+                    };
+                    client.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+                    let mut client_reader = client.try_clone().unwrap();
+                    let mut upstream_writer = upstream.try_clone().unwrap();
+                    thread::spawn(move || {
+                        let _ = io::copy(&mut client_reader, &mut upstream_writer);
+                    });
+                    let _ = io::copy(&mut upstream, &mut client);
+                    let _ = client.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        Self { port, connections }
+    }
+}
+
+#[test]
+fn ftp_proxy_selection_only_accepts_socks_schemes() {
+    assert!(select_ftp_proxy("Off", Some("socks5://127.0.0.1:1080")).is_none());
+    assert!(select_ftp_proxy("http://127.0.0.1:8080", None).is_none());
+    assert!(select_ftp_proxy("Auto", Some("http://127.0.0.1:8080")).is_none());
+    let custom = select_ftp_proxy("socks5://user:pass@127.0.0.1:1080", None).unwrap();
+    assert_eq!(custom.version, 5);
+    assert_eq!(custom.username.as_deref(), Some("user"));
+    assert_eq!(custom.password.as_deref(), Some("pass"));
+    let auto = select_ftp_proxy("Auto", Some("socks4a://127.0.0.1:1081")).unwrap();
+    assert_eq!(auto.version, 4);
+}
+
+#[test]
+fn ftp_client_uses_socks5_proxy_with_auth_for_control_and_data() {
+    let content = build_content(16_000);
+    let server = TestFtpServer::start(FtpServerConfig {
+        files: files_map(&[("/pub/data.bin", &content)]),
+        ..FtpServerConfig::default()
+    });
+    let socks = TestSocksProxy::start(Some(("user name", "p@ss")));
+    let proxy = SocksProxy::parse(&format!(
+        "socks5h://user%20name:p%40ss@127.0.0.1:{}",
+        socks.port
+    ))
+    .unwrap();
+    assert_eq!(proxy.username.as_deref(), Some("user name"));
+    assert_eq!(proxy.password.as_deref(), Some("p@ss"));
+
+    let target = format!("127.0.0.1:{}", server.port);
+    let timeout = Duration::from_secs(5);
+    let tcp = tcp_connect_via_socks(&target, &proxy, timeout, timeout).unwrap();
+    let mut client = FtpClient::connect_with_stream_and_timeouts(tcp, timeout, timeout).unwrap();
+    client.set_socks_proxy(Some(proxy));
+    let user = client.send_raw_line(b"USER anonymous").unwrap();
+    assert!(matches!(user.code, 230 | 331));
+    if user.code == 331 {
+        let pass = client.send_raw_line(b"PASS anonymous@").unwrap();
+        assert_eq!(pass.code, 230);
+    }
+    let mut stream = client.open_data_line(b"RETR /pub/data.bin").unwrap();
+    let mut downloaded = Vec::new();
+    stream.read_to_end(&mut downloaded).unwrap();
+    assert_eq!(downloaded, content);
+    assert_eq!(socks.connections.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn ftp_socks4a_connector_reaches_target_with_domain_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4];
+            if stream.read_exact(&mut buf).is_ok() {
+                let _ = stream.write_all(&buf);
+            }
+        }
+    });
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let Ok((mut client, _)) = proxy_listener.accept() else {
+            return;
+        };
+        let mut header = [0u8; 8];
+        client.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], 4);
+        assert_eq!(header[1], 1);
+        assert_eq!(&header[4..8], &[0, 0, 0, 1]);
+        let mut userid = Vec::new();
+        loop {
+            let mut byte = [0u8; 1];
+            client.read_exact(&mut byte).unwrap();
+            if byte[0] == 0 {
+                break;
+            }
+            userid.push(byte[0]);
+        }
+        assert!(userid.is_empty());
+        let mut domain = Vec::new();
+        loop {
+            let mut byte = [0u8; 1];
+            client.read_exact(&mut byte).unwrap();
+            if byte[0] == 0 {
+                break;
+            }
+            domain.push(byte[0]);
+        }
+        assert_eq!(String::from_utf8(domain).unwrap(), "localhost");
+        let upstream = TcpStream::connect(format!("127.0.0.1:{echo_port}")).unwrap();
+        client.write_all(&[0, 90, 0, 0, 127, 0, 0, 1]).unwrap();
+        let mut client_reader = client.try_clone().unwrap();
+        let mut upstream_writer = upstream.try_clone().unwrap();
+        thread::spawn(move || {
+            let _ = io::copy(&mut client_reader, &mut upstream_writer);
+        });
+        let mut upstream = upstream;
+        let _ = io::copy(&mut upstream, &mut client);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+    });
+    let proxy = SocksProxy::parse(&format!("socks4a://127.0.0.1:{proxy_port}")).unwrap();
+    let timeout = Duration::from_secs(5);
+    let mut stream =
+        tcp_connect_via_socks(&format!("localhost:{echo_port}"), &proxy, timeout, timeout).unwrap();
+    stream.write_all(b"ping").unwrap();
+    let mut echoed = [0u8; 4];
+    stream.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"ping");
+}

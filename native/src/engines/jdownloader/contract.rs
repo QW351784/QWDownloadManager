@@ -1,0 +1,822 @@
+//! 逐行移植自 JDownloader 2 `src/jd/plugins/{HostPlugin.java,PluginForHost.java,LinkStatus.java}`：
+//! hoster 插件契约核心（注解描述、FEATURE、LinkStatus 位标志、AvailableStatus、PluginException、
+//! 默认并发/断点/限速/冷却/可用性缓存时长语义）。
+//! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
+//! 未移植：Account 完整登录/配额模型、Captcha/Challenge、DownloadInterface、ProxySelector、GUI 配置面板。
+
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
+
+/// 对应 `@HostPlugin` 注解。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostPluginDescriptor {
+    pub names: Vec<String>,
+    pub urls: Vec<String>,
+    pub interface_version: i32,
+    pub revision: String,
+}
+
+impl HostPluginDescriptor {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.names.is_empty() {
+            return Err("HostPlugin.names 不能为空".to_string());
+        }
+        if self.names.len() != self.urls.len() {
+            return Err("HostPlugin names/urls 长度必须一致".to_string());
+        }
+        if self.interface_version != HOST_PLUGIN_INTERFACE_VERSION {
+            return Err(format!(
+                "HostPlugin interfaceVersion 必须为 {HOST_PLUGIN_INTERFACE_VERSION}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 对应 `LazyPlugin.FEATURE`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feature {
+    ImageGallery,
+    ImageHost,
+    AudioStreaming,
+    VideoStreaming,
+    Usenet,
+    Multihost,
+    Pastebin,
+    Xxx,
+    Generic,
+    Favicon,
+    Internal,
+    AssignPlugin,
+    CookieLoginOnly,
+    CookieLoginOptional,
+    ApiKeyLogin,
+    UsernameIsEmail,
+    BubbleNotification,
+}
+
+/// 对应 `DownloadLink.AvailableStatus`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AvailableStatus {
+    Unchecked,
+    False,
+    Uncheckable,
+    True,
+}
+
+impl AvailableStatus {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "UNCHECKED" => Some(Self::Unchecked),
+            "FALSE" => Some(Self::False),
+            "UNCHECKABLE" => Some(Self::Uncheckable),
+            "TRUE" => Some(Self::True),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchecked => "UNCHECKED",
+            Self::False => "FALSE",
+            Self::Uncheckable => "UNCHECKABLE",
+            Self::True => "TRUE",
+        }
+    }
+}
+
+/// 对应 `jd.plugins.LinkStatus` 的状态位与字段。
+pub mod link_status {
+    pub const FINISHED: i32 = 1 << 1;
+    pub const ERROR_RETRY: i32 = 1 << 2;
+    pub const ERROR_CAPTCHA: i32 = 1 << 3;
+    pub const ERROR_IP_BLOCKED: i32 = 1 << 4;
+    pub const ERROR_FILE_NOT_FOUND: i32 = 1 << 5;
+    pub const ERROR_PREMIUM: i32 = 1 << 8;
+    pub const ERROR_DOWNLOAD_INCOMPLETE: i32 = 1 << 9;
+    pub const ERROR_TEMPORARILY_UNAVAILABLE: i32 = 1 << 11;
+    pub const ERROR_HOSTER_TEMPORARILY_UNAVAILABLE: i32 = 1 << 12;
+    pub const ERROR_ALREADYEXISTS: i32 = 1 << 13;
+    pub const ERROR_DOWNLOAD_FAILED: i32 = 1 << 14;
+    pub const ERROR_FATAL: i32 = 1 << 17;
+    pub const ERROR_PLUGIN_DEFECT: i32 = 1 << 22;
+    pub const VALUE_NETWORK_IO_ERROR: i32 = 1;
+    pub const VALUE_LOCAL_IO_ERROR: i32 = 2;
+
+    pub const ALL_STATUS_BITS: &[(i32, &str)] = &[
+        (FINISHED, "FINISHED"),
+        (ERROR_RETRY, "ERROR_RETRY"),
+        (ERROR_CAPTCHA, "ERROR_CAPTCHA"),
+        (ERROR_IP_BLOCKED, "ERROR_IP_BLOCKED"),
+        (ERROR_FILE_NOT_FOUND, "ERROR_FILE_NOT_FOUND"),
+        (ERROR_PREMIUM, "ERROR_PREMIUM"),
+        (ERROR_DOWNLOAD_INCOMPLETE, "ERROR_DOWNLOAD_INCOMPLETE"),
+        (
+            ERROR_TEMPORARILY_UNAVAILABLE,
+            "ERROR_TEMPORARILY_UNAVAILABLE",
+        ),
+        (
+            ERROR_HOSTER_TEMPORARILY_UNAVAILABLE,
+            "ERROR_HOSTER_TEMPORARILY_UNAVAILABLE",
+        ),
+        (ERROR_ALREADYEXISTS, "ERROR_ALREADYEXISTS"),
+        (ERROR_DOWNLOAD_FAILED, "ERROR_DOWNLOAD_FAILED"),
+        (ERROR_FATAL, "ERROR_FATAL"),
+        (ERROR_PLUGIN_DEFECT, "ERROR_PLUGIN_DEFECT"),
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkStatus {
+    pub status: i32,
+    pub error_message: Option<String>,
+    pub status_text: Option<String>,
+    pub value: i64,
+    pub retry_count: i32,
+}
+
+impl Default for LinkStatus {
+    fn default() -> Self {
+        Self {
+            status: link_status::ERROR_RETRY,
+            error_message: None,
+            status_text: None,
+            value: 0,
+            retry_count: 0,
+        }
+    }
+}
+
+impl LinkStatus {
+    pub fn new(status: i32) -> Self {
+        Self {
+            status,
+            ..Self::default()
+        }
+    }
+
+    pub fn has_status(&self, status: i32) -> bool {
+        (self.status & status) != 0
+    }
+
+    pub fn set_status(&mut self, status: i32) {
+        self.status = status;
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.has_status(link_status::FINISHED)
+    }
+
+    pub fn is_failed(&self) -> bool {
+        (self.status & !link_status::FINISHED) != 0
+    }
+
+    /// 对应 `LinkStatus.toString(int)`：按常量名拼接置位状态（不输出 VALUE_*）。
+    pub fn status_label(&self) -> String {
+        link_status::ALL_STATUS_BITS
+            .iter()
+            .filter(|(bit, _)| self.has_status(*bit))
+            .map(|(_, name)| *name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// 对应 `jd.plugins.PluginException` 的核心字段（LinkStatus + 原因）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginException {
+    pub link_status: LinkStatus,
+    pub reason: Option<String>,
+}
+
+impl PluginException {
+    pub fn new(status: i32) -> Self {
+        Self {
+            link_status: LinkStatus::new(status),
+            reason: None,
+        }
+    }
+
+    pub fn with_message(status: i32, message: impl Into<String>) -> Self {
+        let mut link_status = LinkStatus::new(status);
+        link_status.error_message = Some(message.into());
+        Self {
+            link_status,
+            reason: None,
+        }
+    }
+}
+
+impl std::fmt::Display for PluginException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = self.link_status.status_label();
+        match (&self.link_status.error_message, &self.reason) {
+            (Some(message), _) if !message.is_empty() => write!(f, "{label}: {message}"),
+            (_, Some(reason)) if !reason.is_empty() => write!(f, "{label}: {reason}"),
+            _ => write!(f, "{label}"),
+        }
+    }
+}
+
+impl std::error::Error for PluginException {}
+
+/// 对应 `DownloadLink` 插件常用属性与属性表。
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropertyValue {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadLink {
+    pub name: String,
+    pub url: String,
+    pub plugin_pattern_matcher: String,
+    pub host: String,
+    pub content_url: Option<String>,
+    pub referrer_url: Option<String>,
+    pub final_file_name: Option<String>,
+    pub available_status: AvailableStatus,
+    pub properties: HashMap<String, PropertyValue>,
+}
+
+impl DownloadLink {
+    pub fn new(name: impl Into<String>, url: impl Into<String>, host: impl Into<String>) -> Self {
+        let url = url.into();
+        Self {
+            name: name.into(),
+            plugin_pattern_matcher: url.clone(),
+            url,
+            host: host.into(),
+            content_url: None,
+            referrer_url: None,
+            final_file_name: None,
+            available_status: AvailableStatus::Unchecked,
+            properties: HashMap::new(),
+        }
+    }
+
+    pub fn get_download_url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn set_url_download(&mut self, url: impl Into<String>) {
+        self.url = url.into();
+    }
+
+    pub fn get_plugin_pattern_matcher(&self) -> &str {
+        &self.plugin_pattern_matcher
+    }
+
+    pub fn get_content_url(&self) -> Option<&str> {
+        self.content_url.as_deref()
+    }
+
+    pub fn get_referrer_url(&self) -> Option<&str> {
+        self.referrer_url.as_deref()
+    }
+
+    pub fn set_referrer_url(&mut self, referer: impl Into<String>) {
+        self.referrer_url = Some(referer.into());
+    }
+
+    pub fn get_host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn set_host(&mut self, host: impl Into<String>) {
+        self.host = host.into();
+    }
+
+    pub fn get_final_file_name(&self) -> Option<&str> {
+        self.final_file_name.as_deref()
+    }
+
+    pub fn set_final_file_name(&mut self, name: impl Into<String>) {
+        self.final_file_name = Some(name.into());
+    }
+
+    pub fn set_property(&mut self, key: impl Into<String>, value: PropertyValue) {
+        self.properties.insert(key.into(), value);
+    }
+
+    pub fn remove_property(&mut self, key: &str) {
+        self.properties.remove(key);
+    }
+
+    pub fn get_property(&self, key: &str) -> Option<&PropertyValue> {
+        self.properties.get(key)
+    }
+
+    pub fn get_string_property(&self, key: &str, default: Option<&str>) -> Option<String> {
+        match self.properties.get(key) {
+            Some(PropertyValue::Str(value)) => Some(value.clone()),
+            _ => default.map(str::to_string),
+        }
+    }
+
+    pub fn get_boolean_property(&self, key: &str, default: bool) -> bool {
+        match self.properties.get(key) {
+            Some(PropertyValue::Bool(value)) => *value,
+            _ => default,
+        }
+    }
+
+    pub fn get_integer_property(&self, key: &str, default: i32) -> i32 {
+        match self.properties.get(key) {
+            Some(PropertyValue::Int(value)) => i32::try_from(*value).unwrap_or(default),
+            _ => default,
+        }
+    }
+}
+
+/// 最小账号视图：对应 `Account.getMaxSimultanDownloads()` 与 premium 标记。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountView {
+    pub hoster: String,
+    pub username: String,
+    pub premium: bool,
+    /// 0 = 使用旧版 `getMaxSimultanPremiumDownloadNum()`，-1 = 不限，>=1 直接上限。
+    pub max_simultan_downloads: i32,
+}
+
+impl AccountView {
+    pub fn new(hoster: impl Into<String>, username: impl Into<String>) -> Self {
+        Self {
+            hoster: hoster.into(),
+            username: username.into(),
+            premium: false,
+            max_simultan_downloads: 0,
+        }
+    }
+
+    pub fn premium(hoster: impl Into<String>, username: impl Into<String>) -> Self {
+        Self {
+            hoster: hoster.into(),
+            username: username.into(),
+            premium: true,
+            max_simultan_downloads: 0,
+        }
+    }
+}
+
+/// 对应 `PluginForHost` 的插件契约与默认实现；仅保留下载调度相关语义。
+pub trait HostPlugin {
+    fn descriptor(&self) -> &HostPluginDescriptor;
+
+    fn host(&self) -> String {
+        self.descriptor().names.first().cloned().unwrap_or_default()
+    }
+
+    fn features(&self) -> Vec<Feature> {
+        Vec::new()
+    }
+
+    fn has_feature(&self, feature: Feature) -> bool {
+        self.features().contains(&feature)
+    }
+
+    fn request_file_information(
+        &self,
+        link: &mut DownloadLink,
+    ) -> Result<AvailableStatus, PluginException>;
+
+    fn handle_free(&self, link: &mut DownloadLink) -> Result<(), PluginException>;
+
+    fn reset(&mut self) {}
+
+    fn reset_download_link(&mut self, link: &mut DownloadLink);
+
+    fn handle_premium(
+        &self,
+        _link: &mut DownloadLink,
+        _account: &AccountView,
+    ) -> Result<(), PluginException> {
+        Err(PluginException::new(link_status::ERROR_PLUGIN_DEFECT))
+    }
+
+    fn get_host(
+        &self,
+        _link: &DownloadLink,
+        _account: Option<&AccountView>,
+        _include_subdomain: bool,
+    ) -> String {
+        self.host()
+    }
+
+    fn max_simultan_free_download_num(&self) -> i32 {
+        1
+    }
+
+    fn max_simultan_premium_download_num(&self) -> i32 {
+        -1
+    }
+
+    fn is_resumeable(&self, link: &DownloadLink, _account: Option<&AccountView>) -> bool {
+        link.get_boolean_property("PROPERTY_RESUMEABLE", false)
+    }
+
+    /// 插件可按 link 覆盖并发上限（如 DirectHTTP 的 PROPERTY_MAX_CONCURRENT）。
+    fn max_simultan_download_override(
+        &self,
+        _link: &DownloadLink,
+        _account: Option<&AccountView>,
+    ) -> Option<i32> {
+        None
+    }
+
+    fn max_simultan_download(&self, link: &DownloadLink, account: Option<&AccountView>) -> i32 {
+        if let Some(value) = self.max_simultan_download_override(link, account) {
+            return value;
+        }
+        match account {
+            None => {
+                let max = self.max_simultan_free_download_num();
+                if max >= 0 {
+                    max
+                } else if max == -1 {
+                    i32::MAX
+                } else {
+                    0
+                }
+            }
+            Some(account) => {
+                let max = account.max_simultan_downloads;
+                if max >= 1 {
+                    max
+                } else if max == -1 {
+                    i32::MAX
+                } else if max == 0 {
+                    let premium = self.max_simultan_premium_download_num();
+                    if premium >= 0 {
+                        premium
+                    } else if premium == -1 {
+                        i32::MAX
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    fn can_handle(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
+        true
+    }
+
+    fn allow_handle(&self, _link: &DownloadLink, _other: &dyn HostPlugin) -> bool {
+        true
+    }
+
+    fn is_premium_enabled(&self) -> bool {
+        false
+    }
+
+    fn get_buy_premium_url(&self) -> String {
+        String::new()
+    }
+
+    fn get_timegap_between_connections(&self) -> i64 {
+        50
+    }
+
+    fn get_start_interval(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> i64 {
+        0
+    }
+
+    fn get_available_status_timeout(
+        &self,
+        _link: &DownloadLink,
+        available_status: Option<AvailableStatus>,
+    ) -> i64 {
+        match available_status {
+            Some(AvailableStatus::True) | Some(AvailableStatus::False) => 5 * 60 * 1000,
+            Some(AvailableStatus::Unchecked) | Some(AvailableStatus::Uncheckable) => 2 * 60 * 1000,
+            None => 60 * 1000,
+        }
+    }
+
+    fn rewrite_host(&self, host: Option<&str>) -> Option<String> {
+        match host {
+            Some(host) if host == self.host() => Some(self.host()),
+            _ => None,
+        }
+    }
+
+    fn update_account_password(&self, password: &str) -> String {
+        let needle = format!("<{}:EMPTY>", self.host());
+        let mut out = String::with_capacity(password.len());
+        let lower = password.to_ascii_lowercase();
+        let needle_lower = needle.to_ascii_lowercase();
+        let mut index = 0;
+        while index < password.len() {
+            if lower[index..].starts_with(&needle_lower) {
+                index += needle_lower.len();
+            } else {
+                let ch = password[index..].chars().next().unwrap();
+                out.push(ch);
+                index += ch.len_utf8();
+            }
+        }
+        out
+    }
+
+    fn is_speed_limited(&self, link: &DownloadLink, account: Option<&AccountView>) -> bool {
+        if link.get_host() == self.host() {
+            if self.has_feature(Feature::Multihost) {
+                false
+            } else {
+                self.is_premium_enabled() && account.is_none()
+            }
+        } else {
+            false
+        }
+    }
+
+    fn get_mirror_id(&self, _link: &DownloadLink) -> Option<String> {
+        None
+    }
+
+    fn has_captcha(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
+        false
+    }
+
+    fn has_auto_captcha(&self) -> bool {
+        false
+    }
+
+    fn filter_package_id(&self, package_identifier: &str) -> String {
+        package_identifier.to_string()
+    }
+
+    fn is_hoster_manipulates_filenames(&self) -> bool {
+        false
+    }
+
+    fn check_links(&self, _links: &[&DownloadLink]) -> bool {
+        false
+    }
+
+    fn check_link(&self, link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
+        self.request_file_information(link)
+    }
+
+    fn is_handling_multiple_hosts(&self) -> bool {
+        self.has_feature(Feature::Generic)
+    }
+
+    fn is_proxy_rotation_enabled(&self, premium_download: bool) -> bool {
+        !premium_download
+    }
+
+    fn supports_update_download_link(&self, link: Option<&DownloadLink>) -> bool {
+        link.is_some()
+    }
+
+    fn site_tester_disabled(&self) -> Option<bool> {
+        None
+    }
+
+    /// 默认按 `@HostPlugin.urls` 编译正则匹配；DirectHTTP 覆盖为兼容 Rust regex 的版本。
+    fn matches_url(&self, url: &str) -> bool {
+        self.descriptor().urls.iter().any(|pattern| {
+            regex::Regex::new(pattern)
+                .map(|regex| regex.is_match(url))
+                .unwrap_or(false)
+        })
+    }
+}
+
+/// 插件注册表：对应 `PluginFinder` 的最小 host/URL 分派部分。
+#[derive(Default)]
+pub struct HostPluginRegistry {
+    plugins: Vec<Box<dyn HostPlugin>>,
+}
+
+impl HostPluginRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, plugin: Box<dyn HostPlugin>) {
+        self.plugins.push(plugin);
+    }
+
+    pub fn plugins(&self) -> &[Box<dyn HostPlugin>] {
+        &self.plugins
+    }
+
+    pub fn find_by_host(&self, host: &str) -> Option<&dyn HostPlugin> {
+        let host = host.trim().trim_start_matches("www.").to_ascii_lowercase();
+        self.plugins.iter().find_map(|plugin| {
+            plugin
+                .descriptor()
+                .names
+                .iter()
+                .any(|name| {
+                    name.eq_ignore_ascii_case(&host) || plugin.host().eq_ignore_ascii_case(&host)
+                })
+                .then_some(plugin.as_ref())
+        })
+    }
+
+    pub fn find_by_url(&self, url: &str) -> Option<&dyn HostPlugin> {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.matches_url(url))
+            .map(|plugin| plugin.as_ref())
+    }
+}
+
+/// 对应 `System.currentTimeMillis()`，供连接冷却/起始间隔状态机测试注入时钟。
+pub fn current_time_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DummyPlugin {
+        descriptor: HostPluginDescriptor,
+    }
+
+    impl HostPlugin for DummyPlugin {
+        fn descriptor(&self) -> &HostPluginDescriptor {
+            &self.descriptor
+        }
+
+        fn request_file_information(
+            &self,
+            _link: &mut DownloadLink,
+        ) -> Result<AvailableStatus, PluginException> {
+            Ok(AvailableStatus::True)
+        }
+
+        fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+            Ok(())
+        }
+
+        fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+    }
+
+    fn dummy() -> DummyPlugin {
+        DummyPlugin {
+            descriptor: HostPluginDescriptor {
+                names: vec!["Dummy".to_string()],
+                urls: vec![r"https://dummy\.example/.*".to_string()],
+                interface_version: 2,
+                revision: "$Revision$".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn descriptor_requires_matching_lengths_and_interface_version() {
+        let ok = dummy();
+        assert!(ok.descriptor.validate().is_ok());
+        let mut bad = ok.descriptor.clone();
+        bad.urls.push("x".to_string());
+        assert!(bad.validate().is_err());
+        let mut old = dummy().descriptor;
+        old.interface_version = 1;
+        assert!(old.validate().is_err());
+    }
+
+    #[test]
+    fn link_status_bits_and_labels_match_upstream() {
+        let mut status = LinkStatus::default();
+        assert_eq!(status.status, link_status::ERROR_RETRY);
+        assert!(status.is_failed());
+        assert!(!status.has_status(link_status::FINISHED));
+        status.set_status(link_status::ERROR_RETRY | link_status::ERROR_FILE_NOT_FOUND);
+        assert_eq!(status.status_label(), "ERROR_RETRY, ERROR_FILE_NOT_FOUND");
+        status.set_status(link_status::FINISHED);
+        assert!(status.is_finished());
+        assert!(!status.is_failed());
+        assert_eq!(status.status_label(), "FINISHED");
+        assert!(link_status::ERROR_PLUGIN_DEFECT == (1 << 22));
+    }
+
+    #[test]
+    fn available_status_and_exception_display() {
+        assert_eq!(AvailableStatus::parse("TRUE"), Some(AvailableStatus::True));
+        assert_eq!(AvailableStatus::parse("true"), None);
+        assert_eq!(AvailableStatus::Uncheckable.as_str(), "UNCHECKABLE");
+        let exception = PluginException::with_message(link_status::ERROR_FATAL, "boom");
+        assert_eq!(exception.to_string(), "ERROR_FATAL: boom");
+        assert_eq!(
+            PluginException::new(link_status::ERROR_PLUGIN_DEFECT).to_string(),
+            "ERROR_PLUGIN_DEFECT"
+        );
+    }
+
+    #[test]
+    fn default_concurrency_resume_timeout_and_speed_limit_semantics() {
+        let plugin = dummy();
+        let link = DownloadLink::new("a.bin", "https://dummy.example/a.bin", "dummy.example");
+        assert_eq!(plugin.max_simultan_free_download_num(), 1);
+        assert_eq!(plugin.max_simultan_premium_download_num(), -1);
+        assert_eq!(plugin.max_simultan_download(&link, None), 1);
+        assert!(!plugin.is_resumeable(&link, None));
+        assert_eq!(plugin.get_timegap_between_connections(), 50);
+        assert_eq!(
+            plugin.get_available_status_timeout(&link, Some(AvailableStatus::True)),
+            300_000
+        );
+        assert_eq!(
+            plugin.get_available_status_timeout(&link, Some(AvailableStatus::Unchecked)),
+            120_000
+        );
+        assert_eq!(plugin.get_available_status_timeout(&link, None), 60_000);
+        assert!(!plugin.is_speed_limited(&link, None));
+
+        let mut free_account = AccountView::new("Dummy", "u");
+        // Account.MAX_SIMULTAN_DOWNLOADS=0 时回退废旧接口：premium 默认 -1 → 不限。
+        assert_eq!(
+            plugin.max_simultan_download(&link, Some(&free_account)),
+            i32::MAX
+        );
+        free_account.max_simultan_downloads = 7;
+        assert_eq!(plugin.max_simultan_download(&link, Some(&free_account)), 7);
+        free_account.max_simultan_downloads = -1;
+        assert_eq!(
+            plugin.max_simultan_download(&link, Some(&free_account)),
+            i32::MAX
+        );
+        free_account.max_simultan_downloads = -2;
+        assert_eq!(plugin.max_simultan_download(&link, Some(&free_account)), 0);
+        let mut custom = DownloadLink::new("b", "https://dummy.example/b", "dummy.example");
+        custom.set_property("PROPERTY_RESUMEABLE", PropertyValue::Bool(true));
+        assert!(plugin.is_resumeable(&custom, None));
+
+        assert_eq!(
+            plugin.rewrite_host(Some("Dummy")),
+            Some("Dummy".to_string())
+        );
+        assert_eq!(plugin.rewrite_host(Some("Other")), None);
+        assert_eq!(plugin.rewrite_host(None), None);
+        assert_eq!(
+            plugin.update_account_password("a<dummy:EMPTY>b<DUMMY:EMPTY>"),
+            "ab"
+        );
+        assert!(!plugin.is_handling_multiple_hosts());
+    }
+
+    #[test]
+    fn premium_speed_limit_and_registry_dispatch() {
+        struct PremiumPlugin(DummyPlugin);
+        impl HostPlugin for PremiumPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.0.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn is_premium_enabled(&self) -> bool {
+                true
+            }
+        }
+        let plugin = PremiumPlugin(dummy());
+        let link = DownloadLink::new("a", "https://dummy.example/a", "Dummy");
+        assert!(plugin.is_speed_limited(&link, None));
+        assert!(!plugin.is_speed_limited(&link, Some(&AccountView::premium("Dummy", "u"))));
+        assert!(matches!(
+            plugin.handle_premium(&mut link.clone(), &AccountView::premium("Dummy", "u")),
+            Err(PluginException { .. })
+        ));
+        assert_eq!(
+            plugin
+                .handle_premium(&mut link.clone(), &AccountView::premium("Dummy", "u"))
+                .unwrap_err()
+                .link_status
+                .status,
+            link_status::ERROR_PLUGIN_DEFECT
+        );
+
+        let mut registry = HostPluginRegistry::new();
+        registry.register(Box::new(dummy()));
+        assert!(registry.find_by_host("www.dummy").is_some());
+        assert!(registry
+            .find_by_url("https://dummy.example/file.zip")
+            .is_some());
+        assert!(registry
+            .find_by_url("https://other.example/file.zip")
+            .is_none());
+    }
+}
