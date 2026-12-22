@@ -52,6 +52,95 @@ fn decode_uri_component(input: &str) -> String {
         .into_owned()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedCandidate {
+    pub encoding: String,
+    pub value: String,
+}
+
+fn wrong_encoding_level(value: &str) -> usize {
+    value
+        .chars()
+        .filter(|&ch| {
+            if ch == '\u{FFFD}' || ch == '\u{2BD1}' {
+                true
+            } else if ('\u{0080}'..='\u{00FF}').contains(&ch) && !ch.is_alphabetic() {
+                true
+            } else {
+                ('\u{2500}'..='\u{257F}').contains(&ch)
+            }
+        })
+        .count()
+}
+
+/// 对应 `Plugin.decodeURIComponentFindBestEncoding(String urlCoded, String... tryEncodings)`：
+/// 依次按 UTF-8、cp1251、ISO-8859-5、KOI8-R（以及前置的 tryEncodings）解码，
+/// 追加 US_ASCII，按错编码特征字符数量稳定排序。
+pub fn decode_uri_component_find_best_encoding(
+    url_coded: Option<&str>,
+    try_encodings: &[&str],
+) -> Option<Vec<DecodedCandidate>> {
+    let url_coded = url_coded?;
+    if url_coded.is_empty() {
+        return None;
+    }
+    let mut encodings = vec![
+        "UTF-8".to_string(),
+        "cp1251".to_string(),
+        "ISO-8859-5".to_string(),
+        "KOI8-R".to_string(),
+    ];
+    for try_encoding in try_encodings {
+        if !encodings.iter().any(|item| item == try_encoding) {
+            encodings.insert(0, (*try_encoding).to_string());
+        }
+    }
+    let bytes: Vec<u8> = percent_encoding::percent_decode_str(url_coded).collect();
+    let mut results = Vec::new();
+    for encoding_name in encodings {
+        let encoding = match encoding_name.as_str() {
+            "UTF-8" => Some(encoding_rs::UTF_8),
+            "cp1251" => Some(encoding_rs::WINDOWS_1251),
+            "ISO-8859-5" => Some(encoding_rs::ISO_8859_5),
+            "KOI8-R" => Some(encoding_rs::KOI8_R),
+            _ => encoding_rs::Encoding::for_label(encoding_name.as_bytes()),
+        };
+        let Some(encoding) = encoding else {
+            continue;
+        };
+        let (value, _, _) = encoding.decode(&bytes);
+        results.push(DecodedCandidate {
+            encoding: encoding_name,
+            value: value.into_owned(),
+        });
+    }
+    // 与上游 ENCODING.ASCII7BIT 近似：原始字节按 7bit 截断后 US-ASCII 容错解码。
+    let ascii: Vec<u8> = bytes.iter().map(|byte| byte & 0x7F).collect();
+    results.push(DecodedCandidate {
+        encoding: "US_ASCII".to_string(),
+        value: String::from_utf8_lossy(&ascii).into_owned(),
+    });
+    results.sort_by_key(|candidate| wrong_encoding_level(&candidate.value));
+    if results.is_empty() {
+        None
+    } else {
+        Some(results)
+    }
+}
+
+/// 对应 `SimpleFTP.BestEncodingGuessingURLDecode(String urlCoded)`。
+pub fn best_encoding_url_decode(url_coded: &str) -> String {
+    decode_uri_component_find_best_encoding(Some(url_coded), &[])
+        .and_then(|mut results| {
+            if results.is_empty() {
+                None
+            } else {
+                Some(results.remove(0).value)
+            }
+        })
+        .unwrap_or_else(|| url_coded.to_string())
+}
+
 /// 对应 `Plugin.extractFileNameFromURL(String filename)`。
 pub fn extract_file_name_from_url(filename: Option<&str>) -> Option<String> {
     let mut ret = filename?;
@@ -293,6 +382,18 @@ mod tests {
             Some("&$.txt".to_string())
         );
         assert_eq!(extract_file_name_from_url(Some("")), None);
+        assert_eq!(best_encoding_url_decode("%E4%B8%AD.txt"), "中.txt");
+        let fallback = best_encoding_url_decode("%C3%28.bin");
+        assert_eq!(fallback, "Г(.bin");
+        let candidates = decode_uri_component_find_best_encoding(Some("%E4%B8%AD"), &[]);
+        assert_eq!(candidates.unwrap()[0].encoding, "UTF-8");
+        assert_eq!(decode_uri_component_find_best_encoding(Some(""), &[]), None);
+        assert_eq!(
+            decode_uri_component_find_best_encoding(Some("abc"), &["UTF-8"])
+                .unwrap()
+                .len(),
+            5
+        );
         assert_eq!(extract_file_name_from_url(None), None);
         assert_eq!(
             extract_file_name_from_url(Some("https://example.com/")),

@@ -1,12 +1,14 @@
 //! JDownloader 2 引擎移植入口：先落 hoster 插件契约与 DirectHTTP 纯逻辑。
 //! 上游：https://github.com/mirror/jdownloader （GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
+pub mod connection;
 pub mod contract;
 pub mod direct_http;
 pub mod download;
 pub mod filetype;
 pub mod hash;
 pub mod plugin;
+pub mod probe;
 
 pub use contract::{
     current_time_millis, link_status, AccountView, AvailableStatus, DownloadLink, Feature,
@@ -34,3 +36,10 @@ pub use plugin::{
     extract_file_name_from_url, file_name_from_url, get_file_name_extension_from_string,
     get_file_name_extension_from_url, html_only_decode,
 };
+
+pub use connection::{
+    PrepareIoAction, PrepareRequestPlan, PrepareResponseAction, RequestMethod,
+    OPEN_RANGE_HEADER_NAME, OPEN_RANGE_HEADER_VALUE, SESSION_AUTHORIZATION, SESSION_TRUST_HEAD,
+};
+
+pub use probe::{EmbeddedLinkResult, IP_PATTERN};
