@@ -79,7 +79,7 @@ class Ui {
         caps: ['HTTP', '流媒体', '工作窃取'], approx: true),
     EngineDef('G', 'xdm', 'XDM', 'Kotlin/Java · HTTP/HLS/DASH 逐行 1:1',
         caps: ['HTTP', 'HLS', 'DASH', '画质选择'], approx: true),
-    EngineDef('H', 'jdownloader', 'JDownloader 2', 'Java · 网盘/插件 · 近似 HTTP',
+    EngineDef('H', 'jdownloader', 'JDownloader 2', 'Java · DirectHTTP 探测/断点续传已接 · 插件待补',
         caps: ['网盘', '插件', '队列'], approx: true),
     EngineDef('I', 'motrix', 'Motrix', 'Electron · aria2 · 近似 HTTP',
         caps: ['aria2', 'BT', '磁力'], approx: true),

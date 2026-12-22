@@ -311,7 +311,7 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'H',
         kind: EngineKind::JDownloader,
         name: "JDownloader 2",
-        desc: "Java · 网盘/插件体系 · 近似 HTTP",
+        desc: "Java · DirectHTTP 探测/断点续传已接 · 插件待补",
         status: EngineStatus::Approx,
     },
     EngineDef {

@@ -65,6 +65,6 @@ pub use chunk::{
 pub use bytes_map::{BytesMapError, FileBytesMap, FileBytesMapView};
 
 pub use download_executor::{
-    DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport, HandleFreeOutcome,
-    ReqwestDownloadTransport,
+    DownloadObserver, DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport,
+    HandleFreeOutcome, NoopDownloadObserver, ReqwestDownloadTransport,
 };

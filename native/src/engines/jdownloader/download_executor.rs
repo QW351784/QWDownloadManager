@@ -66,6 +66,21 @@ pub trait DownloadTransport {
     fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError>;
 }
 
+/// `handleFree` 执行期进度/取消观察者；生产任务层用它把进度回写到任务表并响应暂停/停止。
+pub trait DownloadObserver {
+    fn on_progress(&self, current: i64, total: i64) {
+        let _ = (current, total);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
+pub struct NoopDownloadObserver;
+
+impl DownloadObserver for NoopDownloadObserver {}
+
 /// 生产实现：reqwest 阻塞客户端（自动跟随重定向，仅设置连接超时，不限制总下载时长）。
 pub struct ReqwestDownloadTransport {
     client: reqwest::blocking::Client,
@@ -210,13 +225,34 @@ impl DirectHttp {
 
     /// 对应 `handleFree` 的完整阻塞执行：探测（`requestFileInformation`）→
     /// `prepare_download_plan` → openDownload 循环 → 写 `.part` → 完成 rename。
-    #[allow(clippy::too_many_arguments)]
     pub fn handle_free<P: ProbeTransport, D: DownloadTransport>(
         &mut self,
         link: &mut DownloadLink,
         probe_transport: &P,
         download_transport: &D,
         output_path: &Path,
+    ) -> Result<HandleFreeOutcome, PluginException> {
+        self.handle_free_with_observer(
+            link,
+            probe_transport,
+            download_transport,
+            output_path,
+            &NoopDownloadObserver,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_free_with_observer<
+        P: ProbeTransport,
+        D: DownloadTransport,
+        O: DownloadObserver + ?Sized,
+    >(
+        &mut self,
+        link: &mut DownloadLink,
+        probe_transport: &P,
+        download_transport: &D,
+        output_path: &Path,
+        observer: &O,
     ) -> Result<HandleFreeOutcome, PluginException> {
         let probe_status = self.probe_request_file_information(link, probe_transport)?;
         if probe_status == AvailableStatus::Uncheckable {
@@ -485,9 +521,30 @@ impl DirectHttp {
             }
             let mut chunk_range = ChunkRange::from_start(offset)
                 .map_err(|_| PluginException::new(link_status::ERROR_PLUGIN_DEFECT))?;
+            let progress_total = match (status, response_range) {
+                (Some(206), Some(range)) if range[2] >= 0 => range[2],
+                _ if content_length >= 0 => content_length,
+                _ => link.get_verified_file_size(),
+            };
+            let progress_total = if progress_total > 0 {
+                progress_total
+            } else {
+                0
+            };
+            observer.on_progress(offset, progress_total);
             let mut buffer = vec![0u8; DOWNLOAD_BUFFER_SIZE];
             let mut stream_error: Option<String> = None;
             loop {
+                if observer.is_cancelled() {
+                    let _ = file.flush();
+                    let current = offset + chunk_range.loaded();
+                    link.set_download_current(current);
+                    link.set_download_current_raw(current);
+                    return Err(PluginException::with_message(
+                        link_status::ERROR_RETRY,
+                        "cancelled",
+                    ));
+                }
                 match body.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(read) => {
@@ -501,6 +558,7 @@ impl DirectHttp {
                         let current = offset + chunk_range.loaded();
                         link.set_download_current(current);
                         link.set_download_current_raw(current);
+                        observer.on_progress(current, progress_total);
                     }
                     Err(error) => {
                         stream_error = Some(error.to_string());
@@ -590,6 +648,7 @@ impl DirectHttp {
             if link.get_download_size() <= 0 {
                 link.set_download_size(total_written);
             }
+            observer.on_progress(total_written, total_written);
             return Ok(HandleFreeOutcome {
                 output_path: output_path.to_path_buf(),
                 final_status: AvailableStatus::True,
@@ -717,6 +776,106 @@ mod tests {
         let mut link = DownloadLink::new("file.bin", url, "dl.example.com");
         link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
         link
+    }
+
+    struct FlagObserver {
+        cancelled: std::sync::atomic::AtomicBool,
+    }
+
+    impl DownloadObserver for FlagObserver {
+        fn is_cancelled(&self) -> bool {
+            self.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn handle_free_observer_cancellation_preserves_part_for_resume() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let output = temp_output("cancel");
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5")],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let observer = FlagObserver {
+            cancelled: std::sync::atomic::AtomicBool::new(true),
+        };
+        let error = plugin
+            .handle_free_with_observer(&mut link, &probe, &download, &output, &observer)
+            .unwrap_err();
+        assert_eq!(
+            error.link_status.error_message.as_deref(),
+            Some("cancelled")
+        );
+        assert!(!output.exists());
+        assert!(short_part_path(&output).exists());
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn reqwest_transports_download_from_local_http_server() {
+        use std::io::{BufRead, BufReader, Write as IoWrite};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let server = thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !stop_thread.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                break;
+                            }
+                            if line == "\r\n" {
+                                break;
+                            }
+                        }
+                        let body = b"hello world";
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"local.bin\"\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link(&format!("http://{addr}/file.bin"));
+        let output = temp_output("local-http");
+        let probe = super::super::probe_executor::ReqwestProbeTransport::new().unwrap();
+        let download = ReqwestDownloadTransport::new().unwrap();
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+        assert_eq!(outcome.total_bytes, 11);
+        assert_eq!(fs::read(&output).unwrap(), b"hello world");
+        assert_eq!(link.get_final_file_name(), Some("local.bin"));
+        let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 
     #[test]

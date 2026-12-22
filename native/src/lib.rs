@@ -3689,7 +3689,148 @@ fn run_risuko_media_task(eng: Arc<Engine>, t: Arc<Task>) {
     }
 }
 
+struct JDownloaderTaskObserver<'a> {
+    task: &'a Task,
+    started: Instant,
+}
+
+impl engines::jdownloader::DownloadObserver for JDownloaderTaskObserver<'_> {
+    fn on_progress(&self, current: i64, total: i64) {
+        if total > 0 {
+            self.task.total.store(total as u64, Ordering::Relaxed);
+        }
+        let current = current.max(0) as u64;
+        self.task.done.store(current, Ordering::Relaxed);
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let speed = if elapsed > 0.05 {
+            (current as f64 / elapsed) as u64
+        } else {
+            0
+        };
+        self.task.speed.store(speed, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.task.stop.load(Ordering::Relaxed) || self.task.pause.load(Ordering::Relaxed)
+    }
+}
+
+/// JDownloader 2 执行层接入：`DirectHttp::probe_request_file_information` +
+/// `handle_free_with_observer` 跑完整探测、断点续传与 `.part` → 成品 rename。
+fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
+    use engines::jdownloader::{
+        DirectHttp, DownloadLink, PropertyValue, ReqwestDownloadTransport, ReqwestProbeTransport,
+        PROPERTY_COOKIES, PROPERTY_HEADERS, PROPERTY_REQUEST_TYPE,
+    };
+
+    let profile = engines::profile_for(&t.engine);
+    let host = url::Url::parse(&t.url)
+        .ok()
+        .and_then(|url| url.host_str().map(ToString::to_string))
+        .unwrap_or_default();
+    let mut link = DownloadLink::new(&t.name, &t.url, host);
+    let request_options = task_request_options(&t);
+    let mut headers: Vec<(String, String)> = request_options
+        .headers
+        .clone()
+        .map(|map| map.into_iter().collect())
+        .unwrap_or_default();
+    if request_options.username.is_some() || request_options.password.is_some() {
+        let raw = format!(
+            "{}:{}",
+            request_options.username.clone().unwrap_or_default(),
+            request_options.password.clone().unwrap_or_default()
+        );
+        let token =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw.as_bytes());
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+        headers.push(("Authorization".to_string(), format!("Basic {token}")));
+    }
+    if !headers.is_empty() {
+        link.set_pairs_property(PROPERTY_HEADERS, headers);
+    }
+    if let Some(cookie) = &request_options.cookie {
+        link.set_property(PROPERTY_COOKIES, PropertyValue::Str(cookie.clone()));
+    }
+    let raw_options = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&raw_options) {
+        if let Some(post) = object.get("post").and_then(|value| value.as_str()) {
+            link.set_property("post", PropertyValue::Str(post.to_string()));
+        }
+        if let Some(request_type) = object.get("requestType").and_then(|value| value.as_str()) {
+            let request_type = request_type.trim().to_ascii_uppercase();
+            if matches!(request_type.as_str(), "GET" | "HEAD" | "POST") {
+                link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str(request_type));
+            }
+        }
+    }
+
+    let output_path = PathBuf::from(&t.dir).join(&t.name);
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let probe_transport = match ReqwestProbeTransport::new() {
+        Ok(transport) => transport,
+        Err(error) => {
+            fail_task(&eng, &t, format!("JDownloader 传输初始化失败: {error}"));
+            return;
+        }
+    };
+    let download_transport = match ReqwestDownloadTransport::new() {
+        Ok(transport) => transport,
+        Err(error) => {
+            fail_task(&eng, &t, format!("JDownloader 下载传输初始化失败: {error}"));
+            return;
+        }
+    };
+    let _ = profile.max_conns;
+    let observer = JDownloaderTaskObserver {
+        task: &t,
+        started: Instant::now(),
+    };
+    let mut plugin = DirectHttp::default();
+    let result = plugin.handle_free_with_observer(
+        &mut link,
+        &probe_transport,
+        &download_transport,
+        &output_path,
+        &observer,
+    );
+    t.speed.store(0, Ordering::Relaxed);
+    match result {
+        Ok(outcome) => {
+            t.total.store(outcome.total_bytes as u64, Ordering::Relaxed);
+            t.done.store(outcome.total_bytes as u64, Ordering::Relaxed);
+            t.status.store(3, Ordering::Relaxed);
+            eng.save(&t);
+        }
+        Err(error) => {
+            if t.stop.load(Ordering::Relaxed) {
+                t.status.store(5, Ordering::Relaxed);
+                eng.save(&t);
+            } else if t.pause.load(Ordering::Relaxed)
+                || error.link_status.error_message.as_deref() == Some("cancelled")
+            {
+                t.status.store(2, Ordering::Relaxed);
+                eng.save(&t);
+            } else {
+                fail_task(&eng, &t, error.to_string());
+            }
+        }
+    }
+}
+
 fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
+    if t.engine == "jdownloader" && t.kind != "video" {
+        run_jdownloader_task(eng, t);
+        return;
+    }
     if t.engine == "gopeed" && t.kind != "video" {
         run_gopeed_task(eng, t);
         return;
@@ -6995,6 +7136,105 @@ mod tests {
         assert!(!download_dir.join(".qwget-ab").join("1.json").exists());
         let got = std::fs::read(download_dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_jdownloader_engine_task() {
+        let body: Vec<u8> = (0..(1024 * 1024u32)).map(|i| (i % 241) as u8).collect();
+        let (addr, stop, th) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-jd-task-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{addr}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file.bin",
+            4,
+            "http",
+            "jdownloader",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        run_jdownloader_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "jdownloader task failed: {error}");
+        assert_eq!(task.done.load(Ordering::Relaxed), body.len() as u64);
+        let got = std::fs::read(download_dir.join("file.bin")).unwrap();
+        assert_eq!(got, body);
+        assert!(!download_dir.join("file.bin.part").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_jdownloader_pause_and_resume_keeps_partial() {
+        let body: Vec<u8> = (0..(512 * 1024u32)).map(|i| (i % 233) as u8).collect();
+        let (addr, stop, th) =
+            spawn_range_test_server(body.clone(), Some((16 * 1024, Duration::from_millis(15))));
+        let root = std::env::temp_dir().join(format!("qwget-jd-pause-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{addr}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file.bin",
+            2,
+            "http",
+            "jdownloader",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        task.status.store(1, Ordering::Relaxed);
+        let eng_thread = eng.clone();
+        let task_thread = task.clone();
+        let runner = thread::spawn(move || {
+            run_jdownloader_task(eng_thread, task_thread);
+        });
+        let mut observed_progress = 0u64;
+        for _ in 0..200 {
+            thread::sleep(Duration::from_millis(20));
+            observed_progress = task.done.load(Ordering::Relaxed);
+            if observed_progress > 0 {
+                break;
+            }
+        }
+        assert!(observed_progress > 0, "download did not make progress");
+        task.pause.store(true, Ordering::Relaxed);
+        let _ = runner.join();
+        assert_eq!(task.status.load(Ordering::Relaxed), 2);
+        let part = download_dir.join("file.bin.part");
+        assert!(part.exists(), "paused download should keep .part");
+        let partial_len = std::fs::metadata(&part).unwrap().len();
+        assert!(partial_len > 0 && partial_len < body.len() as u64);
+
+        // 恢复：同一任务从 .part 发 Range 继续，完成后 rename 并删除 .part。
+        task.pause.store(false, Ordering::Relaxed);
+        task.stop.store(false, Ordering::Relaxed);
+        task.status.store(1, Ordering::Relaxed);
+        run_jdownloader_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "resumed jdownloader task failed: {error}");
+        assert_eq!(task.done.load(Ordering::Relaxed), body.len() as u64);
+        assert_eq!(std::fs::read(download_dir.join("file.bin")).unwrap(), body);
+        assert!(!part.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
