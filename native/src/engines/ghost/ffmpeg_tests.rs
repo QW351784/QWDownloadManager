@@ -372,6 +372,7 @@ fn set_time_range_updates_name_and_size() {
 
     task.set_time_range(3, 6);
     assert!(task.is_trimmed());
+    assert!(task.video_step.http.is_range_step);
     assert_eq!(task.name(), "v [00m03s-00m06s].mp4");
     assert!(task.file_size() > 0 && task.file_size() < mp4.len() as u64);
     assert!(task
@@ -825,8 +826,14 @@ fn ffmpeg_config_json_normalizes_paths_and_roundtrips() {
         .install_folder
         .ends_with("GhostDownloader/custom/ffmpeg"));
 
-    let parsed = parse_ffmpeg_config_json(r#"{"install_folder":"/opt/qw-ffmpeg"}"#);
-    assert_eq!(parsed.install_folder, PathBuf::from("/opt/qw-ffmpeg"));
+    let absolute = if cfg!(windows) {
+        r"C:\opt\qw-ffmpeg"
+    } else {
+        "/opt/qw-ffmpeg"
+    };
+    let payload = serde_json::json!({ "install_folder": absolute }).to_string();
+    let parsed = parse_ffmpeg_config_json(&payload);
+    assert_eq!(parsed.install_folder, PathBuf::from(absolute));
     let json = ffmpeg_config_to_json(&parsed);
     assert_eq!(parse_ffmpeg_config_json(&json), parsed);
 

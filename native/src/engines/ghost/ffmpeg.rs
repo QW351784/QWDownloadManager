@@ -588,7 +588,10 @@ impl FFmpegResourceStep {
         header_data: Vec<u8>,
         container_index: Option<ContainerIndex>,
     ) -> Self {
-        let http = build_step(step_index, url, options, file);
+        let mut http = build_step(step_index, url, options, file);
+        // 对应上游 `isinstance(self.task, HttpTask)` 检查：FFmpeg 资源步骤不属于 HttpTask，
+        // 即使单分片也要发 Range 并按未知远端总长度校验 206，截取片段时不能请求整文件。
+        http.is_range_step = true;
         Self {
             http,
             role: role.to_string(),
