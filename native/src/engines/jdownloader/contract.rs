@@ -228,6 +228,8 @@ pub enum PropertyValue {
     Bool(bool),
     Int(i64),
     Str(String),
+    StringSet(std::collections::HashSet<String>),
+    Pairs(Vec<(String, String)>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -240,6 +242,11 @@ pub struct DownloadLink {
     pub referrer_url: Option<String>,
     pub final_file_name: Option<String>,
     pub available_status: AvailableStatus,
+    pub download_size: i64,
+    pub verified_file_size: i64,
+    pub download_current: i64,
+    pub download_current_raw: i64,
+    pub chunks_progress: Option<Vec<i64>>,
     pub properties: HashMap<String, PropertyValue>,
 }
 
@@ -255,8 +262,53 @@ impl DownloadLink {
             referrer_url: None,
             final_file_name: None,
             available_status: AvailableStatus::Unchecked,
+            download_size: -1,
+            verified_file_size: -1,
+            download_current: 0,
+            download_current_raw: 0,
+            chunks_progress: None,
             properties: HashMap::new(),
         }
+    }
+
+    pub fn get_download_size(&self) -> i64 {
+        self.download_size
+    }
+
+    pub fn set_download_size(&mut self, value: i64) {
+        self.download_size = value;
+    }
+
+    pub fn get_verified_file_size(&self) -> i64 {
+        self.verified_file_size
+    }
+
+    pub fn set_verified_file_size(&mut self, value: i64) {
+        self.verified_file_size = value;
+    }
+
+    pub fn get_download_current(&self) -> i64 {
+        self.download_current
+    }
+
+    pub fn set_download_current(&mut self, value: i64) {
+        self.download_current = value;
+    }
+
+    pub fn get_download_current_raw(&self) -> i64 {
+        self.download_current_raw
+    }
+
+    pub fn set_download_current_raw(&mut self, value: i64) {
+        self.download_current_raw = value;
+    }
+
+    pub fn get_chunks_progress(&self) -> Option<&[i64]> {
+        self.chunks_progress.as_deref()
+    }
+
+    pub fn set_chunks_progress(&mut self, value: Option<Vec<i64>>) {
+        self.chunks_progress = value;
     }
 
     pub fn get_download_url(&self) -> &str {
@@ -316,6 +368,34 @@ impl DownloadLink {
             Some(PropertyValue::Str(value)) => Some(value.clone()),
             _ => default.map(str::to_string),
         }
+    }
+
+    pub fn get_string_set_property(&self, key: &str) -> Option<std::collections::HashSet<String>> {
+        match self.properties.get(key) {
+            Some(PropertyValue::StringSet(values)) => Some(values.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn set_string_set_property(
+        &mut self,
+        key: impl Into<String>,
+        values: std::collections::HashSet<String>,
+    ) {
+        self.properties
+            .insert(key.into(), PropertyValue::StringSet(values));
+    }
+
+    pub fn get_pairs_property(&self, key: &str) -> Option<Vec<(String, String)>> {
+        match self.properties.get(key) {
+            Some(PropertyValue::Pairs(values)) => Some(values.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn set_pairs_property(&mut self, key: impl Into<String>, values: Vec<(String, String)>) {
+        self.properties
+            .insert(key.into(), PropertyValue::Pairs(values));
     }
 
     pub fn get_boolean_property(&self, key: &str, default: bool) -> bool {

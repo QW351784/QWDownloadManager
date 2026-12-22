@@ -5,9 +5,13 @@
 //! 未移植（需要网络/Browser/账号/GUI 基础设施）：handleFree 的完整请求重试链、验证码/Cloudflare 处理、
 //! 下载接口与 HDS/HLS 分支、插件配置面板。
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
 use super::contract::{
     link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin,
-    HostPluginDescriptor, PluginException, HOST_PLUGIN_INTERFACE_VERSION,
+    HostPluginDescriptor, PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
 };
 
 pub const ENDINGS: &str = "\\.(jdeatme|3gp|7zip|7z|abr|ac3|ace|aiff|aifc|aif|ai|au|avi|avif|appimage|apk|azw3|azw|adf|asc|ape|bin|ass|bmp|bat|bz2|cbr|csv|cab|cbz|ccf|chm|cr2|cso|cue|cpio|cvd|c\\d{2,4}|chd|dta|deb|diz|divx|djvu|dlc|dmg|dms|doc|docx|dot|dx2|eps|epub|exe|ff|flv|flac|f4v|gsd|gif|gpg|gz|hqx|iwd|idx|iso|ipa|ipsw|java|jar|jpe?g|jp2|load|lha|lzh|m2ts|m4v|m4a|md5|midi?|mkv|mp2|mo3|mp3|mp4|mobi|mov|movie|mpeg|mpe|mpg|mpq|msi|msu|msp|mv|mws|nfo|npk|nfs|oga|ogg|ogm|ogv|otrkey|par2|pak|pkg|png|pdf|pptx?|ppsx?|ppz|pdb|pot|psd|ps|qt|rmvb|rm|rar|ra|rev|rnd|rpm|run|rsdf|reg|rtf|shnf|sh(?!tml)|ssa|smi|sig|sub|srt|snd|sfv|sfx|swf|swc|sid|sit|tar\\.(gz|bz2|xz)|tar|tgz|tiff?|ts|txt|viv|vivo|vob|vtt|webm|webp|wav|wad|wmv|wma|wpt|xla|xls|xpi|xtm|zeno|zip|[r-z]\\d{2}|_?[_a-z]{2}|\\d{1,4}(?=\\?|$|#|\"|\r|\n|;))";
@@ -41,6 +45,8 @@ pub const PROPERTY_LAST_REFERER: &str = "lastRefURL";
 pub const SSLTRUSTALL: &str = "SSLTRUSTALL";
 pub const SSLTRUSTALL_DEFAULT: bool = true;
 pub const IOEXCEPTIONS: &str = "IOEXCEPTIONS";
+/// 对应 `LinkCrawler.PROPERTY_AUTO_REFERER`。
+pub const PROPERTY_AUTO_REFERER: &str = "autoReferer";
 
 /// 运行时匹配模式：把 Java 前瞻/后顾改写成 Rust `regex` 可编译的等价消费写法。
 pub fn rust_url_pattern() -> String {
@@ -57,9 +63,22 @@ fn find_urls_pattern() -> &'static str {
 const FIND_URLS_PATTERN: &str =
     "((https?|ftp):((//)|(\\\\\\\\))+[\\w\\d:#@%/;$()~_?\\+-=\\\\\\.&]*)(\n|\r|$|<|\")";
 
+/// 对应 `applyRateLimits` 写入 Browser 全局请求间隔的规则。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateLimitRule {
+    pub host: String,
+    pub include_subdomain: bool,
+    /// 毫秒。
+    pub interval_ms: i32,
+}
+
+type SessionMap = HashMap<String, HashMap<String, PropertyValue>>;
+
 #[derive(Clone, Debug)]
 pub struct DirectHttp {
     descriptor: HostPluginDescriptor,
+    ssl_trust_all: bool,
+    custom_download_url: Option<String>,
 }
 
 impl Default for DirectHttp {
@@ -68,8 +87,44 @@ impl Default for DirectHttp {
     }
 }
 
+fn session_map() -> &'static Mutex<SessionMap> {
+    static SESSION_MAP: OnceLock<Mutex<SessionMap>> = OnceLock::new();
+    SESSION_MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 近似 `System.nanoTime()`：进程内单调时钟纳秒数，仅用于 `bpCfBgj` 防缓存参数。
+pub fn current_nano_time() -> u128 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos()
+}
+
+fn header_key(map: &HashMap<String, String>, name: &str) -> Option<String> {
+    map.keys()
+        .find(|key| key.eq_ignore_ascii_case(name))
+        .cloned()
+}
+
+fn header_has(map: &HashMap<String, String>, name: &str) -> bool {
+    header_key(map, name).is_some()
+}
+
+fn header_get(map: &HashMap<String, String>, name: &str) -> Option<String> {
+    header_key(map, name).and_then(|key| map.get(&key).cloned())
+}
+
+fn set_header(map: &mut HashMap<String, String>, name: &str, value: impl Into<String>) {
+    if let Some(existing) = header_key(map, name) {
+        map.remove(&existing);
+    }
+    map.insert(name.to_string(), value.into());
+}
+
 impl DirectHttp {
     pub fn new() -> Self {
+        Self::new_with_ssl_trust_all(SSLTRUSTALL_DEFAULT)
+    }
+
+    pub fn new_with_ssl_trust_all(ssl_trust_all: bool) -> Self {
         Self {
             descriptor: HostPluginDescriptor {
                 names: vec!["DirectHTTP".to_string(), "http links".to_string()],
@@ -80,7 +135,285 @@ impl DirectHttp {
                 interface_version: HOST_PLUGIN_INTERFACE_VERSION,
                 revision: "$Revision$".to_string(),
             },
+            ssl_trust_all,
+            custom_download_url: None,
         }
+    }
+
+    /// 对应 `isSSLTrustALL()`；配置层可写入 `SSLTRUSTALL`（默认 true）。
+    pub fn is_ssl_trust_all(&self) -> bool {
+        self.ssl_trust_all
+    }
+
+    pub fn set_ssl_trust_all(&mut self, value: bool) {
+        self.ssl_trust_all = value;
+    }
+
+    /// 对应 `correctDownloadLink(DownloadLink)`。
+    pub fn correct_download_link(&self, link: &mut DownloadLink) {
+        let corrected = Self::correct_download_url(link.get_download_url());
+        link.set_url_download(corrected);
+    }
+
+    pub fn get_agb_link(&self) -> &'static str {
+        ""
+    }
+
+    /// 对应 `setDownloadURL(String, DownloadLink)`。
+    pub fn set_download_url(
+        &mut self,
+        new_url: &str,
+        link: Option<&mut DownloadLink>,
+    ) -> Result<(), PluginException> {
+        if let Some(link) = link {
+            if link.get_download_url() != new_url {
+                let parsed = url::Url::parse(new_url).map_err(|_| {
+                    PluginException::with_message(
+                        link_status::ERROR_FATAL,
+                        format!("invalid url:{new_url}"),
+                    )
+                })?;
+                // 对应 `new URL(newURL).getFile()` 为空判断：`scheme://host` 无路径/查询（忽略 fragment）时无效；
+                // 末尾 `/` 在 Java URL.getFile() 中为 "/"（非空），视为有效。
+                let after_authority = new_url
+                    .split_once("://")
+                    .map(|(_, rest)| rest)
+                    .unwrap_or(new_url);
+                let has_file = after_authority
+                    .find(['/', '?'])
+                    .is_some_and(|index| index > 0);
+                if !has_file {
+                    return Err(PluginException::with_message(
+                        link_status::ERROR_FATAL,
+                        format!("invalid url:{new_url}"),
+                    ));
+                }
+                link.set_url_download(new_url);
+                self.custom_download_url = None;
+                return Ok(());
+            }
+        }
+        self.custom_download_url = Some(new_url.to_string());
+        Ok(())
+    }
+
+    pub fn has_custom_download_url(&self) -> bool {
+        self.custom_download_url.is_some()
+    }
+
+    /// 对应 `getDownloadURL(DownloadLink)`：优先插件级自定义 URL，并给 `bpCfBgj` 链接追加防缓存参数。
+    pub fn get_download_url(&self, link: &DownloadLink) -> Result<String, PluginException> {
+        let mut url = self
+            .custom_download_url
+            .clone()
+            .unwrap_or_else(|| link.get_download_url().to_string());
+        if link.get_property(BYPASS_CLOUDFLARE_BGJ).is_some() {
+            let mut parsed = url::Url::parse(&url).map_err(|error| {
+                PluginException::with_message(
+                    link_status::ERROR_FATAL,
+                    format!("invalid url:{url}: {error}"),
+                )
+            })?;
+            parsed
+                .query_pairs_mut()
+                .append_pair("bpcfbgj", &current_nano_time().to_string());
+            url = parsed.to_string();
+        }
+        Ok(url)
+    }
+
+    /// 对应 `getMaxChunks(DownloadLink, Set<String>, int)`。
+    pub fn get_max_chunks(
+        &self,
+        _link: &DownloadLink,
+        _option_set: Option<&HashSet<String>>,
+        chunks: i32,
+    ) -> i32 {
+        chunks
+    }
+
+    /// 对应 `isResumable(DownloadLink, Set<String>, boolean)`。
+    pub fn is_resumable(
+        &self,
+        _link: &DownloadLink,
+        _option_set: Option<&HashSet<String>>,
+        resume: bool,
+    ) -> bool {
+        resume
+    }
+
+    /// 对应 `isPreferHeadRequest(Set<String>)`：null 集合不启用 HEAD。
+    pub fn is_prefer_head_request(option_set: Option<&HashSet<String>>) -> bool {
+        option_set.is_some_and(|set| !set.contains(PROPERTY_AVOID_HEAD_REQUEST))
+    }
+
+    /// 对应 `setPreferHeadRequest(Set<String>, boolean)`。
+    pub fn set_prefer_head_request(option_set: Option<&mut HashSet<String>>, prefer: bool) {
+        if let Some(set) = option_set {
+            if prefer {
+                set.remove(PROPERTY_AVOID_HEAD_REQUEST);
+            } else {
+                set.insert(PROPERTY_AVOID_HEAD_REQUEST.to_string());
+            }
+        }
+    }
+
+    /// 对应 `getOptionSet(DownloadLink)`：不存在时创建空集合写回 link。
+    pub fn get_option_set(link: &mut DownloadLink) -> HashSet<String> {
+        match link.get_property(PROPERTY_OPTION_SET) {
+            Some(PropertyValue::StringSet(values)) => values.clone(),
+            _ => {
+                let values = HashSet::new();
+                link.set_string_set_property(PROPERTY_OPTION_SET, values.clone());
+                values
+            }
+        }
+    }
+
+    pub fn get_possible_url_params(link: &DownloadLink) -> Option<String> {
+        link.get_string_property(POSSIBLE_URLPARAM, None)
+    }
+
+    /// 对应 `retryConnection(DownloadLink, URLConnectionAdapter)` 的状态码判定。
+    /// `verify_downloadable` 对应 `verifyDownloadableContent(null, con)` 的布尔结果。
+    pub fn retry_connection(
+        link: &DownloadLink,
+        status: u16,
+        is_head: bool,
+        verify_downloadable: Option<bool>,
+    ) -> bool {
+        let has_possible_params = Self::get_possible_url_params(link).is_some();
+        match status {
+            200 => is_head && verify_downloadable == Some(false),
+            400 | 401 | 403 | 404 | 410 | 470 => has_possible_params || is_head,
+            500 => has_possible_params,
+            _ => false,
+        }
+    }
+
+    /// 对应 `applyRateLimits(DownloadLink, Browser)` 需要下发的全局间隔规则。
+    pub fn apply_rate_limits(&self, link: &DownloadLink) -> Vec<RateLimitRule> {
+        let mut rules = Vec::new();
+        let tld_limit = link.get_integer_property(PROPERTY_RATE_LIMIT_TLD, -1);
+        if tld_limit > 0 {
+            if let Some(host) = Self::site_host(link.get_plugin_pattern_matcher(), false) {
+                rules.push(RateLimitRule {
+                    host,
+                    include_subdomain: false,
+                    interval_ms: tld_limit,
+                });
+            }
+        }
+        let limit = link.get_integer_property(PROPERTY_RATE_LIMIT, -1);
+        if limit > 0 {
+            if let Some(host) = Self::site_host(link.get_plugin_pattern_matcher(), true) {
+                rules.push(RateLimitRule {
+                    host,
+                    include_subdomain: true,
+                    interval_ms: limit,
+                });
+            }
+        }
+        rules
+    }
+
+    /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。
+    /// 返回待写入请求头的键值（自定义头、Cookie、Referer、Origin）。
+    pub fn build_request_headers(
+        &self,
+        link: &DownloadLink,
+        option_set: Option<&HashSet<String>>,
+    ) -> HashMap<String, String> {
+        let mut headers = HashMap::new();
+        if let Some(custom) = link.get_pairs_property(PROPERTY_HEADERS) {
+            for (name, value) in custom {
+                if !name.is_empty() {
+                    set_header(&mut headers, &name, value);
+                }
+            }
+        }
+        if let Some(cookie) = link.get_string_property(PROPERTY_COOKIES, None) {
+            if !cookie.is_empty() {
+                set_header(&mut headers, "Cookie", cookie);
+            }
+        }
+        let effective_url = self
+            .custom_download_url
+            .clone()
+            .unwrap_or_else(|| link.get_download_url().to_string());
+        let mut referer = Self::get_referer_url(link);
+        if referer.is_none() {
+            let disabled = option_set.is_some_and(|set| {
+                set.contains(&format!("{PROPERTY_DISABLE_PREFIX}{PROPERTY_AUTO_REFERER}"))
+            });
+            if !disabled {
+                let auto = link.get_string_property(PROPERTY_AUTO_REFERER, None);
+                if Self::is_valid_referer(auto.as_deref()) {
+                    referer = auto;
+                }
+            }
+        }
+        let self_referer = option_set
+            .is_some_and(|set| set.contains(&format!("{PROPERTY_ENABLE_PREFIX}selfReferer")));
+        if self_referer {
+            referer = Some(effective_url.clone());
+        }
+        if let Some(referer) = referer {
+            set_header(&mut headers, "Referer", referer);
+        } else if effective_url.contains("sites.google.com") {
+            // 对应 downloadWorkaround：Google Sites 校验 Referer。
+            set_header(&mut headers, "Referer", "https://sites.google.com");
+        }
+        if link.get_property("allowOrigin").is_some() {
+            let origin = header_get(&headers, "Referer")
+                .and_then(|referer| url::Url::parse(&referer).ok())
+                .and_then(|url| {
+                    url.host_str()
+                        .map(|host| format!("{}://{}", url.scheme(), host))
+                })
+                .unwrap_or_else(|| "*".to_string());
+            set_header(&mut headers, "Origin", origin);
+        }
+        headers
+    }
+
+    /// 对应 `getSessionValue(DownloadLink, String, Class, T)`。
+    pub fn get_session_value(&self, link: &DownloadLink, key: &str) -> Option<PropertyValue> {
+        let host = self.get_host(link, None, true);
+        session_map()
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&host).and_then(|values| values.get(key).cloned()))
+    }
+
+    /// 对应 `putSessionValue(DownloadLink, String, Object)`；key 为 None 时清空该 host。
+    pub fn put_session_value(
+        &self,
+        link: &DownloadLink,
+        key: Option<&str>,
+        value: Option<PropertyValue>,
+    ) {
+        let host = self.get_host(link, None, true);
+        if let Ok(mut map) = session_map().lock() {
+            match key {
+                None => {
+                    map.remove(&host);
+                }
+                Some(key) => {
+                    let values = map.entry(host).or_default();
+                    if let Some(value) = value {
+                        values.insert(key.to_string(), value);
+                    } else {
+                        values.remove(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 对应 `reset()`：清空插件级 `customDownloadURL`。
+    pub fn reset_direct_http(&mut self) {
+        self.custom_download_url = None;
     }
 
     pub fn create_url_for_this_plugin(url: Option<&str>) -> Option<String> {
@@ -196,22 +529,22 @@ impl DirectHttp {
         candidates.into_iter().flatten().next()
     }
 
+    /// 对应 `Browser.getHost(url, includeSubdomain)` 的无 PSL 保守实现：
+    /// includeSubdomain=true 返回完整小写 host；false 返回末两段（IP 原样）。
     pub fn site_host(url: &str, include_subdomain: bool) -> Option<String> {
         let parsed = url::Url::parse(url).ok()?;
         let host = parsed.host_str()?.to_ascii_lowercase();
         if include_subdomain {
-            Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
+            return Some(host);
+        }
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return Some(host);
+        }
+        let parts: Vec<&str> = host.split('.').collect();
+        if parts.len() <= 2 {
+            Some(host)
         } else {
-            // 无公共后缀表时的保守回退：取最后两段；IP 原样返回。
-            if host.parse::<std::net::IpAddr>().is_ok() {
-                return Some(host);
-            }
-            let parts: Vec<&str> = host.split('.').collect();
-            if parts.len() <= 2 {
-                Some(host)
-            } else {
-                Some(parts[parts.len() - 2..].join("."))
-            }
+            Some(parts[parts.len() - 2..].join("."))
         }
     }
 
@@ -284,11 +617,15 @@ impl HostPlugin for DirectHttp {
         ))
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.reset_direct_http();
+    }
 
     fn reset_download_link(&mut self, link: &mut DownloadLink) {
-        // 上游先 getOptionSet + setPreferHeadRequest(true) 清掉 avoid-head，随后移除整个 optionSet；
-        // 可观察结果等价于直接清空该属性。
+        let mut options = Self::get_option_set(link);
+        Self::set_prefer_head_request(Some(&mut options), true);
+        link.set_string_set_property(PROPERTY_OPTION_SET, options);
+        self.put_session_value(link, None, None);
         link.remove_property(IOEXCEPTIONS);
         link.remove_property(NORESUME);
         link.remove_property(NOCHUNKS);
@@ -339,6 +676,9 @@ impl HostPlugin for DirectHttp {
             .get_content_url()
             .unwrap_or_else(|| link.get_plugin_pattern_matcher());
         if let Some(host) = Self::site_host(source, include_subdomain) {
+            if include_subdomain {
+                return host.strip_prefix("www.").unwrap_or(&host).to_string();
+            }
             return host;
         }
         if !link.get_host().is_empty() {
@@ -615,5 +955,206 @@ mod tests {
             plugin.get_mirror_id(&link),
             link.get_string_property("mirrorID", None)
         );
+    }
+}
+
+#[cfg(test)]
+mod runtime_behavior_tests {
+    use super::*;
+
+    #[test]
+    fn direct_http_correct_link_and_plugin_url_overrides() {
+        let mut plugin = DirectHttp::new();
+        assert!(plugin.is_ssl_trust_all());
+        assert_eq!(plugin.get_agb_link(), "");
+        assert!(plugin.has_custom_download_url() == false);
+        plugin.set_ssl_trust_all(false);
+        assert!(!plugin.is_ssl_trust_all());
+
+        let mut link = DownloadLink::new("a", "httpviajd://e.example/a.zip", "e.example");
+        plugin.correct_download_link(&mut link);
+        assert_eq!(link.get_download_url(), "http://e.example/a.zip");
+
+        let other = DownloadLink::new("b", "https://e.example/b.zip", "e.example");
+        plugin
+            .set_download_url("https://cdn.example/redirect/b.zip", Some(&mut link))
+            .unwrap();
+        assert_eq!(
+            link.get_download_url(),
+            "https://cdn.example/redirect/b.zip"
+        );
+        assert!(!plugin.has_custom_download_url());
+        assert_eq!(
+            plugin.get_download_url(&other).unwrap(),
+            "https://e.example/b.zip"
+        );
+
+        plugin
+            .set_download_url("https://cdn.example/redirect/b.zip", Some(&mut link))
+            .unwrap();
+        assert!(plugin.has_custom_download_url());
+        assert_eq!(
+            plugin.get_download_url(&other).unwrap(),
+            "https://cdn.example/redirect/b.zip"
+        );
+        plugin
+            .set_download_url("ftp://files.example/", Some(&mut link))
+            .unwrap();
+        plugin
+            .set_download_url("https://files.example/valid.bin", Some(&mut link))
+            .unwrap();
+        assert_eq!(link.get_download_url(), "https://files.example/valid.bin");
+        let err = plugin
+            .set_download_url("https://files.example", Some(&mut link))
+            .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("invalid url:https://files.example"));
+        plugin.reset_direct_http();
+        assert!(!plugin.has_custom_download_url());
+
+        let mut bypass = DownloadLink::new("c", "https://e.example/c.bin?x=1", "e.example");
+        bypass.set_property(BYPASS_CLOUDFLARE_BGJ, PropertyValue::Bool(true));
+        let url = plugin.get_download_url(&bypass).unwrap();
+        assert!(url.contains("bpcfbgj="), "url={url}");
+        assert!(url.contains("x=1"), "url={url}");
+    }
+
+    #[test]
+    fn direct_http_option_set_and_retry_connection_match_upstream() {
+        let mut link = DownloadLink::new("a", "https://e.example/a.bin", "e.example");
+        assert!(DirectHttp::get_option_set(&mut link).is_empty());
+        assert!(!DirectHttp::is_prefer_head_request(None));
+        let empty = HashSet::new();
+        assert!(DirectHttp::is_prefer_head_request(Some(&empty)));
+
+        let mut options = DirectHttp::get_option_set(&mut link);
+        DirectHttp::set_prefer_head_request(Some(&mut options), false);
+        assert!(options.contains(PROPERTY_AVOID_HEAD_REQUEST));
+        assert!(!DirectHttp::is_prefer_head_request(Some(&options)));
+        DirectHttp::set_prefer_head_request(Some(&mut options), true);
+        assert!(!options.contains(PROPERTY_AVOID_HEAD_REQUEST));
+        assert!(DirectHttp::is_prefer_head_request(Some(&options)));
+        link.set_string_set_property(PROPERTY_OPTION_SET, options);
+
+        assert!(DirectHttp::retry_connection(&link, 200, true, Some(false)));
+        assert!(!DirectHttp::retry_connection(
+            &link,
+            200,
+            false,
+            Some(false)
+        ));
+        assert!(!DirectHttp::retry_connection(&link, 200, true, Some(true)));
+        for status in [400, 401, 403, 404, 410, 470] {
+            assert!(DirectHttp::retry_connection(&link, status, true, None));
+            assert!(!DirectHttp::retry_connection(&link, status, false, None));
+        }
+        assert!(!DirectHttp::retry_connection(&link, 500, true, None));
+        link.set_property(POSSIBLE_URLPARAM, PropertyValue::Str("?x=1".to_string()));
+        for status in [400, 401, 403, 404, 410, 470, 500] {
+            assert!(DirectHttp::retry_connection(&link, status, false, None));
+        }
+        assert!(!DirectHttp::retry_connection(&link, 302, true, None));
+    }
+
+    #[test]
+    fn direct_http_rate_limits_and_session_values() {
+        let plugin = DirectHttp::new();
+        let mut link = DownloadLink::new(
+            "a",
+            "https://www.sub.example.com/path/a.bin",
+            "www.sub.example.com",
+        );
+        link.set_property(PROPERTY_RATE_LIMIT_TLD, PropertyValue::Int(1500));
+        link.set_property(PROPERTY_RATE_LIMIT, PropertyValue::Int(500));
+        let rules = plugin.apply_rate_limits(&link);
+        assert_eq!(
+            rules,
+            vec![
+                RateLimitRule {
+                    host: "example.com".to_string(),
+                    include_subdomain: false,
+                    interval_ms: 1500,
+                },
+                RateLimitRule {
+                    host: "www.sub.example.com".to_string(),
+                    include_subdomain: true,
+                    interval_ms: 500,
+                },
+            ]
+        );
+
+        assert!(plugin.get_session_value(&link, "trust").is_none());
+        plugin.put_session_value(
+            &link,
+            Some("trust"),
+            Some(PropertyValue::Str("head".to_string())),
+        );
+        assert_eq!(
+            plugin.get_session_value(&link, "trust"),
+            Some(PropertyValue::Str("head".to_string()))
+        );
+        let mut plugin2 = plugin.clone();
+        assert!(plugin2.get_session_value(&link, "trust").is_some());
+        plugin2.put_session_value(&link, None, None);
+        assert!(plugin.get_session_value(&link, "trust").is_none());
+    }
+
+    #[test]
+    fn direct_http_request_headers_merge_custom_cookie_referer_and_origin() {
+        let plugin = DirectHttp::new();
+        let mut link = DownloadLink::new("a", "https://cdn.example/a.bin", "cdn.example");
+        link.set_pairs_property(
+            PROPERTY_HEADERS,
+            vec![
+                ("User-Agent".to_string(), "DirectHTTP-test".to_string()),
+                ("X-Test".to_string(), "ok".to_string()),
+                (
+                    "referer".to_string(),
+                    "https://custom.example/page".to_string(),
+                ),
+            ],
+        );
+        link.set_property(
+            PROPERTY_COOKIES,
+            PropertyValue::Str("sid=abc; theme=dark".to_string()),
+        );
+        link.set_property(PROPERTY_LAST_REFERER, PropertyValue::Str("bad".to_string()));
+        link.set_property(
+            PROPERTY_AUTO_REFERER,
+            PropertyValue::Str("https://auto.example/".to_string()),
+        );
+        link.set_property("allowOrigin", PropertyValue::Bool(true));
+        let headers = plugin.build_request_headers(&link, None);
+        assert_eq!(headers.get("User-Agent").unwrap(), "DirectHTTP-test");
+        assert_eq!(headers.get("X-Test").unwrap(), "ok");
+        assert_eq!(headers.get("Cookie").unwrap(), "sid=abc; theme=dark");
+        // 自定义小写 referer 会被合法 autoReferer 覆盖，保持 Browser headers 大小写不敏感语义。
+        assert_eq!(headers.get("Referer").unwrap(), "https://auto.example/");
+        assert_eq!(headers.get("Origin").unwrap(), "https://auto.example");
+        assert!(!headers.keys().any(|key| key == "referer"));
+
+        let mut options = HashSet::new();
+        options.insert(format!("{PROPERTY_DISABLE_PREFIX}{PROPERTY_AUTO_REFERER}"));
+        let headers = plugin.build_request_headers(&link, Some(&options));
+        // 禁用 autoReferer 后不会再写入 Referer，但自定义小写 referer 仍保留并被 Origin 计算采用。
+        assert!(!headers.contains_key("Referer"));
+        assert_eq!(headers.get("Origin").unwrap(), "https://custom.example");
+
+        options.insert(format!("{PROPERTY_ENABLE_PREFIX}selfReferer"));
+        let headers = plugin.build_request_headers(&link, Some(&options));
+        assert_eq!(headers.get("Referer").unwrap(), "https://cdn.example/a.bin");
+        assert_eq!(headers.get("Origin").unwrap(), "https://cdn.example");
+
+        let mut google = DownloadLink::new(
+            "g",
+            "https://sites.google.com/view/page/a.bin",
+            "sites.google.com",
+        );
+        let headers = plugin.build_request_headers(&google, None);
+        assert_eq!(headers.get("Referer").unwrap(), "https://sites.google.com");
+        google.set_pairs_property(PROPERTY_HEADERS, Vec::new());
+        let headers = plugin.build_request_headers(&google, None);
+        assert_eq!(headers.get("Referer").unwrap(), "https://sites.google.com");
     }
 }
