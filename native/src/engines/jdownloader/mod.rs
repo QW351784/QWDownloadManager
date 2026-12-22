@@ -1,6 +1,8 @@
 //! JDownloader 2 引擎移植入口：先落 hoster 插件契约与 DirectHTTP 纯逻辑。
 //! 上游：https://github.com/mirror/jdownloader （GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
+pub mod bytes_map;
+pub mod chunk;
 pub mod connection;
 pub mod contract;
 pub mod direct_http;
@@ -54,3 +56,9 @@ pub use headers::{
 pub use probe_executor::{
     ProbeHttpResponse, ProbeTransport, ProbeTransportError, ReqwestProbeTransport,
 };
+
+pub use chunk::{
+    ChunkError, ChunkRange, ChunkRangeError, ChunkResponseCheck, ChunkValidationOutcome,
+};
+
+pub use bytes_map::{BytesMapError, FileBytesMap, FileBytesMapView};
