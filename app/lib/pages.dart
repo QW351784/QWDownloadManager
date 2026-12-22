@@ -2139,6 +2139,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 12),
+        const _FFmpegSection(),
+        const SizedBox(height: 12),
         const _M3u8Section(),
         const SizedBox(height: 12),
         const _GeneralDownloadSection(),
@@ -2193,6 +2195,183 @@ class _SettingsPageState extends State<SettingsPage> {
                     color: dark ? Colors.white54 : Colors.black45)),
           ],
         ),
+      ],
+    );
+  }
+}
+
+class _FFmpegSection extends StatefulWidget {
+  const _FFmpegSection();
+  @override
+  State<_FFmpegSection> createState() => _FFmpegSectionState();
+}
+
+class _FFmpegSectionState extends State<_FFmpegSection> {
+  Map<String, dynamic> _runtime = {};
+  bool _loaded = false;
+  bool _installing = false;
+  double _progress = 0;
+  String _installMsg = '';
+  Timer? _poll;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  void _load() {
+    final rs = QwBridge.instance.ffmpegRuntimeStatus();
+    if (rs['success'] == true) {
+      _runtime = Map<String, dynamic>.from(rs);
+    }
+    final st = QwBridge.instance.ffmpegInstallStatus();
+    if (st['success'] == true) {
+      if (st['installed'] != null) {
+        _runtime['installed'] = st['installed'] == true;
+        _runtime['path'] = st['path']?.toString() ?? '';
+        if (st['version'] != null) {
+          _runtime['version'] = st['version']?.toString() ?? '';
+        }
+      }
+      _progress = ((st['progress'] as num?)?.toDouble() ?? 0).clamp(0, 100);
+      _installMsg = st['message']?.toString() ?? '';
+      if (st['running'] == true) {
+        _installing = true;
+        _pollInstall();
+      }
+    }
+    _loaded = true;
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _install() {
+    final r = QwBridge.instance.ffmpegInstall();
+    if (r['success'] != true) {
+      _toast(r['message']?.toString() ?? '无法启动 FFmpeg 安装');
+      return;
+    }
+    setState(() {
+      _installing = true;
+      _progress = 0;
+      _installMsg = '正在获取最新版本...';
+    });
+    _pollInstall();
+  }
+
+  void _pollInstall() {
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(milliseconds: 450), (_) {
+      final st = QwBridge.instance.ffmpegInstallStatus();
+      if (!mounted || st['success'] != true) return;
+      setState(() {
+        _progress =
+            ((st['progress'] as num?)?.toDouble() ?? _progress).clamp(0, 100);
+        _installMsg = st['message']?.toString() ?? _installMsg;
+        if (st['installed'] != null) {
+          _runtime['installed'] = st['installed'] == true;
+          _runtime['path'] = st['path']?.toString() ?? '';
+          _runtime['version'] = st['version']?.toString() ?? '';
+        }
+        if (st['running'] != true) {
+          _installing = false;
+          _poll?.cancel();
+          if (st['finished'] == true && st['ok'] == false) {
+            _toast(_installMsg.isEmpty ? 'FFmpeg 安装失败' : _installMsg);
+          }
+        }
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_loaded) {
+      return const _Section(
+        title: 'FFmpeg 运行时（Ghost ffmpeg_pack）',
+        children: [Text('正在读取 FFmpeg 状态...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    final installed = _runtime['installed'] == true;
+    final runtimePath = _runtime['path']?.toString() ?? '';
+    final version = _runtime['version']?.toString() ?? '';
+    final folder = _runtime['install_folder']?.toString() ?? '';
+    final subtitle = installed && runtimePath.isNotEmpty
+        ? (version.isNotEmpty ? '$version · $runtimePath' : runtimePath)
+        : '音视频合并与裁剪需要 ffmpeg / ffprobe 运行时';
+    return _Section(
+      title: 'FFmpeg 运行时（Ghost ffmpeg_pack）',
+      children: [
+        Row(
+          children: [
+            Icon(
+                installed ? Icons.check_circle_rounded : Icons.download_rounded,
+                size: 18,
+                color: installed
+                    ? const Color(0xFF33C47A)
+                    : const Color(0xFF4B96FF)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(installed ? 'FFmpeg 已就绪' : 'FFmpeg 未安装',
+                      style: const TextStyle(
+                          fontSize: 12.5, fontWeight: FontWeight.w600)),
+                  Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 10,
+                          color: dark ? Colors.white38 : Colors.black38)),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: _installing ? null : _install,
+              child: Text(_installing
+                  ? '安装中 ${_progress.toStringAsFixed(0)}%'
+                  : (installed ? '重新安装' : '一键安装')),
+            ),
+          ],
+        ),
+        if (_installing) ...[
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: _progress > 0 ? _progress / 100 : null,
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+        if (_installMsg.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(_installMsg,
+              style: TextStyle(
+                  fontSize: 10.5,
+                  color: dark ? Colors.white54 : Colors.black45)),
+        ],
+        if (folder.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text('安装目录：$folder',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 10.5,
+                  color: dark ? Colors.white54 : Colors.black45)),
+        ],
       ],
     );
   }

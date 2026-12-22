@@ -5516,6 +5516,107 @@ pub extern "C" fn qw_ghost_m3u8_install_status() -> *mut c_char {
     )
 }
 
+// ---------------- Ghost ffmpeg_pack 运行时安装 FFI ----------------
+
+type FFmpegInstallState = M3U8InstallState;
+static FFMPEG_INSTALL_STATE: OnceLock<Mutex<FFmpegInstallState>> = OnceLock::new();
+
+fn ffmpeg_install_slot() -> &'static Mutex<FFmpegInstallState> {
+    FFMPEG_INSTALL_STATE.get_or_init(|| Mutex::new(FFmpegInstallState::default()))
+}
+
+fn ffmpeg_runtime_payload() -> Value {
+    let runtime = engines::ghost::FFmpegRuntime::default();
+    let path = runtime.path();
+    json!({
+        "installed": !path.trim().is_empty(),
+        "path": path,
+        "ffprobe_path": runtime.ffprobe_path(),
+        "version": if path.trim().is_empty() { String::new() } else { runtime.probe_version() },
+        "install_folder": runtime.install_folder.to_string_lossy().to_string(),
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ffmpeg_runtime_status() -> *mut c_char {
+    let mut payload = ffmpeg_runtime_payload();
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("success".into(), Value::Bool(true));
+    }
+    to_c(payload.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ffmpeg_install() -> *mut c_char {
+    {
+        let mut state = match ffmpeg_install_slot().lock() {
+            Ok(state) => state,
+            Err(_) => {
+                return to_c(json!({"success": false, "message": "安装状态不可用"}).to_string())
+            }
+        };
+        if state.running {
+            return to_c(json!({"success": false, "message": "FFmpeg 正在安装中"}).to_string());
+        }
+        *state = M3U8InstallState {
+            running: true,
+            progress: 0.0,
+            finished: false,
+            ok: None,
+            message: "正在获取最新版本...".to_string(),
+        };
+    }
+    thread::spawn(|| {
+        let runtime = engines::ghost::FFmpegRuntime::default();
+        let mut on_progress = |progress: f64| {
+            if let Ok(mut state) = ffmpeg_install_slot().lock() {
+                state.progress = progress.clamp(0.0, 100.0);
+                state.message = format!("正在下载安装包 {:.0}%", state.progress);
+            }
+        };
+        let result = runtime.install("", &mut on_progress);
+        if let Ok(mut state) = ffmpeg_install_slot().lock() {
+            state.running = false;
+            state.finished = true;
+            match result {
+                Ok(()) => {
+                    state.progress = 100.0;
+                    state.ok = Some(true);
+                    state.message = "FFmpeg 安装完成".to_string();
+                }
+                Err(error) => {
+                    state.ok = Some(false);
+                    state.message = format!("安装失败：{error}");
+                }
+            }
+        }
+    });
+    to_c(json!({"success": true, "running": true}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ffmpeg_install_status() -> *mut c_char {
+    let snapshot = ffmpeg_install_slot()
+        .lock()
+        .map(|state| state.clone())
+        .unwrap_or_default();
+    let runtime = ffmpeg_runtime_payload();
+    to_c(
+        json!({
+            "success": true,
+            "running": snapshot.running,
+            "progress": snapshot.progress,
+            "finished": snapshot.finished,
+            "ok": snapshot.ok,
+            "message": snapshot.message,
+            "installed": runtime.get("installed").cloned().unwrap_or(Value::Bool(false)),
+            "path": runtime.get("path").cloned().unwrap_or(Value::String(String::new())),
+            "version": runtime.get("version").cloned().unwrap_or(Value::String(String::new())),
+        })
+        .to_string(),
+    )
+}
+
 fn start_api(e: Arc<Engine>) {
     thread::spawn(move || {
         let server = match tiny_http::Server::http("127.0.0.1:18765") {

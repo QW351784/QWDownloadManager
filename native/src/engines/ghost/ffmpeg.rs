@@ -22,6 +22,7 @@ use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use url::Url;
 
+use super::checksum;
 use super::ffmpeg_container::{
     build_segment_range, build_time_suffix, find_moov_range, parse_container_index, ContainerIndex,
 };
@@ -50,6 +51,7 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[".mp4", ".m4v", ".mov", ".webm"];
 pub const VIDEO_CONTENT_TYPES: &[&str] =
     &["video/mp4", "video/x-m4v", "video/quicktime", "video/webm"];
 pub const FFMPEG_REPO: &str = "XiaoYouChR/Ghost-Downloader-FFmpeg";
+pub const FFMPEG_MIRROR_REPO: &str = "XiaoYouChR/Ghost-Downloader-FFmpeg";
 
 fn strip_time_suffix(stem: &str) -> String {
     static TIME_SUFFIX_RE: Lazy<Regex> =
@@ -253,6 +255,14 @@ fn find_executable(install_folder: &Path, name: &str) -> String {
     String::new()
 }
 
+pub fn ffmpeg_archive_extension() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "zip"
+    } else {
+        "tar.gz"
+    }
+}
+
 /// 对应 `config.py::FFmpegRuntime` 的路径解析。
 #[derive(Clone, Debug)]
 pub struct FFmpegRuntime {
@@ -328,6 +338,72 @@ impl FFmpegRuntime {
             self.install_folder.join(format!("ffprobe{suffix}")),
             self.install_folder.join("VERSION"),
         ]
+    }
+
+    /// 对应上游 `fetchLatestVersion()`：取 Ghost-Downloader-FFmpeg 最新 release 标签。
+    pub fn fetch_latest_version(&self) -> Result<String, TaskError> {
+        Ok(
+            super::m3u8_config::fetch_latest_release(FFMPEG_REPO, Some(FFMPEG_MIRROR_REPO))?
+                .version,
+        )
+    }
+
+    /// 对应上游 `install(version, onProgress)`：下载 release 压缩包与 `.sha256`，
+    /// 校验通过后解压到安装目录（校验失败删除安装包并报固定文案）。
+    pub fn install(
+        &self,
+        version: &str,
+        on_progress: &mut dyn FnMut(f64),
+    ) -> Result<(), TaskError> {
+        let tag = if version.trim().is_empty() {
+            self.fetch_latest_version()?
+        } else {
+            version.trim().to_string()
+        };
+        self.install_release(&tag, on_progress, &mut |tag, asset, path, progress| {
+            super::m3u8_config::fetch_release_asset(
+                FFMPEG_REPO,
+                Some(FFMPEG_MIRROR_REPO),
+                tag,
+                asset,
+                path,
+                progress,
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// 安装流程本体（下载实现可注入，测试用本地压缩包替换网络）。
+    pub fn install_release(
+        &self,
+        tag: &str,
+        on_progress: &mut dyn FnMut(f64),
+        fetch: &mut dyn FnMut(&str, &str, &Path, &mut dyn FnMut(f64)) -> Result<(), TaskError>,
+    ) -> Result<(), TaskError> {
+        let target = build_asset_target()?;
+        let asset = format!("ffmpeg-{target}.{}", ffmpeg_archive_extension());
+        let sha_name = format!("{asset}.sha256");
+        std::fs::create_dir_all(&self.install_folder)
+            .map_err(|error| TaskError::new(error.to_string()))?;
+        let archive = self.install_folder.join(&asset);
+        let sha_file = self.install_folder.join(&sha_name);
+        fetch(tag, &asset, &archive, on_progress)?;
+        let mut ignore_progress = |_progress: f64| {};
+        if let Err(error) = fetch(tag, &sha_name, &sha_file, &mut ignore_progress) {
+            let _ = fs::remove_file(&archive);
+            let _ = fs::remove_file(&sha_file);
+            return Err(error);
+        }
+        let expected = fs::read_to_string(&sha_file)
+            .map(|text| checksum::parse_checksum(&text))
+            .unwrap_or_default();
+        let _ = fs::remove_file(&sha_file);
+        let actual = checksum::to_checksum(&archive, "sha256", |_| {}).unwrap_or_default();
+        if expected.is_empty() || actual != expected {
+            let _ = fs::remove_file(&archive);
+            return Err(TaskError::new("安装包校验失败，可能已损坏，请重试"));
+        }
+        super::m3u8_config::install_archive(&archive, &self.install_folder)
     }
 
     /// 对应 `probeVersion()`：优先读 VERSION，否则 `-version` 第一行。

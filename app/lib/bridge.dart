@@ -226,6 +226,9 @@ class QwBridge {
   _StrD? _m3u8RuntimeStatus;
   _StrD? _m3u8Install;
   _StrD? _m3u8InstallStatus;
+  _StrD? _ffmpegRuntimeStatus;
+  _StrD? _ffmpegInstall;
+  _StrD? _ffmpegInstallStatus;
   _Str3D? _m3u8InspectStart;
   _StrD? _m3u8InspectPoll;
   _M3u8AddD? _m3u8AddTask;
@@ -296,6 +299,9 @@ class QwBridge {
     _m3u8RuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_runtime_status');
     _m3u8Install = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install');
     _m3u8InstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install_status');
+    _ffmpegRuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_runtime_status');
+    _ffmpegInstall = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install');
+    _ffmpegInstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install_status');
     _m3u8InspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_m3u8_inspect_start');
     _m3u8InspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_inspect_poll');
     _m3u8AddTask = lib.lookupFunction<_M3u8AddC, _M3u8AddD>('qw_add_ghost_m3u8_task');
@@ -633,6 +639,15 @@ class QwBridge {
 
   Map<String, dynamic> m3u8InstallStatus() =>
       open() && _m3u8InstallStatus != null ? _json(_m3u8InstallStatus!()) : {'success': false};
+
+  Map<String, dynamic> ffmpegRuntimeStatus() =>
+      open() && _ffmpegRuntimeStatus != null ? _json(_ffmpegRuntimeStatus!()) : {'success': false};
+
+  Map<String, dynamic> ffmpegInstall() =>
+      open() && _ffmpegInstall != null ? _json(_ffmpegInstall!()) : {'success': false};
+
+  Map<String, dynamic> ffmpegInstallStatus() =>
+      open() && _ffmpegInstallStatus != null ? _json(_ffmpegInstallStatus!()) : {'success': false};
 
   Map<String, dynamic> m3u8InspectStart(String url, String dir, String name) {
     if (!open() || _m3u8InspectStart == null) return {'success': false};

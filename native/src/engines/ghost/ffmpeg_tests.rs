@@ -701,3 +701,105 @@ fn ffmpeg_task_state_machine_matches_upstream_selection() {
     assert_eq!(trimmed.status(), TaskStatus::Waiting);
     assert_eq!(trimmed.video_step.http.base.status, TaskStatus::Waiting);
 }
+
+#[cfg(not(windows))]
+#[test]
+fn ffmpeg_runtime_installs_verified_archive_and_rejects_bad_checksum() {
+    use std::io::Write as _;
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "ghost-ffmpeg-runtime-install-{}-{}",
+        std::process::id(),
+        chrono_free_nonce()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = FFmpegRuntime::new(&dir);
+    let target = build_asset_target().unwrap();
+    let asset_name = format!("ffmpeg-{target}.{}", ffmpeg_archive_extension());
+
+    let script = b"#!/bin/sh\necho ffmpeg\n";
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        let mut header = tar::Header::new_gnu();
+        header.set_path("ffmpeg").unwrap();
+        header.set_size(script.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder.append(&header, &script[..]).unwrap();
+        builder.finish().unwrap();
+    }
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&tar_bytes).unwrap();
+    let archive_bytes = gzip.finish().unwrap();
+    let expected_sha = sha256_hex(&archive_bytes);
+    let mut progress_seen = Vec::new();
+    let mut fetch = |_tag: &str,
+                     asset: &str,
+                     path: &Path,
+                     progress: &mut dyn FnMut(f64)|
+     -> Result<(), TaskError> {
+        if asset.ends_with(".sha256") {
+            std::fs::write(path, format!("{expected_sha}  {asset_name}\n")).unwrap();
+        } else {
+            std::fs::write(path, &archive_bytes).unwrap();
+            progress(1.0);
+        }
+        Ok(())
+    };
+    runtime
+        .install_release("v1.0.0", &mut |value| progress_seen.push(value), &mut fetch)
+        .unwrap();
+    assert_eq!(progress_seen, vec![1.0]);
+    assert!(runtime.path().starts_with(&dir.to_string_lossy()[..]));
+    assert!(runtime.path().ends_with("ffmpeg"));
+    assert!(!runtime
+        .ffprobe_path()
+        .starts_with(&dir.to_string_lossy()[..]));
+    assert!(!dir.join(&asset_name).exists());
+    assert!(!dir.join(format!("{asset_name}.sha256")).exists());
+
+    // 校验和不匹配：删除安装包和 sha 文件并返回上游文案。
+    let bad_dir = std::env::temp_dir().join(format!(
+        "ghost-ffmpeg-runtime-bad-{}-{}",
+        std::process::id(),
+        chrono_free_nonce()
+    ));
+    let _ = std::fs::remove_dir_all(&bad_dir);
+    let bad_runtime = FFmpegRuntime::new(&bad_dir);
+    let mut bad_fetch = |_tag: &str,
+                         asset: &str,
+                         path: &Path,
+                         _progress: &mut dyn FnMut(f64)|
+     -> Result<(), TaskError> {
+        if asset.ends_with(".sha256") {
+            std::fs::write(path, "deadbeef  archive\n").unwrap();
+        } else {
+            std::fs::write(path, b"corrupted").unwrap();
+        }
+        Ok(())
+    };
+    let error = bad_runtime
+        .install_release("v1.0.0", &mut |_| {}, &mut bad_fetch)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "安装包校验失败，可能已损坏，请重试");
+    assert!(!bad_dir.join(&asset_name).exists());
+    assert!(!bad_dir.join(format!("{asset_name}.sha256")).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&bad_dir);
+}
+
+fn chrono_free_nonce() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0)
+}

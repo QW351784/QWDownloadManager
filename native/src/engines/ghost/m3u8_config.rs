@@ -472,7 +472,7 @@ fn release_sources(repo: &str, mirror: Option<&str>) -> Vec<(String, String)> {
     sources
 }
 
-fn fetch_latest_release(repo: &str, mirror: Option<&str>) -> Result<Release, TaskError> {
+pub(crate) fn fetch_latest_release(repo: &str, mirror: Option<&str>) -> Result<Release, TaskError> {
     let mut handles = Vec::new();
     for (url, source) in release_sources(repo, mirror) {
         handles.push(std::thread::spawn(move || {
@@ -521,7 +521,7 @@ fn build_download_url(
     mirror.map(|name| format!("https://gitcode.com/{name}/releases/download/{tag}/{asset}"))
 }
 
-fn fetch_release_asset(
+pub(crate) fn fetch_release_asset(
     repo: &str,
     mirror: Option<&str>,
     tag: &str,
