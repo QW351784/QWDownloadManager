@@ -2213,6 +2213,7 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
   double _progress = 0;
   String _installMsg = '';
   Timer? _poll;
+  final TextEditingController _folder = TextEditingController();
 
   @override
   void initState() {
@@ -2223,10 +2224,16 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
   @override
   void dispose() {
     _poll?.cancel();
+    _folder.dispose();
     super.dispose();
   }
 
   void _load() {
+    final cfg = QwBridge.instance.ffmpegConfigGet();
+    if (cfg['success'] == true && cfg['config'] is Map) {
+      final c = Map<String, dynamic>.from(cfg['config'] as Map);
+      _folder.text = c['install_folder']?.toString() ?? '';
+    }
     final rs = QwBridge.instance.ffmpegRuntimeStatus();
     if (rs['success'] == true) {
       _runtime = Map<String, dynamic>.from(rs);
@@ -2293,6 +2300,23 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
         }
       });
     });
+  }
+
+  void _saveFolder() {
+    final r = QwBridge.instance
+        .ffmpegConfigSet({'install_folder': _folder.text.trim()});
+    if (r['success'] != true) {
+      _toast(r['message']?.toString() ?? '保存 FFmpeg 安装目录失败');
+      return;
+    }
+    final saved = r['config'] is Map
+        ? Map<String, dynamic>.from(r['config'] as Map)
+        : <String, dynamic>{};
+    setState(() {
+      _folder.text = saved['install_folder']?.toString() ?? _folder.text;
+      _load();
+    });
+    _toast('FFmpeg 安装目录已保存');
   }
 
   @override
@@ -2363,9 +2387,28 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
                   fontSize: 10.5,
                   color: dark ? Colors.white54 : Colors.black45)),
         ],
-        if (folder.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text('安装目录：$folder',
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _folder,
+                decoration: const InputDecoration(
+                  labelText: 'FFmpeg 安装目录',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                style: const TextStyle(fontSize: 11.5),
+                onSubmitted: (_) => _saveFolder(),
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(onPressed: _saveFolder, child: const Text('保存目录')),
+          ],
+        ),
+        if (folder.isNotEmpty && _folder.text.isEmpty) ...[
+          const SizedBox(height: 4),
+          Text(folder,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

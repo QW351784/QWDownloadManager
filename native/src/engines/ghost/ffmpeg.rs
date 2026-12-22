@@ -13,13 +13,14 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use once_cell::sync::Lazy;
 use regex::Regex;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::checksum;
@@ -211,9 +212,125 @@ pub fn probe_container_index(
 // ---------------------------------------------------------------------------
 
 /// 对应 `config.py::FFmpegConfig`。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FFmpegConfig {
     pub install_folder: PathBuf,
+}
+
+impl Default for FFmpegConfig {
+    fn default() -> Self {
+        Self {
+            install_folder: default_ffmpeg_install_folder(),
+        }
+    }
+}
+
+impl FFmpegConfig {
+    pub fn normalized(&self) -> Self {
+        let folder = if self.install_folder.as_os_str().is_empty() {
+            default_ffmpeg_install_folder()
+        } else if self.install_folder.is_relative() {
+            data_root().join(&self.install_folder)
+        } else {
+            self.install_folder.clone()
+        };
+        Self {
+            install_folder: folder,
+        }
+    }
+}
+
+fn data_root() -> PathBuf {
+    dirs::data_local_dir()
+        .or_else(dirs::config_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("GhostDownloader")
+}
+
+fn default_ffmpeg_install_folder() -> PathBuf {
+    data_root().join("FFmpeg")
+}
+
+static FFMPEG_CONFIG_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static FFMPEG_CURRENT_CONFIG: OnceLock<Mutex<FFmpegConfig>> = OnceLock::new();
+static FFMPEG_CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn ffmpeg_config_path_slot() -> &'static Mutex<Option<PathBuf>> {
+    FFMPEG_CONFIG_PATH.get_or_init(|| Mutex::new(None))
+}
+
+fn ffmpeg_current_config_slot() -> &'static Mutex<FFmpegConfig> {
+    FFMPEG_CURRENT_CONFIG.get_or_init(|| Mutex::new(FFmpegConfig::default()))
+}
+
+fn ffmpeg_config_lock() -> &'static Mutex<()> {
+    FFMPEG_CONFIG_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub fn parse_ffmpeg_config_json(text: &str) -> FFmpegConfig {
+    serde_json::from_str::<FFmpegConfig>(text)
+        .unwrap_or_default()
+        .normalized()
+}
+
+pub fn ffmpeg_config_to_json(config: &FFmpegConfig) -> String {
+    serde_json::to_string_pretty(&config.normalized()).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn read_ffmpeg_config_file(path: &Path) -> FFmpegConfig {
+    fs::read_to_string(path)
+        .map(|text| parse_ffmpeg_config_json(&text))
+        .unwrap_or_default()
+}
+
+fn write_ffmpeg_config_file(path: &Path, config: &FFmpegConfig) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, ffmpeg_config_to_json(config))?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&temp, path)
+}
+
+pub fn set_ffmpeg_config_store_path(path: PathBuf) {
+    let loaded = read_ffmpeg_config_file(&path);
+    if let Ok(mut slot) = ffmpeg_current_config_slot().lock() {
+        *slot = loaded;
+    }
+    if let Ok(mut slot) = ffmpeg_config_path_slot().lock() {
+        *slot = Some(path);
+    }
+}
+
+pub fn current_ffmpeg_config() -> FFmpegConfig {
+    ffmpeg_current_config_slot()
+        .lock()
+        .map(|value| value.clone().normalized())
+        .unwrap_or_default()
+}
+
+pub fn update_ffmpeg_config(config: FFmpegConfig) -> Result<FFmpegConfig, String> {
+    let normalized = config.normalized();
+    let _guard = ffmpeg_config_lock()
+        .lock()
+        .map_err(|_| "FFmpeg 配置存储不可用".to_string())?;
+    let path = ffmpeg_config_path_slot()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone());
+    if let Some(path) = path {
+        write_ffmpeg_config_file(&path, &normalized).map_err(|error| error.to_string())?;
+    }
+    if let Ok(mut slot) = ffmpeg_current_config_slot().lock() {
+        *slot = normalized.clone();
+    }
+    Ok(normalized)
 }
 
 /// 对应 `config.py::buildAssetTarget`。
@@ -274,11 +391,8 @@ pub struct FFmpegRuntime {
 
 impl Default for FFmpegRuntime {
     fn default() -> Self {
-        let base = dirs::data_local_dir()
-            .or_else(dirs::config_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
         Self {
-            install_folder: base.join("GhostDownloader").join("FFmpeg"),
+            install_folder: current_ffmpeg_config().install_folder,
             ffmpeg_override: None,
             ffprobe_override: None,
         }

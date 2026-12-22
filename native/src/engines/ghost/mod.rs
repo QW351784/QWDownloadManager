@@ -97,10 +97,12 @@ pub use category::{
 };
 pub use checksum::{match_checksum, parse_checksum, to_checksum, ALGORITHMS, COMMON_ALGORITHMS};
 pub use ffmpeg::{
-    build_asset_target, fetch_range, probe_container_index, to_resource_path, FFmpegConfig,
-    FFmpegPack, FFmpegRelinkSource, FFmpegResourceStep, FFmpegRuntime, FFmpegStep, FFmpegTask,
-    MergeParser, VideoParser, FFMPEG_REPO, FORMAT_BY_EXT, HEAD_PROBE_SIZE, ISOBMFF_BOX_TYPES,
-    VIDEO_CONTENT_TYPES, VIDEO_EXTENSIONS,
+    build_asset_target, current_ffmpeg_config, fetch_range, ffmpeg_config_to_json,
+    parse_ffmpeg_config_json, probe_container_index, set_ffmpeg_config_store_path,
+    to_resource_path, update_ffmpeg_config, FFmpegConfig, FFmpegPack, FFmpegRelinkSource,
+    FFmpegResourceStep, FFmpegRuntime, FFmpegStep, FFmpegTask, MergeParser, VideoParser,
+    FFMPEG_REPO, FORMAT_BY_EXT, HEAD_PROBE_SIZE, ISOBMFF_BOX_TYPES, VIDEO_CONTENT_TYPES,
+    VIDEO_EXTENSIONS,
 };
 pub use ffmpeg_container::{
     build_box, build_patched_moov, build_segment_range, build_time_suffix, find_moov_range,

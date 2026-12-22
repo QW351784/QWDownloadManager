@@ -4014,6 +4014,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_m3u8_config.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_m3u8_config.json"));
             engines::ghost::set_config_store_path(config_path);
+            let ffmpeg_config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_ffmpeg_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_ffmpeg_config.json"));
+            engines::ghost::set_ffmpeg_config_store_path(ffmpeg_config_path);
             let chain_config_path = std::path::Path::new(&db)
                 .parent()
                 .map(|parent| parent.join("ghost_parser_chain_config.json"))
@@ -5523,6 +5528,31 @@ static FFMPEG_INSTALL_STATE: OnceLock<Mutex<FFmpegInstallState>> = OnceLock::new
 
 fn ffmpeg_install_slot() -> &'static Mutex<FFmpegInstallState> {
     FFMPEG_INSTALL_STATE.get_or_init(|| Mutex::new(FFmpegInstallState::default()))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ffmpeg_config_get() -> *mut c_char {
+    let payload = json!({
+        "success": true,
+        "config": engines::ghost::current_ffmpeg_config(),
+    });
+    to_c(payload.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ffmpeg_config_set(raw: *const c_char) -> *mut c_char {
+    let text = cstr(raw);
+    match serde_json::from_str::<engines::ghost::FFmpegConfig>(&text) {
+        Ok(config) => match engines::ghost::update_ffmpeg_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
 }
 
 fn ffmpeg_runtime_payload() -> Value {

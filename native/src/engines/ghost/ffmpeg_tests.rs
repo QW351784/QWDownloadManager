@@ -803,3 +803,40 @@ fn chrono_free_nonce() -> u128 {
         .map(|value| value.as_nanos())
         .unwrap_or(0)
 }
+
+#[test]
+fn ffmpeg_config_json_normalizes_paths_and_roundtrips() {
+    let defaults = parse_ffmpeg_config_json("{}");
+    assert_eq!(defaults, FFmpegConfig::default());
+    assert!(defaults.install_folder.ends_with("GhostDownloader/FFmpeg"));
+
+    let empty = FFmpegConfig {
+        install_folder: PathBuf::new(),
+    }
+    .normalized();
+    assert_eq!(empty, defaults);
+
+    let relative = FFmpegConfig {
+        install_folder: PathBuf::from("custom/ffmpeg"),
+    }
+    .normalized();
+    assert!(relative.install_folder.is_absolute());
+    assert!(relative
+        .install_folder
+        .ends_with("GhostDownloader/custom/ffmpeg"));
+
+    let parsed = parse_ffmpeg_config_json(r#"{"install_folder":"/opt/qw-ffmpeg"}"#);
+    assert_eq!(parsed.install_folder, PathBuf::from("/opt/qw-ffmpeg"));
+    let json = ffmpeg_config_to_json(&parsed);
+    assert_eq!(parse_ffmpeg_config_json(&json), parsed);
+
+    let dir = std::env::temp_dir().join(format!(
+        "ghost-ffmpeg-config-{}-{}",
+        std::process::id(),
+        chrono_free_nonce()
+    ));
+    let path = dir.join("ghost_ffmpeg_config.json");
+    write_ffmpeg_config_file(&path, &parsed).unwrap();
+    assert_eq!(read_ffmpeg_config_file(&path), parsed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
