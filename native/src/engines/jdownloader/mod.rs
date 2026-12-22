@@ -3,6 +3,7 @@
 
 pub mod bytes_map;
 pub mod chunk;
+pub mod chunk_strategy;
 pub mod connection;
 pub mod contract;
 pub mod direct_http;
@@ -67,4 +68,8 @@ pub use bytes_map::{BytesMapError, FileBytesMap, FileBytesMapView};
 pub use download_executor::{
     DownloadObserver, DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport,
     HandleFreeOutcome, NoopDownloadObserver, ReqwestDownloadTransport,
+};
+
+pub use chunk_strategy::{
+    ChunkStrategyError, FinishedChunk, MaxJumpContext, MaxJumpStrategy, NextChunk,
 };
