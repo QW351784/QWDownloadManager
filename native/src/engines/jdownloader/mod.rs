@@ -42,4 +42,4 @@ pub use connection::{
     OPEN_RANGE_HEADER_NAME, OPEN_RANGE_HEADER_VALUE, SESSION_AUTHORIZATION, SESSION_TRUST_HEAD,
 };
 
-pub use probe::{EmbeddedLinkResult, IP_PATTERN};
+pub use probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind, IP_PATTERN};
