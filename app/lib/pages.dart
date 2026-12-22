@@ -38,13 +38,18 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     final list = QwBridge.instance.list();
     var speed = 0;
-    for (final t in list) { speed += t.speed; }
+    for (final t in list) {
+      speed += t.speed;
+    }
     _wave.push(speed.toDouble());
     if (mounted) setState(() => _tasks = list);
   }
 
   @override
-  void dispose() { _timer?.cancel(); super.dispose(); }
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   Future<void> _openFolder(TaskItem t) async {
     try {
@@ -82,13 +87,18 @@ class _HomePageState extends State<HomePage> {
                 dense: true,
                 value: deleteFiles,
                 onChanged: (v) => setState(() => deleteFiles = v ?? false),
-                title: const Text('同时删除已下载的文件', style: TextStyle(fontSize: 12.5)),
+                title:
+                    const Text('同时删除已下载的文件', style: TextStyle(fontSize: 12.5)),
               ),
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('再想想')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t.doneAll ? '移除' : '取消下载')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('再想想')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(t.doneAll ? '移除' : '取消下载')),
           ],
         ),
       ),
@@ -104,7 +114,8 @@ class _HomePageState extends State<HomePage> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// 已存在任务：按保存的选项重新解析草稿，编辑后只在下次继续下载时生效。
@@ -186,23 +197,29 @@ class _HomePageState extends State<HomePage> {
         title: const Text('更换链接'),
         content: SizedBox(
           width: 460,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('仅接受与原任务大小一致且支持 Range 的新链接；原文件名与已下载进度保留。',
-                style: TextStyle(fontSize: 11.5)),
-            const SizedBox(height: 10),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: '新的下载链接',
-                hintText: 'http:// 或 https:// 开头',
-              ),
-            ),
-          ]),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('仅接受与原任务大小一致且支持 Range 的新链接；原文件名与已下载进度保留。',
+                    style: TextStyle(fontSize: 11.5)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: '新的下载链接',
+                    hintText: 'http:// 或 https:// 开头',
+                  ),
+                ),
+              ]),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('更换')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('更换')),
         ],
       ),
     );
@@ -311,13 +328,16 @@ class _HomePageState extends State<HomePage> {
   Future<void> _showChecksumDialog(TaskItem t) async {
     await showDialog<void>(
       context: context,
-      builder: (_) => _ChecksumDialog(taskId: t.id, name: t.name, onChanged: _poll),
+      builder: (_) =>
+          _ChecksumDialog(taskId: t.id, name: t.name, onChanged: _poll),
     );
   }
 
   void _pauseAll() {
     final running = _tasks.where((t) => t.running).toList();
-    for (final t in running) { QwBridge.instance.pause(t.id); }
+    for (final t in running) {
+      QwBridge.instance.pause(t.id);
+    }
     _poll();
   }
 
@@ -335,7 +355,9 @@ class _HomePageState extends State<HomePage> {
     final running = _tasks.where((t) => t.running).length;
     final done = _tasks.where((t) => t.doneAll).length;
     var speed = 0;
-    for (final t in _tasks) { speed += t.speed; }
+    for (final t in _tasks) {
+      speed += t.speed;
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
       child: Column(
@@ -349,18 +371,32 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 14),
           Row(
             children: [
-              StatPill(label: '正在下载', value: '$running', color: const Color(0xFF2F7BFF)),
+              StatPill(
+                  label: '正在下载',
+                  value: '$running',
+                  color: const Color(0xFF2F7BFF)),
               const SizedBox(width: 8),
-              StatPill(label: '已完成', value: '$done', color: const Color(0xFF1FAF62)),
+              StatPill(
+                  label: '已完成', value: '$done', color: const Color(0xFF1FAF62)),
               const SizedBox(width: 8),
-              StatPill(label: '总速度', value: Ui.formatSpeed(speed), color: const Color(0xFF8A6BFF)),
+              StatPill(
+                  label: '总速度',
+                  value: Ui.formatSpeed(speed),
+                  color: const Color(0xFF8A6BFF)),
               const Spacer(),
-              _FlatAction(text: '队列', icon: Icons.queue_rounded, onTap: _openQueues),
+              _FlatAction(
+                  text: '队列', icon: Icons.queue_rounded, onTap: _openQueues),
               const SizedBox(width: 6),
               if (running > 0)
-                _FlatAction(text: '全部暂停', icon: Icons.pause_circle_outline_rounded, onTap: _pauseAll),
+                _FlatAction(
+                    text: '全部暂停',
+                    icon: Icons.pause_circle_outline_rounded,
+                    onTap: _pauseAll),
               const SizedBox(width: 8),
-              LiquidButton(text: '新建任务', icon: Icons.add_rounded, onTap: widget.onNewTask),
+              LiquidButton(
+                  text: '新建任务',
+                  icon: Icons.add_rounded,
+                  onTap: widget.onNewTask),
             ],
           ),
           const SizedBox(height: 16),
@@ -370,7 +406,10 @@ class _HomePageState extends State<HomePage> {
                     icon: Icons.cloud_download_rounded,
                     title: '还没有下载任务',
                     body: '复制一个直链，点「新建任务」；或把链接直接粘进来。\n浏览器扩展装好后会自动接管下载。',
-                    action: LiquidButton(text: '新建第一个任务', icon: Icons.add_rounded, onTap: widget.onNewTask),
+                    action: LiquidButton(
+                        text: '新建第一个任务',
+                        icon: Icons.add_rounded,
+                        onTap: widget.onNewTask),
                   )
                 : ListView.separated(
                     padding: const EdgeInsets.only(bottom: 120),
@@ -385,7 +424,13 @@ class _HomePageState extends State<HomePage> {
                           name: t.name,
                           url: t.url,
                           progress: t.progress,
-                          segments: t.segments.map((s) => SegmentItemView(start: s.start, end: s.end, written: s.written, done: s.done)).toList(),
+                          segments: t.segments
+                              .map((s) => SegmentItemView(
+                                  start: s.start,
+                                  end: s.end,
+                                  written: s.written,
+                                  done: s.done))
+                              .toList(),
                           running: t.running,
                           done: t.doneAll,
                           paused: t.paused,
@@ -393,23 +438,37 @@ class _HomePageState extends State<HomePage> {
                           errorText: t.error.isEmpty ? '下载失败' : t.error,
                           speed: Ui.formatSpeed(t.speed),
                           eta: Ui.formatEta(t.eta),
-                          sizeText: '${Ui.formatBytes(t.done)} / ${Ui.formatBytes(t.total)}',
+                          sizeText:
+                              '${Ui.formatBytes(t.done)} / ${Ui.formatBytes(t.total)}',
                           conns: t.conns,
                           kind: t.kind,
-                          onPause: () { QwBridge.instance.pause(t.id); _poll(); },
-                          onResume: () { QwBridge.instance.resume(t.id); _poll(); },
+                          onPause: () {
+                            QwBridge.instance.pause(t.id);
+                            _poll();
+                          },
+                          onResume: () {
+                            QwBridge.instance.resume(t.id);
+                            _poll();
+                          },
                           onOpenFolder: () => _openFolder(t),
                           onRemove: () => _remove(t),
-                          onRelink: t.engine == 'ghost' && !t.doneAll && t.statusCode != 5 && !_looksLikeManifest(t)
+                          onRelink: t.engine == 'ghost' &&
+                                  !t.doneAll &&
+                                  t.statusCode != 5 &&
+                                  !_looksLikeManifest(t)
                               ? () => _relinkTask(t)
                               : null,
-                          editOptionsTip: _looksLikeBili(t) ? 'Bili 选项' : 'M3U8 选项',
+                          editOptionsTip:
+                              _looksLikeBili(t) ? 'Bili 选项' : 'M3U8 选项',
                           onEditOptions: t.engine == 'ghost' && !t.doneAll
                               ? (_looksLikeBili(t)
                                   ? () => _editBiliOptions(t)
-                                  : (_looksLikeManifest(t) ? () => _editM3u8Options(t) : null))
+                                  : (_looksLikeManifest(t)
+                                      ? () => _editM3u8Options(t)
+                                      : null))
                               : null,
-                          onChecksum: t.doneAll ? () => _showChecksumDialog(t) : null,
+                          onChecksum:
+                              t.doneAll ? () => _showChecksumDialog(t) : null,
                         ),
                       );
                     },
@@ -421,21 +480,33 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-
 const List<String> _queueDayNames = [
-  'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY',
+  'MONDAY',
+  'TUESDAY',
+  'WEDNESDAY',
+  'THURSDAY',
+  'FRIDAY',
+  'SATURDAY',
+  'SUNDAY',
 ];
 const List<String> _queueDayLabels = ['一', '二', '三', '四', '五', '六', '日'];
 
 String _queueStatusText(int code) {
   switch (code) {
-    case 0: return '排队中';
-    case 1: return '下载中';
-    case 2: return '已暂停';
-    case 3: return '已完成';
-    case 4: return '失败';
-    case 5: return '已取消';
-    default: return '未知';
+    case 0:
+      return '排队中';
+    case 1:
+      return '下载中';
+    case 2:
+      return '已暂停';
+    case 3:
+      return '已完成';
+    case 4:
+      return '失败';
+    case 5:
+      return '已取消';
+    default:
+      return '未知';
   }
 }
 
@@ -463,7 +534,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
   void initState() {
     super.initState();
     _reload();
-    _timer = Timer.periodic(const Duration(milliseconds: 700), (_) => _reload());
+    _timer =
+        Timer.periodic(const Duration(milliseconds: 700), (_) => _reload());
   }
 
   @override
@@ -485,7 +557,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   TaskItem? _taskOf(int id) {
@@ -535,10 +608,17 @@ class _QueuesDialogState extends State<_QueuesDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                Text(title,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w700)),
                 if (helper != null) ...[
                   const SizedBox(height: 6),
-                  Text(helper, style: TextStyle(fontSize: 11.5, color: Theme.of(ctx).brightness == Brightness.dark ? Colors.white54 : Colors.black45)),
+                  Text(helper,
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          color: Theme.of(ctx).brightness == Brightness.dark
+                              ? Colors.white54
+                              : Colors.black45)),
                 ],
                 const SizedBox(height: 12),
                 TextField(
@@ -551,9 +631,13 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('取消')),
                     const SizedBox(width: 8),
-                    LiquidButton(text: '确定', onTap: () => Navigator.pop(ctx, ctrl.text.trim())),
+                    LiquidButton(
+                        text: '确定',
+                        onTap: () => Navigator.pop(ctx, ctrl.text.trim())),
                   ],
                 ),
               ],
@@ -578,7 +662,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
   }
 
   Future<void> _renameQueue(QueueInfo q) async {
-    final name = await _promptText(title: '重命名队列', hint: '队列名称', initial: q.name);
+    final name =
+        await _promptText(title: '重命名队列', hint: '队列名称', initial: q.name);
     if (name == null || name.trim().isEmpty || name.trim() == q.name) return;
     await _run(() async {
       final res = QwBridge.instance.queueUpdate(q.id, {'name': name.trim()});
@@ -617,7 +702,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
 
   Future<void> _toggleStopOnEmpty(QueueInfo q) async {
     await _run(() async {
-      final res = QwBridge.instance.queueUpdate(q.id, {'stopQueueOnEmpty': !q.stopQueueOnEmpty});
+      final res = QwBridge.instance
+          .queueUpdate(q.id, {'stopQueueOnEmpty': !q.stopQueueOnEmpty});
       if (res['success'] != true) _toast('修改失败：${res['error'] ?? '未知错误'}');
     });
   }
@@ -684,10 +770,16 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('定时设置', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const Text('定时设置',
+                      style:
+                          TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 6),
                   Text('队列在选中的星期按本地时间自动开始/停止；至少选择一天。',
-                      style: TextStyle(fontSize: 11.5, color: Theme.of(ctx).brightness == Brightness.dark ? Colors.white54 : Colors.black45)),
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          color: Theme.of(ctx).brightness == Brightness.dark
+                              ? Colors.white54
+                              : Colors.black45)),
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 6,
@@ -713,7 +805,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                       Expanded(
                         child: TextField(
                           controller: startCtrl,
-                          decoration: const InputDecoration(labelText: '开始时间 (HH:mm)', isDense: true),
+                          decoration: const InputDecoration(
+                              labelText: '开始时间 (HH:mm)', isDense: true),
                           onChanged: (v) => startText = v.trim(),
                         ),
                       ),
@@ -721,7 +814,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                       Expanded(
                         child: TextField(
                           controller: endCtrl,
-                          decoration: const InputDecoration(labelText: '结束时间 (HH:mm)', isDense: true),
+                          decoration: const InputDecoration(
+                              labelText: '结束时间 (HH:mm)', isDense: true),
                           onChanged: (v) => endText = v.trim(),
                         ),
                       ),
@@ -745,26 +839,33 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                   ),
                   if (error != null) ...[
                     const SizedBox(height: 8),
-                    Text(error!, style: const TextStyle(fontSize: 11.5, color: Color(0xFFE05252))),
+                    Text(error!,
+                        style: const TextStyle(
+                            fontSize: 11.5, color: Color(0xFFE05252))),
                   ],
                   const SizedBox(height: 16),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('取消')),
                       const SizedBox(width: 8),
                       LiquidButton(
                         text: '保存',
                         onTap: () {
                           if (selected.isEmpty) {
-                            setS(() => error = '至少选择一天（上游约束：we have always have one day）');
+                            setS(() => error =
+                                '至少选择一天（上游约束：we have always have one day）');
                             return;
                           }
-                          if (!timeRe.hasMatch(startText) || !timeRe.hasMatch(endText)) {
+                          if (!timeRe.hasMatch(startText) ||
+                              !timeRe.hasMatch(endText)) {
                             setS(() => error = '时间格式应为 HH:mm，例如 02:30');
                             return;
                           }
-                          final days = _queueDayNames.where(selected.contains).toList();
+                          final days =
+                              _queueDayNames.where(selected.contains).toList();
                           Navigator.pop(ctx, {
                             'daysOfWeek': days,
                             'startTime': '$startText:00',
@@ -787,7 +888,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
     endCtrl.dispose();
     if (result == null) return;
     await _run(() async {
-      final res = QwBridge.instance.queueUpdate(q.id, {'scheduledTimes': result});
+      final res =
+          QwBridge.instance.queueUpdate(q.id, {'scheduledTimes': result});
       if (res['success'] != true) _toast('保存定时失败：${res['error'] ?? '未知错误'}');
     });
   }
@@ -815,10 +917,15 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('添加任务到「${q.name}」',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 4),
                   Text('已在其他队列的任务会自动从原队列移出。',
-                      style: TextStyle(fontSize: 11.5, color: Theme.of(ctx).brightness == Brightness.dark ? Colors.white54 : Colors.black45)),
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          color: Theme.of(ctx).brightness == Brightness.dark
+                              ? Colors.white54
+                              : Colors.black45)),
                   const SizedBox(height: 10),
                   Expanded(
                     child: ListView.builder(
@@ -826,19 +933,25 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                       itemBuilder: (c, i) {
                         final t = _tasks[i];
                         final owner = _queueNameOfTask(t.id);
-                        final inThis = owner.isNotEmpty && q.queueItems.contains(t.id);
+                        final inThis =
+                            owner.isNotEmpty && q.queueItems.contains(t.id);
                         return CheckboxListTile(
                           dense: true,
                           value: inThis || selected.contains(t.id),
-                          onChanged: inThis ? null : (v) => setS(() {
-                            if (v == true) {
-                              selected.add(t.id);
-                            } else {
-                              selected.remove(t.id);
-                            }
-                          }),
-                          title: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                          onChanged: inThis
+                              ? null
+                              : (v) => setS(() {
+                                    if (v == true) {
+                                      selected.add(t.id);
+                                    } else {
+                                      selected.remove(t.id);
+                                    }
+                                  }),
+                          title: Text(t.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w600)),
                           subtitle: Text(
                             '${t.engine} · ${_queueStatusText(t.statusCode)}${owner.isEmpty ? '' : ' · 已在「$owner」'}',
                             style: const TextStyle(fontSize: 11),
@@ -848,10 +961,14 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Text('${(t.progress * 100).toStringAsFixed(0)}%',
-                                    style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                                Text(
+                                    '${(t.progress * 100).toStringAsFixed(0)}%',
+                                    style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600)),
                                 const SizedBox(height: 4),
-                                LinearProgressIndicator(value: t.progress, minHeight: 4),
+                                LinearProgressIndicator(
+                                    value: t.progress, minHeight: 4),
                               ],
                             ),
                           ),
@@ -863,7 +980,9 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('取消')),
                       const SizedBox(width: 8),
                       LiquidButton(
                         text: '加入队列',
@@ -888,7 +1007,10 @@ class _QueuesDialogState extends State<_QueuesDialog> {
   Future<void> _moveItem(QueueInfo q, int taskId, int diff) async {
     await _run(() async {
       final res = QwBridge.instance.queueUpdate(q.id, {
-        'move': {'ids': [taskId], 'diff': diff},
+        'move': {
+          'ids': [taskId],
+          'diff': diff
+        },
       });
       if (res['success'] != true) _toast('调整顺序失败：${res['error'] ?? '未知错误'}');
     });
@@ -896,19 +1018,19 @@ class _QueuesDialogState extends State<_QueuesDialog> {
 
   Future<void> _removeItem(QueueInfo q, int taskId) async {
     await _run(() async {
-      final res = QwBridge.instance.queueUpdate(q.id, {'removeItems': [taskId]});
+      final res = QwBridge.instance.queueUpdate(q.id, {
+        'removeItems': [taskId]
+      });
       if (res['success'] != true) _toast('移出队列失败：${res['error'] ?? '未知错误'}');
     });
   }
 
   String _scheduleSummary(QueueInfo q) {
     if (!q.enabledStartTime && !q.enabledEndTime) return '未启用定时（可设置每周定时开始/停止）';
-    final days = q.daysOfWeek
-        .map((d) {
-          final i = _queueDayNames.indexOf(d);
-          return i >= 0 ? '周${_queueDayLabels[i]}' : d;
-        })
-        .join('、');
+    final days = q.daysOfWeek.map((d) {
+      final i = _queueDayNames.indexOf(d);
+      return i >= 0 ? '周${_queueDayLabels[i]}' : d;
+    }).join('、');
     final parts = <String>[];
     if (q.enabledStartTime) parts.add('${_queueTimeText(q.startTime)} 开始');
     if (q.enabledEndTime) parts.add('${_queueTimeText(q.endTime)} 停止');
@@ -922,7 +1044,9 @@ class _QueuesDialogState extends State<_QueuesDialog> {
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: color.withOpacity(0.35), width: 1),
         ),
-        child: Text(text, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
+        child: Text(text,
+            style: TextStyle(
+                fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
       );
 
   Widget _buildQueue(QueueInfo q) {
@@ -937,14 +1061,19 @@ class _QueuesDialogState extends State<_QueuesDialog> {
         children: [
           Row(
             children: [
-              Icon(Icons.queue_rounded, size: 19, color: q.isActive ? const Color(0xFF2F7BFF) : subColor),
+              Icon(Icons.queue_rounded,
+                  size: 19,
+                  color: q.isActive ? const Color(0xFF2F7BFF) : subColor),
               const SizedBox(width: 8),
               InkWell(
                 borderRadius: BorderRadius.circular(8),
                 onTap: () => _renameQueue(q),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-                  child: Text(q.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                  child: Text(q.name,
+                      style: const TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.w700)),
                 ),
               ),
               const SizedBox(width: 6),
@@ -955,7 +1084,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                 q.isActive ? const Color(0xFF1FAF62) : const Color(0xFF8B93A7),
               ),
               const SizedBox(width: 8),
-              Text('$itemCount 项 · ${q.active.length} 个活动', style: TextStyle(fontSize: 11, color: subColor)),
+              Text('$itemCount 项 · ${q.active.length} 个活动',
+                  style: TextStyle(fontSize: 11, color: subColor)),
               const Spacer(),
               if (q.isActive)
                 _QueueMiniButton(
@@ -972,7 +1102,10 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                   onTap: () => _start(q),
                 ),
               const SizedBox(width: 6),
-              _QueueMiniButton(label: '添加任务', icon: Icons.add_rounded, onTap: () => _addTasks(q)),
+              _QueueMiniButton(
+                  label: '添加任务',
+                  icon: Icons.add_rounded,
+                  onTap: () => _addTasks(q)),
               if (!q.isMain) ...[
                 const SizedBox(width: 6),
                 _QueueMiniButton(
@@ -999,12 +1132,14 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('并发', style: TextStyle(fontSize: 11.5, color: subColor)),
+                    Text('并发',
+                        style: TextStyle(fontSize: 11.5, color: subColor)),
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       iconSize: 15,
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                      constraints:
+                          const BoxConstraints(minWidth: 26, minHeight: 26),
                       tooltip: '减少并发',
                       onPressed: () => _stepConcurrency(q, -1),
                       icon: const Icon(Icons.remove_rounded),
@@ -1012,10 +1147,12 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                     InkWell(
                       onTap: () => _editConcurrency(q),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 2, vertical: 3),
                         child: Text(
                           q.unlimited ? '不限' : '${q.maxConcurrent}',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          style: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w700),
                         ),
                       ),
                     ),
@@ -1023,7 +1160,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                       visualDensity: VisualDensity.compact,
                       iconSize: 15,
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                      constraints:
+                          const BoxConstraints(minWidth: 26, minHeight: 26),
                       tooltip: '增加并发',
                       onPressed: () => _stepConcurrency(q, 1),
                       icon: const Icon(Icons.add_rounded),
@@ -1050,14 +1188,16 @@ class _QueuesDialogState extends State<_QueuesDialog> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 10),
               child: Text('队列为空。点击「添加任务」把下载任务加入队列；启动后按并发上限依次下载，完成后自动移出。',
-                  style: TextStyle(fontSize: 11.5, height: 1.5, color: subColor)),
+                  style:
+                      TextStyle(fontSize: 11.5, height: 1.5, color: subColor)),
             )
           else
             Column(
               children: [
                 for (var i = 0; i < q.queueItems.length; i++) ...[
                   if (i > 0) const SizedBox(height: 4),
-                  _buildItem(q, q.queueItems[i], i == 0, i == q.queueItems.length - 1),
+                  _buildItem(
+                      q, q.queueItems[i], i == 0, i == q.queueItems.length - 1),
                 ],
               ],
             ),
@@ -1092,7 +1232,8 @@ class _QueuesDialogState extends State<_QueuesDialog> {
           Container(
             width: 6,
             height: 6,
-            decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+            decoration:
+                BoxDecoration(color: statusColor, shape: BoxShape.circle),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -1102,8 +1243,11 @@ class _QueuesDialogState extends State<_QueuesDialog> {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      child: Text(name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w600)),
                     ),
                     const SizedBox(width: 8),
                     Text(
@@ -1163,20 +1307,26 @@ class _QueuesDialogState extends State<_QueuesDialog> {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.queue_rounded, size: 22, color: Color(0xFF2F7BFF)),
+                  const Icon(Icons.queue_rounded,
+                      size: 22, color: Color(0xFF2F7BFF)),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('下载队列', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                        const Text('下载队列',
+                            style: TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 2),
                         Text('AB 队列模型：并发上限 · 定时开始/停止 · 空队列自动停止 · 顺序调整',
                             style: TextStyle(fontSize: 11.5, color: subColor)),
                       ],
                     ),
                   ),
-                  _QueueMiniButton(label: '新建队列', icon: Icons.add_rounded, onTap: _createQueue),
+                  _QueueMiniButton(
+                      label: '新建队列',
+                      icon: Icons.add_rounded,
+                      onTap: _createQueue),
                   const SizedBox(width: 6),
                   IconButton(
                     tooltip: '关闭',
@@ -1223,7 +1373,10 @@ class _QueueMiniButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final c = color ?? (active ? const Color(0xFF2F7BFF) : (dark ? Colors.white70 : Colors.black54));
+    final c = color ??
+        (active
+            ? const Color(0xFF2F7BFF)
+            : (dark ? Colors.white70 : Colors.black54));
     return InkWell(
       borderRadius: BorderRadius.circular(10),
       onTap: onTap,
@@ -1232,14 +1385,18 @@ class _QueueMiniButton extends StatelessWidget {
         decoration: BoxDecoration(
           color: c.withOpacity(active || color != null ? 0.12 : 0.06),
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: c.withOpacity(active || color != null ? 0.35 : 0.14), width: 1),
+          border: Border.all(
+              color: c.withOpacity(active || color != null ? 0.35 : 0.14),
+              width: 1),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 14, color: c),
             const SizedBox(width: 5),
-            Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: c)),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 11.5, fontWeight: FontWeight.w600, color: c)),
           ],
         ),
       ),
@@ -1266,11 +1423,15 @@ class _CompletedPageState extends State<CompletedPage> {
 
   void _load() {
     if (!mounted) return;
-    setState(() => _done = QwBridge.instance.list().where((t) => t.doneAll).toList());
+    setState(() =>
+        _done = QwBridge.instance.list().where((t) => t.doneAll).toList());
   }
 
   @override
-  void dispose() { _timer?.cancel(); super.dispose(); }
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1283,7 +1444,10 @@ class _CompletedPageState extends State<CompletedPage> {
           const SizedBox(height: 16),
           Expanded(
             child: _done.isEmpty
-                ? const EmptyHint(icon: Icons.check_circle_outline_rounded, title: '这里还很干净', body: '下载完成的任务会自动归档到这里。')
+                ? const EmptyHint(
+                    icon: Icons.check_circle_outline_rounded,
+                    title: '这里还很干净',
+                    body: '下载完成的任务会自动归档到这里。')
                 : ListView.separated(
                     padding: const EdgeInsets.only(bottom: 120),
                     itemCount: _done.length,
@@ -1293,13 +1457,27 @@ class _CompletedPageState extends State<CompletedPage> {
                       return Entrance(
                         index: i,
                         child: TaskCard(
-                          name: t.name, url: t.url, progress: 1, done: true,
-                          speed: '', eta: '', sizeText: Ui.formatBytes(t.total), conns: t.conns, kind: t.kind,
-                          onPause: () {}, onResume: () {},
+                          name: t.name,
+                          url: t.url,
+                          progress: 1,
+                          done: true,
+                          speed: '',
+                          eta: '',
+                          sizeText: Ui.formatBytes(t.total),
+                          conns: t.conns,
+                          kind: t.kind,
+                          onPause: () {},
+                          onResume: () {},
                           onOpenFolder: () async {
-                            if (Platform.isWindows) { await Process.run('explorer.exe', ['/select,', '${t.dir}\\${t.name}']); }
+                            if (Platform.isWindows) {
+                              await Process.run('explorer.exe',
+                                  ['/select,', '${t.dir}\\${t.name}']);
+                            }
                           },
-                          onRemove: () { QwBridge.instance.remove(t.id); _load(); },
+                          onRemove: () {
+                            QwBridge.instance.remove(t.id);
+                            _load();
+                          },
                         ),
                       );
                     },
@@ -1315,7 +1493,8 @@ class _ChecksumDialog extends StatefulWidget {
   final int taskId;
   final String name;
   final VoidCallback onChanged;
-  const _ChecksumDialog({required this.taskId, required this.name, required this.onChanged});
+  const _ChecksumDialog(
+      {required this.taskId, required this.name, required this.onChanged});
 
   @override
   State<_ChecksumDialog> createState() => _ChecksumDialogState();
@@ -1323,7 +1502,25 @@ class _ChecksumDialog extends StatefulWidget {
 
 class _ChecksumDialogState extends State<_ChecksumDialog> {
   static const _common = ['md5', 'sha1', 'sha256', 'sha512'];
-  Map<String, dynamic> _status = {'success': true, 'running': false, 'progress': null, 'error': null, 'checksums': {}};
+  static const _more = [
+    'sha224',
+    'sha384',
+    'sha3_224',
+    'sha3_256',
+    'sha3_384',
+    'sha3_512',
+    'shake_128',
+    'shake_256',
+    'blake2b',
+    'blake2s',
+  ];
+  Map<String, dynamic> _status = {
+    'success': true,
+    'running': false,
+    'progress': null,
+    'error': null,
+    'checksums': {}
+  };
   String _message = '';
   bool _wasRunning = false;
   Timer? _timer;
@@ -1332,7 +1529,8 @@ class _ChecksumDialogState extends State<_ChecksumDialog> {
   void initState() {
     super.initState();
     _refresh();
-    _timer = Timer.periodic(const Duration(milliseconds: 350), (_) => _refresh());
+    _timer =
+        Timer.periodic(const Duration(milliseconds: 350), (_) => _refresh());
   }
 
   void _refresh() {
@@ -1385,58 +1583,97 @@ class _ChecksumDialogState extends State<_ChecksumDialog> {
     final checksums = _status['checksums'] is Map
         ? Map<String, dynamic>.from(_status['checksums'] as Map)
         : <String, dynamic>{};
-    final entries = checksums.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
+    final entries = checksums.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
     final dark = Theme.of(context).brightness == Brightness.dark;
     return AlertDialog(
       title: const Text('计算校验值'),
       content: SizedBox(
         width: 470,
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(widget.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 10),
-          Wrap(spacing: 8, runSpacing: 6, children: [
-            for (final algorithm in _common)
-              OutlinedButton(
-                onPressed: running ? null : () => _start(algorithm),
-                child: Text(algorithm.toUpperCase()),
-              ),
-            if (running) TextButton(onPressed: _cancel, child: const Text('取消计算')),
-          ]),
-          if (running) ...[
-            const SizedBox(height: 12),
-            LinearProgressIndicator(value: (progress ?? 0) / 100),
-            const SizedBox(height: 6),
-            Text('正在计算… ${progress ?? 0}%', style: const TextStyle(fontSize: 11.5)),
-          ],
-          if (error.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(error, style: const TextStyle(fontSize: 11.5, color: Color(0xFFE5484D))),
-          ],
-          if (_message.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(_message, style: const TextStyle(fontSize: 11.5, color: Color(0xFFE5484D))),
-          ],
-          if (entries.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text('已保存校验值', style: TextStyle(fontSize: 11.5, color: dark ? Colors.white60 : Colors.black54)),
-            const SizedBox(height: 4),
-            for (final entry in entries)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(entry.key.toUpperCase(),
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
-                  SelectableText(entry.value.toString(),
-                      style: const TextStyle(fontSize: 10.5, fontFamily: 'monospace')),
-                ]),
-              ),
-          ],
-        ]),
+        child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              Wrap(spacing: 8, runSpacing: 6, children: [
+                for (final algorithm in _common)
+                  OutlinedButton(
+                    onPressed: running ? null : () => _start(algorithm),
+                    child: Text(algorithm.toUpperCase()),
+                  ),
+                PopupMenuButton<String>(
+                  tooltip: '更多校验算法',
+                  enabled: !running,
+                  onSelected: _start,
+                  itemBuilder: (context) => [
+                    for (final algorithm in _more)
+                      PopupMenuItem(
+                          value: algorithm,
+                          child: Text(algorithm.toUpperCase())),
+                  ],
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text('更多算法', style: TextStyle(fontSize: 12)),
+                      Icon(Icons.arrow_drop_down, size: 18),
+                    ]),
+                  ),
+                ),
+                if (running)
+                  TextButton(onPressed: _cancel, child: const Text('取消计算')),
+              ]),
+              if (running) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(value: (progress ?? 0) / 100),
+                const SizedBox(height: 6),
+                Text('正在计算… ${progress ?? 0}%',
+                    style: const TextStyle(fontSize: 11.5)),
+              ],
+              if (error.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(error,
+                    style: const TextStyle(
+                        fontSize: 11.5, color: Color(0xFFE5484D))),
+              ],
+              if (_message.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(_message,
+                    style: const TextStyle(
+                        fontSize: 11.5, color: Color(0xFFE5484D))),
+              ],
+              if (entries.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text('已保存校验值',
+                    style: TextStyle(
+                        fontSize: 11.5,
+                        color: dark ? Colors.white60 : Colors.black54)),
+                const SizedBox(height: 4),
+                for (final entry in entries)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(entry.key.toUpperCase(),
+                              style: const TextStyle(
+                                  fontSize: 11, fontWeight: FontWeight.w700)),
+                          SelectableText(entry.value.toString(),
+                              style: const TextStyle(
+                                  fontSize: 10.5, fontFamily: 'monospace')),
+                        ]),
+                  ),
+              ],
+            ]),
       ),
-      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context), child: const Text('关闭'))
+      ],
     );
   }
 }
@@ -1468,7 +1705,10 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _pickDir() async {
     final d = await getDownloadsDirectory();
-    if (d != null) { setState(() => Ui.downloadDir.value = d.path); Ui.save(); }
+    if (d != null) {
+      setState(() => Ui.downloadDir.value = d.path);
+      Ui.save();
+    }
   }
 
   Future<void> _setAutostart(bool v) async {
@@ -1539,7 +1779,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final stamp = d['download_updated_at']?.toString().isNotEmpty == true
         ? d['download_updated_at'].toString()
         : (d['published_at']?.toString() ?? '');
-    await Process.start(dst, ['--setup', '--silent', '--dir=$dir', '--asset-time=$stamp'],
+    await Process.start(
+        dst, ['--setup', '--silent', '--dir=$dir', '--asset-time=$stamp'],
         mode: ProcessStartMode.detached);
     await Future<void>.delayed(const Duration(seconds: 2));
     exit(0);
@@ -1564,8 +1805,11 @@ class _SettingsPageState extends State<SettingsPage> {
           decoration: InputDecoration(hintText: hint, isDense: true),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, _pwdCtrl.text), child: const Text('确定')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, _pwdCtrl.text),
+              child: const Text('确定')),
         ],
       ),
     );
@@ -1578,7 +1822,8 @@ class _SettingsPageState extends State<SettingsPage> {
     if (r['success'] == true) {
       setState(() => _pwdOn = true);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '设置失败')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['message']?.toString() ?? '设置失败')));
     }
   }
 
@@ -1588,7 +1833,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final v = QwBridge.instance.passwordVerify(old);
     if (v['success'] != true) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
       }
       return;
     }
@@ -1596,7 +1842,8 @@ class _SettingsPageState extends State<SettingsPage> {
     if (np == null || !mounted) return;
     final r = QwBridge.instance.passwordSet(np);
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '修改失败')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['message']?.toString() ?? '修改失败')));
     }
   }
 
@@ -1606,7 +1853,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final v = QwBridge.instance.passwordVerify(p);
     if (v['success'] != true) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
       }
       return;
     }
@@ -1614,7 +1862,8 @@ class _SettingsPageState extends State<SettingsPage> {
     if (r['success'] == true) {
       setState(() => _pwdOn = false);
     } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '关闭失败')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['message']?.toString() ?? '关闭失败')));
     }
   }
 
@@ -1629,9 +1878,11 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '外观',
           children: [
-            _RowLabel('窗口材质', '管家 1.1 同款五档：智能混搭 / Win11 云母 / Win7 Aero / 液态玻璃 / 纯色'),
+            _RowLabel(
+                '窗口材质', '管家 1.1 同款五档：智能混搭 / Win11 云母 / Win7 Aero / 液态玻璃 / 纯色'),
             Wrap(
-              spacing: 8, runSpacing: 8,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final m in const [
                   ['auto', '智能混搭'],
@@ -1643,10 +1894,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   ValueListenableBuilder<String>(
                     valueListenable: Ui.material,
                     builder: (c, v, _) => _Chip(
-                      text: m[1], selected: v == m[0],
+                      text: m[1],
+                      selected: v == m[0],
                       onTap: () {
                         Ui.material.value = m[0];
-                        applyMaterial(m[0], dark: Theme.of(context).brightness == Brightness.dark);
+                        applyMaterial(m[0],
+                            dark: Theme.of(context).brightness ==
+                                Brightness.dark);
                         Ui.save();
                         setState(() {});
                       },
@@ -1655,22 +1909,35 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
             const SizedBox(height: 8),
-            Text('默认智能混搭：按钮和选项是液态玻璃，窗口背景是 Win11 云母。想整窗云母、Win7 Aero 通透感或最省性能的纯色，再手动切。',
-              style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+            Text(
+                '默认智能混搭：按钮和选项是液态玻璃，窗口背景是 Win11 云母。想整窗云母、Win7 Aero 通透感或最省性能的纯色，再手动切。',
+                style: TextStyle(
+                    fontSize: 10,
+                    height: 1.5,
+                    color: dark ? Colors.white38 : Colors.black38)),
             const SizedBox(height: 14),
             ValueListenableBuilder<ThemeMode>(
               valueListenable: Ui.themeMode,
               builder: (c, v, _) => Row(
                 children: [
-                  for (final t in const [[ThemeMode.system, '跟随系统'], [ThemeMode.light, '浅色'], [ThemeMode.dark, '深色']])
+                  for (final t in const [
+                    [ThemeMode.system, '跟随系统'],
+                    [ThemeMode.light, '浅色'],
+                    [ThemeMode.dark, '深色']
+                  ])
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: _Chip(
-                          text: t[1] as String, selected: v == t[0],
+                          text: t[1] as String,
+                          selected: v == t[0],
                           onTap: () {
                             Ui.themeMode.value = t[0] as ThemeMode;
-                            applyMaterial(Ui.material.value, dark: (t[0] as ThemeMode) == ThemeMode.dark || ((t[0] as ThemeMode) == ThemeMode.system && Theme.of(context).brightness == Brightness.dark));
+                            applyMaterial(Ui.material.value,
+                                dark: (t[0] as ThemeMode) == ThemeMode.dark ||
+                                    ((t[0] as ThemeMode) == ThemeMode.system &&
+                                        Theme.of(context).brightness ==
+                                            Brightness.dark));
                             Ui.save();
                             setState(() {});
                           },
@@ -1688,14 +1955,20 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             _RowLabel('动画效果', '想关哪个就关哪个；关闭后对应绘制层不再挂载，省 GPU'),
             Wrap(
-              spacing: 8, runSpacing: 8,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final a in Ui.anims)
                   ValueListenableBuilder<bool>(
                     valueListenable: Ui.on(a.key),
                     builder: (c, v, _) => _SwitchChip(
-                      text: a.zh, on: v,
-                      onTap: () async { Ui.on(a.key).value = !v; await Ui.save(); setState(() {}); },
+                      text: a.zh,
+                      on: v,
+                      onTap: () async {
+                        Ui.on(a.key).value = !v;
+                        await Ui.save();
+                        setState(() {});
+                      },
                     ),
                   ),
               ],
@@ -1706,9 +1979,11 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '下载引擎',
           children: [
-            _RowLabel('引擎顺序', 'A 默认且永远第一；C/D 已换成 1:1 移植执行层，B、E–M 仍走统一 HTTP 近似核心'),
+            _RowLabel(
+                '引擎顺序', 'A 默认且永远第一；C/D 已换成 1:1 移植执行层，B、E–M 仍走统一 HTTP 近似核心'),
             Wrap(
-              spacing: 8, runSpacing: 8,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final e in Ui.engines)
                   SizedBox(
@@ -1716,8 +1991,15 @@ class _SettingsPageState extends State<SettingsPage> {
                     child: ValueListenableBuilder<String>(
                       valueListenable: Ui.engine,
                       builder: (c, v, _) => _EngineChip(
-                        engine: e, selected: v == e.id,
-                        onTap: e.available ? () { Ui.engine.value = e.id; Ui.save(); setState(() {}); } : null,
+                        engine: e,
+                        selected: v == e.id,
+                        onTap: e.available
+                            ? () {
+                                Ui.engine.value = e.id;
+                                Ui.save();
+                                setState(() {});
+                              }
+                            : null,
                       ),
                     ),
                   ),
@@ -1725,7 +2007,10 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             const SizedBox(height: 10),
             Text('绿色表示 1:1 完成；黄色表示已接近似核心、可下载；灰色表示尚未接入。默认引擎始终是 A，不会因为排序被挤到后面。',
-              style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+                style: TextStyle(
+                    fontSize: 10,
+                    height: 1.5,
+                    color: dark ? Colors.white38 : Colors.black38)),
           ],
         ),
         const SizedBox(height: 12),
@@ -1735,46 +2020,83 @@ class _SettingsPageState extends State<SettingsPage> {
             _SliderRow(
               label: '默认连接数',
               value: '${Ui.conns.value}',
-              min: 1, max: 1024, divisions: 127,
+              min: 1,
+              max: 1024,
+              divisions: 127,
               current: Ui.conns.value.toDouble(),
-              onChanged: (v) { Ui.conns.value = v.round(); Ui.save(); setState(() {}); },
+              onChanged: (v) {
+                Ui.conns.value = v.round();
+                Ui.save();
+                setState(() {});
+              },
             ),
             const SizedBox(height: 12),
             _SliderRow(
               label: '全局同时下载数',
-              value: Ui.maxConcurrentDownloads.value <= 0 ? '不限' : '${Ui.maxConcurrentDownloads.value}',
-              min: 0, max: 32, divisions: 32,
+              value: Ui.maxConcurrentDownloads.value <= 0
+                  ? '不限'
+                  : '${Ui.maxConcurrentDownloads.value}',
+              min: 0,
+              max: 32,
+              divisions: 32,
               current: Ui.maxConcurrentDownloads.value.clamp(0, 32).toDouble(),
               onChanged: (v) {
                 Ui.maxConcurrentDownloads.value = v.round();
-                QwBridge.instance.setMaxConcurrentDownloads(Ui.maxConcurrentDownloads.value);
+                QwBridge.instance
+                    .setMaxConcurrentDownloads(Ui.maxConcurrentDownloads.value);
                 Ui.save();
                 setState(() {});
               },
             ),
             Text('对应 AB 手动下载队列上限（默认 3）；队列任务仍按各自队列并发数调度，0 为不限。',
-              style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+                style: TextStyle(
+                    fontSize: 10,
+                    height: 1.5,
+                    color: dark ? Colors.white38 : Colors.black38)),
             const SizedBox(height: 12),
             _SliderRow(
               label: '全局限速',
-              value: Ui.speedLimit.value == 0 ? '不限速' : '${Ui.speedLimit.value} KB/s',
-              min: 0, max: 102400, divisions: 20,
+              value: Ui.speedLimit.value == 0
+                  ? '不限速'
+                  : '${Ui.speedLimit.value} KB/s',
+              min: 0,
+              max: 102400,
+              divisions: 20,
               current: Ui.speedLimit.value.toDouble(),
-              onChanged: (v) { Ui.speedLimit.value = v.round(); QwBridge.instance.setLimit(Ui.speedLimit.value); Ui.save(); setState(() {}); },
+              onChanged: (v) {
+                Ui.speedLimit.value = v.round();
+                QwBridge.instance.setLimit(Ui.speedLimit.value);
+                Ui.save();
+                setState(() {});
+              },
             ),
             const SizedBox(height: 12),
-            _RowLabel('保存目录', Ui.downloadDir.value.isEmpty ? '默认：系统下载文件夹' : Ui.downloadDir.value),
+            _RowLabel(
+                '保存目录',
+                Ui.downloadDir.value.isEmpty
+                    ? '默认：系统下载文件夹'
+                    : Ui.downloadDir.value),
             Row(children: [
-              Expanded(child: Text(Ui.downloadDir.value, maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: dark ? Colors.white38 : Colors.black38))),
+              Expanded(
+                  child: Text(Ui.downloadDir.value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: dark ? Colors.white38 : Colors.black38))),
               TextButton(onPressed: _pickDir, child: const Text('选择')),
             ]),
             const SizedBox(height: 6),
             ValueListenableBuilder<bool>(
               valueListenable: Ui.clipboardWatch,
               builder: (c, v, _) => _SwitchRow(
-                title: '监听剪贴板', subtitle: '复制下载链接后自动提示',
-                value: v, onChanged: (x) { Ui.clipboardWatch.value = x; Ui.save(); },
+                title: '监听剪贴板',
+                subtitle: '复制下载链接后自动提示',
+                value: v,
+                onChanged: (x) {
+                  Ui.clipboardWatch.value = x;
+                  Ui.save();
+                },
               ),
             ),
             const SizedBox(height: 6),
@@ -1798,12 +2120,17 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             const SizedBox(height: 8),
-            _RowLabel('软件更新', '当前 ${QwBridge.instance.version()} · GitHub QW351784/QWDownloadManager'),
+            _RowLabel('软件更新',
+                '当前 ${QwBridge.instance.version()} · GitHub QW351784/QWDownloadManager'),
             Row(children: [
-              Expanded(child: Text(_updateMsg.isEmpty ? '需要时手动检查一次' : _updateMsg,
-                style: TextStyle(fontSize: 11, color: dark ? Colors.white54 : Colors.black45))),
+              Expanded(
+                  child: Text(_updateMsg.isEmpty ? '需要时手动检查一次' : _updateMsg,
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: dark ? Colors.white54 : Colors.black45))),
               if (_updateData != null)
-                TextButton(onPressed: _installUpdate, child: const Text('下载并安装')),
+                TextButton(
+                    onPressed: _installUpdate, child: const Text('下载并安装')),
               TextButton(
                 onPressed: _checking ? null : _manualCheck,
                 child: Text(_checking ? '检查中' : '检查更新'),
@@ -1838,8 +2165,11 @@ class _SettingsPageState extends State<SettingsPage> {
             if (_pwdOn) ...[
               const SizedBox(height: 8),
               Row(children: [
-                Expanded(child: Text('已启用。修改密码前会先验证旧密码。',
-                  style: TextStyle(fontSize: 11.5, color: dark ? Colors.white54 : Colors.black45))),
+                Expanded(
+                    child: Text('已启用。修改密码前会先验证旧密码。',
+                        style: TextStyle(
+                            fontSize: 11.5,
+                            color: dark ? Colors.white54 : Colors.black45))),
                 TextButton(onPressed: _changePwd, child: const Text('修改密码')),
               ]),
             ],
@@ -1849,11 +2179,18 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section(
           title: '关于引擎',
           children: [
-            Text('Rust 核心  ${QwBridge.instance.version()}  ·  1024 线程上限  ·  HTTP/HTTPS + yt-dlp',
-              style: TextStyle(fontSize: 11.5, height: 1.6, color: dark ? Colors.white54 : Colors.black45)),
+            Text(
+                'Rust 核心  ${QwBridge.instance.version()}  ·  1024 线程上限  ·  HTTP/HTTPS + yt-dlp',
+                style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.6,
+                    color: dark ? Colors.white54 : Colors.black45)),
             const SizedBox(height: 6),
             Text('动态分段：初始按连接数均分；某线程提前完成后，从剩余最多的段“窃取”一半，避免长尾。',
-              style: TextStyle(fontSize: 11.5, height: 1.6, color: dark ? Colors.white54 : Colors.black45)),
+                style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.6,
+                    color: dark ? Colors.white54 : Colors.black45)),
           ],
         ),
       ],
@@ -1895,7 +2232,16 @@ class _M3u8SectionState extends State<_M3u8Section> {
   @override
   void dispose() {
     _poll?.cancel();
-    for (final c in [_folder, _languages, _adKeyword, _decryptBin, _decryptKey, _timeout, _liveWait, _liveTake]) {
+    for (final c in [
+      _folder,
+      _languages,
+      _adKeyword,
+      _decryptBin,
+      _decryptKey,
+      _timeout,
+      _liveWait,
+      _liveTake
+    ]) {
       c.dispose();
     }
     super.dispose();
@@ -1916,7 +2262,10 @@ class _M3u8SectionState extends State<_M3u8Section> {
     final st = QwBridge.instance.m3u8InstallStatus();
     if (st['success'] == true) {
       if (st['installed'] != null) {
-        _runtime = {'installed': st['installed'] == true, 'path': st['path']?.toString() ?? ''};
+        _runtime = {
+          'installed': st['installed'] == true,
+          'path': st['path']?.toString() ?? ''
+        };
       }
       _progress = ((st['progress'] as num?)?.toDouble() ?? 0).clamp(0, 100);
       _installMsg = st['message']?.toString() ?? '';
@@ -1928,9 +2277,12 @@ class _M3u8SectionState extends State<_M3u8Section> {
     _loaded = true;
   }
 
-  String _s(String key, [String fallback = '']) => _cfg[key]?.toString() ?? fallback;
-  bool _b(String key, [bool fallback = false]) => _cfg[key] is bool ? _cfg[key] as bool : fallback;
-  int _i(String key, [int fallback = 0]) => _cfg[key] is num ? (_cfg[key] as num).toInt() : fallback;
+  String _s(String key, [String fallback = '']) =>
+      _cfg[key]?.toString() ?? fallback;
+  bool _b(String key, [bool fallback = false]) =>
+      _cfg[key] is bool ? _cfg[key] as bool : fallback;
+  int _i(String key, [int fallback = 0]) =>
+      _cfg[key] is num ? (_cfg[key] as num).toInt() : fallback;
 
   void _syncTextControllers() {
     _folder.text = _s('install_folder');
@@ -1945,10 +2297,12 @@ class _M3u8SectionState extends State<_M3u8Section> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _applyConfig(Map<String, dynamic> next, {bool syncText = false, bool refreshRuntime = false}) {
+  void _applyConfig(Map<String, dynamic> next,
+      {bool syncText = false, bool refreshRuntime = false}) {
     final r = QwBridge.instance.m3u8ConfigSet(next);
     if (!mounted) return;
     if (r['success'] == true && r['config'] is Map) {
@@ -1978,7 +2332,8 @@ class _M3u8SectionState extends State<_M3u8Section> {
     _applyConfig(next, refreshRuntime: refreshRuntime);
   }
 
-  void _submitText(String key, TextEditingController controller, {bool numeric = false, bool refreshRuntime = false}) {
+  void _submitText(String key, TextEditingController controller,
+      {bool numeric = false, bool refreshRuntime = false}) {
     final next = Map<String, dynamic>.from(_cfg);
     if (numeric) {
       final parsed = int.tryParse(controller.text.trim());
@@ -2013,14 +2368,20 @@ class _M3u8SectionState extends State<_M3u8Section> {
       final st = QwBridge.instance.m3u8InstallStatus();
       if (!mounted || st['success'] != true) return;
       setState(() {
-        _progress = ((st['progress'] as num?)?.toDouble() ?? _progress).clamp(0, 100);
+        _progress =
+            ((st['progress'] as num?)?.toDouble() ?? _progress).clamp(0, 100);
         _installMsg = st['message']?.toString() ?? _installMsg;
         if (st['installed'] != null) {
-          _runtime = {'installed': st['installed'] == true, 'path': st['path']?.toString() ?? ''};
+          _runtime = {
+            'installed': st['installed'] == true,
+            'path': st['path']?.toString() ?? ''
+          };
         }
         if (st['running'] != true) {
           _installing = false;
-          if (st['finished'] == true && st['ok'] == true && _installMsg.isEmpty) {
+          if (st['finished'] == true &&
+              st['ok'] == true &&
+              _installMsg.isEmpty) {
             _installMsg = 'N_m3u8DL-RE 安装完成';
           }
         }
@@ -2028,12 +2389,14 @@ class _M3u8SectionState extends State<_M3u8Section> {
       if (st['running'] != true) {
         _poll?.cancel();
         _poll = null;
-        if (st['ok'] == false) _toast(_installMsg.isEmpty ? 'N_m3u8DL-RE 安装失败' : _installMsg);
+        if (st['ok'] == false)
+          _toast(_installMsg.isEmpty ? 'N_m3u8DL-RE 安装失败' : _installMsg);
       }
     });
   }
 
-  Widget _textRow(String title, String sub, String key, TextEditingController controller,
+  Widget _textRow(
+      String title, String sub, String key, TextEditingController controller,
       {bool numeric = false, bool refreshRuntime = false, String? hint}) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
@@ -2041,21 +2404,29 @@ class _M3u8SectionState extends State<_M3u8Section> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          Text(title,
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           const SizedBox(height: 3),
-          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          Text(sub,
+              style: TextStyle(
+                  fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
           const SizedBox(height: 6),
           TextField(
             controller: controller,
             keyboardType: numeric ? TextInputType.number : TextInputType.text,
-            onSubmitted: (_) => _submitText(key, controller, numeric: numeric, refreshRuntime: refreshRuntime),
+            onSubmitted: (_) => _submitText(key, controller,
+                numeric: numeric, refreshRuntime: refreshRuntime),
             style: const TextStyle(fontSize: 11.5),
             decoration: InputDecoration(
               isDense: true,
               hintText: hint ?? sub,
-              hintStyle: TextStyle(fontSize: 11, color: dark ? Colors.white24 : Colors.black26),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              hintStyle: TextStyle(
+                  fontSize: 11, color: dark ? Colors.white24 : Colors.black26),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
             ),
           ),
         ],
@@ -2063,7 +2434,8 @@ class _M3u8SectionState extends State<_M3u8Section> {
     );
   }
 
-  Widget _optionRow(String title, String sub, String key, List<List<String>> options) {
+  Widget _optionRow(
+      String title, String sub, String key, List<List<String>> options) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final current = _s(key);
     return Padding(
@@ -2071,12 +2443,17 @@ class _M3u8SectionState extends State<_M3u8Section> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          Text(title,
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           const SizedBox(height: 3),
-          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          Text(sub,
+              style: TextStyle(
+                  fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
           const SizedBox(height: 6),
           Wrap(
-            spacing: 8, runSpacing: 8,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final option in options)
                 _Chip(
@@ -2114,24 +2491,37 @@ class _M3u8SectionState extends State<_M3u8Section> {
       children: [
         Row(
           children: [
-            Icon(installed ? Icons.check_circle_rounded : Icons.download_rounded,
-                size: 18, color: installed ? const Color(0xFF33C47A) : const Color(0xFF4B96FF)),
+            Icon(
+                installed ? Icons.check_circle_rounded : Icons.download_rounded,
+                size: 18,
+                color: installed
+                    ? const Color(0xFF33C47A)
+                    : const Color(0xFF4B96FF)),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(installed ? 'N_m3u8DL-RE 已就绪' : 'N_m3u8DL-RE 未安装',
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                  Text(installed && runtimePath.isNotEmpty ? runtimePath : 'HLS/DASH 与直播录制需要 N_m3u8DL-RE 运行时',
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+                      style: const TextStyle(
+                          fontSize: 12.5, fontWeight: FontWeight.w600)),
+                  Text(
+                      installed && runtimePath.isNotEmpty
+                          ? runtimePath
+                          : 'HLS/DASH 与直播录制需要 N_m3u8DL-RE 运行时',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 10,
+                          color: dark ? Colors.white38 : Colors.black38)),
                 ],
               ),
             ),
             TextButton(
               onPressed: _installing ? null : _installRuntime,
-              child: Text(_installing ? '安装中 ${_progress.toStringAsFixed(0)}%' : (installed ? '重新安装' : '一键安装')),
+              child: Text(_installing
+                  ? '安装中 ${_progress.toStringAsFixed(0)}%'
+                  : (installed ? '重新安装' : '一键安装')),
             ),
           ],
         ),
@@ -2145,7 +2535,10 @@ class _M3u8SectionState extends State<_M3u8Section> {
         ],
         if (_installMsg.isNotEmpty) ...[
           const SizedBox(height: 6),
-          Text(_installMsg, style: TextStyle(fontSize: 10.5, color: dark ? Colors.white54 : Colors.black45)),
+          Text(_installMsg,
+              style: TextStyle(
+                  fontSize: 10.5,
+                  color: dark ? Colors.white54 : Colors.black45)),
         ],
         const SizedBox(height: 14),
         _optionRow('输出容器', '点播下载完成后优先用 ffmpeg 混流为指定容器', 'output_format', const [
@@ -2166,53 +2559,104 @@ class _M3u8SectionState extends State<_M3u8Section> {
           ['Shaka Packager', 'Shaka Packager'],
         ]),
         if (isMp4DecryptEngine)
-          _textRow('解密引擎二进制路径', 'MP4Decrypt / Shaka Packager 可执行文件路径，留空则从 PATH 查找', 'decryption_binary_path', _decryptBin),
-        _textRow('安装目录', 'N_m3u8DL-RE 的安装位置（回车保存）', 'install_folder', _folder, refreshRuntime: true),
-        _textRow('默认密钥文件', '每行一条 KID:KEY 的文本文件，留空则不默认加载', 'decryption_key_file', _decryptKey),
-        _textRow('默认字幕语言', '逗号分隔的语言代码前缀，留空则不勾选字幕，例如 zh,en', 'subtitle_languages', _languages, hint: 'zh,en'),
-        _textRow('广告过滤', '匹配广告分片 URL 的正则表达式', 'ad_keyword', _adKeyword, hint: '正则表达式'),
+          _textRow(
+              '解密引擎二进制路径',
+              'MP4Decrypt / Shaka Packager 可执行文件路径，留空则从 PATH 查找',
+              'decryption_binary_path',
+              _decryptBin),
+        _textRow('安装目录', 'N_m3u8DL-RE 的安装位置（回车保存）', 'install_folder', _folder,
+            refreshRuntime: true),
+        _textRow('默认密钥文件', '每行一条 KID:KEY 的文本文件，留空则不默认加载', 'decryption_key_file',
+            _decryptKey),
+        _textRow('默认字幕语言', '逗号分隔的语言代码前缀，留空则不勾选字幕，例如 zh,en',
+            'subtitle_languages', _languages,
+            hint: 'zh,en'),
+        _textRow('广告过滤', '匹配广告分片 URL 的正则表达式', 'ad_keyword', _adKeyword,
+            hint: '正则表达式'),
         const SizedBox(height: 4),
         Wrap(
-          spacing: 8, runSpacing: 8,
+          spacing: 8,
+          runSpacing: 8,
           children: [
-            _SwitchChip(text: '不写入日期信息', on: _b('should_omit_date_info'), onTap: () => _setValue('should_omit_date_info', !_b('should_omit_date_info'))),
-            _SwitchChip(text: '允许 HLS 多初始化分片', on: _b('should_allow_hls_multi_ext_map'), onTap: () => _setValue('should_allow_hls_multi_ext_map', !_b('should_allow_hls_multi_ext_map'))),
-            _SwitchChip(text: '并发下载音视频', on: _b('should_concurrent_download', true), onTap: () => _setValue('should_concurrent_download', !_b('should_concurrent_download', true))),
-            _SwitchChip(text: '校验分片数量', on: _b('should_check_segments_count', true), onTap: () => _setValue('should_check_segments_count', !_b('should_check_segments_count', true))),
-            _SwitchChip(text: '追加 URL 参数', on: _b('should_append_url_params'), onTap: () => _setValue('should_append_url_params', !_b('should_append_url_params'))),
-            _SwitchChip(text: 'MP4 实时解密', on: _b('should_use_mp4_real_time_decryption'), onTap: () => _setValue('should_use_mp4_real_time_decryption', !_b('should_use_mp4_real_time_decryption'))),
+            _SwitchChip(
+                text: '不写入日期信息',
+                on: _b('should_omit_date_info'),
+                onTap: () => _setValue(
+                    'should_omit_date_info', !_b('should_omit_date_info'))),
+            _SwitchChip(
+                text: '允许 HLS 多初始化分片',
+                on: _b('should_allow_hls_multi_ext_map'),
+                onTap: () => _setValue('should_allow_hls_multi_ext_map',
+                    !_b('should_allow_hls_multi_ext_map'))),
+            _SwitchChip(
+                text: '并发下载音视频',
+                on: _b('should_concurrent_download', true),
+                onTap: () => _setValue('should_concurrent_download',
+                    !_b('should_concurrent_download', true))),
+            _SwitchChip(
+                text: '校验分片数量',
+                on: _b('should_check_segments_count', true),
+                onTap: () => _setValue('should_check_segments_count',
+                    !_b('should_check_segments_count', true))),
+            _SwitchChip(
+                text: '追加 URL 参数',
+                on: _b('should_append_url_params'),
+                onTap: () => _setValue('should_append_url_params',
+                    !_b('should_append_url_params'))),
+            _SwitchChip(
+                text: 'MP4 实时解密',
+                on: _b('should_use_mp4_real_time_decryption'),
+                onTap: () => _setValue('should_use_mp4_real_time_decryption',
+                    !_b('should_use_mp4_real_time_decryption'))),
           ],
         ),
         const SizedBox(height: 14),
         _SliderRow(
           label: '分片线程数',
           value: '${_i('thread_count', 8)}',
-          min: 1, max: 64, divisions: 63,
+          min: 1,
+          max: 64,
+          divisions: 63,
           current: _i('thread_count', 8).clamp(1, 64).toDouble(),
           onChanged: (v) => setState(() => _cfg['thread_count'] = v.round()),
-          onChangeEnd: (_) => _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
+          onChangeEnd: (_) =>
+              _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
         ),
         _SliderRow(
           label: '分片重试次数',
           value: '${_i('retry_count', 3)}',
-          min: 0, max: 20, divisions: 20,
+          min: 0,
+          max: 20,
+          divisions: 20,
           current: _i('retry_count', 3).clamp(0, 20).toDouble(),
           onChanged: (v) => setState(() => _cfg['retry_count'] = v.round()),
-          onChangeEnd: (_) => _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
+          onChangeEnd: (_) =>
+              _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
         ),
         _SliderRow(
           label: '请求超时',
           value: '${_i('request_timeout', 100)} s',
-          min: 5, max: 600, divisions: 119,
+          min: 5,
+          max: 600,
+          divisions: 119,
           current: _i('request_timeout', 100).clamp(5, 600).toDouble(),
           onChanged: (v) => setState(() => _cfg['request_timeout'] = v.round()),
-          onChangeEnd: (_) => _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
+          onChangeEnd: (_) =>
+              _applyConfig(Map<String, dynamic>.from(_cfg), syncText: true),
         ),
-        _textRow('请求超时', 'HTTP 请求超时时间（秒），范围 5–600', 'request_timeout', _timeout, numeric: true, hint: '100'),
-        _textRow('直播刷新等待时间', '两次拉取直播清单之间的等待秒数，0 为自动', 'live_wait_time', _liveWait, numeric: true, hint: '0'),
-        _textRow('直播开录首次取片数', '首次开始录制时从直播窗口取走的分片数量，0 为自动', 'live_take_count', _liveTake, numeric: true, hint: '0'),
+        _textRow('请求超时', 'HTTP 请求超时时间（秒），范围 5–600', 'request_timeout', _timeout,
+            numeric: true, hint: '100'),
+        _textRow(
+            '直播刷新等待时间', '两次拉取直播清单之间的等待秒数，0 为自动', 'live_wait_time', _liveWait,
+            numeric: true, hint: '0'),
+        _textRow('直播开录首次取片数', '首次开始录制时从直播窗口取走的分片数量，0 为自动', 'live_take_count',
+            _liveTake,
+            numeric: true, hint: '0'),
         Text('拖动线程/重试/超时滑块后，移开手指或点击空白处即自动保存。路径与数字输入框按回车保存。',
-          style: TextStyle(fontSize: 10, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+            style: TextStyle(
+                fontSize: 10,
+                height: 1.5,
+                color: dark ? Colors.white38 : Colors.black38)),
       ],
     );
   }
@@ -2239,20 +2683,26 @@ class AboutPage extends StatelessWidget {
               Row(
                 children: [
                   Container(
-                    width: 46, height: 46,
+                    width: 46,
+                    height: 46,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
-                      gradient: const LinearGradient(colors: [Color(0xFF7FB4FF), Color(0xFF2F7BFF)]),
+                      gradient: const LinearGradient(
+                          colors: [Color(0xFF7FB4FF), Color(0xFF2F7BFF)]),
                     ),
-                    child: const Icon(Icons.downloading_rounded, color: Colors.white, size: 24),
+                    child: const Icon(Icons.downloading_rounded,
+                        color: Colors.white, size: 24),
                   ),
                   const SizedBox(width: 13),
                   const Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('QW Download Manager', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                      Text('QW Download Manager',
+                          style: TextStyle(
+                              fontSize: 17, fontWeight: FontWeight.w700)),
                       SizedBox(height: 3),
-                      Text('QW 多线程下载管理器 · 1.1.0', style: TextStyle(fontSize: 11.5)),
+                      Text('QW 多线程下载管理器 · 1.1.0',
+                          style: TextStyle(fontSize: 11.5)),
                     ],
                   ),
                 ],
@@ -2262,11 +2712,13 @@ class AboutPage extends StatelessWidget {
                 '把开源下载器真正好用的部分合成一个：FluxDown 的 Rust 引擎与工作窃取、Ghost 的抗劣化连接思路、'
                 'MDM 的多连接与 IDM 列表兼容、IDM 的浏览器接管与队列。界面沿用 QW 安全电脑管家的设计语言：'
                 '云母底、液态玻璃、连续曲率柔边、折射与光追、水纹与呼吸光、悬浮 Dock。',
-                style: TextStyle(fontSize: 11.5, height: 1.75, color: textColor),
+                style:
+                    TextStyle(fontSize: 11.5, height: 1.75, color: textColor),
               ),
               const SizedBox(height: 16),
               Wrap(
-                spacing: 8, runSpacing: 8,
+                spacing: 8,
+                runSpacing: 8,
                 children: const [
                   _Tag(text: 'Rust 1.0 引擎'),
                   _Tag(text: 'Flutter 桌面'),
@@ -2298,7 +2750,8 @@ class AboutPage extends StatelessWidget {
                 child: Row(children: [
                   const Icon(Icons.circle, size: 4, color: Color(0xFF4B96FF)),
                   const SizedBox(width: 8),
-                  Text(line, style: TextStyle(fontSize: 11.5, color: textColor)),
+                  Text(line,
+                      style: TextStyle(fontSize: 11.5, color: textColor)),
                 ]),
               ),
           ],
@@ -2308,10 +2761,12 @@ class AboutPage extends StatelessWidget {
           title: '项目',
           children: [
             SelectableText('https://github.com/QW351784/QWDownloadManager',
-              style: TextStyle(fontSize: 11.5, color: dark ? Colors.white70 : Colors.black54)),
+                style: TextStyle(
+                    fontSize: 11.5,
+                    color: dark ? Colors.white70 : Colors.black54)),
             const SizedBox(height: 6),
             Text('构建由 GitHub Actions 在 windows-latest 上完成，本地不产 Windows 二进制。',
-              style: TextStyle(fontSize: 11, color: textColor)),
+                style: TextStyle(fontSize: 11, color: textColor)),
           ],
         ),
       ],
@@ -2322,7 +2777,8 @@ class AboutPage extends StatelessWidget {
 class _GeneralDownloadSection extends StatefulWidget {
   const _GeneralDownloadSection();
   @override
-  State<_GeneralDownloadSection> createState() => _GeneralDownloadSectionState();
+  State<_GeneralDownloadSection> createState() =>
+      _GeneralDownloadSectionState();
 }
 
 class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
@@ -2402,7 +2858,8 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             child: const Text('保存'),
@@ -2429,7 +2886,9 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
     final speedKb = (_int('speedLimitation', 4194304) ~/ 1024).clamp(1, 102400);
     final conflict = _cfg['nameConflict']?.toString() ?? 'keepBoth';
     final recentFolders = ((_cfg['recentFolders'] as List?) ?? const [])
-        .whereType<String>().where((e) => e.trim().isNotEmpty).toList();
+        .whereType<String>()
+        .where((e) => e.trim().isNotEmpty)
+        .toList();
     final proxy = _cfg['proxyServer']?.toString() ?? 'Auto';
     final proxyMode = ['Auto', 'Off'].contains(proxy) ? proxy : 'Custom';
     return _Section(
@@ -2472,7 +2931,8 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
         ),
         _SwitchRow(
           title: '启用速度限制',
-          subtitle: '所有 Ghost 任务共享 1 秒窗口汇总限速（isSpeedLimitEnabled / speedLimitation）',
+          subtitle:
+              '所有 Ghost 任务共享 1 秒窗口汇总限速（isSpeedLimitEnabled / speedLimitation）',
           value: _bool('speedLimitEnabled', false),
           onChanged: (v) {
             _setLocal('speedLimitEnabled', v);
@@ -2486,7 +2946,8 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
           max: 102400,
           divisions: 1023,
           current: speedKb.toDouble(),
-          onChanged: (v) => _setLocal('speedLimitation', v.round().clamp(1, 102400) * 1024),
+          onChanged: (v) =>
+              _setLocal('speedLimitation', v.round().clamp(1, 102400) * 1024),
           onChangeEnd: (_) => _save(),
         ),
         _SwitchRow(
@@ -2509,8 +2970,11 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
         ),
         Row(children: [
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('网络代理', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('网络代理',
+                  style:
+                      TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
               Text(
                 proxyMode == 'Custom' ? proxy : 'proxyServer（Auto / Off / 自定义）',
                 style: TextStyle(fontSize: 10, color: hintColor),
@@ -2575,10 +3039,15 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
         ),
         Row(children: [
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('最近保存目录', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('最近保存目录',
+                  style:
+                      TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
               Text(
-                recentFolders.isEmpty ? '暂无（新建 Ghost 任务后自动记录）' : recentFolders.take(3).join(' · '),
+                recentFolders.isEmpty
+                    ? '暂无（新建 Ghost 任务后自动记录）'
+                    : recentFolders.take(3).join(' · '),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 10, color: hintColor),
@@ -2596,14 +3065,19 @@ class _GeneralDownloadSectionState extends State<_GeneralDownloadSection> {
         ]),
         Row(children: [
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('重名处理策略', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('重名处理策略',
+                  style:
+                      TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
               Text('nameConflict（keepBoth / overwrite / ask）',
-                style: TextStyle(fontSize: 10, color: hintColor)),
+                  style: TextStyle(fontSize: 10, color: hintColor)),
             ]),
           ),
           DropdownButton<String>(
-            value: ['keepBoth', 'overwrite', 'ask'].contains(conflict) ? conflict : 'keepBoth',
+            value: ['keepBoth', 'overwrite', 'ask'].contains(conflict)
+                ? conflict
+                : 'keepBoth',
             items: const [
               DropdownMenuItem(value: 'keepBoth', child: Text('保留两者')),
               DropdownMenuItem(value: 'overwrite', child: Text('覆盖')),
@@ -2692,12 +3166,14 @@ class _CategorySectionState extends State<_CategorySection> {
                 Expanded(
                   child: Text(
                     '${category['name'] ?? ''}',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w600),
                   ),
                 ),
                 Flexible(
                   child: Text(
-                    (category['folder']?.toString() ?? '').replaceAll('{default}', '默认目录'),
+                    (category['folder']?.toString() ?? '')
+                        .replaceAll('{default}', '默认目录'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 10.5, color: hintColor),
@@ -2722,16 +3198,34 @@ class _BiliSectionState extends State<_BiliSection> {
   bool _available = true;
 
   static const Map<String, String> _qualities = {
-    '16': '360P', '32': '480P', '64': '720P', '74': '720P60',
-    '80': '1080P', '112': '1080P+', '116': '1080P60',
-    '120': '4K', '125': 'HDR', '126': '杜比视界', '127': '8K',
+    '16': '360P',
+    '32': '480P',
+    '64': '720P',
+    '74': '720P60',
+    '80': '1080P',
+    '112': '1080P+',
+    '116': '1080P60',
+    '120': '4K',
+    '125': 'HDR',
+    '126': '杜比视界',
+    '127': '8K',
   };
   static const Map<String, String> _audioQualities = {
-    '30216': '64K', '30232': '132K', '30280': '192K',
-    '30250': '杜比全景声', '30251': 'Hi-Res',
+    '30216': '64K',
+    '30232': '132K',
+    '30280': '192K',
+    '30250': '杜比全景声',
+    '30251': 'Hi-Res',
   };
-  static const Map<String, String> _danmaku = {'none': '不下载', 'ass': 'ASS', 'xml': 'XML'};
-  static const Map<String, String> _alternative = {'max': '选择最高', 'min': '选择最低'};
+  static const Map<String, String> _danmaku = {
+    'none': '不下载',
+    'ass': 'ASS',
+    'xml': 'XML'
+  };
+  static const Map<String, String> _alternative = {
+    'max': '选择最高',
+    'min': '选择最低'
+  };
 
   @override
   void initState() {
@@ -2758,7 +3252,8 @@ class _BiliSectionState extends State<_BiliSection> {
   }
 
   Future<void> _editCookie() async {
-    final ctrl = TextEditingController(text: _cfg['userCookie']?.toString() ?? '');
+    final ctrl =
+        TextEditingController(text: _cfg['userCookie']?.toString() ?? '');
     final value = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -2771,12 +3266,14 @@ class _BiliSectionState extends State<_BiliSection> {
             decoration: const InputDecoration(
               labelText: '登录 Cookie（userCookie）',
               hintText: 'SESSDATA=...; bili_jct=...; buvid3=...',
-              helperText: '仅保存在本机 ghost_bili_config.json，对应上游 BilibiliConfig.userCookie',
+              helperText:
+                  '仅保存在本机 ghost_bili_config.json，对应上游 BilibiliConfig.userCookie',
             ),
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             child: const Text('保存'),
@@ -2803,9 +3300,15 @@ class _BiliSectionState extends State<_BiliSection> {
       padding: const EdgeInsets.only(top: 8),
       child: Row(children: [
         Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-            Text(subtitle, style: TextStyle(fontSize: 10, color: dark ? Colors.white54 : Colors.black45)),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title,
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+            Text(subtitle,
+                style: TextStyle(
+                    fontSize: 10,
+                    color: dark ? Colors.white54 : Colors.black45)),
           ]),
         ),
         DropdownButton<String>(
@@ -2842,10 +3345,15 @@ class _BiliSectionState extends State<_BiliSection> {
           padding: const EdgeInsets.only(top: 6),
           child: Row(children: [
             Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('登录 Cookie', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                Text(cookieHint, style: TextStyle(fontSize: 10, color: hintColor)),
-              ]),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('登录 Cookie',
+                        style: TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600)),
+                    Text(cookieHint,
+                        style: TextStyle(fontSize: 10, color: hintColor)),
+                  ]),
             ),
             TextButton(onPressed: _editCookie, child: const Text('设置')),
           ]),
@@ -2925,7 +3433,8 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
           if (item is Map) Map<String, dynamic>.from(item),
       ];
       _current = r['currentIndex'] is int ? r['currentIndex'] as int : 0;
-      if (_current >= _presets.length) _current = _presets.isEmpty ? 0 : _presets.length - 1;
+      if (_current >= _presets.length)
+        _current = _presets.isEmpty ? 0 : _presets.length - 1;
     } else {
       _available = false;
     }
@@ -2934,7 +3443,8 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   bool _save(List<Map<String, dynamic>> next, int current) {
@@ -2969,20 +3479,23 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
     return out;
   }
 
-  Future<Map<String, dynamic>?> _editPreset([Map<String, dynamic>? existing]) async {
-    final name = TextEditingController(text: existing?['name']?.toString() ?? '');
-    final headers = _headersOf(existing ?? {
-      'headers': {
-        'accept-encoding': 'deflate, br, gzip',
-        'accept-language': 'zh-CN,zh;q=0.9',
-        'cookie': 'down_ip=1',
-        'sec-fetch-dest': 'document',
-        'sec-fetch-mode': 'navigate',
-        'sec-fetch-site': 'none',
-        'sec-fetch-user': '?1',
-        'upgrade-insecure-requests': '1',
-      }
-    });
+  Future<Map<String, dynamic>?> _editPreset(
+      [Map<String, dynamic>? existing]) async {
+    final name =
+        TextEditingController(text: existing?['name']?.toString() ?? '');
+    final headers = _headersOf(existing ??
+        {
+          'headers': {
+            'accept-encoding': 'deflate, br, gzip',
+            'accept-language': 'zh-CN,zh;q=0.9',
+            'cookie': 'down_ip=1',
+            'sec-fetch-dest': 'document',
+            'sec-fetch-mode': 'navigate',
+            'sec-fetch-site': 'none',
+            'sec-fetch-user': '?1',
+            'upgrade-insecure-requests': '1',
+          }
+        });
     final lines = TextEditingController(
       text: headers.entries.map((e) => '${e.key}: ${e.value}').join('\n'),
     );
@@ -2996,7 +3509,8 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               TextField(
                 controller: name,
-                decoration: const InputDecoration(labelText: '名称', hintText: '例如：默认'),
+                decoration:
+                    const InputDecoration(labelText: '名称', hintText: '例如：默认'),
               ),
               const SizedBox(height: 8),
               TextField(
@@ -3020,7 +3534,8 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(
             onPressed: () {
               final parsed = <String, String>{};
@@ -3072,23 +3587,28 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
                 },
               ),
               Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(_presets[i]['name']?.toString() ?? '',
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(
-                    _headersOf(_presets[i]).entries
-                        .map((e) => '${e.key}: ${e.value}')
-                        .take(4)
-                        .join(' · ') +
-                        (_headersOf(_presets[i]).length > 4
-                            ? ' · 共 ${_headersOf(_presets[i]).length} 项'
-                            : ''),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, height: 1.45, color: hintColor),
-                  ),
-                ]),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_presets[i]['name']?.toString() ?? '',
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Text(
+                        _headersOf(_presets[i])
+                                .entries
+                                .map((e) => '${e.key}: ${e.value}')
+                                .take(4)
+                                .join(' · ') +
+                            (_headersOf(_presets[i]).length > 4
+                                ? ' · 共 ${_headersOf(_presets[i]).length} 项'
+                                : ''),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11, height: 1.45, color: hintColor),
+                      ),
+                    ]),
               ),
               IconButton(
                 tooltip: '编辑',
@@ -3096,7 +3616,9 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
                 onPressed: () async {
                   final updated = await _editPreset(_presets[i]);
                   if (updated == null) return;
-                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)];
+                  final next = [
+                    for (final p in _presets) Map<String, dynamic>.from(p)
+                  ];
                   next[i] = updated;
                   _save(next, _current);
                 },
@@ -3107,8 +3629,9 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
                 onPressed: _presets.length <= 1
                     ? null
                     : () {
-                        final next = [for (final p in _presets) Map<String, dynamic>.from(p)]
-                          ..removeAt(i);
+                        final next = [
+                          for (final p in _presets) Map<String, dynamic>.from(p)
+                        ]..removeAt(i);
                         final current = i <= _current ? _current - 1 : _current;
                         _save(next, current < 0 ? 0 : current);
                       },
@@ -3121,7 +3644,10 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
             onPressed: () async {
               final created = await _editPreset();
               if (created == null) return;
-              final next = [for (final p in _presets) Map<String, dynamic>.from(p), created];
+              final next = [
+                for (final p in _presets) Map<String, dynamic>.from(p),
+                created
+              ];
               _save(next, _current);
             },
             icon: const Icon(Icons.add, size: 18),
@@ -3136,7 +3662,8 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
 class _IdentityPresetsSection extends StatefulWidget {
   const _IdentityPresetsSection();
   @override
-  State<_IdentityPresetsSection> createState() => _IdentityPresetsSectionState();
+  State<_IdentityPresetsSection> createState() =>
+      _IdentityPresetsSectionState();
 }
 
 class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
@@ -3165,7 +3692,8 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   bool _save(List<Map<String, dynamic>> next) {
@@ -3184,12 +3712,18 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
     return false;
   }
 
-  Future<Map<String, dynamic>?> _editPreset([Map<String, dynamic>? existing]) async {
-    final name = TextEditingController(text: existing?['name']?.toString() ?? '');
-    final profile = TextEditingController(text: existing?['clientProfile']?.toString() ?? '');
-    final ua = TextEditingController(text: existing?['userAgent']?.toString() ?? '');
+  Future<Map<String, dynamic>?> _editPreset(
+      [Map<String, dynamic>? existing]) async {
+    final name =
+        TextEditingController(text: existing?['name']?.toString() ?? '');
+    final profile = TextEditingController(
+        text: existing?['clientProfile']?.toString() ?? '');
+    final ua =
+        TextEditingController(text: existing?['userAgent']?.toString() ?? '');
     final hosts = TextEditingController(
-      text: existing?['hosts'] is List ? (existing!['hosts'] as List).join(', ') : '',
+      text: existing?['hosts'] is List
+          ? (existing!['hosts'] as List).join(', ')
+          : '',
     );
     var enabled = existing?['isEnabled'] != false;
     final result = await showDialog<Map<String, dynamic>>(
@@ -3203,7 +3737,8 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 TextField(
                   controller: name,
-                  decoration: const InputDecoration(labelText: '名称', hintText: '例如：百度网盘客户端'),
+                  decoration: const InputDecoration(
+                      labelText: '名称', hintText: '例如：百度网盘客户端'),
                 ),
                 TextField(
                   controller: profile,
@@ -3237,7 +3772,8 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
             FilledButton(
               onPressed: () {
                 final list = hosts.text
@@ -3283,28 +3819,34 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text('暂无身份预设，未命中时使用默认 auto 身份。',
-              style: TextStyle(fontSize: 11.5, color: hintColor)),
+                style: TextStyle(fontSize: 11.5, color: hintColor)),
           ),
         for (var i = 0; i < _presets.length; i++)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(children: [
               Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(_presets[i]['name']?.toString() ?? '',
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(
-                    'clientProfile: ${_presets[i]['clientProfile'] ?? ''} · UA: ${_presets[i]['userAgent'] ?? ''}\n'
-                    'hosts: ${_presets[i]['hosts'] is List ? (_presets[i]['hosts'] as List).join(', ') : ''}',
-                    style: TextStyle(fontSize: 11, height: 1.45, color: hintColor),
-                  ),
-                ]),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_presets[i]['name']?.toString() ?? '',
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Text(
+                        'clientProfile: ${_presets[i]['clientProfile'] ?? ''} · UA: ${_presets[i]['userAgent'] ?? ''}\n'
+                        'hosts: ${_presets[i]['hosts'] is List ? (_presets[i]['hosts'] as List).join(', ') : ''}',
+                        style: TextStyle(
+                            fontSize: 11, height: 1.45, color: hintColor),
+                      ),
+                    ]),
               ),
               Switch(
                 value: _presets[i]['isEnabled'] != false,
                 onChanged: (v) {
-                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)];
+                  final next = [
+                    for (final p in _presets) Map<String, dynamic>.from(p)
+                  ];
                   next[i]['isEnabled'] = v;
                   _save(next);
                 },
@@ -3315,7 +3857,9 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
                 onPressed: () async {
                   final updated = await _editPreset(_presets[i]);
                   if (updated == null) return;
-                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)];
+                  final next = [
+                    for (final p in _presets) Map<String, dynamic>.from(p)
+                  ];
                   next[i] = updated;
                   _save(next);
                 },
@@ -3324,7 +3868,9 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
                 tooltip: '删除',
                 icon: const Icon(Icons.delete_outline, size: 18),
                 onPressed: () {
-                  final next = [for (final p in _presets) Map<String, dynamic>.from(p)]..removeAt(i);
+                  final next = [
+                    for (final p in _presets) Map<String, dynamic>.from(p)
+                  ]..removeAt(i);
                   _save(next);
                 },
               ),
@@ -3336,7 +3882,10 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
             onPressed: () async {
               final created = await _editPreset();
               if (created == null) return;
-              final next = [for (final p in _presets) Map<String, dynamic>.from(p), created];
+              final next = [
+                for (final p in _presets) Map<String, dynamic>.from(p),
+                created
+              ];
               _save(next);
             },
             icon: const Icon(Icons.add, size: 18),
@@ -3408,8 +3957,9 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
     super.dispose();
   }
 
-  Map<String, dynamic> _map(String key) =>
-      _cfg[key] is Map ? Map<String, dynamic>.from(_cfg[key] as Map) : <String, dynamic>{};
+  Map<String, dynamic> _map(String key) => _cfg[key] is Map
+      ? Map<String, dynamic>.from(_cfg[key] as Map)
+      : <String, dynamic>{};
 
   void _syncControllers() {
     _githubCustom.text = _map('github')['custom_site']?.toString() ?? '';
@@ -3430,7 +3980,8 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _apply(Map<String, dynamic> next, {bool syncControllers = false}) {
@@ -3461,19 +4012,25 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
     _apply(next, syncControllers: true);
   }
 
-  Widget _optionRow(String title, String sub, List<List<String>> options, String current, ValueChanged<String> onPick) {
+  Widget _optionRow(String title, String sub, List<List<String>> options,
+      String current, ValueChanged<String> onPick) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          Text(title,
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           const SizedBox(height: 3),
-          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          Text(sub,
+              style: TextStyle(
+                  fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
           const SizedBox(height: 6),
           Wrap(
-            spacing: 8, runSpacing: 8,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final option in options)
                 _Chip(
@@ -3488,16 +4045,22 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
     );
   }
 
-  Widget _textRow(String title, String sub, TextEditingController controller, ValueChanged<String> onSubmitted, {String? hint}) {
+  Widget _textRow(String title, String sub, TextEditingController controller,
+      ValueChanged<String> onSubmitted,
+      {String? hint}) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          Text(title,
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           const SizedBox(height: 3),
-          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          Text(sub,
+              style: TextStyle(
+                  fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
           const SizedBox(height: 6),
           TextField(
             controller: controller,
@@ -3506,9 +4069,12 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
             decoration: InputDecoration(
               isDense: true,
               hintText: hint ?? sub,
-              hintStyle: TextStyle(fontSize: 11, color: dark ? Colors.white24 : Colors.black26),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              hintStyle: TextStyle(
+                  fontSize: 11, color: dark ? Colors.white24 : Colors.black26),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
             ),
           ),
         ],
@@ -3538,12 +4104,17 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
     return _Section(
       title: '解析器链（Ghost 统一分发）',
       children: [
-        Text('新增链接按上游 priority 匹配解析器：包裹链接 → GitHub → arXiv → M3U8 → HuggingFace → FTP → ZIP → 视频 → HTTP；未命中的链接按普通文件下载。',
-          style: TextStyle(fontSize: 10.5, height: 1.5, color: dark ? Colors.white38 : Colors.black38)),
+        Text(
+            '新增链接按上游 priority 匹配解析器：包裹链接 → GitHub → arXiv → M3U8 → HuggingFace → FTP → ZIP → 视频 → HTTP；未命中的链接按普通文件下载。',
+            style: TextStyle(
+                fontSize: 10.5,
+                height: 1.5,
+                color: dark ? Colors.white38 : Colors.black38)),
         const SizedBox(height: 10),
         _SwitchRow(
           title: 'GitHub 链接解析',
-          subtitle: '识别 GitHub release / raw / archive 文件链接，走代理站探测与候选回退（上游默认关闭）',
+          subtitle:
+              '识别 GitHub release / raw / archive 文件链接，走代理站探测与候选回退（上游默认关闭）',
           value: _cfg['github_enabled'] == true,
           onChanged: (v) => _setBool('github_enabled', v),
         ),
@@ -3556,27 +4127,34 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
         ),
         if (_cfg['github_enabled'] == true) ...[
           const SizedBox(height: 10),
-          _optionRow('GitHub 代理站点', '自动模式逐个探测延迟；也可固定某个镜像或自定义', _githubSites, githubSite,
-              (v) => _setNested('github', 'selected_site', v)),
+          _optionRow('GitHub 代理站点', '自动模式逐个探测延迟；也可固定某个镜像或自定义', _githubSites,
+              githubSite, (v) => _setNested('github', 'selected_site', v)),
           if (githubSite == '__custom__')
             _textRow('自定义代理站点', 'http/https 地址，不含查询参数与片段，回车保存', _githubCustom,
-                (v) => _setNested('github', 'custom_site', v.trim()), hint: 'https://ghproxy.example'),
+                (v) => _setNested('github', 'custom_site', v.trim()),
+                hint: 'https://ghproxy.example'),
         ],
         const SizedBox(height: 10),
         _SwitchRow(
           title: 'HuggingFace 镜像站',
-          subtitle: '识别 HuggingFace 模型/数据集/Space 链接（保留上游 huggingfaceConfig.isEnabled 配置项）',
+          subtitle:
+              '识别 HuggingFace 模型/数据集/Space 链接（保留上游 huggingfaceConfig.isEnabled 配置项）',
           value: hf['is_enabled'] != false,
           onChanged: (v) => _setNested('huggingface', 'is_enabled', v),
         ),
         const SizedBox(height: 10),
-        _optionRow('HuggingFace 站点', '默认走 hf-mirror.com 镜像，也可自定义站点', _hfSites, hfSite,
-            (v) => _setNested('huggingface', 'selected_site', v)),
+        _optionRow('HuggingFace 站点', '默认走 hf-mirror.com 镜像，也可自定义站点', _hfSites,
+            hfSite, (v) => _setNested('huggingface', 'selected_site', v)),
         if (hfSite == '__custom__')
           _textRow('自定义镜像站点', 'http/https 地址，回车保存', _hfCustom,
-              (v) => _setNested('huggingface', 'custom_site', v.trim()), hint: 'https://hf-mirror.com'),
-        _textRow('HuggingFace Access Token', '访问受限（gated）仓库时需要，留空表示不鉴权', _hfToken,
-            (v) => _setNested('huggingface', 'access_token', v.trim()), hint: 'hf_xxxxxxxx'),
+              (v) => _setNested('huggingface', 'custom_site', v.trim()),
+              hint: 'https://hf-mirror.com'),
+        _textRow(
+            'HuggingFace Access Token',
+            '访问受限（gated）仓库时需要，留空表示不鉴权',
+            _hfToken,
+            (v) => _setNested('huggingface', 'access_token', v.trim()),
+            hint: 'hf_xxxxxxxx'),
       ],
     );
   }
@@ -3592,9 +4170,13 @@ class _Tag extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(8),
-        color: dark ? Colors.white.withOpacity(0.06) : Colors.black.withOpacity(0.04),
+        color: dark
+            ? Colors.white.withOpacity(0.06)
+            : Colors.black.withOpacity(0.04),
       ),
-      child: Text(text, style: TextStyle(fontSize: 10, color: dark ? Colors.white60 : Colors.black54)),
+      child: Text(text,
+          style: TextStyle(
+              fontSize: 10, color: dark ? Colors.white60 : Colors.black54)),
     );
   }
 }
@@ -3612,7 +4194,9 @@ class _Section extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+          Text(title,
+              style:
+                  const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
           const SizedBox(height: 14),
           ...children,
         ],
@@ -3633,9 +4217,13 @@ class _RowLabel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          Text(title,
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           const SizedBox(height: 3),
-          Text(sub, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+          Text(sub,
+              style: TextStyle(
+                  fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
         ],
       ),
     );
@@ -3662,55 +4250,104 @@ class _EngineChip extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           color: selected
               ? accent.withOpacity(dark ? 0.20 : 0.10)
-              : (dark ? Colors.white.withOpacity(0.035) : Colors.black.withOpacity(0.03)),
+              : (dark
+                  ? Colors.white.withOpacity(0.035)
+                  : Colors.black.withOpacity(0.03)),
           border: Border.all(
-            color: selected ? accent.withOpacity(0.55) : (dark ? Colors.white10 : Colors.black12),
+            color: selected
+                ? accent.withOpacity(0.55)
+                : (dark ? Colors.white10 : Colors.black12),
             width: 1,
           ),
         ),
         child: Row(
           children: [
             Container(
-              width: 28, height: 28,
+              width: 28,
+              height: 28,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(8),
-                color: selected ? accent.withOpacity(0.22) : (dark ? Colors.white.withOpacity(0.06) : Colors.black.withOpacity(0.05)),
+                color: selected
+                    ? accent.withOpacity(0.22)
+                    : (dark
+                        ? Colors.white.withOpacity(0.06)
+                        : Colors.black.withOpacity(0.05)),
               ),
-              child: Text(engine.letter, style: TextStyle(
-                fontSize: 13, fontWeight: FontWeight.w800,
-                color: selected ? accent : (dark ? Colors.white54 : Colors.black45),
-              )),
+              child: Text(engine.letter,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: selected
+                        ? accent
+                        : (dark ? Colors.white54 : Colors.black45),
+                  )),
             ),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(engine.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600,
-                      color: enabled ? (dark ? Colors.white : Colors.black87) : (dark ? Colors.white38 : Colors.black38))),
+                  Text(engine.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: enabled
+                              ? (dark ? Colors.white : Colors.black87)
+                              : (dark ? Colors.white38 : Colors.black38))),
                   const SizedBox(height: 2),
                   Row(
                     children: [
-                      Container(width: 5, height: 5, decoration: BoxDecoration(shape: BoxShape.circle,
-                        color: engine.ready ? const Color(0xFF33C47A) : (engine.approx ? const Color(0xFFE0A23A) : (engine.compat ? const Color(0xFFE0A23A) : (dark ? Colors.white24 : Colors.black26))))),
+                      Container(
+                          width: 5,
+                          height: 5,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: engine.ready
+                                  ? const Color(0xFF33C47A)
+                                  : (engine.approx
+                                      ? const Color(0xFFE0A23A)
+                                      : (engine.compat
+                                          ? const Color(0xFFE0A23A)
+                                          : (dark
+                                              ? Colors.white24
+                                              : Colors.black26))))),
                       const SizedBox(width: 5),
-                      Expanded(child: Text(engine.ready ? '可用' : (engine.approx ? (engine.compat ? '兼容近似' : '近似可用') : (engine.compat ? '仅兼容' : '移植中')), maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 9.5, color: dark ? Colors.white38 : Colors.black38))),
+                      Expanded(
+                          child: Text(
+                              engine.ready
+                                  ? '可用'
+                                  : (engine.approx
+                                      ? (engine.compat ? '兼容近似' : '近似可用')
+                                      : (engine.compat ? '仅兼容' : '移植中')),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 9.5,
+                                  color:
+                                      dark ? Colors.white38 : Colors.black38))),
                     ],
                   ),
                   if (engine.caps.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    Text(engine.caps.join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 8.5, height: 1.2,
-                        color: enabled ? (dark ? Colors.white38 : Colors.black38) : (dark ? Colors.white24 : Colors.black26))),
+                    Text(engine.caps.join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 8.5,
+                            height: 1.2,
+                            color: enabled
+                                ? (dark ? Colors.white38 : Colors.black38)
+                                : (dark ? Colors.white24 : Colors.black26))),
                   ],
                 ],
               ),
             ),
             if (selected)
-              const Icon(Icons.check_circle_rounded, size: 15, color: Color(0xFF4B96FF)),
+              const Icon(Icons.check_circle_rounded,
+                  size: 15, color: Color(0xFF4B96FF)),
           ],
         ),
       ),
@@ -3722,7 +4359,8 @@ class _Chip extends StatelessWidget {
   final String text;
   final bool selected;
   final VoidCallback? onTap;
-  const _Chip({required this.text, required this.selected, required this.onTap});
+  const _Chip(
+      {required this.text, required this.selected, required this.onTap});
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -3735,16 +4373,24 @@ class _Chip extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           color: selected
               ? const Color(0xFF2F7BFF).withOpacity(dark ? 0.22 : 0.11)
-              : (dark ? Colors.white.withOpacity(0.04) : Colors.black.withOpacity(0.035)),
+              : (dark
+                  ? Colors.white.withOpacity(0.04)
+                  : Colors.black.withOpacity(0.035)),
           border: Border.all(
-            color: selected ? const Color(0xFF4B96FF).withOpacity(0.6) : Colors.transparent, width: 1,
+            color: selected
+                ? const Color(0xFF4B96FF).withOpacity(0.6)
+                : Colors.transparent,
+            width: 1,
           ),
         ),
-        child: Text(text, style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
-          color: selected ? const Color(0xFF4B96FF) : (dark ? Colors.white60 : Colors.black54),
-        )),
+        child: Text(text,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+              color: selected
+                  ? const Color(0xFF4B96FF)
+                  : (dark ? Colors.white60 : Colors.black54),
+            )),
       ),
     );
   }
@@ -3754,7 +4400,8 @@ class _SwitchChip extends StatelessWidget {
   final String text;
   final bool on;
   final VoidCallback onTap;
-  const _SwitchChip({required this.text, required this.on, required this.onTap});
+  const _SwitchChip(
+      {required this.text, required this.on, required this.onTap});
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -3767,18 +4414,33 @@ class _SwitchChip extends StatelessWidget {
           borderRadius: BorderRadius.circular(9),
           color: on
               ? const Color(0xFF2F7BFF).withOpacity(dark ? 0.18 : 0.09)
-              : (dark ? Colors.white.withOpacity(0.035) : Colors.black.withOpacity(0.03)),
-          border: Border.all(color: on ? const Color(0xFF4B96FF).withOpacity(0.35) : Colors.transparent),
+              : (dark
+                  ? Colors.white.withOpacity(0.035)
+                  : Colors.black.withOpacity(0.03)),
+          border: Border.all(
+              color: on
+                  ? const Color(0xFF4B96FF).withOpacity(0.35)
+                  : Colors.transparent),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 5, height: 5,
-              decoration: BoxDecoration(shape: BoxShape.circle, color: on ? const Color(0xFF4B96FF) : (dark ? Colors.white24 : Colors.black26)),
+              width: 5,
+              height: 5,
+              decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: on
+                      ? const Color(0xFF4B96FF)
+                      : (dark ? Colors.white24 : Colors.black26)),
             ),
             const SizedBox(width: 7),
-            Text(text, style: TextStyle(fontSize: 10.5, color: on ? (dark ? Colors.white70 : Colors.black87) : (dark ? Colors.white38 : Colors.black38))),
+            Text(text,
+                style: TextStyle(
+                    fontSize: 10.5,
+                    color: on
+                        ? (dark ? Colors.white70 : Colors.black87)
+                        : (dark ? Colors.white38 : Colors.black38))),
           ],
         ),
       ),
@@ -3791,7 +4453,11 @@ class _SwitchRow extends StatelessWidget {
   final String subtitle;
   final bool value;
   final ValueChanged<bool> onChanged;
-  const _SwitchRow({required this.title, required this.subtitle, required this.value, required this.onChanged});
+  const _SwitchRow(
+      {required this.title,
+      required this.subtitle,
+      required this.value,
+      required this.onChanged});
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -3801,8 +4467,13 @@ class _SwitchRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-              Text(subtitle, style: TextStyle(fontSize: 10, color: dark ? Colors.white38 : Colors.black38)),
+              Text(title,
+                  style: const TextStyle(
+                      fontSize: 12.5, fontWeight: FontWeight.w600)),
+              Text(subtitle,
+                  style: TextStyle(
+                      fontSize: 10,
+                      color: dark ? Colors.white38 : Colors.black38)),
             ],
           ),
         ),
@@ -3819,7 +4490,15 @@ class _SliderRow extends StatelessWidget {
   final int divisions;
   final ValueChanged<double> onChanged;
   final ValueChanged<double>? onChangeEnd;
-  const _SliderRow({required this.label, required this.value, required this.min, required this.max, required this.divisions, required this.current, required this.onChanged, this.onChangeEnd});
+  const _SliderRow(
+      {required this.label,
+      required this.value,
+      required this.min,
+      required this.max,
+      required this.divisions,
+      required this.current,
+      required this.onChanged,
+      this.onChangeEnd});
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -3827,11 +4506,23 @@ class _SliderRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(children: [
-          Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          Text(label,
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
           const Spacer(),
-          Text(value, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: dark ? Colors.white70 : Colors.black54)),
+          Text(value,
+              style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: dark ? Colors.white70 : Colors.black54)),
         ]),
-        Slider(value: current, min: min, max: max, divisions: divisions, onChanged: onChanged, onChangeEnd: onChangeEnd),
+        Slider(
+            value: current,
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+            onChangeEnd: onChangeEnd),
       ],
     );
   }
@@ -3841,7 +4532,8 @@ class _FlatAction extends StatelessWidget {
   final String text;
   final IconData icon;
   final VoidCallback onTap;
-  const _FlatAction({required this.text, required this.icon, required this.onTap});
+  const _FlatAction(
+      {required this.text, required this.icon, required this.onTap});
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -3853,7 +4545,9 @@ class _FlatAction extends StatelessWidget {
         child: Row(children: [
           Icon(icon, size: 15, color: dark ? Colors.white54 : Colors.black45),
           const SizedBox(width: 5),
-          Text(text, style: TextStyle(fontSize: 11, color: dark ? Colors.white54 : Colors.black45)),
+          Text(text,
+              style: TextStyle(
+                  fontSize: 11, color: dark ? Colors.white54 : Colors.black45)),
         ]),
       ),
     );
@@ -3862,7 +4556,8 @@ class _FlatAction extends StatelessWidget {
 
 class _ConfirmDialog extends StatelessWidget {
   final String title, body, okText;
-  const _ConfirmDialog({required this.title, required this.body, required this.okText});
+  const _ConfirmDialog(
+      {required this.title, required this.body, required this.okText});
   @override
   Widget build(BuildContext context) {
     return Dialog(
@@ -3877,16 +4572,27 @@ class _ConfirmDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              Text(title,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
-              Text(body, style: TextStyle(fontSize: 12, height: 1.6, color: Theme.of(context).brightness == Brightness.dark ? Colors.white54 : Colors.black45)),
+              Text(body,
+                  style: TextStyle(
+                      fontSize: 12,
+                      height: 1.6,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white54
+                          : Colors.black45)),
               const SizedBox(height: 18),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('再想想')),
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('再想想')),
                   const SizedBox(width: 8),
-                  LiquidButton(text: okText, onTap: () => Navigator.pop(context, true)),
+                  LiquidButton(
+                      text: okText, onTap: () => Navigator.pop(context, true)),
                 ],
               ),
             ],
@@ -3906,7 +4612,8 @@ class NewTaskDialog extends StatefulWidget {
 }
 
 class _NewTaskDialogState extends State<NewTaskDialog> {
-  late final TextEditingController _url = TextEditingController(text: widget.initialUrl ?? '');
+  late final TextEditingController _url =
+      TextEditingController(text: widget.initialUrl ?? '');
   late final TextEditingController _name = TextEditingController();
   late final TextEditingController _dir = TextEditingController(
       text: Ui.downloadDir.value.isEmpty ? '' : Ui.downloadDir.value);
@@ -3940,13 +4647,15 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     final cfgRes = QwBridge.instance.generalConfigGet();
     if (cfgRes['success'] == true && cfgRes['config'] is Map) {
       _ghostGeneralCfg = Map<String, dynamic>.from(cfgRes['config'] as Map);
-      _recentFolders = ((_ghostGeneralCfg['recentFolders'] as List?) ?? const [])
-          .whereType<String>()
-          .where((folder) => folder.trim().isNotEmpty)
-          .toList();
+      _recentFolders =
+          ((_ghostGeneralCfg['recentFolders'] as List?) ?? const [])
+              .whereType<String>()
+              .where((folder) => folder.trim().isNotEmpty)
+              .toList();
       if (_engine == 'ghost') {
         if (_ghostGeneralCfg['useLastFolder'] == true) {
-          final last = _ghostGeneralCfg['lastOutputFolder']?.toString().trim() ?? '';
+          final last =
+              _ghostGeneralCfg['lastOutputFolder']?.toString().trim() ?? '';
           if (last.isNotEmpty) _dir.text = last;
         }
         // 对应上游 TaskOptions.subworkerCount 默认 cfg.preBlockNum（1–256）。
@@ -3969,7 +4678,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     final normalized = _normFolder(folder);
     final next = Map<String, dynamic>.from(_ghostGeneralCfg);
     next['lastOutputFolder'] = folder;
-    final old = ((next['recentFolders'] as List?) ?? const []).whereType<String>();
+    final old =
+        ((next['recentFolders'] as List?) ?? const []).whereType<String>();
     final merged = <String>[folder];
     for (final item in old) {
       if (_normFolder(item) != normalized) merged.add(item);
@@ -3978,9 +4688,10 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     final res = QwBridge.instance.generalConfigSet(next);
     if (res['success'] == true && res['config'] is Map) {
       _ghostGeneralCfg = Map<String, dynamic>.from(res['config'] as Map);
-      _recentFolders = ((_ghostGeneralCfg['recentFolders'] as List?) ?? const [])
-          .whereType<String>()
-          .toList();
+      _recentFolders =
+          ((_ghostGeneralCfg['recentFolders'] as List?) ?? const [])
+              .whereType<String>()
+              .toList();
     }
   }
 
@@ -4009,8 +4720,10 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
 
   Future<void> _inspectM3u8() async {
     final url = _url.text.trim();
-    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
+    if (url.isEmpty ||
+        !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
       return;
     }
     final dir = await _resolveDir();
@@ -4020,7 +4733,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     final start = QwBridge.instance.m3u8InspectStart(url, dir, name);
     if (start['success'] != true) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
       }
       return;
     }
@@ -4034,7 +4748,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       _m3u8Url = '';
     });
     var ticks = 0;
-    _inspectTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) async {
+    _inspectTimer =
+        Timer.periodic(const Duration(milliseconds: 250), (timer) async {
       if (!mounted || seq != _inspectSeq) {
         timer.cancel();
         return;
@@ -4043,7 +4758,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       if (ticks > 120) {
         timer.cancel();
         setState(() => _inspecting = false);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('解析清单超时，请稍后重试')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('解析清单超时，请稍后重试')));
         return;
       }
       final poll = QwBridge.instance.m3u8InspectPoll();
@@ -4057,7 +4773,9 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       if (res['success'] == true && res['matched'] == true) {
         final picked = await showM3u8OptionsDialog(context, res);
         if (picked == null || !mounted) return;
-        final draft = res['draft'] is Map ? (res['draft'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
+        final draft = res['draft'] is Map
+            ? (res['draft'] as Map).cast<String, dynamic>()
+            : const <String, dynamic>{};
         final summary = draft['summary']?.toString() ?? '';
         setState(() {
           _m3u8Options = picked;
@@ -4065,17 +4783,21 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
           _m3u8Url = url;
         });
       } else if (res['matched'] == false) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未识别为 M3U8/DASH 链接，将按普通任务处理')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('未识别为 M3U8/DASH 链接，将按普通任务处理')));
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
       }
     });
   }
 
   Future<void> _inspectXdm() async {
     final url = _url.text.trim();
-    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
+    if (url.isEmpty ||
+        !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
       return;
     }
     final start = QwBridge.instance.xdmStreamInspectStart(url);
@@ -4096,7 +4818,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       _xdmUrl = '';
     });
     var ticks = 0;
-    _xdmInspectTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) async {
+    _xdmInspectTimer =
+        Timer.periodic(const Duration(milliseconds: 250), (timer) async {
       if (!mounted || seq != _xdmInspectSeq) {
         timer.cancel();
         return;
@@ -4105,7 +4828,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       if (ticks > 240) {
         timer.cancel();
         setState(() => _xdmInspecting = false);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('解析 XDM 清单超时，请稍后重试')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('解析 XDM 清单超时，请稍后重试')));
         return;
       }
       final poll = QwBridge.instance.xdmStreamInspectPoll();
@@ -4128,8 +4852,9 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
           _xdmUrl = url;
         });
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(res['message']?.toString() ?? '解析失败（仅 HLS/DASH 支持画质选择）')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text(res['message']?.toString() ?? '解析失败（仅 HLS/DASH 支持画质选择）')));
       }
     });
   }
@@ -4146,8 +4871,10 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
 
   Future<void> _inspectBili() async {
     final url = _url.text.trim();
-    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
+    if (url.isEmpty ||
+        !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
       return;
     }
     final dir = await _resolveDir();
@@ -4156,7 +4883,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     final start = QwBridge.instance.biliInspectStart(url, dir, name);
     if (start['success'] != true) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
       }
       return;
     }
@@ -4170,7 +4898,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       _biliUrl = '';
     });
     var ticks = 0;
-    _inspectTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) async {
+    _inspectTimer =
+        Timer.periodic(const Duration(milliseconds: 250), (timer) async {
       if (!mounted || seq != _inspectSeq) {
         timer.cancel();
         return;
@@ -4179,7 +4908,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       if (ticks > 160) {
         timer.cancel();
         setState(() => _inspecting = false);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('解析 Bilibili 链接超时，请稍后重试')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('解析 Bilibili 链接超时，请稍后重试')));
         return;
       }
       final poll = QwBridge.instance.biliInspectPoll();
@@ -4193,18 +4923,23 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       if (res['success'] == true && res['matched'] == true) {
         final picked = await showBiliOptionsDialog(context, res);
         if (picked == null || !mounted) return;
-        final pages = picked['pages'] is List ? picked['pages'] as List : const [];
-        final selected = pages.where((p) => p is Map && p['selected'] == true).length;
+        final pages =
+            picked['pages'] is List ? picked['pages'] as List : const [];
+        final selected =
+            pages.where((p) => p is Map && p['selected'] == true).length;
         final baseName = picked['baseName']?.toString() ?? '';
         setState(() {
           _biliOptions = picked;
-          _biliSummary = '${baseName.isEmpty ? (res['name']?.toString() ?? '') : baseName} · 已选 $selected/${pages.length}';
+          _biliSummary =
+              '${baseName.isEmpty ? (res['name']?.toString() ?? '') : baseName} · 已选 $selected/${pages.length}';
           _biliUrl = url;
         });
       } else if (res['matched'] == false) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未识别为 Bilibili 链接，将按普通任务处理')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('未识别为 Bilibili 链接，将按普通任务处理')));
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
       }
     });
   }
@@ -4217,28 +4952,47 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   }
 
   String _engineLabel(String id) {
-    final e = Ui.engines.firstWhere((x) => x.id == id, orElse: () => Ui.engines.first);
+    final e = Ui.engines
+        .firstWhere((x) => x.id == id, orElse: () => Ui.engines.first);
     return '${e.letter} · ${e.name}';
   }
 
   Future<void> _submit() async {
     final url = _url.text.trim();
-    if (url.isEmpty || !(url.startsWith('http://') || url.startsWith('https://'))) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
+    if (url.isEmpty ||
+        !(url.startsWith('http://') || url.startsWith('https://'))) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请输入 http/https 开头的链接')));
       return;
     }
     final dir = await _resolveDir();
     if (!mounted) return;
     var name = _name.text.trim();
     if (name.isEmpty) name = _guessName(url);
-    if (name.isEmpty) name = 'download-${DateTime.now().millisecondsSinceEpoch}';
-    final useBili = _engine == 'ghost' && _kind == 'http' && _biliOptions != null && _biliUrl == url;
-    final useM3u8 = _engine == 'ghost' && _kind == 'http' && !useBili && _m3u8Options != null && _m3u8Url == url;
-    final useXdm = _engine == 'xdm' && _kind == 'http' && _xdmOptions != null && _xdmUrl == url;
+    if (name.isEmpty)
+      name = 'download-${DateTime.now().millisecondsSinceEpoch}';
+    final useBili = _engine == 'ghost' &&
+        _kind == 'http' &&
+        _biliOptions != null &&
+        _biliUrl == url;
+    final useM3u8 = _engine == 'ghost' &&
+        _kind == 'http' &&
+        !useBili &&
+        _m3u8Options != null &&
+        _m3u8Url == url;
+    final useXdm = _engine == 'xdm' &&
+        _kind == 'http' &&
+        _xdmOptions != null &&
+        _xdmUrl == url;
     if (useXdm) {
       final res = QwBridge.instance.addXdmTask(
-        url: url, dir: dir, name: name, conns: _conns, kind: _kind,
-        options: _xdmOptions, queueId: _queueChoice >= 0 ? _queueChoice : null,
+        url: url,
+        dir: dir,
+        name: name,
+        conns: _conns,
+        kind: _kind,
+        options: _xdmOptions,
+        queueId: _queueChoice >= 0 ? _queueChoice : null,
       );
       if (res['ok'] != true) {
         if (mounted) {
@@ -4249,29 +5003,44 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       }
     } else if (useBili) {
       final res = QwBridge.instance.addGhostBiliTask(
-        url: url, dir: dir, name: name, conns: _conns, options: _biliOptions!,
+        url: url,
+        dir: dir,
+        name: name,
+        conns: _conns,
+        options: _biliOptions!,
         queueId: _queueChoice >= 0 ? _queueChoice : null,
       );
       if (res['ok'] != true) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
         }
         return;
       }
     } else if (useM3u8) {
       final res = QwBridge.instance.addGhostM3u8Task(
-        url: url, dir: dir, name: name, conns: _conns, options: _m3u8Options!,
+        url: url,
+        dir: dir,
+        name: name,
+        conns: _conns,
+        options: _m3u8Options!,
         queueId: _queueChoice >= 0 ? _queueChoice : null,
       );
       if (res['ok'] != true) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
         }
         return;
       }
     } else if (_queueChoice >= 0) {
       final res = QwBridge.instance.addQueued(
-        url: url, dir: dir, name: name, conns: _conns, kind: _kind, engine: _engine,
+        url: url,
+        dir: dir,
+        name: name,
+        conns: _conns,
+        kind: _kind,
+        engine: _engine,
         queueId: _queueChoice,
       );
       if (res['ok'] != true) {
@@ -4283,7 +5052,13 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
         return;
       }
     } else {
-      QwBridge.instance.add(url: url, dir: dir, name: name, conns: _conns, kind: _kind, engine: _engine);
+      QwBridge.instance.add(
+          url: url,
+          dir: dir,
+          name: name,
+          conns: _conns,
+          kind: _kind,
+          engine: _engine);
     }
     _rememberOutputFolder(dir);
     if (mounted) Navigator.pop(context, true);
@@ -4294,19 +5069,23 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final hint = dark ? Colors.white38 : Colors.black38;
     InputDecoration deco(String label) => InputDecoration(
-      labelText: label,
-      labelStyle: TextStyle(fontSize: 11.5, color: hint),
-      isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(11),
-        borderSide: BorderSide(color: dark ? Colors.white.withOpacity(0.10) : Colors.black.withOpacity(0.09)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(11),
-        borderSide: const BorderSide(color: Color(0xFF4B96FF), width: 1.2),
-      ),
-    );
+          labelText: label,
+          labelStyle: TextStyle(fontSize: 11.5, color: hint),
+          isDense: true,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(11),
+            borderSide: BorderSide(
+                color: dark
+                    ? Colors.white.withOpacity(0.10)
+                    : Colors.black.withOpacity(0.09)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(11),
+            borderSide: const BorderSide(color: Color(0xFF4B96FF), width: 1.2),
+          ),
+        );
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -4321,41 +5100,58 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(children: [
-                const Icon(Icons.add_circle_outline_rounded, size: 18, color: Color(0xFF4B96FF)),
+                const Icon(Icons.add_circle_outline_rounded,
+                    size: 18, color: Color(0xFF4B96FF)),
                 const SizedBox(width: 8),
-                const Text('新建下载任务', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                const Text('新建下载任务',
+                    style:
+                        TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                 const Spacer(),
-                IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close_rounded, size: 17)),
+                IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, size: 17)),
               ]),
               const SizedBox(height: 14),
-              TextField(controller: _url, autofocus: true, decoration: deco('下载链接（http / https）'),
-                style: const TextStyle(fontSize: 12), onChanged: (v) {
-                  if (_name.text.isEmpty) {
-                    final g = _guessName(v);
-                    if (g.isNotEmpty) _name.text = g;
-                  }
-                  if (_m3u8Options != null && _m3u8Url != v.trim()) {
-                    _m3u8Options = null;
-                    _m3u8Summary = '';
-                    _m3u8Url = '';
-                  }
-                  if (_biliOptions != null && _biliUrl != v.trim()) {
-                    _biliOptions = null;
-                    _biliSummary = '';
-                    _biliUrl = '';
-                  }
-                  if (_xdmOptions != null && _xdmUrl != v.trim()) {
-                    _xdmOptions = null;
-                    _xdmSummary = '';
-                    _xdmUrl = '';
-                  }
-                  setState(() {});
-                }),
+              TextField(
+                  controller: _url,
+                  autofocus: true,
+                  decoration: deco('下载链接（http / https）'),
+                  style: const TextStyle(fontSize: 12),
+                  onChanged: (v) {
+                    if (_name.text.isEmpty) {
+                      final g = _guessName(v);
+                      if (g.isNotEmpty) _name.text = g;
+                    }
+                    if (_m3u8Options != null && _m3u8Url != v.trim()) {
+                      _m3u8Options = null;
+                      _m3u8Summary = '';
+                      _m3u8Url = '';
+                    }
+                    if (_biliOptions != null && _biliUrl != v.trim()) {
+                      _biliOptions = null;
+                      _biliSummary = '';
+                      _biliUrl = '';
+                    }
+                    if (_xdmOptions != null && _xdmUrl != v.trim()) {
+                      _xdmOptions = null;
+                      _xdmSummary = '';
+                      _xdmUrl = '';
+                    }
+                    setState(() {});
+                  }),
               const SizedBox(height: 10),
               Row(children: [
-                Expanded(child: TextField(controller: _name, decoration: deco('文件名（留空自动识别）'), style: const TextStyle(fontSize: 12))),
+                Expanded(
+                    child: TextField(
+                        controller: _name,
+                        decoration: deco('文件名（留空自动识别）'),
+                        style: const TextStyle(fontSize: 12))),
                 const SizedBox(width: 10),
-                Expanded(child: TextField(controller: _dir, decoration: deco('保存目录'), style: const TextStyle(fontSize: 12))),
+                Expanded(
+                    child: TextField(
+                        controller: _dir,
+                        decoration: deco('保存目录'),
+                        style: const TextStyle(fontSize: 12))),
               ]),
               if (_engine == 'ghost' && _recentFolders.isNotEmpty)
                 Padding(
@@ -4364,7 +5160,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                     height: 30,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
-                      itemCount: _recentFolders.length > 5 ? 5 : _recentFolders.length,
+                      itemCount:
+                          _recentFolders.length > 5 ? 5 : _recentFolders.length,
                       separatorBuilder: (_, __) => const SizedBox(width: 6),
                       itemBuilder: (_, index) {
                         final folder = _recentFolders[index];
@@ -4377,13 +5174,24 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: dark ? Colors.white12 : Colors.black12),
+                              border: Border.all(
+                                  color:
+                                      dark ? Colors.white12 : Colors.black12),
                             ),
-                            child: Row(mainAxisSize: MainAxisSize.min, children: [
-                              Icon(Icons.folder_outlined, size: 13, color: hint),
+                            child:
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                              Icon(Icons.folder_outlined,
+                                  size: 13, color: hint),
                               const SizedBox(width: 4),
-                              Flexible(child: Text(folder, maxLines: 1, overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 10.5, color: dark ? Colors.white60 : Colors.black54))),
+                              Flexible(
+                                  child: Text(folder,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: dark
+                                              ? Colors.white60
+                                              : Colors.black54))),
                             ]),
                           ),
                         );
@@ -4393,11 +5201,20 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 ),
               const SizedBox(height: 14),
               Row(children: [
-                _KindChip(text: '普通直链', selected: _kind == 'http', onTap: () => setState(() => _kind = 'http')),
+                _KindChip(
+                    text: '普通直链',
+                    selected: _kind == 'http',
+                    onTap: () => setState(() => _kind = 'http')),
                 const SizedBox(width: 8),
-                _KindChip(text: '视频（yt-dlp）', selected: _kind == 'video', onTap: () => setState(() => _kind = 'video')),
+                _KindChip(
+                    text: '视频（yt-dlp）',
+                    selected: _kind == 'video',
+                    onTap: () => setState(() => _kind = 'video')),
                 const Spacer(),
-                Text(_engineLabel(_engine), style: TextStyle(fontSize: 11, color: dark ? Colors.white60 : Colors.black54)),
+                Text(_engineLabel(_engine),
+                    style: TextStyle(
+                        fontSize: 11,
+                        color: dark ? Colors.white60 : Colors.black54)),
               ]),
               Padding(
                 padding: const EdgeInsets.only(top: 10),
@@ -4410,20 +5227,23 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                       isExpanded: true,
                       isDense: true,
                       underline: const SizedBox.shrink(),
-                      style: TextStyle(fontSize: 11.5, color: dark ? Colors.white : Colors.black87),
-                      dropdownColor: dark ? const Color(0xFF1B1F27) : Colors.white,
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          color: dark ? Colors.white : Colors.black87),
+                      dropdownColor:
+                          dark ? const Color(0xFF1B1F27) : Colors.white,
                       items: [
                         const DropdownMenuItem(
                           value: -1,
                           child: Text('立即下载（不加入队列）'),
                         ),
                         ..._queues.map((q) => DropdownMenuItem(
-                          value: q.id,
-                          child: Text(
-                            '加入队列：${q.name}${q.isActive ? '（运行中）' : '（未启动，等待队列开始）'}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        )),
+                              value: q.id,
+                              child: Text(
+                                '加入队列：${q.name}${q.isActive ? '（运行中）' : '（未启动，等待队列开始）'}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            )),
                       ],
                       onChanged: (v) => setState(() => _queueChoice = v ?? -1),
                     ),
@@ -4431,8 +5251,12 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                 ]),
               ),
               if (_kind == 'http')
-                Slider(value: _conns.toDouble(), min: 1, max: 1024, divisions: 127,
-                  onChanged: (v) => setState(() => _conns = v.round())),
+                Slider(
+                    value: _conns.toDouble(),
+                    min: 1,
+                    max: 1024,
+                    divisions: 127,
+                    onChanged: (v) => setState(() => _conns = v.round())),
               if (_engine == 'ghost' && _kind == 'http') ...[
                 Builder(builder: (context) {
                   final biliUrl = _isBiliUrl(_url.text.trim());
@@ -4452,25 +5276,35 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                     Expanded(
                       child: Text(
                         statusText,
-                        style: TextStyle(fontSize: 10, color: activeOptions != null ? const Color(0xFF4B96FF) : hint),
+                        style: TextStyle(
+                            fontSize: 10,
+                            color: activeOptions != null
+                                ? const Color(0xFF4B96FF)
+                                : hint),
                       ),
                     ),
                     const SizedBox(width: 8),
                     if (_inspecting)
                       const Padding(
                         padding: EdgeInsets.symmetric(horizontal: 10),
-                        child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                        child: SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2)),
                       )
                     else
                       TextButton.icon(
                         onPressed: biliUrl ? _inspectBili : _inspectM3u8,
                         icon: const Icon(Icons.tune_rounded, size: 14),
                         label: Text(
-                          activeOptions == null ? (biliUrl ? '解析 Bili 选项' : '解析选项') : '重编选项',
+                          activeOptions == null
+                              ? (biliUrl ? '解析 Bili 选项' : '解析选项')
+                              : '重编选项',
                           style: const TextStyle(fontSize: 11),
                         ),
                         style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
                           minimumSize: const Size(0, 30),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
@@ -4487,7 +5321,9 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                           : 'XDM 支持 HLS / DASH 流式任务，可先解析并选择画质与音轨（默认自动最高）。',
                       style: TextStyle(
                         fontSize: 10,
-                        color: _xdmOptions != null ? const Color(0xFF4B96FF) : hint,
+                        color: _xdmOptions != null
+                            ? const Color(0xFF4B96FF)
+                            : hint,
                       ),
                     ),
                   ),
@@ -4495,15 +5331,20 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                   if (_xdmInspecting)
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 10),
-                      child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                      child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2)),
                     )
                   else
                     TextButton.icon(
                       onPressed: _inspectXdm,
                       icon: const Icon(Icons.high_quality_rounded, size: 14),
-                      label: Text(_xdmOptions == null ? '解析画质' : '重选画质', style: const TextStyle(fontSize: 11)),
+                      label: Text(_xdmOptions == null ? '解析画质' : '重选画质',
+                          style: const TextStyle(fontSize: 11)),
                       style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
                         minimumSize: const Size(0, 30),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
@@ -4512,10 +5353,16 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
               ],
               const SizedBox(height: 4),
               Row(children: [
-                Text(_kind == 'video' ? '视频任务由 yt-dlp 处理，支持 B 站/YouTube 等上千站点。' : '8～16 最稳；64 以上属于极限档，只有服务器不限流才有意义，1024 基本一定会被限流或封 IP。',
-                  style: TextStyle(fontSize: 10, color: hint)),
+                Text(
+                    _kind == 'video'
+                        ? '视频任务由 yt-dlp 处理，支持 B 站/YouTube 等上千站点。'
+                        : '8～16 最稳；64 以上属于极限档，只有服务器不限流才有意义，1024 基本一定会被限流或封 IP。',
+                    style: TextStyle(fontSize: 10, color: hint)),
                 const Spacer(),
-                LiquidButton(text: '开始下载', icon: Icons.arrow_downward_rounded, onTap: _submit),
+                LiquidButton(
+                    text: '开始下载',
+                    icon: Icons.arrow_downward_rounded,
+                    onTap: _submit),
               ]),
             ],
           ),
@@ -4529,7 +5376,8 @@ class _KindChip extends StatelessWidget {
   final String text;
   final bool selected;
   final VoidCallback onTap;
-  const _KindChip({required this.text, required this.selected, required this.onTap});
+  const _KindChip(
+      {required this.text, required this.selected, required this.onTap});
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -4539,10 +5387,20 @@ class _KindChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
-          color: selected ? const Color(0xFF2F7BFF).withOpacity(dark ? 0.2 : 0.10) : Colors.transparent,
-          border: Border.all(color: selected ? const Color(0xFF4B96FF).withOpacity(0.5) : (dark ? Colors.white12 : Colors.black12)),
+          color: selected
+              ? const Color(0xFF2F7BFF).withOpacity(dark ? 0.2 : 0.10)
+              : Colors.transparent,
+          border: Border.all(
+              color: selected
+                  ? const Color(0xFF4B96FF).withOpacity(0.5)
+                  : (dark ? Colors.white12 : Colors.black12)),
         ),
-        child: Text(text, style: TextStyle(fontSize: 10.5, color: selected ? const Color(0xFF4B96FF) : (dark ? Colors.white54 : Colors.black54))),
+        child: Text(text,
+            style: TextStyle(
+                fontSize: 10.5,
+                color: selected
+                    ? const Color(0xFF4B96FF)
+                    : (dark ? Colors.white54 : Colors.black54))),
       ),
     );
   }
@@ -4574,9 +5432,12 @@ class _MainShellState extends State<MainShell> with WindowListener {
       Ui.on(a.key).addListener(_onAnimChanged);
     }
     if (Platform.isWindows) {
-      try { windowManager.addListener(this); } catch (_) {}
+      try {
+        windowManager.addListener(this);
+      } catch (_) {}
     }
-    _clip = Timer.periodic(const Duration(seconds: 2), (_) => _watchClipboard());
+    _clip =
+        Timer.periodic(const Duration(seconds: 2), (_) => _watchClipboard());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !Platform.isWindows) return;
       QwBridge.instance.roundWindow(34);
@@ -4605,11 +5466,16 @@ class _MainShellState extends State<MainShell> with WindowListener {
               controller: ctrl,
               obscureText: true,
               autofocus: true,
-              decoration: InputDecoration(hintText: '输入密码', isDense: true, errorText: err.isEmpty ? null : err),
+              decoration: InputDecoration(
+                  hintText: '输入密码',
+                  isDense: true,
+                  errorText: err.isEmpty ? null : err),
             ),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('退出')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('退出')),
             FilledButton(
               onPressed: () {
                 final r = QwBridge.instance.passwordVerify(ctrl.text);
@@ -4654,11 +5520,16 @@ class _MainShellState extends State<MainShell> with WindowListener {
                 controller: ctrl,
                 obscureText: true,
                 autofocus: true,
-                decoration: InputDecoration(hintText: '输入密码', isDense: true, errorText: err.isEmpty ? null : err),
+                decoration: InputDecoration(
+                    hintText: '输入密码',
+                    isDense: true,
+                    errorText: err.isEmpty ? null : err),
               ),
             ]),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('取消')),
               FilledButton(
                 onPressed: () {
                   final r = QwBridge.instance.passwordVerify(ctrl.text);
@@ -4696,7 +5567,8 @@ class _MainShellState extends State<MainShell> with WindowListener {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         duration: const Duration(seconds: 5),
-        content: Text('剪贴板里有一个链接：${t.length > 48 ? '${t.substring(0, 48)}…' : t}'),
+        content:
+            Text('剪贴板里有一个链接：${t.length > 48 ? '${t.substring(0, 48)}…' : t}'),
         action: SnackBarAction(label: '下载', onPressed: () => _newTask(t)),
       ),
     );
@@ -4740,16 +5612,30 @@ class _MainShellState extends State<MainShell> with WindowListener {
   }
 
   @override
-  void onWindowMinimize() { _animPaused = true; _syncTicker(); }
+  void onWindowMinimize() {
+    _animPaused = true;
+    _syncTicker();
+  }
 
   @override
-  void onWindowBlur() { _animPaused = true; _syncTicker(); }
+  void onWindowBlur() {
+    _animPaused = true;
+    _syncTicker();
+  }
 
   @override
-  void onWindowRestore() { _animPaused = false; _resumeAnim(); _syncTicker(); }
+  void onWindowRestore() {
+    _animPaused = false;
+    _resumeAnim();
+    _syncTicker();
+  }
 
   @override
-  void onWindowFocus() { _animPaused = false; _resumeAnim(); _syncTicker(); }
+  void onWindowFocus() {
+    _animPaused = false;
+    _resumeAnim();
+    _syncTicker();
+  }
 
   /// 窗口大小变化后重新裁 HWND region；120ms 防抖，拖动边缘时不会每帧建 region。
   void _roundWindowSoon() {
@@ -4778,7 +5664,8 @@ class _MainShellState extends State<MainShell> with WindowListener {
   void _go(int i) {
     setState(() => _index = i);
     if (Ui.isOn('pageTransition')) {
-      _page.animateToPage(i, duration: const Duration(milliseconds: 300), curve: Ui.soft);
+      _page.animateToPage(i,
+          duration: const Duration(milliseconds: 300), curve: Ui.soft);
     } else {
       _page.jumpToPage(i);
     }
@@ -4793,7 +5680,9 @@ class _MainShellState extends State<MainShell> with WindowListener {
       Ui.on(a.key).removeListener(_onAnimChanged);
     }
     if (Platform.isWindows) {
-      try { windowManager.removeListener(this); } catch (_) {}
+      try {
+        windowManager.removeListener(this);
+      } catch (_) {}
     }
     _clip?.cancel();
     _page.dispose();
@@ -4804,7 +5693,8 @@ class _MainShellState extends State<MainShell> with WindowListener {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final mat = Ui.material.value;
-    final translucent = mat == 'auto' || mat == 'mica' || mat == 'glass' || mat == 'aero';
+    final translucent =
+        mat == 'auto' || mat == 'mica' || mat == 'glass' || mat == 'aero';
     final bg = dark
         ? const [Color(0xFF0E1219), Color(0xFF101722), Color(0xFF0B1016)]
         : const [Color(0xFFF3F6FB), Color(0xFFEDF2FA), Color(0xFFF7F9FC)];
@@ -4816,19 +5706,33 @@ class _MainShellState extends State<MainShell> with WindowListener {
             child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  begin: Alignment.topLeft, end: Alignment.bottomRight,
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
                   colors: translucent
-                      ? bg.map((c) => c.withOpacity(dark ? 0.78 : 0.86)).toList()
+                      ? bg
+                          .map((c) => c.withOpacity(dark ? 0.78 : 0.86))
+                          .toList()
                       : bg,
                 ),
               ),
             ),
           ),
           const Positioned.fill(child: AuroraFlow()),
-          const Positioned(top: -90, left: -60, child: FloatingBlob(color: Color(0xFF2F7BFF), size: 340, phase: 0)),
-          const Positioned(bottom: -110, right: -50, child: FloatingBlob(color: Color(0xFF8A6BFF), size: 380, phase: 2.2)),
+          const Positioned(
+              top: -90,
+              left: -60,
+              child:
+                  FloatingBlob(color: Color(0xFF2F7BFF), size: 340, phase: 0)),
+          const Positioned(
+              bottom: -110,
+              right: -50,
+              child: FloatingBlob(
+                  color: Color(0xFF8A6BFF), size: 380, phase: 2.2)),
           Positioned(
-            top: 36, left: 0, right: 0, bottom: 0,
+            top: 36,
+            left: 0,
+            right: 0,
+            bottom: 0,
             child: PageView(
               controller: _page,
               physics: const NeverScrollableScrollPhysics(),
@@ -4857,11 +5761,18 @@ class _MainShellState extends State<MainShell> with WindowListener {
           // 无边框窗口的自绘标题栏：拖动区 + 最小化/最大化/关闭。
           const Positioned(top: 0, left: 0, right: 0, child: _WindowBar()),
           Positioned(
-            bottom: 18, left: 0, right: 0,
+            bottom: 18,
+            left: 0,
+            right: 0,
             child: Center(
               child: QwDock(
                 index: _index,
-                icons: const [Icons.download_rounded, Icons.check_circle_rounded, Icons.tune_rounded, Icons.info_outline_rounded],
+                icons: const [
+                  Icons.download_rounded,
+                  Icons.check_circle_rounded,
+                  Icons.tune_rounded,
+                  Icons.info_outline_rounded
+                ],
                 labels: const ['下载', '已完成', '设置', '关于'],
                 onTap: _go,
               ),

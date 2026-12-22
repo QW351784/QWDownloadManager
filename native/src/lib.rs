@@ -6586,7 +6586,7 @@ mod tests {
         task.status.store(3, Ordering::Relaxed);
         eng.save(&task);
 
-        assert!(eng.start_checksum(id, "shake_128").is_err());
+        assert!(eng.start_checksum(id, "not_a_hash").is_err());
         eng.start_checksum(id, "sha256").unwrap();
         let mut finished = false;
         for _ in 0..200 {
