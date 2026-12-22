@@ -1,0 +1,1013 @@
+//! DirectHTTP `handleFree` 的阻塞下载执行层：调用 `probe_request_file_information` 后按
+//! `prepare_download_plan` 打开真实 HTTP 流，写入 `.part` 并支持 Range 断点续传、
+//! 416/403 Range 回退、5xx 冷却、缺失 Content-Length、短读 `ERROR_DOWNLOAD_INCOMPLETE`
+//! 与 `handle_download_failure` 的 chunks/range 降级重试。
+//! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use super::chunk::{check_opened_chunk_response, ChunkRange, ChunkValidationOutcome};
+use super::connection::RequestMethod;
+use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
+use super::direct_http::{DirectHttp, NORESUME, PROPERTY_REQUEST_TYPE};
+use super::download::DownloadFailureAction;
+use super::headers::parse_content_range;
+use super::probe::ProbeIoErrorKind;
+use super::probe_executor::{ProbeTransport, ProbeTransportError};
+
+const DOWNLOAD_BUFFER_SIZE: usize = 64 * 1024;
+const MAX_HANDLE_FREE_ATTEMPTS: u32 = 32;
+
+/// 下载请求（方法 + URL + 请求头 + 可选 POST 体）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadRequest {
+    pub method: RequestMethod,
+    pub url: String,
+    pub headers: HashMap<String, String>,
+    pub post_data: Option<String>,
+}
+
+/// 下载响应头视图。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadResponseHead {
+    pub status: Option<u16>,
+    pub final_url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+impl DownloadResponseHead {
+    pub fn header_first(&self, name: &str) -> Option<String> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    }
+
+    pub fn content_length(&self) -> i64 {
+        self.header_first("content-length")
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .unwrap_or(-1)
+    }
+
+    pub fn content_range(&self) -> Option<[i64; 3]> {
+        parse_content_range(self.header_first("content-range").as_deref())
+    }
+}
+
+pub struct DownloadResponse {
+    pub head: DownloadResponseHead,
+    pub body: Box<dyn Read + Send>,
+}
+
+pub trait DownloadTransport {
+    fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError>;
+}
+
+/// 生产实现：reqwest 阻塞客户端（自动跟随重定向，仅设置连接超时，不限制总下载时长）。
+pub struct ReqwestDownloadTransport {
+    client: reqwest::blocking::Client,
+}
+
+impl ReqwestDownloadTransport {
+    pub fn new() -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(Self { client })
+    }
+}
+
+impl DownloadTransport for ReqwestDownloadTransport {
+    fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError> {
+        let method = match request.method {
+            RequestMethod::Head => reqwest::Method::HEAD,
+            RequestMethod::Get => reqwest::Method::GET,
+            RequestMethod::Post => reqwest::Method::POST,
+        };
+        let mut builder = self.client.request(method, &request.url);
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(post_data) = &request.post_data {
+            builder = builder.body(post_data.clone());
+        }
+        let response = builder.send().map_err(|error| {
+            let kind = if error.is_connect() {
+                ProbeIoErrorKind::Connect
+            } else {
+                ProbeIoErrorKind::Other
+            };
+            ProbeTransportError {
+                kind,
+                message: Some(error.to_string()),
+            }
+        })?;
+        let status = Some(response.status().as_u16());
+        let final_url = response.url().to_string();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_string(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        Ok(DownloadResponse {
+            head: DownloadResponseHead {
+                status,
+                final_url,
+                headers,
+            },
+            body: Box::new(response),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandleFreeOutcome {
+    pub output_path: PathBuf,
+    pub final_status: AvailableStatus,
+    pub total_bytes: i64,
+    pub resumed_from: i64,
+    pub attempts: u32,
+    pub range_ignored: bool,
+}
+
+fn header_has(headers: &HashMap<String, String>, name: &str) -> bool {
+    headers.keys().any(|key| key.eq_ignore_ascii_case(name))
+}
+
+fn set_header(headers: &mut HashMap<String, String>, name: &str, value: impl Into<String>) {
+    if let Some(existing) = headers
+        .keys()
+        .find(|key| key.eq_ignore_ascii_case(name))
+        .cloned()
+    {
+        headers.remove(&existing);
+    }
+    headers.insert(name.to_string(), value.into());
+}
+
+fn header_get(headers: &HashMap<String, String>, name: &str) -> Option<String> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.clone())
+}
+
+fn short_part_path(output_path: &Path) -> PathBuf {
+    let file_name = output_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download.bin".to_string());
+    output_path.with_file_name(format!("{file_name}.part"))
+}
+
+fn follow_url_connection(link: &mut DownloadLink, head: &DownloadResponseHead) {
+    if !head.final_url.is_empty() && head.final_url != link.get_download_url() {
+        link.set_url_download(head.final_url.clone());
+    }
+}
+
+impl DirectHttp {
+    fn download_request_method(link: &DownloadLink) -> RequestMethod {
+        if link.get_string_property("post", None).is_some()
+            || link
+                .get_string_property(PROPERTY_REQUEST_TYPE, None)
+                .as_deref()
+                == Some("POST")
+        {
+            RequestMethod::Post
+        } else {
+            RequestMethod::Get
+        }
+    }
+
+    fn handle_free_failure(
+        &self,
+        link: &mut DownloadLink,
+        error: PluginException,
+        stream_mod: Option<&str>,
+        download_current_raw: i64,
+        hfs_400: bool,
+    ) -> DownloadFailureAction {
+        self.handle_download_failure(
+            link,
+            error,
+            stream_mod,
+            download_current_raw,
+            false,
+            hfs_400,
+        )
+    }
+
+    /// 对应 `handleFree` 的完整阻塞执行：探测（`requestFileInformation`）→
+    /// `prepare_download_plan` → openDownload 循环 → 写 `.part` → 完成 rename。
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_free<P: ProbeTransport, D: DownloadTransport>(
+        &mut self,
+        link: &mut DownloadLink,
+        probe_transport: &P,
+        download_transport: &D,
+        output_path: &Path,
+    ) -> Result<HandleFreeOutcome, PluginException> {
+        let probe_status = self.probe_request_file_information(link, probe_transport)?;
+        if probe_status == AvailableStatus::Uncheckable {
+            return Err(PluginException::with_message(
+                link_status::ERROR_TEMPORARILY_UNAVAILABLE,
+                "uncheckable",
+            ));
+        }
+        let part_path = short_part_path(output_path);
+        if let Some(parent) = part_path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let mut attempts: u32 = 0;
+        let mut range_ignored = false;
+        let mut last_resumed_from = 0i64;
+        let mut download_current_raw = link.get_download_current_raw();
+        loop {
+            attempts += 1;
+            if attempts > MAX_HANDLE_FREE_ATTEMPTS {
+                return Err(PluginException::with_message(
+                    link_status::ERROR_RETRY,
+                    format!("handleFree exceeded {MAX_HANDLE_FREE_ATTEMPTS} attempts"),
+                ));
+            }
+            let mut options = DirectHttp::get_option_set(link);
+            let plan = self.prepare_download_plan(link, &mut options)?;
+            let mut headers = plan.headers.clone();
+            set_header(&mut headers, "Accept-Encoding", "identity");
+            let existing_len = fs::metadata(&part_path)
+                .map(|meta| meta.len() as i64)
+                .unwrap_or(0);
+            let want_range = plan.resume && existing_len > 0;
+            let requested_offset = if want_range { existing_len } else { 0 };
+            if want_range {
+                set_header(&mut headers, "Range", format!("bytes={requested_offset}-"));
+            } else if header_has(&headers, "Range") {
+                if let Some(existing) = headers
+                    .keys()
+                    .find(|key| key.eq_ignore_ascii_case("Range"))
+                    .cloned()
+                {
+                    headers.remove(&existing);
+                }
+            }
+            let request = DownloadRequest {
+                method: Self::download_request_method(link),
+                url: plan.url.clone(),
+                headers,
+                post_data: link.get_string_property("post", None),
+            };
+            let has_range_header = header_has(&request.headers, "Range");
+            let response = match download_transport.open(&request) {
+                Ok(response) => response,
+                Err(error) => {
+                    let exception = PluginException::with_message(
+                        link_status::ERROR_DOWNLOAD_FAILED,
+                        format!(
+                            "open failed: {}",
+                            error.message.unwrap_or_else(|| "unknown".to_string())
+                        ),
+                    );
+                    match self.handle_free_failure(
+                        link,
+                        exception,
+                        plan.stream_mod.as_deref(),
+                        download_current_raw,
+                        false,
+                    ) {
+                        DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                            download_current_raw = link.get_download_current();
+                            continue;
+                        }
+                        DownloadFailureAction::Rethrow(error) => return Err(error),
+                    }
+                }
+            };
+            let DownloadResponse { head, mut body } = response;
+            let status = head.status;
+            let content_length = head.content_length();
+            let response_range = head.content_range();
+            let complete_content_length = match (status, response_range) {
+                (Some(206), Some(range)) if range[2] >= 0 => range[2],
+                _ => content_length,
+            };
+            let is_200_or_206 = matches!(status, Some(200 | 206));
+            let response_code = status.unwrap_or(0);
+
+            // openDownload 的即时响应处理（416/403 Range、>=500、缺失 Content-Length）。
+            if response_code != 0 {
+                let action = self.classify_download_response(
+                    link,
+                    response_code,
+                    has_range_header,
+                    if is_200_or_206 {
+                        complete_content_length
+                    } else {
+                        -1
+                    },
+                );
+                match action {
+                    super::download::DownloadResponseAction::Retry(_) => {
+                        if (response_code == 416 || response_code == 403) && has_range_header {
+                            follow_url_connection(link, &head);
+                        }
+                        download_current_raw = link.get_download_current();
+                        continue;
+                    }
+                    super::download::DownloadResponseAction::TemporarilyUnavailable(error) => {
+                        return Err(error);
+                    }
+                    super::download::DownloadResponseAction::Continue => {}
+                }
+            }
+
+            if !is_200_or_206 {
+                let hfs_400 = response_code == 400
+                    && head
+                        .header_first("server")
+                        .is_some_and(|value| value.to_ascii_uppercase().contains("HFS"));
+                let exception = PluginException::with_message(
+                    link_status::ERROR_DOWNLOAD_FAILED,
+                    format!(
+                        "HTTP {}",
+                        status
+                            .map(|code| code.to_string())
+                            .unwrap_or_else(|| "null".to_string())
+                    ),
+                );
+                match self.handle_free_failure(
+                    link,
+                    exception,
+                    plan.stream_mod.as_deref(),
+                    download_current_raw,
+                    hfs_400,
+                ) {
+                    DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                        download_current_raw = link.get_download_current();
+                        continue;
+                    }
+                    DownloadFailureAction::Rethrow(error) => return Err(error),
+                }
+            }
+
+            // 解析续传偏移与 Range 校验。
+            let mut truncate = false;
+            let mut offset;
+            if has_range_header {
+                if status == Some(200) {
+                    // 服务器忽略 Range 返回整份 200：丢弃旧 part 从头写入，并禁用后续续传。
+                    offset = 0;
+                    truncate = true;
+                    range_ignored = true;
+                    link.set_property(NORESUME, PropertyValue::Bool(true));
+                } else {
+                    let range = response_range;
+                    if range.is_none() && requested_offset > 0 {
+                        let exception = PluginException::with_message(
+                            link_status::ERROR_DOWNLOAD_FAILED,
+                            format!(
+                                "RangeError(Missing):None|bytes={requested_offset}-|VerifiedFileSize:{}",
+                                link.get_verified_file_size()
+                            ),
+                        );
+                        match self.handle_free_failure(
+                            link,
+                            exception,
+                            plan.stream_mod.as_deref(),
+                            download_current_raw,
+                            false,
+                        ) {
+                            DownloadFailureAction::InstantRetry
+                            | DownloadFailureAction::Retry(_) => {
+                                download_current_raw = link.get_download_current();
+                                continue;
+                            }
+                            DownloadFailureAction::Rethrow(error) => return Err(error),
+                        }
+                    }
+                    let chunk_range = ChunkRange::from_start(requested_offset)
+                        .map_err(|_| PluginException::new(link_status::ERROR_PLUGIN_DEFECT))?;
+                    let check = check_opened_chunk_response(
+                        &chunk_range,
+                        link.get_verified_file_size(),
+                        true,
+                        range,
+                        status,
+                        content_length,
+                        false,
+                        ChunkValidationOutcome::Ok,
+                    );
+                    if !check.accepted || check.error != super::chunk::ChunkError::None {
+                        let exception = PluginException::with_message(
+                            link_status::ERROR_DOWNLOAD_FAILED,
+                            format!(
+                                "RangeError({:?}):{range:?}|{chunk_range}|VerifiedFileSize:{}",
+                                check.error,
+                                link.get_verified_file_size()
+                            ),
+                        );
+                        match self.handle_free_failure(
+                            link,
+                            exception,
+                            plan.stream_mod.as_deref(),
+                            download_current_raw,
+                            false,
+                        ) {
+                            DownloadFailureAction::InstantRetry
+                            | DownloadFailureAction::Retry(_) => {
+                                download_current_raw = link.get_download_current();
+                                continue;
+                            }
+                            DownloadFailureAction::Rethrow(error) => return Err(error),
+                        }
+                    }
+                    offset = requested_offset;
+                }
+            } else {
+                offset = 0;
+                truncate = true;
+                if status == Some(206) {
+                    if let Some(range) = response_range {
+                        if range[0] > 0 {
+                            offset = range[0];
+                            truncate = false;
+                        }
+                    }
+                }
+            }
+            if want_range && !range_ignored && offset > 0 {
+                last_resumed_from = offset;
+            } else if !want_range || range_ignored {
+                last_resumed_from = 0;
+            }
+
+            // 打开并定位 part 文件。
+            let mut file = match OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(truncate)
+                .open(&part_path)
+            {
+                Ok(file) => file,
+                Err(error) => {
+                    return Err(PluginException::with_message(
+                        link_status::ERROR_FATAL,
+                        format!("cannot open part file: {error}"),
+                    ));
+                }
+            };
+            if !truncate {
+                let len = file.metadata().map(|meta| meta.len() as i64).unwrap_or(0);
+                if len != offset {
+                    let adjusted = len.min(offset);
+                    let _ = file.set_len(adjusted.max(0) as u64);
+                    offset = adjusted;
+                }
+            }
+            if let Err(error) = file.seek(SeekFrom::Start(offset as u64)) {
+                return Err(PluginException::with_message(
+                    link_status::ERROR_FATAL,
+                    format!("cannot seek part file: {error}"),
+                ));
+            }
+            let mut chunk_range = ChunkRange::from_start(offset)
+                .map_err(|_| PluginException::new(link_status::ERROR_PLUGIN_DEFECT))?;
+            let mut buffer = vec![0u8; DOWNLOAD_BUFFER_SIZE];
+            let mut stream_error: Option<String> = None;
+            loop {
+                match body.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        if let Err(error) = file.write_all(&buffer[..read]) {
+                            return Err(PluginException::with_message(
+                                link_status::ERROR_FATAL,
+                                format!("write failed: {error}"),
+                            ));
+                        }
+                        chunk_range.inc_loaded(read as i64);
+                        let current = offset + chunk_range.loaded();
+                        link.set_download_current(current);
+                        link.set_download_current_raw(current);
+                    }
+                    Err(error) => {
+                        stream_error = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            let loaded_this_attempt = chunk_range.loaded();
+            let total_written = offset + loaded_this_attempt;
+            let mut failure_exception: Option<PluginException> = None;
+            let mut short_incomplete = false;
+            if let Some(message) = stream_error {
+                failure_exception = Some(PluginException::with_message(
+                    link_status::ERROR_DOWNLOAD_FAILED,
+                    format!("Downloading failed! {message}"),
+                ));
+            } else if chunk_range.finish_on_eof().is_err() {
+                failure_exception = Some(PluginException::with_message(
+                    link_status::ERROR_DOWNLOAD_FAILED,
+                    "Downloading failed! No bytes read!",
+                ));
+            } else if status == Some(206) {
+                let range = response_range;
+                let range_len =
+                    range.and_then(|value| (value[1] >= 0).then_some(value[1] - offset + 1));
+                let range_total = range.map(|value| value[2]).unwrap_or(-1);
+                let body_short = (content_length >= 0 && loaded_this_attempt < content_length)
+                    || range_len.is_some_and(|len| loaded_this_attempt < len)
+                    || (range_total >= 0 && total_written < range_total);
+                if body_short {
+                    short_incomplete = true;
+                    failure_exception =
+                        Some(PluginException::new(link_status::ERROR_DOWNLOAD_INCOMPLETE));
+                }
+            } else if content_length >= 0 && total_written != content_length {
+                short_incomplete = true;
+                failure_exception =
+                    Some(PluginException::new(link_status::ERROR_DOWNLOAD_INCOMPLETE));
+            }
+            if let Some(exception) = failure_exception {
+                let _ = file.flush();
+                drop(file);
+                // 截断失败时把真实已落盘进度同步给 link（供 limitedRangeLength 判断）。
+                link.set_download_current(total_written);
+                if !short_incomplete {
+                    link.set_download_current_raw(total_written);
+                }
+                match self.handle_free_failure(
+                    link,
+                    exception,
+                    plan.stream_mod.as_deref(),
+                    download_current_raw,
+                    false,
+                ) {
+                    DownloadFailureAction::InstantRetry => {
+                        download_current_raw = link.get_download_current_raw();
+                        continue;
+                    }
+                    DownloadFailureAction::Retry(_) => {
+                        download_current_raw = link.get_download_current();
+                        continue;
+                    }
+                    DownloadFailureAction::Rethrow(error) => return Err(error),
+                }
+            }
+            if let Err(error) = file.flush() {
+                return Err(PluginException::with_message(
+                    link_status::ERROR_FATAL,
+                    format!("flush failed: {error}"),
+                ));
+            }
+            drop(file);
+            if output_path.exists() {
+                let _ = fs::remove_file(output_path);
+            }
+            if let Err(error) = fs::rename(&part_path, output_path) {
+                return Err(PluginException::with_message(
+                    link_status::ERROR_FATAL,
+                    format!("rename failed: {error}"),
+                ));
+            }
+            link.set_download_current(total_written);
+            link.set_download_current_raw(total_written);
+            if link.get_verified_file_size() < 0 {
+                link.set_verified_file_size(total_written);
+            }
+            if link.get_download_size() <= 0 {
+                link.set_download_size(total_written);
+            }
+            return Ok(HandleFreeOutcome {
+                output_path: output_path.to_path_buf(),
+                final_status: AvailableStatus::True,
+                total_bytes: total_written,
+                resumed_from: last_resumed_from,
+                attempts,
+                range_ignored,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::jdownloader::contract::DownloadLink;
+    use crate::engines::jdownloader::probe_executor::ProbeHttpResponse;
+    use std::cell::RefCell;
+    use std::io::Cursor;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_output(tag: &str) -> PathBuf {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "qw-jd-download-{}-{}-{id}",
+            std::process::id(),
+            tag
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("result.bin")
+    }
+
+    struct MockProbeTransport {
+        responses: RefCell<Vec<ProbeHttpResponse>>,
+    }
+
+    impl MockProbeTransport {
+        fn single(response: ProbeHttpResponse) -> Self {
+            Self {
+                responses: RefCell::new(vec![response]),
+            }
+        }
+    }
+
+    impl ProbeTransport for MockProbeTransport {
+        fn execute(
+            &self,
+            _plan: &super::super::connection::PrepareRequestPlan,
+        ) -> Result<ProbeHttpResponse, ProbeTransportError> {
+            self.responses
+                .borrow_mut()
+                .pop()
+                .ok_or_else(|| ProbeTransportError::other("no probe response"))
+        }
+    }
+
+    struct MockDownloadTransport {
+        responses: RefCell<Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>>,
+        requests: RefCell<Vec<DownloadRequest>>,
+    }
+
+    impl MockDownloadTransport {
+        fn new(
+            responses: Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>,
+        ) -> Self {
+            Self {
+                responses: RefCell::new(responses.into_iter().rev().collect()),
+                requests: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn requests(&self) -> Vec<DownloadRequest> {
+            self.requests.borrow().clone()
+        }
+    }
+
+    impl DownloadTransport for MockDownloadTransport {
+        fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError> {
+            self.requests.borrow_mut().push(request.clone());
+            match self.responses.borrow_mut().pop() {
+                Some(Ok((head, body))) => Ok(DownloadResponse {
+                    head,
+                    body: Box::new(Cursor::new(body)),
+                }),
+                Some(Err(error)) => Err(error),
+                None => Err(ProbeTransportError::other("no download response")),
+            }
+        }
+    }
+
+    fn head(status: u16, url: &str, headers: &[(&str, &str)]) -> DownloadResponseHead {
+        DownloadResponseHead {
+            status: Some(status),
+            final_url: url.to_string(),
+            headers: headers
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        }
+    }
+
+    fn probe_ok(content_length: &str) -> ProbeHttpResponse {
+        ProbeHttpResponse {
+            status: Some(200),
+            final_url: "https://dl.example.com/file.bin".to_string(),
+            headers: vec![
+                ("Content-Length".to_string(), content_length.to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+                (
+                    "Content-Disposition".to_string(),
+                    "attachment; filename=\"file.bin\"".to_string(),
+                ),
+            ],
+            body: None,
+        }
+    }
+
+    fn sample_link(url: &str) -> DownloadLink {
+        let mut link = DownloadLink::new("file.bin", url, "dl.example.com");
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link
+    }
+
+    #[test]
+    fn handle_free_downloads_fresh_file_to_output() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5")],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let output = temp_output("fresh");
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(outcome.resumed_from, 0);
+        assert_eq!(outcome.attempts, 1);
+        assert!(!outcome.range_ignored);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        assert!(!short_part_path(&output).exists());
+        let requests = download.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, RequestMethod::Get);
+        assert_eq!(requests[0].url, "https://dl.example.com/file.bin");
+        assert_eq!(
+            header_get(&requests[0].headers, "Accept-Encoding").as_deref(),
+            Some("identity")
+        );
+        assert!(!header_has(&requests[0].headers, "Range"));
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_resumes_existing_part_with_range() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let output = temp_output("resume");
+        fs::write(short_part_path(&output), b"hel").unwrap();
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                206,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "2"), ("Content-Range", "bytes 3-4/5")],
+            ),
+            b"lo".to_vec(),
+        ))]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(outcome.resumed_from, 3);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        let requests = download.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            header_get(&requests[0].headers, "Range").as_deref(),
+            Some("bytes=3-")
+        );
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_retries_416_without_range_and_follows_url() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/old.bin");
+        let output = temp_output("range416");
+        fs::write(short_part_path(&output), b"hello").unwrap();
+        link.set_verified_file_size(5);
+        let probe = MockProbeTransport::single(ProbeHttpResponse {
+            status: Some(200),
+            final_url: "https://dl.example.com/old.bin".to_string(),
+            headers: vec![
+                ("Content-Length".to_string(), "5".to_string()),
+                (
+                    "Content-Disposition".to_string(),
+                    "attachment; filename=\"file.bin\"".to_string(),
+                ),
+            ],
+            body: None,
+        });
+        let download = MockDownloadTransport::new(vec![
+            Ok((
+                head(
+                    416,
+                    "https://cdn.example.com/new.bin",
+                    &[("Content-Length", "0")],
+                ),
+                Vec::new(),
+            )),
+            Ok((
+                head(
+                    200,
+                    "https://cdn.example.com/new.bin",
+                    &[("Content-Length", "5")],
+                ),
+                b"hello".to_vec(),
+            )),
+        ]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.attempts, 2);
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        assert!(link.get_boolean_property(NORESUME, false));
+        assert_eq!(link.get_download_url(), "https://cdn.example.com/new.bin");
+        let requests = download.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            header_get(&requests[0].headers, "Range").as_deref(),
+            Some("bytes=5-")
+        );
+        assert!(!header_has(&requests[1].headers, "Range"));
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_restarts_when_server_ignores_range_and_503_is_temporarily_unavailable() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let output = temp_output("ignore-range");
+        fs::write(short_part_path(&output), b"hel").unwrap();
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5")],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert!(outcome.range_ignored);
+        assert_eq!(outcome.resumed_from, 0);
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        assert!(link.get_boolean_property(NORESUME, false));
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+
+        let mut plugin2 = DirectHttp::default();
+        let mut link2 = sample_link("https://dl.example.com/file.bin");
+        let probe2 = MockProbeTransport::single(probe_ok("5"));
+        let download2 = MockDownloadTransport::new(vec![Ok((
+            head(
+                503,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "0")],
+            ),
+            Vec::new(),
+        ))]);
+        let output2 = temp_output("503");
+        let error = plugin2
+            .handle_free(&mut link2, &probe2, &download2, &output2)
+            .unwrap_err();
+        assert_eq!(
+            error.link_status.status,
+            link_status::ERROR_TEMPORARILY_UNAVAILABLE
+        );
+        let _ = fs::remove_dir_all(output2.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_retries_missing_content_length_when_verified_size_known() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let output = temp_output("missing-length");
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![
+            Ok((
+                head(200, "https://dl.example.com/file.bin", &[]),
+                b"hello".to_vec(),
+            )),
+            Ok((
+                head(
+                    200,
+                    "https://dl.example.com/file.bin",
+                    &[("Content-Length", "5")],
+                ),
+                b"hello".to_vec(),
+            )),
+        ]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.attempts, 2);
+        assert_eq!(outcome.total_bytes, 5);
+        assert!(
+            link.get_boolean_property(super::super::direct_http::FORCE_NOVERIFIEDFILESIZE, false)
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_truncated_body_degrades_chunks_then_resumes_remaining() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let output = temp_output("truncated");
+        let probe = MockProbeTransport::single(probe_ok("10"));
+        let download = MockDownloadTransport::new(vec![
+            Ok((
+                head(
+                    200,
+                    "https://dl.example.com/file.bin",
+                    &[("Content-Length", "10")],
+                ),
+                b"hello".to_vec(),
+            )),
+            Ok((
+                head(
+                    206,
+                    "https://dl.example.com/file.bin",
+                    &[("Content-Length", "5"), ("Content-Range", "bytes 5-9/10")],
+                ),
+                b"world".to_vec(),
+            )),
+        ]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.attempts, 2);
+        assert_eq!(outcome.total_bytes, 10);
+        assert_eq!(outcome.resumed_from, 5);
+        assert_eq!(fs::read(&output).unwrap(), b"helloworld");
+        assert!(link.get_boolean_property(super::super::direct_http::NOCHUNKS, false));
+        let requests = download.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!header_has(&requests[0].headers, "Range"));
+        assert_eq!(
+            header_get(&requests[1].headers, "Range").as_deref(),
+            Some("bytes=5-")
+        );
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_range_mismatch_degrades_to_single_full_request() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let output = temp_output("range-mismatch");
+        fs::write(short_part_path(&output), b"hel").unwrap();
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![
+            Ok((
+                head(
+                    206,
+                    "https://dl.example.com/file.bin",
+                    &[("Content-Length", "2"), ("Content-Range", "bytes 0-1/5")],
+                ),
+                b"he".to_vec(),
+            )),
+            Ok((
+                head(
+                    206,
+                    "https://dl.example.com/file.bin",
+                    &[("Content-Length", "2"), ("Content-Range", "bytes 0-1/5")],
+                ),
+                b"he".to_vec(),
+            )),
+            Ok((
+                head(
+                    200,
+                    "https://dl.example.com/file.bin",
+                    &[("Content-Length", "5")],
+                ),
+                b"hello".to_vec(),
+            )),
+        ]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.attempts, 3);
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        assert!(link.get_boolean_property(super::super::direct_http::NOCHUNKS, false));
+        assert!(link.get_boolean_property(NORESUME, false));
+        let requests = download.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            header_get(&requests[0].headers, "Range").as_deref(),
+            Some("bytes=3-")
+        );
+        assert!(!header_has(&requests[2].headers, "Range"));
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+}

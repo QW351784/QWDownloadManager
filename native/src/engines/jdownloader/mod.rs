@@ -7,6 +7,7 @@ pub mod connection;
 pub mod contract;
 pub mod direct_http;
 pub mod download;
+pub mod download_executor;
 pub mod filetype;
 pub mod hash;
 pub mod headers;
@@ -62,3 +63,8 @@ pub use chunk::{
 };
 
 pub use bytes_map::{BytesMapError, FileBytesMap, FileBytesMapView};
+
+pub use download_executor::{
+    DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport, HandleFreeOutcome,
+    ReqwestDownloadTransport,
+};
