@@ -4,6 +4,7 @@
 pub mod bytes_map;
 pub mod chunk;
 pub mod chunk_strategy;
+pub mod chunk_worker;
 pub mod connection;
 pub mod contract;
 pub mod direct_http;
@@ -72,4 +73,9 @@ pub use download_executor::{
 
 pub use chunk_strategy::{
     ChunkStrategyError, FinishedChunk, MaxJumpContext, MaxJumpStrategy, NextChunk,
+};
+
+pub use chunk_worker::{
+    chunk_request_with_range, run_http_chunk, ChunkObserver, ChunkRunOutcome, NoopChunkObserver,
+    ParallelDownloadTransport,
 };
