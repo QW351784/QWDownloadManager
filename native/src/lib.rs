@@ -3789,17 +3789,18 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             return;
         }
     };
-    let _ = profile.max_conns;
+    let max_connections = t.conns.min(profile.max_conns).max(1) as i32;
     let observer = JDownloaderTaskObserver {
         task: &t,
         started: Instant::now(),
     };
     let mut plugin = DirectHttp::default();
-    let result = plugin.handle_free_with_observer(
+    let result = plugin.handle_free_multi_with_observer(
         &mut link,
         &probe_transport,
         &download_transport,
         &output_path,
+        max_connections,
         &observer,
     );
     t.speed.store(0, Ordering::Relaxed);

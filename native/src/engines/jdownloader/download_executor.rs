@@ -10,11 +10,13 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use super::chunk::{check_opened_chunk_response, ChunkRange, ChunkValidationOutcome};
+use super::chunk_worker::ChunkObserver;
 use super::connection::RequestMethod;
 use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
 use super::direct_http::{DirectHttp, NORESUME, PROPERTY_REQUEST_TYPE};
 use super::download::DownloadFailureAction;
 use super::headers::parse_content_range;
+use super::multi_chunk::{run_multi_chunk, MultiChunkConfig};
 use super::probe::ProbeIoErrorKind;
 use super::probe_executor::{ProbeTransport, ProbeTransportError};
 
@@ -80,6 +82,21 @@ pub trait DownloadObserver {
 pub struct NoopDownloadObserver;
 
 impl DownloadObserver for NoopDownloadObserver {}
+
+/// 把多分片聚合进度适配回任务层 `DownloadObserver`。
+struct DownloadChunkObserver<'a, O: DownloadObserver + Sync + ?Sized> {
+    inner: &'a O,
+}
+
+impl<O: DownloadObserver + Sync + ?Sized> ChunkObserver for DownloadChunkObserver<'_, O> {
+    fn on_total_progress(&self, marked: i64, total: i64) {
+        self.inner.on_progress(marked, total);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
 
 /// 生产实现：reqwest 阻塞客户端（自动跟随重定向，仅设置连接超时，不限制总下载时长）。
 pub struct ReqwestDownloadTransport {
@@ -225,7 +242,7 @@ impl DirectHttp {
 
     /// 对应 `handleFree` 的完整阻塞执行：探测（`requestFileInformation`）→
     /// `prepare_download_plan` → openDownload 循环 → 写 `.part` → 完成 rename。
-    pub fn handle_free<P: ProbeTransport, D: DownloadTransport>(
+    pub fn handle_free<P: ProbeTransport, D: DownloadTransport + Sync>(
         &mut self,
         link: &mut DownloadLink,
         probe_transport: &P,
@@ -244,8 +261,8 @@ impl DirectHttp {
     #[allow(clippy::too_many_arguments)]
     pub fn handle_free_with_observer<
         P: ProbeTransport,
-        D: DownloadTransport,
-        O: DownloadObserver + ?Sized,
+        D: DownloadTransport + Sync,
+        O: DownloadObserver + Sync + ?Sized,
     >(
         &mut self,
         link: &mut DownloadLink,
@@ -253,6 +270,57 @@ impl DirectHttp {
         download_transport: &D,
         output_path: &Path,
         observer: &O,
+    ) -> Result<HandleFreeOutcome, PluginException> {
+        self.handle_free_impl(
+            link,
+            probe_transport,
+            download_transport,
+            output_path,
+            observer,
+            1,
+        )
+    }
+
+    /// 生产任务层入口：`max_connections > 1` 且探测到可 Range 续传的已知大小 GET 时，
+    /// 先走 `HTTPDownloader.download` 多分片调度（`run_multi_chunk`），失败再按
+    /// `handle_download_failure` 降级回单流。
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_free_multi_with_observer<
+        P: ProbeTransport,
+        D: DownloadTransport + Sync,
+        O: DownloadObserver + Sync + ?Sized,
+    >(
+        &mut self,
+        link: &mut DownloadLink,
+        probe_transport: &P,
+        download_transport: &D,
+        output_path: &Path,
+        max_connections: i32,
+        observer: &O,
+    ) -> Result<HandleFreeOutcome, PluginException> {
+        self.handle_free_impl(
+            link,
+            probe_transport,
+            download_transport,
+            output_path,
+            observer,
+            max_connections.max(1),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_free_impl<
+        P: ProbeTransport,
+        D: DownloadTransport + Sync,
+        O: DownloadObserver + Sync + ?Sized,
+    >(
+        &mut self,
+        link: &mut DownloadLink,
+        probe_transport: &P,
+        download_transport: &D,
+        output_path: &Path,
+        observer: &O,
+        max_connections: i32,
     ) -> Result<HandleFreeOutcome, PluginException> {
         let probe_status = self.probe_request_file_information(link, probe_transport)?;
         if probe_status == AvailableStatus::Uncheckable {
@@ -305,6 +373,96 @@ impl DirectHttp {
                 headers,
                 post_data: link.get_string_property("post", None),
             };
+            let multi_total = link.get_verified_file_size();
+            let can_multi = max_connections > 1
+                && plan.resume
+                && plan.server_compatible_for_byte_range
+                && !link.get_boolean_property(super::direct_http::NOCHUNKS, false)
+                && !link.get_boolean_property(super::direct_http::FORCE_NOCHUNKS, false)
+                && request.method == RequestMethod::Get
+                && multi_total > 0;
+            if can_multi {
+                let chunk_num = if plan.chunks > 1 {
+                    plan.chunks.min(max_connections)
+                } else {
+                    max_connections
+                };
+                let config = MultiChunkConfig {
+                    chunk_num,
+                    ..MultiChunkConfig::default()
+                };
+                let chunk_observer = DownloadChunkObserver { inner: observer };
+                let outcome = run_multi_chunk(
+                    download_transport,
+                    &request,
+                    &part_path,
+                    multi_total,
+                    &config,
+                    &chunk_observer,
+                );
+                if outcome.completed {
+                    if output_path.exists() {
+                        let _ = fs::remove_file(output_path);
+                    }
+                    if let Err(error) = fs::rename(&part_path, output_path) {
+                        return Err(PluginException::with_message(
+                            link_status::ERROR_FATAL,
+                            format!("rename failed: {error}"),
+                        ));
+                    }
+                    link.set_download_current(multi_total);
+                    link.set_download_current_raw(multi_total);
+                    if link.get_verified_file_size() < 0 {
+                        link.set_verified_file_size(multi_total);
+                    }
+                    if link.get_download_size() <= 0 {
+                        link.set_download_size(multi_total);
+                    }
+                    observer.on_progress(multi_total, multi_total);
+                    let resumed_from = if existing_len > 0 {
+                        existing_len.min(multi_total)
+                    } else {
+                        0
+                    };
+                    return Ok(HandleFreeOutcome {
+                        output_path: output_path.to_path_buf(),
+                        final_status: AvailableStatus::True,
+                        total_bytes: multi_total,
+                        resumed_from,
+                        attempts,
+                        range_ignored,
+                    });
+                }
+                if outcome.cancelled || observer.is_cancelled() {
+                    return Err(PluginException::with_message(
+                        link_status::ERROR_RETRY,
+                        "cancelled",
+                    ));
+                }
+                let current = outcome.bytes_marked.clamp(0, multi_total);
+                link.set_download_current(current);
+                link.set_download_current_raw(current);
+                observer.on_progress(current, multi_total);
+                let detail = outcome
+                    .last_error_message
+                    .clone()
+                    .unwrap_or_else(|| format!("multi-chunk failed: {:?}", outcome.final_errors));
+                let exception =
+                    PluginException::with_message(link_status::ERROR_DOWNLOAD_FAILED, detail);
+                match self.handle_free_failure(
+                    link,
+                    exception,
+                    plan.stream_mod.as_deref(),
+                    current,
+                    false,
+                ) {
+                    DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                        download_current_raw = link.get_download_current();
+                        continue;
+                    }
+                    DownloadFailureAction::Rethrow(error) => return Err(error),
+                }
+            }
             let has_range_header = header_has(&request.headers, "Range");
             let response = match download_transport.open(&request) {
                 Ok(response) => response,
@@ -666,9 +824,9 @@ mod tests {
     use super::*;
     use crate::engines::jdownloader::contract::DownloadLink;
     use crate::engines::jdownloader::probe_executor::ProbeHttpResponse;
-    use std::cell::RefCell;
     use std::io::Cursor;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -685,13 +843,13 @@ mod tests {
     }
 
     struct MockProbeTransport {
-        responses: RefCell<Vec<ProbeHttpResponse>>,
+        responses: Mutex<Vec<ProbeHttpResponse>>,
     }
 
     impl MockProbeTransport {
         fn single(response: ProbeHttpResponse) -> Self {
             Self {
-                responses: RefCell::new(vec![response]),
+                responses: Mutex::new(vec![response]),
             }
         }
     }
@@ -702,15 +860,16 @@ mod tests {
             _plan: &super::super::connection::PrepareRequestPlan,
         ) -> Result<ProbeHttpResponse, ProbeTransportError> {
             self.responses
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .pop()
                 .ok_or_else(|| ProbeTransportError::other("no probe response"))
         }
     }
 
     struct MockDownloadTransport {
-        responses: RefCell<Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>>,
-        requests: RefCell<Vec<DownloadRequest>>,
+        responses: Mutex<Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>>,
+        requests: Mutex<Vec<DownloadRequest>>,
     }
 
     impl MockDownloadTransport {
@@ -718,20 +877,20 @@ mod tests {
             responses: Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>,
         ) -> Self {
             Self {
-                responses: RefCell::new(responses.into_iter().rev().collect()),
-                requests: RefCell::new(Vec::new()),
+                responses: Mutex::new(responses.into_iter().rev().collect()),
+                requests: Mutex::new(Vec::new()),
             }
         }
 
         fn requests(&self) -> Vec<DownloadRequest> {
-            self.requests.borrow().clone()
+            self.requests.lock().unwrap().clone()
         }
     }
 
     impl DownloadTransport for MockDownloadTransport {
         fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError> {
-            self.requests.borrow_mut().push(request.clone());
-            match self.responses.borrow_mut().pop() {
+            self.requests.lock().unwrap().push(request.clone());
+            match self.responses.lock().unwrap().pop() {
                 Some(Ok((head, body))) => Ok(DownloadResponse {
                     head,
                     body: Box::new(Cursor::new(body)),
@@ -1116,6 +1275,108 @@ mod tests {
             header_get(&requests[1].headers, "Range").as_deref(),
             Some("bytes=5-")
         );
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    struct MultiRangeDownloadTransport {
+        data: Vec<u8>,
+        requests: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MultiRangeDownloadTransport {
+        fn new(data: Vec<u8>) -> Self {
+            Self {
+                data,
+                requests: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl DownloadTransport for MultiRangeDownloadTransport {
+        fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError> {
+            use std::sync::atomic::Ordering;
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            let total = self.data.len() as i64;
+            let range_header = request
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Range"))
+                .map(|(_, value)| value.clone());
+            if let Some(range_header) = range_header {
+                let spec = range_header.trim_start_matches("bytes=");
+                let mut parts = spec.split('-');
+                let from = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
+                let to = parts
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(self.data.len().saturating_sub(1))
+                    .min(self.data.len().saturating_sub(1));
+                let body = if from <= to && from < self.data.len() {
+                    self.data[from..=to].to_vec()
+                } else {
+                    Vec::new()
+                };
+                return Ok(DownloadResponse {
+                    head: DownloadResponseHead {
+                        status: Some(206),
+                        final_url: request.url.clone(),
+                        headers: vec![
+                            (
+                                "Content-Range".to_string(),
+                                format!("bytes {from}-{to}/{total}"),
+                            ),
+                            ("Content-Length".to_string(), body.len().to_string()),
+                        ],
+                    },
+                    body: Box::new(Cursor::new(body)),
+                });
+            }
+            Ok(DownloadResponse {
+                head: DownloadResponseHead {
+                    status: Some(200),
+                    final_url: request.url.clone(),
+                    headers: vec![("Content-Length".to_string(), total.to_string())],
+                },
+                body: Box::new(Cursor::new(self.data.clone())),
+            })
+        }
+    }
+
+    struct RecordingObserver {
+        last: Mutex<(i64, i64)>,
+    }
+
+    impl DownloadObserver for RecordingObserver {
+        fn on_progress(&self, current: i64, total: i64) {
+            *self.last.lock().unwrap() = (current, total);
+        }
+    }
+
+    #[test]
+    fn handle_free_multi_with_observer_uses_parallel_chunks_and_resume() {
+        let size = 4 * 1024 * 1024usize;
+        let data: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+        let transport = MultiRangeDownloadTransport::new(data.clone());
+        let output = temp_output("multi");
+        let prefix = 1024 * 1024usize;
+        fs::write(short_part_path(&output), &data[..prefix]).unwrap();
+        let probe = MockProbeTransport::single(probe_ok(&size.to_string()));
+        let observer = RecordingObserver {
+            last: Mutex::new((0, 0)),
+        };
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let outcome = plugin
+            .handle_free_multi_with_observer(&mut link, &probe, &transport, &output, 2, &observer)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, size as i64);
+        assert_eq!(outcome.resumed_from, prefix as i64);
+        assert_eq!(outcome.final_status, AvailableStatus::True);
+        assert_eq!(fs::read(&output).unwrap(), data);
+        assert!(!short_part_path(&output).exists());
+        assert!(transport.requests.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert_eq!(*observer.last.lock().unwrap(), (size as i64, size as i64));
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 

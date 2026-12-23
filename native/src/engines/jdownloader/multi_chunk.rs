@@ -92,6 +92,7 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
             return outcome;
         }
     }
+    observer.on_total_progress(initial_map.marked_bytes_live(), final_size.max(0));
     if final_size > 0 && initial_map.marked_bytes_live() >= final_size {
         outcome.completed = true;
         outcome.bytes_marked = initial_map.marked_bytes_live();
@@ -226,6 +227,7 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
                 guard.marked_bytes_live()
             };
             outcome.bytes_marked = marked;
+            observer.on_total_progress(marked, final_size.max(0));
             if final_size > 0 && marked >= final_size {
                 outcome.completed = true;
                 break;

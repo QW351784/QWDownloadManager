@@ -38,6 +38,10 @@ impl<T: DownloadTransport + Sync> ParallelDownloadTransport for T {
 
 pub trait ChunkObserver: Sync {
     fn on_chunk_progress(&self, _current: i64, _total: i64) {}
+
+    /// 聚合进度：已完成标记字节数（`FileBytesMap.markedBytesLive`）与总大小。
+    fn on_total_progress(&self, _marked: i64, _total: i64) {}
+
     fn is_cancelled(&self) -> bool {
         false
     }
@@ -266,6 +270,7 @@ pub fn run_http_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + 
         };
         if read > 0 {
             let position = chunk_range.position();
+            let mut marked_live: Option<i64> = None;
             if let Some(map) = map {
                 let mut map = match map.lock() {
                     Ok(guard) => guard,
@@ -282,6 +287,7 @@ pub fn run_http_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + 
                     error_message = Some(mark_error.to_string());
                     break;
                 }
+                marked_live = Some(map.marked_bytes_live());
             }
             if let Err(write_error) = write_all_at(&file, position as u64, &buffer[..read]) {
                 error = if is_disk_full(&write_error) {
@@ -300,7 +306,11 @@ pub fn run_http_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + 
             } else {
                 verified_file_size.max(0)
             };
-            observer.on_chunk_progress(current, total);
+            if let Some(marked) = marked_live {
+                observer.on_total_progress(marked, total);
+            } else {
+                observer.on_chunk_progress(current, total);
+            }
         } else {
             eof = true;
             break;
