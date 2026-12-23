@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use super::chunk::{check_opened_chunk_response, ChunkRange, ChunkValidationOutcome};
 use super::chunk_worker::ChunkObserver;
-use super::connection::RequestMethod;
+use super::connection::{RequestMethod, SESSION_AUTHORIZATION};
 use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
 use super::direct_http::{DirectHttp, BYPASS_CLOUDFLARE_BGJ, NORESUME, PROPERTY_REQUEST_TYPE};
 use super::download::DownloadFailureAction;
@@ -169,6 +169,71 @@ impl DownloadTransport for ReqwestDownloadTransport {
             },
             body: Box::new(response),
         })
+    }
+}
+
+impl DirectHttp {
+    /// 下载连接打开时的 HTTP 认证兜底：若 401 响应带 Digest（优先）或 Basic challenge 且
+    /// 能解析到凭据，生成对应 `Authorization` 写入会话并重开一次连接；探测阶段已缓存会话
+    /// 时正常不会走到这里，用于 nonce/签名过期等下载期才挑战的场景。
+    fn open_download_with_auth_retry<D: DownloadTransport + ?Sized>(
+        &self,
+        link: &mut DownloadLink,
+        request: &DownloadRequest,
+        download_transport: &D,
+    ) -> Result<DownloadResponse, ProbeTransportError> {
+        let response = download_transport.open(request)?;
+        if response.head.status != Some(401) {
+            return Ok(response);
+        }
+        let www_headers: Vec<String> = response
+            .head
+            .headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("www-authenticate"))
+            .map(|(_, value)| value.clone())
+            .collect();
+        let digest_challenge = www_headers
+            .iter()
+            .find_map(|header| DirectHttp::parse_digest_challenge(header));
+        let basic_challenge = www_headers
+            .iter()
+            .any(|header| DirectHttp::www_authenticate_offers_basic(header));
+        if digest_challenge.is_none() && !basic_challenge {
+            return Ok(response);
+        }
+        let Some((username, password)) = self.resolve_basic_credentials(link, &request.url) else {
+            return Ok(response);
+        };
+        let authorization = digest_challenge
+            .as_ref()
+            .and_then(|challenge| {
+                let uri = DirectHttp::digest_request_uri(&request.url);
+                let cnonce = DirectHttp::next_digest_cnonce();
+                DirectHttp::digest_authorization(
+                    challenge,
+                    &username,
+                    &password,
+                    request.method.as_str(),
+                    &uri,
+                    &cnonce,
+                    1,
+                )
+            })
+            .or_else(|| {
+                basic_challenge.then(|| DirectHttp::basic_authorization(&username, &password))
+            });
+        let Some(authorization) = authorization else {
+            return Ok(response);
+        };
+        self.put_session_value(
+            link,
+            Some(SESSION_AUTHORIZATION),
+            Some(PropertyValue::Str(authorization.clone())),
+        );
+        let mut retry = request.clone();
+        set_header(&mut retry.headers, "Authorization", authorization);
+        download_transport.open(&retry)
     }
 }
 
@@ -455,7 +520,11 @@ impl DirectHttp {
                         format!("bytes={requested_offset}-"),
                     );
                 }
-                let initial_response = match download_transport.open(&initial_request) {
+                let initial_response = match self.open_download_with_auth_retry(
+                    link,
+                    &initial_request,
+                    download_transport,
+                ) {
                     Ok(response) => response,
                     Err(error) => {
                         let exception = PluginException::with_message(
@@ -710,31 +779,33 @@ impl DirectHttp {
                 }
             }
             let has_range_header = header_has(&request.headers, "Range");
-            let response = match download_transport.open(&request) {
-                Ok(response) => response,
-                Err(error) => {
-                    let exception = PluginException::with_message(
-                        link_status::ERROR_DOWNLOAD_FAILED,
-                        format!(
-                            "open failed: {}",
-                            error.message.unwrap_or_else(|| "unknown".to_string())
-                        ),
-                    );
-                    match self.handle_free_failure(
-                        link,
-                        exception,
-                        plan.stream_mod.as_deref(),
-                        download_current_raw,
-                        false,
-                    ) {
-                        DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
-                            download_current_raw = link.get_download_current();
-                            continue;
+            let response =
+                match self.open_download_with_auth_retry(link, &request, download_transport) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        let exception = PluginException::with_message(
+                            link_status::ERROR_DOWNLOAD_FAILED,
+                            format!(
+                                "open failed: {}",
+                                error.message.unwrap_or_else(|| "unknown".to_string())
+                            ),
+                        );
+                        match self.handle_free_failure(
+                            link,
+                            exception,
+                            plan.stream_mod.as_deref(),
+                            download_current_raw,
+                            false,
+                        ) {
+                            DownloadFailureAction::InstantRetry
+                            | DownloadFailureAction::Retry(_) => {
+                                download_current_raw = link.get_download_current();
+                                continue;
+                            }
+                            DownloadFailureAction::Rethrow(error) => return Err(error),
                         }
-                        DownloadFailureAction::Rethrow(error) => return Err(error),
                     }
-                }
-            };
+                };
             let DownloadResponse { head, mut body } = response;
             let status = head.status;
             let content_length = head.content_length();
@@ -1856,6 +1927,81 @@ mod tests {
             transport.requests.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_retries_download_401_with_digest_auth() {
+        let mut plugin = DirectHttp::default();
+        let url = "https://dl-user:dl-pass@dl-digest.example.com/file.bin";
+        let mut link = DownloadLink::new("file.bin", url, "dl-digest.example.com");
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let probe = MockProbeTransport::single(ProbeHttpResponse {
+            status: Some(200),
+            final_url: url.to_string(),
+            headers: vec![
+                ("Content-Length".to_string(), "5".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+                (
+                    "Content-Disposition".to_string(),
+                    "attachment; filename=\"file.bin\"".to_string(),
+                ),
+            ],
+            body: None,
+        });
+        let download = MockDownloadTransport::new(vec![
+            Ok((
+                head(
+                    401,
+                    url,
+                    &[(
+                        "WWW-Authenticate",
+                        "Digest realm=\"download-realm\", nonce=\"download-nonce\", qop=\"auth\", algorithm=MD5",
+                    )],
+                ),
+                Vec::new(),
+            )),
+            Ok((
+                head(200, url, &[("Content-Length", "5")]),
+                b"hello".to_vec(),
+            )),
+        ]);
+        let output = temp_output("download-digest-auth");
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        let requests = download.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0]
+            .headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("Authorization")));
+        let auth = requests[1]
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone())
+            .unwrap();
+        assert!(auth.starts_with("Digest username=\"dl-user\", realm=\"download-realm\""));
+        assert!(auth.contains("nonce=\"download-nonce\""));
+        assert!(auth.contains("uri=\"/file.bin\""));
+        assert!(auth.contains("qop=auth, nc=00000001"));
+        assert_eq!(
+            plugin
+                .get_session_value(&link, SESSION_AUTHORIZATION)
+                .and_then(|value| match value {
+                    PropertyValue::Str(value) => Some(value),
+                    _ => None,
+                })
+                .as_deref(),
+            Some(auth.as_str())
+        );
+        plugin.put_session_value(&link, None, None);
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 }
