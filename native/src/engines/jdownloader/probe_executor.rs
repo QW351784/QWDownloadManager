@@ -363,11 +363,18 @@ impl DirectHttp {
                                 if let Some(challenge) = digest_challenge.as_ref() {
                                     let uri = DirectHttp::digest_request_uri(&plan.url);
                                     let cnonce = DirectHttp::next_digest_cnonce();
+                                    // Digest response 绑定请求方法；HEAD 挑战后改走 GET，使探测得到的
+                                    // Authorization 可直接复用于后续 GET 下载，避免方法不一致被 401。
+                                    let mut digest_method = method;
+                                    if digest_method == RequestMethod::Head {
+                                        force_get_next(options, link);
+                                        digest_method = RequestMethod::Get;
+                                    }
                                     if let Some(auth) = DirectHttp::digest_authorization(
                                         challenge,
                                         &username,
                                         &password,
-                                        method.as_str(),
+                                        digest_method.as_str(),
                                         &uri,
                                         &cnonce,
                                         1,
@@ -1910,6 +1917,59 @@ mod tests {
         assert!(second_auth.contains("nonce=\"old-nonce\""));
         assert!(third_auth.contains("nonce=\"new-nonce\""));
         assert_ne!(second_auth, third_auth);
+        plugin.put_session_value(&link, None, None);
+    }
+
+    #[test]
+    fn probe_head_digest_challenge_switches_to_get_for_reusable_auth() {
+        let mut plugin = DirectHttp::default();
+        let host = "digest-head-probe.example.com";
+        let url = format!("https://head-user:head-pass@{host}/file.bin");
+        let mut link = DownloadLink::new("fallback", url.clone(), host);
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                401,
+                &url,
+                &[(
+                    "WWW-Authenticate",
+                    "Digest realm=\"head-realm\", nonce=\"head-nonce\", qop=\"auth\", algorithm=SHA-256",
+                )],
+                None,
+            )),
+            Ok(response(
+                200,
+                &url,
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "video/mp4"),
+                ],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, RequestMethod::Head);
+        assert_eq!(requests[1].method, RequestMethod::Get);
+        let auth = requests[1]
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone())
+            .unwrap();
+        assert!(auth.starts_with("Digest username=\"head-user\""));
+        assert!(auth.contains("algorithm=SHA-256"));
+        let download_headers = plugin.build_request_headers(&link, None);
+        assert_eq!(
+            download_headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some(auth.as_str())
+        );
         plugin.put_session_value(&link, None, None);
     }
 }
