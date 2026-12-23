@@ -323,34 +323,73 @@ impl DirectHttp {
                             .iter()
                             .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
                             .map(|(_, value)| value.clone());
-                        if let Some(session_auth) = self
+                        let session_auth = self
                             .get_session_value(link, SESSION_AUTHORIZATION)
                             .and_then(|value| match value {
                                 PropertyValue::Str(value) => Some(value),
                                 _ => None,
-                            })
-                        {
-                            if authorization.as_deref() == Some(session_auth.as_str()) {
-                                // 已发送会话凭据仍被拒绝，清除会话避免后续请求携带失效凭据。
-                                self.put_session_value(link, Some(SESSION_AUTHORIZATION), None);
+                            });
+                        let sent_session_auth = session_auth
+                            .as_deref()
+                            .is_some_and(|auth| authorization.as_deref() == Some(auth));
+                        let www_headers: Vec<String> = response
+                            .headers
+                            .iter()
+                            .filter(|(key, _)| key.eq_ignore_ascii_case("www-authenticate"))
+                            .map(|(_, value)| value.clone())
+                            .collect();
+                        let digest_challenge = www_headers
+                            .iter()
+                            .find_map(|header| DirectHttp::parse_digest_challenge(header));
+                        let basic_challenge = www_headers
+                            .iter()
+                            .any(|header| DirectHttp::www_authenticate_offers_basic(header));
+                        let mut allow_auth_retry = authorization.is_none();
+                        if sent_session_auth {
+                            // 已发送会话凭据仍被拒绝，清除会话避免后续请求携带失效凭据。
+                            self.put_session_value(link, Some(SESSION_AUTHORIZATION), None);
+                            // Digest nonce 过期（stale=true）允许用新 nonce 重算一次。
+                            if digest_challenge
+                                .as_ref()
+                                .is_some_and(|challenge| challenge.stale)
+                            {
+                                allow_auth_retry = true;
                             }
                         }
-                        let basic_challenge = response
-                            .header_first("www-authenticate")
-                            .is_some_and(|header| {
-                                DirectHttp::www_authenticate_offers_basic(&header)
-                            });
-                        if authorization.is_none() && basic_challenge {
+                        if allow_auth_retry {
                             if let Some((username, password)) =
                                 self.resolve_basic_credentials(link, &plan.url)
                             {
-                                let auth = DirectHttp::basic_authorization(&username, &password);
-                                self.put_session_value(
-                                    link,
-                                    Some(SESSION_AUTHORIZATION),
-                                    Some(PropertyValue::Str(auth)),
-                                );
-                                continue;
+                                if let Some(challenge) = digest_challenge.as_ref() {
+                                    let uri = DirectHttp::digest_request_uri(&plan.url);
+                                    let cnonce = DirectHttp::next_digest_cnonce();
+                                    if let Some(auth) = DirectHttp::digest_authorization(
+                                        challenge,
+                                        &username,
+                                        &password,
+                                        method.as_str(),
+                                        &uri,
+                                        &cnonce,
+                                        1,
+                                    ) {
+                                        self.put_session_value(
+                                            link,
+                                            Some(SESSION_AUTHORIZATION),
+                                            Some(PropertyValue::Str(auth)),
+                                        );
+                                        continue;
+                                    }
+                                }
+                                if authorization.is_none() && basic_challenge {
+                                    let auth =
+                                        DirectHttp::basic_authorization(&username, &password);
+                                    self.put_session_value(
+                                        link,
+                                        Some(SESSION_AUTHORIZATION),
+                                        Some(PropertyValue::Str(auth)),
+                                    );
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1744,5 +1783,133 @@ mod tests {
             .unwrap();
         assert_eq!(DirectHttp::request_interval_limit_global(host), 700);
         DirectHttp::remove_request_interval_limit_global(host, true);
+    }
+
+    #[test]
+    fn probe_retries_401_with_digest_auth_preferred_over_basic() {
+        let mut plugin = DirectHttp::default();
+        let host = "digest-probe.example.com";
+        let url = format!("https://user:secret@{host}/file.bin");
+        let mut link = DownloadLink::new("fallback", url.clone(), host);
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                401,
+                &url,
+                &[
+                    ("WWW-Authenticate", "Basic realm=\"digest-probe\""),
+                    (
+                        "WWW-Authenticate",
+                        "Digest realm=\"digest-realm\", nonce=\"nonce123\", qop=\"auth\", algorithm=MD5, opaque=\"opaque\"",
+                    ),
+                ],
+                None,
+            )),
+            Ok(response(
+                200,
+                &url,
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "video/mp4"),
+                ],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        let auth = requests[1]
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone())
+            .unwrap();
+        assert!(auth.starts_with("Digest username=\"user\", realm=\"digest-realm\""));
+        assert!(auth.contains("nonce=\"nonce123\""));
+        assert!(auth.contains("uri=\"/file.bin\""));
+        assert!(auth.contains("qop=auth, nc=00000001"));
+        assert!(auth.contains("opaque=\"opaque\""));
+        assert_eq!(
+            plugin
+                .get_session_value(&link, SESSION_AUTHORIZATION)
+                .and_then(|value| match value {
+                    PropertyValue::Str(value) => Some(value),
+                    _ => None,
+                })
+                .as_deref(),
+            Some(auth.as_str())
+        );
+        plugin.put_session_value(&link, None, None);
+    }
+
+    #[test]
+    fn probe_retries_stale_digest_nonce_once() {
+        let mut plugin = DirectHttp::default();
+        let host = "digest-stale-probe.example.com";
+        let url = format!("https://{host}/file.bin");
+        let mut link = DownloadLink::new("fallback", url.clone(), host);
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(
+            super::super::direct_http::PROPERTY_HTTP_USERNAME,
+            PropertyValue::Str("stale-user".to_string()),
+        );
+        link.set_property(
+            super::super::direct_http::PROPERTY_HTTP_PASSWORD,
+            PropertyValue::Str("stale-pass".to_string()),
+        );
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                401,
+                &url,
+                &[(
+                    "WWW-Authenticate",
+                    "Digest realm=\"stale-realm\", nonce=\"old-nonce\", qop=\"auth\", algorithm=MD5, stale=false",
+                )],
+                None,
+            )),
+            Ok(response(
+                401,
+                &url,
+                &[(
+                    "WWW-Authenticate",
+                    "Digest realm=\"stale-realm\", nonce=\"new-nonce\", qop=\"auth\", algorithm=MD5, stale=true",
+                )],
+                None,
+            )),
+            Ok(response(
+                200,
+                &url,
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "video/mp4"),
+                ],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 3);
+        let second_auth = requests[1]
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone())
+            .unwrap();
+        let third_auth = requests[2]
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone())
+            .unwrap();
+        assert!(second_auth.contains("nonce=\"old-nonce\""));
+        assert!(third_auth.contains("nonce=\"new-nonce\""));
+        assert_ne!(second_auth, third_auth);
+        plugin.put_session_value(&link, None, None);
     }
 }

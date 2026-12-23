@@ -6,6 +6,7 @@
 //! 下载接口与 HDS/HLS 分支、插件配置面板。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,79 @@ pub struct RateLimitDecision {
     pub sleep_ms: u64,
 }
 
+/// `WWW-Authenticate: Digest` 的摘要算法（RFC 2617 / RFC 7616）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DigestAlgorithm {
+    Md5,
+    Sha256,
+    Md5Sess,
+    Sha256Sess,
+}
+
+impl DigestAlgorithm {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "MD5" => Some(Self::Md5),
+            "SHA-256" => Some(Self::Sha256),
+            "MD5-SESS" => Some(Self::Md5Sess),
+            "SHA-256-SESS" => Some(Self::Sha256Sess),
+            _ => None,
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Md5 => "MD5",
+            Self::Sha256 => "SHA-256",
+            Self::Md5Sess => "MD5-sess",
+            Self::Sha256Sess => "SHA-256-sess",
+        }
+    }
+
+    fn is_sess(self) -> bool {
+        matches!(self, Self::Md5Sess | Self::Sha256Sess)
+    }
+
+    fn hash_hex(self, data: &str) -> String {
+        let bytes = match self {
+            Self::Md5 | Self::Md5Sess => {
+                use md5::Digest as _;
+                let mut hasher = md5::Md5::new();
+                hasher.update(data.as_bytes());
+                hasher.finalize().to_vec()
+            }
+            Self::Sha256 | Self::Sha256Sess => {
+                use sha2::Digest as _;
+                let mut hasher = sha2::Sha256::new();
+                hasher.update(data.as_bytes());
+                hasher.finalize().to_vec()
+            }
+        };
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+/// 解析后的 `WWW-Authenticate: Digest` challenge。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DigestChallenge {
+    pub realm: String,
+    pub nonce: String,
+    pub opaque: Option<String>,
+    pub algorithm: DigestAlgorithm,
+    pub qop: Vec<String>,
+    pub stale: bool,
+}
+
+impl DigestChallenge {
+    pub fn uses_auth_qop(&self) -> bool {
+        self.qop.is_empty()
+            || self
+                .qop
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case("auth"))
+    }
+}
+
 fn global_request_intervals() -> &'static Mutex<HashMap<(String, bool), i32>> {
     static INTERVALS: OnceLock<Mutex<HashMap<(String, bool), i32>>> = OnceLock::new();
     INTERVALS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -113,6 +187,76 @@ impl Default for DirectHttp {
 fn session_map() -> &'static Mutex<SessionMap> {
     static SESSION_MAP: OnceLock<Mutex<SessionMap>> = OnceLock::new();
     SESSION_MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn escape_digest_value(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// 解析 Digest challenge 的参数表：支持 quoted-string（含 `\"`/`\\` 转义、逗号）与裸 token。
+fn parse_digest_params(input: &str) -> HashMap<String, String> {
+    let mut params = HashMap::new();
+    let bytes = input.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b',') {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let name_start = index;
+        while index < bytes.len()
+            && !matches!(bytes[index], b'=' | b',' | b' ' | b'\t' | b'\r' | b'\n')
+        {
+            index += 1;
+        }
+        if index == name_start {
+            index += 1;
+            continue;
+        }
+        let name = input[name_start..index].to_ascii_lowercase();
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            // 遇到下一个 auth scheme（例如合并头 `..., Basic realm=...`）时停止。
+            break;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        let value = if index < bytes.len() && bytes[index] == b'"' {
+            index += 1;
+            let mut out = String::new();
+            while index < bytes.len() {
+                let ch = input[index..].chars().next().unwrap_or('"');
+                index += ch.len_utf8();
+                if ch == '\\' {
+                    if index < bytes.len() {
+                        let next = input[index..].chars().next().unwrap_or('\\');
+                        out.push(next);
+                        index += next.len_utf8();
+                    }
+                } else if ch == '"' {
+                    break;
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        } else {
+            let value_start = index;
+            while index < bytes.len() && bytes[index] != b',' && !bytes[index].is_ascii_whitespace()
+            {
+                index += 1;
+            }
+            input[value_start..index].to_string()
+        };
+        params.insert(name, value);
+    }
+    params
 }
 
 /// 近似 `System.nanoTime()`：进程内单调时钟纳秒数，仅用于 `bpCfBgj` 防缓存参数。
@@ -583,6 +727,143 @@ impl DirectHttp {
         let encoded = base64::engine::general_purpose::STANDARD
             .encode(format!("{username}:{password}").as_bytes());
         format!("Basic {encoded}")
+    }
+
+    /// 解析 `WWW-Authenticate` 中的 Digest challenge（支持与 Basic 合并在同一响应头内、
+    /// quoted-string 转义、`qop` 列表、`algorithm=MD5/SHA-256/*-sess`）。不支持 `auth-int`
+    /// 或未知算法时返回 None，由调用方继续尝试 Basic。
+    pub fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
+        let lower = header.to_ascii_lowercase();
+        let mut start = None;
+        for (index, _) in lower.match_indices("digest") {
+            let before_ok = index == 0
+                || header[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_whitespace() || ch == ',');
+            if !before_ok {
+                continue;
+            }
+            let rest = &header[index + "digest".len()..];
+            if rest.starts_with(char::is_whitespace) {
+                start = Some(index + "digest".len());
+                break;
+            }
+        }
+        let start = start?;
+        let params = parse_digest_params(&header[start..]);
+        let nonce = params.get("nonce").cloned()?;
+        if nonce.is_empty() {
+            return None;
+        }
+        let realm = params.get("realm").cloned().unwrap_or_default();
+        let algorithm = match params.get("algorithm") {
+            Some(value) => DigestAlgorithm::parse(value)?,
+            None => DigestAlgorithm::Md5,
+        };
+        let qop = params
+            .get("qop")
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(|item| item.trim().to_string())
+                    .filter(|item| !item.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !qop.is_empty() && !qop.iter().any(|item| item.eq_ignore_ascii_case("auth")) {
+            return None;
+        }
+        let stale = params
+            .get("stale")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        Some(DigestChallenge {
+            realm,
+            nonce,
+            opaque: params.get("opaque").cloned(),
+            algorithm,
+            qop,
+            stale,
+        })
+    }
+
+    /// Digest `uri` 参数：请求目标路径 + 查询串。
+    pub fn digest_request_uri(url: &str) -> String {
+        match url::Url::parse(url) {
+            Ok(parsed) => {
+                let mut uri = parsed.path().to_string();
+                if uri.is_empty() {
+                    uri.push('/');
+                }
+                if let Some(query) = parsed.query() {
+                    uri.push('?');
+                    uri.push_str(query);
+                }
+                uri
+            }
+            Err(_) => url.to_string(),
+        }
+    }
+
+    /// RFC 2617/7616 Digest response 计算：
+    /// - HA1 = H(user:realm:pass)，`*-sess` 时再 H(HA1:nonce:cnonce)
+    /// - HA2 = H(METHOD:uri)
+    /// - qop=auth 时 response = H(HA1:nonce:nc:cnonce:auth:HA2)，否则 H(HA1:nonce:HA2)
+    pub fn digest_authorization(
+        challenge: &DigestChallenge,
+        username: &str,
+        password: &str,
+        method: &str,
+        uri: &str,
+        cnonce: &str,
+        nonce_count: u32,
+    ) -> Option<String> {
+        if !challenge.uses_auth_qop() {
+            return None;
+        }
+        let algorithm = challenge.algorithm;
+        let initial_ha1 = algorithm.hash_hex(&format!("{username}:{}:{password}", challenge.realm));
+        let ha1 = if algorithm.is_sess() {
+            algorithm.hash_hex(&format!("{initial_ha1}:{}:{cnonce}", challenge.nonce))
+        } else {
+            initial_ha1
+        };
+        let ha2 = algorithm.hash_hex(&format!("{}:{}", method.to_ascii_uppercase(), uri));
+        let nc = format!("{nonce_count:08x}");
+        let response = if challenge.qop.is_empty() {
+            algorithm.hash_hex(&format!("{ha1}:{}:{ha2}", challenge.nonce))
+        } else {
+            algorithm.hash_hex(&format!(
+                "{ha1}:{}:{nc}:{cnonce}:auth:{ha2}",
+                challenge.nonce
+            ))
+        };
+        let mut header = format!(
+            "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{}\", response=\"{}\", algorithm={}",
+            escape_digest_value(username),
+            escape_digest_value(&challenge.realm),
+            escape_digest_value(&challenge.nonce),
+            escape_digest_value(uri),
+            response,
+            algorithm.token()
+        );
+        if !challenge.qop.is_empty() {
+            header.push_str(&format!(
+                ", qop=auth, nc={nc}, cnonce=\"{}\"",
+                escape_digest_value(cnonce)
+            ));
+        }
+        if let Some(opaque) = challenge.opaque.as_deref() {
+            header.push_str(&format!(", opaque=\"{}\"", escape_digest_value(opaque)));
+        }
+        Some(header)
+    }
+
+    /// 生成每次 Digest 请求唯一的客户端 nonce。
+    pub fn next_digest_cnonce() -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        format!("{:x}{:x}", current_nano_time() as u64, counter)
     }
 
     /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。
@@ -1669,5 +1950,128 @@ mod runtime_behavior_tests {
         assert!(second <= Duration::from_secs(60));
         DirectHttp::remove_request_interval_limit_global(host, true);
         assert!(DirectHttp::reserve_global_request_slot(host).is_zero());
+    }
+
+    #[test]
+    fn parse_digest_challenge_handles_quoted_params_and_combined_headers() {
+        let challenge = DirectHttp::parse_digest_challenge(
+            r#"Basic realm="basic", Digest realm="test \"quoted\", realm", nonce="n123", opaque="op\\aque", qop="auth,auth-int", algorithm=SHA-256, stale=TRUE"#,
+        )
+        .unwrap();
+        assert_eq!(challenge.realm, "test \"quoted\", realm");
+        assert_eq!(challenge.nonce, "n123");
+        assert_eq!(challenge.opaque.as_deref(), Some("op\\aque"));
+        assert_eq!(challenge.algorithm, DigestAlgorithm::Sha256);
+        assert_eq!(
+            challenge.qop,
+            vec!["auth".to_string(), "auth-int".to_string()]
+        );
+        assert!(challenge.stale);
+        assert!(challenge.uses_auth_qop());
+    }
+
+    #[test]
+    fn parse_digest_challenge_rejects_unsupported_or_incomplete_challenges() {
+        assert!(DirectHttp::parse_digest_challenge("Basic realm=\"x\"").is_none());
+        assert!(DirectHttp::parse_digest_challenge("Digest realm=\"x\"").is_none());
+        assert!(DirectHttp::parse_digest_challenge(
+            "Digest realm=\"x\", nonce=\"n\", algorithm=SHA-512-256"
+        )
+        .is_none());
+        assert!(DirectHttp::parse_digest_challenge(
+            "Digest realm=\"x\", nonce=\"n\", qop=\"auth-int\""
+        )
+        .is_none());
+        assert!(DirectHttp::parse_digest_challenge(
+            "Digest realm=\"x\", nonce=\"\", algorithm=MD5"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn digest_authorization_matches_rfc2617_md5_vector() {
+        let challenge = DirectHttp::parse_digest_challenge(
+            r#"Digest realm="testrealm@host.com", qop="auth,auth-int", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41""#,
+        )
+        .unwrap();
+        let auth = DirectHttp::digest_authorization(
+            &challenge,
+            "Mufasa",
+            "Circle Of Life",
+            "GET",
+            "/dir/index.html",
+            "0a4f113b",
+            1,
+        )
+        .unwrap();
+        assert!(auth.starts_with("Digest username=\"Mufasa\", realm=\"testrealm@host.com\""));
+        assert!(auth.contains("response=\"6629fae49393a05397450978507c4ef1\""));
+        assert!(auth.contains("algorithm=MD5"));
+        assert!(auth.contains("qop=auth, nc=00000001, cnonce=\"0a4f113b\""));
+        assert!(auth.contains("opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""));
+    }
+
+    #[test]
+    fn digest_authorization_matches_rfc7616_sha256_vector() {
+        let challenge = DirectHttp::parse_digest_challenge(
+            r#"Digest realm="http-auth@example.org", qop="auth, auth-int", algorithm=SHA-256, nonce="7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", opaque="FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS""#,
+        )
+        .unwrap();
+        assert_eq!(challenge.algorithm, DigestAlgorithm::Sha256);
+        let auth = DirectHttp::digest_authorization(
+            &challenge,
+            "Mufasa",
+            "Circle of Life",
+            "GET",
+            "/dir/index.html",
+            "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ",
+            1,
+        )
+        .unwrap();
+        assert!(auth.contains(
+            "response=\"753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1\""
+        ));
+        assert!(auth.contains("algorithm=SHA-256"));
+    }
+
+    #[test]
+    fn digest_authorization_supports_sess_algorithm_and_rfc2069_no_qop() {
+        let challenge = DigestChallenge {
+            realm: "testrealm@host.com".to_string(),
+            nonce: "abc123".to_string(),
+            opaque: None,
+            algorithm: DigestAlgorithm::Md5Sess,
+            qop: vec!["auth".to_string()],
+            stale: false,
+        };
+        let auth = DirectHttp::digest_authorization(
+            &challenge,
+            "Mufasa",
+            "Circle of Life",
+            "GET",
+            "/dir/index.html",
+            "xyz789",
+            1,
+        )
+        .unwrap();
+        assert!(auth.contains("response=\"81121b97fdc6d9965eed8db7f5a59563\""));
+        assert!(auth.contains("algorithm=MD5-sess"));
+
+        let no_qop = DigestChallenge {
+            realm: "r".to_string(),
+            nonce: "n".to_string(),
+            opaque: None,
+            algorithm: DigestAlgorithm::Md5,
+            qop: Vec::new(),
+            stale: false,
+        };
+        let auth = DirectHttp::digest_authorization(&no_qop, "u", "p", "GET", "/", "", 1).unwrap();
+        assert!(!auth.contains("qop="));
+        assert!(!auth.contains("nc="));
+        assert_eq!(
+            DirectHttp::digest_request_uri("https://example.com/a/b?x=1#frag"),
+            "/a/b?x=1"
+        );
+        assert_eq!(DirectHttp::digest_request_uri("https://example.com"), "/");
     }
 }
