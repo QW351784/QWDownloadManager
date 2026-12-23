@@ -28,6 +28,9 @@ pub const FORCE_NOVERIFIEDFILESIZE: &str = "forcenoverifiedfilesize";
 pub const TRY_ALL: &str = "tryall";
 pub const POSSIBLE_URLPARAM: &str = "POSSIBLE_GETPARAM";
 pub const BYPASS_CLOUDFLARE_BGJ: &str = "bpCfBgj";
+/// 无头环境下替代上游 `Plugin.requestLogins` 回调的 Basic 凭据属性名。
+pub const PROPERTY_HTTP_USERNAME: &str = "HTTP_USERNAME";
+pub const PROPERTY_HTTP_PASSWORD: &str = "HTTP_PASSWORD";
 pub const PROPERTY_COOKIES: &str = "COOKIES";
 pub const PROPERTY_HEADERS: &str = "customHeader";
 pub const PROPERTY_MAX_CONCURRENT: &str = "PROPERTY_MAX_CONCURRENT";
@@ -317,7 +320,65 @@ impl DirectHttp {
         rules
     }
 
-    /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。
+    /// 解析 `WWW-Authenticate` 是否提供 HTTP Basic challenge（`Basic realm="..."` 形式）。
+    pub fn www_authenticate_offers_basic(header: &str) -> bool {
+        fn starts_basic(value: &str) -> bool {
+            value.len() >= 5
+                && value[..5].eq_ignore_ascii_case("basic")
+                && value[5..].chars().next().map_or(true, char::is_whitespace)
+        }
+        let header = header.trim_start();
+        if starts_basic(header) {
+            return true;
+        }
+        for (index, _) in header.match_indices(',') {
+            if starts_basic(header[index + 1..].trim_start()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 对应 `URLUserInfoAuthentication`：从下载 URL 的 userinfo 提取百分号解码后的凭据。
+    pub fn url_userinfo(url: &str) -> Option<(String, String)> {
+        let parsed = url::Url::parse(url).ok()?;
+        if parsed.username().is_empty() && parsed.password().is_none() {
+            return None;
+        }
+        let username = percent_encoding::percent_decode_str(parsed.username())
+            .decode_utf8_lossy()
+            .into_owned();
+        let password = percent_encoding::percent_decode_str(parsed.password().unwrap_or(""))
+            .decode_utf8_lossy()
+            .into_owned();
+        Some((username, password))
+    }
+
+    /// 无头 `requestLogins` 等价实现：URL userinfo 优先，其次 `HTTP_USERNAME`/`HTTP_PASSWORD` 属性。
+    pub fn resolve_basic_credentials(
+        &self,
+        link: &DownloadLink,
+        url: &str,
+    ) -> Option<(String, String)> {
+        if let Some(credentials) = Self::url_userinfo(url) {
+            return Some(credentials);
+        }
+        let username = link.get_string_property(PROPERTY_HTTP_USERNAME, None)?;
+        let password = link
+            .get_string_property(PROPERTY_HTTP_PASSWORD, None)
+            .unwrap_or_default();
+        Some((username, password))
+    }
+
+    /// 构造 `Authorization: Basic <base64(user:pass)>` 请求头值。
+    pub fn basic_authorization(username: &str, password: &str) -> String {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(format!("{username}:{password}").as_bytes());
+        format!("Basic {encoded}")
+    }
+
+    /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。    /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。
     /// 返回待写入请求头的键值（自定义头、Cookie、Referer、Origin）。
     pub fn build_request_headers(
         &self,
@@ -373,6 +434,14 @@ impl DirectHttp {
                 })
                 .unwrap_or_else(|| "*".to_string());
             set_header(&mut headers, "Origin", origin);
+        }
+        // 对应上游 `br.getRequest().getAuthentication()` 在探测成功后写入会话并在后续请求复用。
+        if !header_has(&headers, "Authorization") {
+            if let Some(PropertyValue::Str(authorization)) =
+                self.get_session_value(link, super::connection::SESSION_AUTHORIZATION)
+            {
+                set_header(&mut headers, "Authorization", authorization);
+            }
         }
         headers
     }
@@ -1156,5 +1225,30 @@ mod runtime_behavior_tests {
         google.set_pairs_property(PROPERTY_HEADERS, Vec::new());
         let headers = plugin.build_request_headers(&google, None);
         assert_eq!(headers.get("Referer").unwrap(), "https://sites.google.com");
+    }
+    #[test]
+    fn direct_http_basic_auth_helpers_and_challenge_parsing() {
+        assert!(DirectHttp::www_authenticate_offers_basic(
+            "Basic realm=\"Restricted\""
+        ));
+        assert!(DirectHttp::www_authenticate_offers_basic("basic"));
+        assert!(DirectHttp::www_authenticate_offers_basic(
+            "Digest realm=\"x\", Basic realm=\"y\""
+        ));
+        assert!(!DirectHttp::www_authenticate_offers_basic(
+            "Digest realm=\"x\""
+        ));
+        assert!(!DirectHttp::www_authenticate_offers_basic(
+            "BasicX realm=\"x\""
+        ));
+        assert_eq!(
+            DirectHttp::url_userinfo("https://u%40x:p%3A1@auth.example.com/a.bin"),
+            Some(("u@x".to_string(), "p:1".to_string()))
+        );
+        assert_eq!(
+            DirectHttp::url_userinfo("https://auth.example.com/a.bin"),
+            None
+        );
+        assert_eq!(DirectHttp::basic_authorization("u", "p"), "Basic dTpw");
     }
 }

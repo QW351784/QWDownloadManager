@@ -12,9 +12,12 @@ use super::bytes_map::FileBytesMap;
 use super::chunk::{ChunkError, ChunkRange};
 use super::chunk_strategy::{FinishedChunk, MaxJumpContext, MaxJumpStrategy};
 use super::chunk_worker::{
-    run_http_chunk, ChunkObserver, ChunkRunOutcome, ParallelDownloadTransport,
+    run_http_chunk_with_connection, ChunkObserver, ChunkRunOutcome, ParallelDownloadTransport,
 };
-use super::download_executor::DownloadRequest;
+use super::connection_validation::{
+    is_download_complete, is_file_complete, validate_file_bytes_map_view,
+};
+use super::download_executor::{DownloadRequest, DownloadResponse};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MultiChunkConfig {
@@ -22,6 +25,9 @@ pub struct MultiChunkConfig {
     pub max_jump_length: i64,
     pub min_chunk_split_size: i64,
     pub max_rounds: u32,
+    /// 对应 `HTTPDownloader.tryRangeRequest()`/`setRangeRequestSupported(false)`：
+    /// 初始连接返回 200 且 `Accept-Ranges` 不是 `bytes` 时关闭后续分片 Range 请求。
+    pub range_request_supported: bool,
 }
 
 impl Default for MultiChunkConfig {
@@ -32,6 +38,7 @@ impl Default for MultiChunkConfig {
             max_jump_length: 500 * 1024 * 1024,
             min_chunk_split_size: 512 * 1024,
             max_rounds: 4096,
+            range_request_supported: true,
         }
     }
 }
@@ -58,6 +65,32 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
     config: &MultiChunkConfig,
     observer: &O,
 ) -> MultiChunkOutcome {
+    run_multi_chunk_with_connection(
+        transport,
+        base_request,
+        part_path,
+        final_size,
+        config,
+        observer,
+        None,
+    )
+}
+
+/// 带初始连接（`HTTPDownloader.connect()` 打开的 `connection`）的多分片调度：
+/// 初始连接响应头作为 `validateConnection` 基准，并在 `MaxJumpStrategy` 判定可复用时
+/// 由首个匹配分片直接消费其响应流（`HTTPChunk.reuseConnection`），不重复建连。
+pub fn run_multi_chunk_with_connection<
+    T: ParallelDownloadTransport + ?Sized,
+    O: ChunkObserver + ?Sized,
+>(
+    transport: &T,
+    base_request: &DownloadRequest,
+    part_path: &Path,
+    final_size: i64,
+    config: &MultiChunkConfig,
+    observer: &O,
+    initial_connection: Option<DownloadResponse>,
+) -> MultiChunkOutcome {
     let mut outcome = MultiChunkOutcome {
         completed: false,
         cancelled: observer.is_cancelled(),
@@ -70,6 +103,11 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
     if observer.is_cancelled() {
         return outcome;
     }
+    let initial_head = initial_connection
+        .as_ref()
+        .map(|response| response.head.clone());
+    let initial_connection_range = initial_head.as_ref().and_then(|head| head.content_range());
+    let mut initial_connection = initial_connection;
     if let Some(parent) = part_path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             let _ = fs::create_dir_all(parent);
@@ -92,8 +130,14 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
             return outcome;
         }
     }
+    if resume_len > 0 && !validate_file_bytes_map_view(Some(&initial_map), final_size) {
+        initial_map = FileBytesMap::new();
+        if final_size >= 0 {
+            initial_map.set_final_size(final_size);
+        }
+    }
     observer.on_total_progress(initial_map.marked_bytes_live(), final_size.max(0));
-    if final_size > 0 && initial_map.marked_bytes_live() >= final_size {
+    if is_file_complete(Some(&initial_map), final_size) {
         outcome.completed = true;
         outcome.bytes_marked = initial_map.marked_bytes_live();
         return outcome;
@@ -113,112 +157,85 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
     let mut previous_finished: Vec<FinishedChunk> = Vec::new();
     let mut last_outcomes: Vec<ChunkRunOutcome> = Vec::new();
 
-    std::thread::scope(|scope| {
+    std::thread::scope(|scope| loop {
+        if observer.is_cancelled() {
+            outcome.cancelled = true;
+            break;
+        }
+        if outcome.rounds >= config.max_rounds {
+            break;
+        }
+        outcome.rounds += 1;
+        let mut handles: Vec<(
+            ChunkRange,
+            std::thread::ScopedJoinHandle<'_, (ChunkRange, ChunkRunOutcome)>,
+        )> = Vec::new();
+        let mut handled_finished = previous_finished.clone();
         loop {
-            if observer.is_cancelled() {
-                outcome.cancelled = true;
-                break;
-            }
-            if outcome.rounds >= config.max_rounds {
-                break;
-            }
-            outcome.rounds += 1;
-            let mut handles: Vec<(
-                ChunkRange,
-                std::thread::ScopedJoinHandle<'_, (ChunkRange, ChunkRunOutcome)>,
-            )> = Vec::new();
-            let mut handled_finished = previous_finished.clone();
-            loop {
-                let active_ranges: Vec<ChunkRange> =
-                    handles.iter().map(|(range, _)| range.clone()).collect();
-                let mut map_guard = match map.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let mut context = MaxJumpContext {
-                    map: &mut *map_guard,
-                    verified_file_size: final_size,
-                    chunk_num,
-                    active_chunks: &active_ranges,
-                    initial_connection_range: None,
-                    range_request_supported: true,
-                    state_running: !observer.is_cancelled(),
-                };
-                let next = strategy.get_next_chunks(&mut context, &handled_finished);
-                drop(map_guard);
-                handled_finished.clear();
-                let next = match next {
-                    Ok(next) => next,
-                    Err(_) => {
-                        outcome.final_errors.push(ChunkError::Range);
-                        break;
-                    }
-                };
-                if next.is_empty() {
+            let active_ranges: Vec<ChunkRange> =
+                handles.iter().map(|(range, _)| range.clone()).collect();
+            let mut map_guard = match map.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let mut context = MaxJumpContext {
+                map: &mut *map_guard,
+                verified_file_size: final_size,
+                chunk_num,
+                active_chunks: &active_ranges,
+                initial_connection_range,
+                range_request_supported: config.range_request_supported,
+                state_running: !observer.is_cancelled(),
+            };
+            let next = strategy.get_next_chunks(&mut context, &handled_finished);
+            drop(map_guard);
+            handled_finished.clear();
+            let next = match next {
+                Ok(next) => next,
+                Err(_) => {
+                    outcome.final_errors.push(ChunkError::Range);
                     break;
                 }
-                let mut spawned_any = false;
-                for next_chunk in next {
-                    if handles.len() as i32 >= chunk_num {
-                        break;
-                    }
-                    let range = next_chunk.range;
-                    let mut worker_range = range.clone();
-                    let request = base_request.clone();
-                    let map_ref = &map;
-                    outcome.chunks_started += 1;
-                    spawned_any = true;
-                    let handle = scope.spawn(move || {
-                        let result = run_http_chunk(
-                            transport,
-                            &request,
-                            &mut worker_range,
-                            final_size,
-                            Some(map_ref),
-                            part_path,
-                            observer,
-                        );
-                        (worker_range, result)
-                    });
-                    handles.push((range, handle));
-                }
-                if !spawned_any {
-                    break;
-                }
-                let marked = {
-                    let guard = match map.lock() {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    guard.marked_bytes_live()
-                };
-                if final_size > 0 && marked >= final_size {
-                    break;
-                }
-            }
-            if handles.is_empty() {
+            };
+            if next.is_empty() {
                 break;
             }
-            let mut finished = Vec::new();
-            last_outcomes.clear();
-            for (range_fallback, handle) in handles {
-                match handle.join() {
-                    Ok((range, chunk_outcome)) => {
-                        if chunk_outcome.error == ChunkError::Abort {
-                            outcome.cancelled = true;
-                        }
-                        if chunk_outcome.error_message.is_some() {
-                            outcome.last_error_message = chunk_outcome.error_message.clone();
-                        }
-                        finished.push(FinishedChunk::new(range, chunk_outcome.error));
-                        last_outcomes.push(chunk_outcome);
-                    }
-                    Err(_) => {
-                        finished.push(FinishedChunk::new(range_fallback, ChunkError::Downloading));
-                    }
+            let mut spawned_any = false;
+            for next_chunk in next {
+                if handles.len() as i32 >= chunk_num {
+                    break;
                 }
+                let range = next_chunk.range;
+                let mut worker_range = range.clone();
+                let request = base_request.clone();
+                let map_ref = &map;
+                let preopened = if next_chunk.reuse_initial_connection {
+                    initial_connection.take()
+                } else {
+                    None
+                };
+                let chunk_initial_head = initial_head.clone();
+                outcome.chunks_started += 1;
+                spawned_any = true;
+                let handle = scope.spawn(move || {
+                    let result = run_http_chunk_with_connection(
+                        transport,
+                        &request,
+                        &mut worker_range,
+                        final_size,
+                        Some(map_ref),
+                        part_path,
+                        observer,
+                        preopened,
+                        chunk_initial_head.as_ref(),
+                    );
+                    (worker_range, result)
+                });
+                handles.push((range, handle));
             }
-            previous_finished = finished;
+            if !spawned_any {
+                break;
+            }
             let marked = {
                 let guard = match map.lock() {
                     Ok(guard) => guard,
@@ -226,17 +243,49 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
                 };
                 guard.marked_bytes_live()
             };
-            outcome.bytes_marked = marked;
-            observer.on_total_progress(marked, final_size.max(0));
             if final_size > 0 && marked >= final_size {
-                outcome.completed = true;
                 break;
             }
-            if observer.is_cancelled() {
-                outcome.cancelled = true;
-                break;
+        }
+        if handles.is_empty() {
+            break;
+        }
+        let mut finished = Vec::new();
+        last_outcomes.clear();
+        for (range_fallback, handle) in handles {
+            match handle.join() {
+                Ok((range, chunk_outcome)) => {
+                    if chunk_outcome.error == ChunkError::Abort {
+                        outcome.cancelled = true;
+                    }
+                    if chunk_outcome.error_message.is_some() {
+                        outcome.last_error_message = chunk_outcome.error_message.clone();
+                    }
+                    finished.push(FinishedChunk::new(range, chunk_outcome.error));
+                    last_outcomes.push(chunk_outcome);
+                }
+                Err(_) => {
+                    finished.push(FinishedChunk::new(range_fallback, ChunkError::Downloading));
+                }
             }
-            // 下一轮若策略不再产出分片且没有活跃分片会自然退出。
+        }
+        previous_finished = finished;
+        let marked = {
+            let guard = match map.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.marked_bytes_live()
+        };
+        outcome.bytes_marked = marked;
+        observer.on_total_progress(marked, final_size.max(0));
+        if final_size > 0 && marked >= final_size {
+            outcome.completed = true;
+            break;
+        }
+        if observer.is_cancelled() {
+            outcome.cancelled = true;
+            break;
         }
     });
     outcome.final_errors = last_outcomes
@@ -244,20 +293,27 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
         .map(|chunk| chunk.error)
         .filter(|error| *error != ChunkError::None)
         .collect();
-    let marked = {
+    let (marked, file_complete) = {
         let guard = match map.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.marked_bytes_live()
+        (
+            guard.marked_bytes_live(),
+            is_file_complete(Some(&guard), final_size),
+        )
     };
     outcome.bytes_marked = marked;
-    if final_size > 0 && marked >= final_size {
-        outcome.completed = true;
+    if file_complete && final_size > 0 {
         if let Ok(file) = OpenOptions::new().write(true).open(part_path) {
             let _ = file.set_len(final_size as u64);
         }
     }
+    outcome.completed = is_download_complete(
+        file_complete,
+        outcome.cancelled,
+        !outcome.final_errors.is_empty(),
+    );
     outcome
 }
 
@@ -506,5 +562,51 @@ mod tests {
         assert_eq!(outcome2.final_errors, vec![ChunkError::InvalidResponse]);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(path2);
+    }
+    #[test]
+    fn initial_connection_is_reused_without_extra_request() {
+        let size = 4 * 1024 * 1024usize;
+        let transport = RangeMockTransport::new(size);
+        let path = temp_path("initial-reuse");
+        let initial = DownloadResponse {
+            head: DownloadResponseHead {
+                status: Some(206),
+                final_url: "https://dl.example.com/multi.bin".to_string(),
+                headers: vec![
+                    (
+                        "Content-Type".to_string(),
+                        "application/octet-stream".to_string(),
+                    ),
+                    (
+                        "Content-Range".to_string(),
+                        format!("bytes 0-{}/{}", size - 1, size),
+                    ),
+                    ("Content-Length".to_string(), size.to_string()),
+                ],
+            },
+            body: Box::new(Cursor::new(transport.data.clone())),
+        };
+        let config = MultiChunkConfig {
+            chunk_num: 2,
+            ..MultiChunkConfig::default()
+        };
+        let outcome = run_multi_chunk_with_connection(
+            &transport,
+            &base_request(),
+            &path,
+            size as i64,
+            &config,
+            &super::super::chunk_worker::NoopChunkObserver,
+            Some(initial),
+        );
+        assert!(outcome.completed, "outcome={outcome:?}");
+        assert!(outcome.chunks_started >= 2);
+        assert_eq!(
+            transport.requests.load(Ordering::SeqCst) as u32,
+            outcome.chunks_started - 1
+        );
+        assert_eq!(outcome.bytes_marked, size as i64);
+        assert_eq!(std::fs::read(&path).unwrap(), transport.data);
+        let _ = std::fs::remove_file(path);
     }
 }

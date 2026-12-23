@@ -5,7 +5,7 @@
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ use super::contract::{link_status, AvailableStatus, DownloadLink, PluginExceptio
 use super::direct_http::{DirectHttp, NORESUME, PROPERTY_REQUEST_TYPE};
 use super::download::DownloadFailureAction;
 use super::headers::parse_content_range;
-use super::multi_chunk::{run_multi_chunk, MultiChunkConfig};
+use super::multi_chunk::{run_multi_chunk_with_connection, MultiChunkConfig};
 use super::probe::ProbeIoErrorKind;
 use super::probe_executor::{ProbeTransport, ProbeTransportError};
 
@@ -423,18 +423,205 @@ impl DirectHttp {
                 } else {
                     max_connections
                 };
+                // 对应 HTTPDownloader.connect()/openConnection：先打开首连接（可复用为第一个分片），
+                // 再把首连接响应头作为后续分片 validateConnection 的内容一致性基准。
+                let mut initial_request = request.clone();
+                if !header_has(&initial_request.headers, "Range") {
+                    set_header(
+                        &mut initial_request.headers,
+                        "Range",
+                        format!("bytes={requested_offset}-"),
+                    );
+                }
+                let initial_response = match download_transport.open(&initial_request) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        let exception = PluginException::with_message(
+                            link_status::ERROR_DOWNLOAD_FAILED,
+                            format!(
+                                "initial open failed: {}",
+                                error.message.unwrap_or_else(|| "unknown".to_string())
+                            ),
+                        );
+                        match self.handle_free_failure(
+                            link,
+                            exception,
+                            plan.stream_mod.as_deref(),
+                            download_current_raw,
+                            false,
+                        ) {
+                            DownloadFailureAction::InstantRetry
+                            | DownloadFailureAction::Retry(_) => {
+                                download_current_raw = link.get_download_current();
+                                continue;
+                            }
+                            DownloadFailureAction::Rethrow(error) => return Err(error),
+                        }
+                    }
+                };
+                let initial_status = initial_response.head.status;
+                let initial_code = initial_status.unwrap_or(0);
+                let initial_length = initial_response.head.content_length();
+                let initial_range = initial_response.head.content_range();
+                let initial_complete_length = match (initial_status, initial_range) {
+                    (Some(206), Some(range)) if range[2] >= 0 => range[2],
+                    _ => initial_length,
+                };
+                if initial_code != 0 {
+                    let action = self.classify_download_response(
+                        link,
+                        initial_code,
+                        true,
+                        if matches!(initial_status, Some(200 | 206)) {
+                            initial_complete_length
+                        } else {
+                            -1
+                        },
+                    );
+                    match action {
+                        super::download::DownloadResponseAction::Retry(_) => {
+                            if (initial_code == 416 || initial_code == 403)
+                                && initial_request
+                                    .headers
+                                    .keys()
+                                    .any(|key| key.eq_ignore_ascii_case("Range"))
+                            {
+                                follow_url_connection(link, &initial_response.head);
+                            }
+                            download_current_raw = link.get_download_current();
+                            continue;
+                        }
+                        super::download::DownloadResponseAction::TemporarilyUnavailable(error) => {
+                            return Err(error);
+                        }
+                        super::download::DownloadResponseAction::Continue => {}
+                    }
+                }
+                if !matches!(initial_status, Some(200 | 206)) {
+                    let hfs_400 = initial_code == 400
+                        && initial_response
+                            .head
+                            .header_first("server")
+                            .is_some_and(|value| value.to_ascii_uppercase().contains("HFS"));
+                    let exception = PluginException::with_message(
+                        link_status::ERROR_DOWNLOAD_FAILED,
+                        format!(
+                            "HTTP {}",
+                            initial_status
+                                .map(|code| code.to_string())
+                                .unwrap_or_else(|| "null".to_string())
+                        ),
+                    );
+                    match self.handle_free_failure(
+                        link,
+                        exception,
+                        plan.stream_mod.as_deref(),
+                        download_current_raw,
+                        hfs_400,
+                    ) {
+                        DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                            download_current_raw = link.get_download_current();
+                            continue;
+                        }
+                        DownloadFailureAction::Rethrow(error) => return Err(error),
+                    }
+                }
+                let encoding_identity = initial_response
+                    .head
+                    .header_first("content-encoding")
+                    .is_none_or(|value| value.eq_ignore_ascii_case("identity"));
+                if !encoding_identity && initial_status == Some(206) {
+                    let exception = PluginException::with_message(
+                        link_status::ERROR_DOWNLOAD_FAILED,
+                        "UNSUPPORTED: resume content-Encoding",
+                    );
+                    match self.handle_free_failure(
+                        link,
+                        exception,
+                        plan.stream_mod.as_deref(),
+                        download_current_raw,
+                        false,
+                    ) {
+                        DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                            download_current_raw = link.get_download_current();
+                            continue;
+                        }
+                        DownloadFailureAction::Rethrow(error) => return Err(error),
+                    }
+                }
+                let range_ok = match initial_status {
+                    Some(206) => initial_range.is_some_and(|range| {
+                        range[0] == requested_offset && (range[2] < 0 || range[2] == multi_total)
+                    }),
+                    Some(200) => requested_offset == 0,
+                    _ => false,
+                };
+                if !range_ok {
+                    if initial_status == Some(200) && requested_offset > 0 {
+                        // 服务器忽略 Range 返回整份 200：交给单流路径截断重下。
+                        link.set_property(NORESUME, PropertyValue::Bool(true));
+                        continue;
+                    }
+                    let exception = PluginException::with_message(
+                        link_status::ERROR_DOWNLOAD_FAILED,
+                        format!(
+                            "RangeError: {initial_range:?}|bytes={requested_offset}-|VerifiedFileSize:{multi_total}"
+                        ),
+                    );
+                    match self.handle_free_failure(
+                        link,
+                        exception,
+                        plan.stream_mod.as_deref(),
+                        download_current_raw,
+                        false,
+                    ) {
+                        DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                            download_current_raw = link.get_download_current();
+                            continue;
+                        }
+                        DownloadFailureAction::Rethrow(error) => return Err(error),
+                    }
+                }
+                let accept_ranges_is_bytes = initial_response
+                    .head
+                    .header_first("accept-ranges")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
+                let range_supported = encoding_identity
+                    && match initial_status {
+                        Some(206) => true,
+                        Some(200) => accept_ranges_is_bytes,
+                        _ => false,
+                    };
+                let mut multi_total = multi_total;
+                if encoding_identity {
+                    let response_total = match initial_status {
+                        Some(206) => {
+                            initial_range.and_then(|range| (range[2] >= 0).then_some(range[2]))
+                        }
+                        Some(200) => Some(initial_length).filter(|length| *length >= 0),
+                        _ => None,
+                    };
+                    if let Some(response_total) = response_total.filter(|total| *total > 0) {
+                        multi_total = response_total;
+                        if link.get_verified_file_size() != multi_total {
+                            link.set_verified_file_size(multi_total);
+                        }
+                    }
+                }
                 let config = MultiChunkConfig {
                     chunk_num,
+                    range_request_supported: range_supported,
                     ..MultiChunkConfig::default()
                 };
                 let chunk_observer = DownloadChunkObserver { inner: observer };
-                let outcome = run_multi_chunk(
+                let outcome = run_multi_chunk_with_connection(
                     download_transport,
                     &request,
                     &part_path,
                     multi_total,
                     &config,
                     &chunk_observer,
+                    Some(initial_response),
                 );
                 if outcome.completed {
                     self.verify_download_hash(link, &part_path)?;
@@ -1561,5 +1748,56 @@ mod tests {
             .get_hash_result()
             .is_some_and(|result| !result.matches()));
         let _ = fs::remove_dir_all(output_bad.parent().unwrap());
+    }
+    #[test]
+    fn handle_free_multi_reuses_initial_full_response_when_range_unsupported() {
+        struct NoRangeTransport {
+            data: Vec<u8>,
+            requests: std::sync::atomic::AtomicUsize,
+        }
+        impl DownloadTransport for NoRangeTransport {
+            fn open(
+                &self,
+                request: &DownloadRequest,
+            ) -> Result<DownloadResponse, ProbeTransportError> {
+                self.requests
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(DownloadResponse {
+                    head: head(
+                        200,
+                        &request.url,
+                        &[("Content-Length", &self.data.len().to_string())],
+                    ),
+                    body: Box::new(Cursor::new(self.data.clone())),
+                })
+            }
+        }
+        let size = 2 * 1024 * 1024usize;
+        let data: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+        let transport = NoRangeTransport {
+            data: data.clone(),
+            requests: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let output = temp_output("multi-no-range");
+        let probe = MockProbeTransport::single(probe_ok(&size.to_string()));
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let outcome = plugin
+            .handle_free_multi_with_observer(
+                &mut link,
+                &probe,
+                &transport,
+                &output,
+                2,
+                &NoopDownloadObserver,
+            )
+            .unwrap();
+        assert_eq!(outcome.total_bytes, size as i64);
+        assert_eq!(fs::read(&output).unwrap(), data);
+        assert_eq!(
+            transport.requests.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 }

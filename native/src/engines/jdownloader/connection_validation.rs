@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use super::bytes_map::FileBytesMap;
+use super::chunk::ChunkValidationOutcome;
 use super::download_executor::DownloadResponseHead;
 use super::headers::{is_none_content_encoding, parse_disposition_header};
 
@@ -148,6 +149,21 @@ pub fn validate_connection(
         }
     }
     result
+}
+
+/// 把 `validateConnection` 结果映射为 `HTTPChunk` 的三态验收结论：
+/// 上游接受 `isOk()`，或只有 `CONTENT_LENGTH` 一项失败且至少有一项通过。
+pub fn chunk_validation_outcome(result: &ValidationResult) -> ChunkValidationOutcome {
+    if result.is_ok() {
+        ChunkValidationOutcome::Ok
+    } else if result.count_ok() > 0
+        && result.count_failed() == 1
+        && result.has_failed(Validation::ContentLength)
+    {
+        ChunkValidationOutcome::OnlyContentLengthFailed
+    } else {
+        ChunkValidationOutcome::Failed
+    }
 }
 
 /// 对应 `HTTPDownloader.validateFileBytesMapView(FileBytesMap)`。
@@ -330,5 +346,25 @@ mod tests {
         assert!(is_download_complete(false, false, false));
         assert!(!is_download_complete(false, true, false));
         assert!(!is_download_complete(false, false, true));
+    }
+    #[test]
+    fn chunk_validation_outcome_matches_upstream_acceptance_rule() {
+        let mut ok = ValidationResult::new();
+        assert_eq!(chunk_validation_outcome(&ok), ChunkValidationOutcome::Ok);
+        ok.set_failed(Validation::ContentLength);
+        assert_eq!(
+            chunk_validation_outcome(&ok),
+            ChunkValidationOutcome::Failed
+        );
+        ok.set_ok(Validation::ContentDisposition);
+        assert_eq!(
+            chunk_validation_outcome(&ok),
+            ChunkValidationOutcome::OnlyContentLengthFailed
+        );
+        ok.set_failed(Validation::ContentType);
+        assert_eq!(
+            chunk_validation_outcome(&ok),
+            ChunkValidationOutcome::Failed
+        );
     }
 }

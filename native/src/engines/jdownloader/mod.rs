@@ -29,9 +29,10 @@ pub use direct_http::{
     ENDINGS, FORCE_NOCHUNKS, FORCE_NORESUME, FORCE_NOVERIFIEDFILESIZE, HTTP_LINKS_URL_PATTERN,
     IOEXCEPTIONS, NOCHUNKS, NORESUME, PROPERTY_AUTO_REFERER, PROPERTY_AVOID_HEAD_REQUEST,
     PROPERTY_COOKIES, PROPERTY_CUSTOM_HOST, PROPERTY_DISABLE_PREFIX, PROPERTY_ENABLE_PREFIX,
-    PROPERTY_HEADERS, PROPERTY_LAST_REFERER, PROPERTY_MAX_CONCURRENT, PROPERTY_OPTION_SET,
-    PROPERTY_RATE_LIMIT, PROPERTY_RATE_LIMIT_TLD, PROPERTY_REQUEST_TYPE,
-    PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, SSLTRUSTALL, SSLTRUSTALL_DEFAULT, TRY_ALL,
+    PROPERTY_HEADERS, PROPERTY_HTTP_PASSWORD, PROPERTY_HTTP_USERNAME, PROPERTY_LAST_REFERER,
+    PROPERTY_MAX_CONCURRENT, PROPERTY_OPTION_SET, PROPERTY_RATE_LIMIT, PROPERTY_RATE_LIMIT_TLD,
+    PROPERTY_REQUEST_TYPE, PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, SSLTRUSTALL, SSLTRUSTALL_DEFAULT,
+    TRY_ALL,
 };
 
 pub use download::{DownloadFailureAction, DownloadPlan, DownloadResponseAction};
@@ -55,8 +56,8 @@ pub use connection::{
 };
 
 pub use connection_validation::{
-    is_download_complete, is_file_complete, validate_connection, validate_file_bytes_map_view,
-    Validation, ValidationResult,
+    chunk_validation_outcome, is_download_complete, is_file_complete, validate_connection,
+    validate_file_bytes_map_view, Validation, ValidationResult,
 };
 
 pub use probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind, IP_PATTERN};

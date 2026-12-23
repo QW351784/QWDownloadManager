@@ -11,7 +11,11 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use super::bytes_map::FileBytesMap;
-use super::chunk::{check_opened_chunk_response, ChunkError, ChunkRange, ChunkValidationOutcome};
+use super::chunk::{
+    check_opened_chunk_response, check_reused_connection_range, ChunkError, ChunkRange,
+    ChunkValidationOutcome,
+};
+use super::connection_validation::{chunk_validation_outcome, validate_connection};
 use super::download_executor::{
     DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport,
 };
@@ -187,42 +191,92 @@ pub fn run_http_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + 
     part_path: &Path,
     observer: &O,
 ) -> ChunkRunOutcome {
+    run_http_chunk_with_connection(
+        transport,
+        base_request,
+        chunk_range,
+        verified_file_size,
+        map,
+        part_path,
+        observer,
+        None,
+        None,
+    )
+}
+
+/// 带初始连接（`HTTPDownloader.connect` 打开的首连接）与初始响应头校验的 `HTTPChunk` 执行。
+/// `preopened` 对应 `HTTPChunk.reuseConnection` 分支：直接复用已打开的响应流并做 Range 校验；
+/// 新开连接时用 `initial_head` 执行 `HTTPDownloader.validateConnection` 内容一致性校验。
+#[allow(clippy::too_many_arguments)]
+pub fn run_http_chunk_with_connection<
+    T: ParallelDownloadTransport + ?Sized,
+    O: ChunkObserver + ?Sized,
+>(
+    transport: &T,
+    base_request: &DownloadRequest,
+    chunk_range: &mut ChunkRange,
+    verified_file_size: i64,
+    map: Option<&Mutex<FileBytesMap>>,
+    part_path: &Path,
+    observer: &O,
+    preopened: Option<DownloadResponse>,
+    initial_head: Option<&DownloadResponseHead>,
+) -> ChunkRunOutcome {
     if observer.is_cancelled() {
         return ChunkRunOutcome::rejected(ChunkError::Abort, None);
     }
     let request = chunk_request_with_range(base_request, chunk_range);
-    let response = match transport.open_chunk(&request) {
-        Ok(response) => response,
-        Err(error) => {
-            return ChunkRunOutcome::rejected(ChunkError::Connecting, error.message);
+    let (head, mut body, response_warning) = if let Some(response) = preopened {
+        let DownloadResponse { head, body } = response;
+        let check =
+            check_reused_connection_range(chunk_range, verified_file_size, head.content_range());
+        if !check.accepted || check.error != ChunkError::None {
+            return ChunkRunOutcome::rejected(check.error, None);
         }
+        (head, body, check.warning)
+    } else {
+        let response = match transport.open_chunk(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                return ChunkRunOutcome::rejected(ChunkError::Connecting, error.message);
+            }
+        };
+        let DownloadResponse { head, body } = response;
+        let status = head.status;
+        let range = head.content_range();
+        let complete_content_length = response_total(&head, status, range).unwrap_or(-1);
+        let validation = if !matches!(status, Some(200 | 206)) {
+            ChunkValidationOutcome::Failed
+        } else {
+            match initial_head {
+                Some(initial) => {
+                    let result = validate_connection(Some(initial), &head, verified_file_size);
+                    chunk_validation_outcome(&result)
+                }
+                None => ChunkValidationOutcome::Ok,
+            }
+        };
+        let is_content_decoded = head
+            .header_first("content-encoding")
+            .is_some_and(|value| !value.eq_ignore_ascii_case("identity"));
+        let check = check_opened_chunk_response(
+            chunk_range,
+            verified_file_size,
+            chunk_range.is_range_requested(),
+            range,
+            status,
+            complete_content_length,
+            is_content_decoded,
+            validation,
+        );
+        if !check.accepted || check.error != ChunkError::None {
+            return ChunkRunOutcome::rejected(check.error, None);
+        }
+        (head, body, check.warning)
     };
-    let DownloadResponse { head, mut body } = response;
     let status = head.status;
     let range = head.content_range();
     let complete_content_length = response_total(&head, status, range).unwrap_or(-1);
-    let is_ok_status = matches!(status, Some(200 | 206));
-    let validation = if is_ok_status {
-        ChunkValidationOutcome::Ok
-    } else {
-        ChunkValidationOutcome::Failed
-    };
-    let is_content_decoded = head
-        .header_first("content-encoding")
-        .is_some_and(|value| !value.eq_ignore_ascii_case("identity"));
-    let check = check_opened_chunk_response(
-        chunk_range,
-        verified_file_size,
-        chunk_range.is_range_requested(),
-        range,
-        status,
-        complete_content_length,
-        is_content_decoded,
-        validation,
-    );
-    if !check.accepted || check.error != ChunkError::None {
-        return ChunkRunOutcome::rejected(check.error, None);
-    }
     let file = match OpenOptions::new()
         .create(true)
         .read(true)
@@ -327,7 +381,7 @@ pub fn run_http_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + 
         error,
         error_message,
         accepted: true,
-        warning: check.warning,
+        warning: response_warning,
         bytes_written,
         response_total_size: response_total(&head, status, range),
         valid_loaded: chunk_range.is_valid_loaded(),
@@ -633,6 +687,83 @@ mod tests {
         assert_eq!(outcome.bytes_written, 0);
         assert_eq!(range.loaded(), 5, "上游重叠时仍 incLoaded 后 break");
         assert!(!outcome.valid_loaded);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn chunk_validation_rejects_mismatched_content_against_initial_head() {
+        let initial = head(
+            200,
+            &[
+                ("Content-Disposition", "attachment; filename=\"a.bin\""),
+                ("Content-Type", "application/octet-stream"),
+                ("Content-Length", "5"),
+            ],
+        );
+        let transport = MockParallelTransport::new(vec![Ok((
+            head(
+                206,
+                &[
+                    ("Content-Disposition", "attachment; filename=\"b.bin\""),
+                    ("Content-Type", "text/html"),
+                    ("Content-Length", "5"),
+                    ("Content-Range", "bytes 0-4/5"),
+                ],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let path = temp_path("validation-mismatch");
+        let mut range = ChunkRange::from_start(0).unwrap();
+        let outcome = run_http_chunk_with_connection(
+            &transport,
+            &base_request(),
+            &mut range,
+            5,
+            None,
+            &path,
+            &NoopChunkObserver,
+            None,
+            Some(&initial),
+        );
+        assert!(!outcome.accepted);
+        assert_eq!(outcome.error, ChunkError::InvalidContent);
+        assert_eq!(outcome.bytes_written, 0);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn chunk_validation_skips_content_checks_for_iis_server() {
+        let initial = head(
+            200,
+            &[("Content-Type", "application/pdf"), ("Content-Length", "5")],
+        );
+        let transport = MockParallelTransport::new(vec![Ok((
+            head(
+                206,
+                &[
+                    ("Server", "Microsoft-IIS/8.5"),
+                    ("Content-Type", "text/html"),
+                    ("Content-Length", "5"),
+                    ("Content-Range", "bytes 0-4/5"),
+                ],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let path = temp_path("validation-iis");
+        let mut range = ChunkRange::from_start(0).unwrap();
+        let outcome = run_http_chunk_with_connection(
+            &transport,
+            &base_request(),
+            &mut range,
+            5,
+            None,
+            &path,
+            &NoopChunkObserver,
+            None,
+            Some(&initial),
+        );
+        assert!(outcome.accepted, "outcome={outcome:?}");
+        assert_eq!(outcome.error, ChunkError::None);
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
         let _ = std::fs::remove_file(path);
     }
 }

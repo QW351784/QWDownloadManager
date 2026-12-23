@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use super::connection::PrepareIoAction;
 use super::connection::{
-    upgrade_http_to_https, PrepareRequestPlan, RequestMethod, SESSION_TRUST_HEAD,
+    upgrade_http_to_https, PrepareRequestPlan, RequestMethod, SESSION_AUTHORIZATION,
+    SESSION_TRUST_HEAD,
 };
 use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
 use super::direct_http::{
@@ -252,6 +253,43 @@ impl DirectHttp {
             let method = plan.method;
             match transport.execute(&plan) {
                 Ok(response) => {
+                    if response.status == Some(401) {
+                        let authorization = plan
+                            .headers
+                            .iter()
+                            .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+                            .map(|(_, value)| value.clone());
+                        if let Some(session_auth) = self
+                            .get_session_value(link, SESSION_AUTHORIZATION)
+                            .and_then(|value| match value {
+                                PropertyValue::Str(value) => Some(value),
+                                _ => None,
+                            })
+                        {
+                            if authorization.as_deref() == Some(session_auth.as_str()) {
+                                // 已发送会话凭据仍被拒绝，清除会话避免后续请求携带失效凭据。
+                                self.put_session_value(link, Some(SESSION_AUTHORIZATION), None);
+                            }
+                        }
+                        let basic_challenge = response
+                            .header_first("www-authenticate")
+                            .is_some_and(|header| {
+                                DirectHttp::www_authenticate_offers_basic(&header)
+                            });
+                        if authorization.is_none() && basic_challenge {
+                            if let Some((username, password)) =
+                                self.resolve_basic_credentials(link, &plan.url)
+                            {
+                                let auth = DirectHttp::basic_authorization(&username, &password);
+                                self.put_session_value(
+                                    link,
+                                    Some(SESSION_AUTHORIZATION),
+                                    Some(PropertyValue::Str(auth)),
+                                );
+                                continue;
+                            }
+                        }
+                    }
                     if let Some(status) = response.status {
                         match self.classify_prepare_response(link, options, method, status) {
                             super::connection::PrepareResponseAction::Return => {
@@ -722,8 +760,8 @@ mod tests {
         let mut plugin = DirectHttp::default();
         let mut link = DownloadLink::new(
             "fallback",
-            "https://head-mismatch.example.com/file",
-            "head-mismatch.example.com",
+            "https://head-validate-match.example.com/file",
+            "head-validate-match.example.com",
         );
         let headers = [
             ("Content-Length", "5"),
@@ -733,13 +771,13 @@ mod tests {
         let transport = MockTransport::new(vec![
             Ok(response(
                 200,
-                "https://head-mismatch.example.com/file",
+                "https://head-validate-match.example.com/file",
                 &headers,
                 None,
             )),
             Ok(response(
                 200,
-                "https://head-mismatch.example.com/file",
+                "https://head-validate-match.example.com/file",
                 &headers,
                 None,
             )),
@@ -1049,5 +1087,144 @@ mod tests {
             Some("bytes=0-")
         );
         assert!(requests[0].temporary_range_header);
+    }
+    #[test]
+    fn probe_retries_401_with_basic_auth_from_url_userinfo() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://user:secret@auth.example.com/file.bin",
+            "auth.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                401,
+                "https://auth.example.com/file.bin",
+                &[("WWW-Authenticate", "Basic realm=\"Downloads\"")],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://auth.example.com/file.bin",
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "application/octet-stream"),
+                    ("Content-Disposition", "attachment; filename=\"file.bin\""),
+                ],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        assert_eq!(link.get_verified_file_size(), 5);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0]
+            .headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("Authorization")));
+        assert_eq!(
+            requests[1]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Basic dXNlcjpzZWNyZXQ=")
+        );
+        assert!(matches!(
+            plugin.get_session_value(&link, SESSION_AUTHORIZATION),
+            Some(PropertyValue::Str(ref value)) if value == "Basic dXNlcjpzZWNyZXQ="
+        ));
+        let headers = plugin.build_request_headers(&link, None);
+        assert_eq!(
+            headers.get("Authorization").map(String::as_str),
+            Some("Basic dXNlcjpzZWNyZXQ=")
+        );
+        plugin.put_session_value(&link, None, None);
+    }
+
+    #[test]
+    fn probe_retries_401_with_basic_auth_from_link_properties_and_clears_on_failure() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://props-auth.example.com/file.bin",
+            "props-auth.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(
+            super::super::direct_http::PROPERTY_HTTP_USERNAME,
+            PropertyValue::Str("alice".to_string()),
+        );
+        link.set_property(
+            super::super::direct_http::PROPERTY_HTTP_PASSWORD,
+            PropertyValue::Str("wonder".to_string()),
+        );
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                401,
+                "https://props-auth.example.com/file.bin",
+                &[("WWW-Authenticate", "Basic realm=\"x\"")],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://props-auth.example.com/file.bin",
+                &[("Content-Length", "4"), ("Content-Type", "video/mp4")],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Basic YWxpY2U6d29uZGVy")
+        );
+        plugin.put_session_value(&link, None, None);
+
+        let mut failing = DirectHttp::default();
+        let mut fail_link = DownloadLink::new(
+            "fallback",
+            "https://bad-auth.example.com/file.bin",
+            "bad-auth.example.com",
+        );
+        fail_link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        fail_link.set_property(
+            super::super::direct_http::PROPERTY_HTTP_PASSWORD,
+            PropertyValue::Str("wrong".to_string()),
+        );
+        let failing_transport = MockTransport::new(vec![
+            Ok(response(
+                401,
+                "https://bad-auth.example.com/file.bin",
+                &[("WWW-Authenticate", "Basic realm=\"x\"")],
+                None,
+            )),
+            Ok(response(
+                401,
+                "https://bad-auth.example.com/file.bin",
+                &[("WWW-Authenticate", "Basic realm=\"x\"")],
+                None,
+            )),
+        ]);
+        let error = failing
+            .probe_request_file_information(&mut fail_link, &failing_transport)
+            .unwrap_err();
+        assert!(error.link_status.has_status(link_status::ERROR_FATAL));
+        assert!(failing
+            .get_session_value(&fail_link, SESSION_AUTHORIZATION)
+            .is_none());
+        failing.put_session_value(&fail_link, None, None);
     }
 }
