@@ -230,6 +230,11 @@ impl DirectHttp {
         link: &mut DownloadLink,
         part_path: &Path,
     ) -> Result<(), PluginException> {
+        if link.get_hash_info().is_none() {
+            if let Some(hash_info) = super::hash::resolve_hash_info(link, part_path.parent()) {
+                link.set_hash_info(Some(hash_info));
+            }
+        }
         let mut progress = |_current: i64| {};
         let result = super::hash::get_download_hash_result(link, part_path, &mut progress)
             .ok()
@@ -1461,6 +1466,39 @@ mod tests {
             Some("bytes=3-")
         );
         assert!(!header_has(&requests[2].headers, "Range"));
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_resolves_sidecar_md5_when_link_has_no_hash_info() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        assert!(link.get_hash_info().is_none());
+        let output = temp_output("sidecar-md5");
+        fs::write(
+            output.parent().unwrap().join("file.bin.md5"),
+            "5d41402abc4b2a76b9719d911017c592  file.bin\n",
+        )
+        .unwrap();
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5")],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        assert!(link
+            .get_hash_result()
+            .is_some_and(|result| result.matches()));
+        let resolved = link.get_hash_info().unwrap();
+        assert_eq!(resolved.hash_type(), super::super::hash::HashType::Md5);
+        assert!(resolved.is_trustworthy());
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 

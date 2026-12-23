@@ -37,8 +37,8 @@ pub use direct_http::{
 pub use download::{DownloadFailureAction, DownloadPlan, DownloadResponseAction};
 
 pub use hash::{
-    get_download_hash_result, hash_file_with_progress, is_hash_check_enabled, HashFinalState,
-    HashInfo, HashResult, HashType, ALLOW_HASHCHECK,
+    get_download_hash_result, hash_file_with_progress, is_hash_check_enabled, resolve_hash_info,
+    HashFinalState, HashInfo, HashResult, HashType, ALLOW_HASHCHECK,
 };
 
 pub use filetype::{compile_all_pattern, FiletypeExtension, FiletypeGroup};

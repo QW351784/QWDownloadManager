@@ -544,6 +544,117 @@ pub fn is_hash_check_enabled(link: &DownloadLink) -> bool {
         .is_some_and(|hash_info| !hash_info.is_none())
 }
 
+/// 对应 `DownloadLinkDownloadable.getHashInfo` 的自动探测：
+/// 1) link 已有 HashInfo 直接返回；
+/// 2) 文件名 `[hex]` 括号摘要（非可信）；
+/// 3) 下载目录中 `.sfv/.md5/.sha1/.sha256/.sha512` 侧车文件（小于 512KB，按行匹配
+///    文件名且摘要位于行首/空白边界，可信），多候选按强弱与可信度择优。
+pub fn resolve_hash_info(link: &DownloadLink, output_dir: Option<&Path>) -> Option<HashInfo> {
+    if let Some(hash_info) = link.get_hash_info() {
+        return Some(hash_info.clone());
+    }
+    let name = link.get_final_file_name().unwrap_or(&link.name).to_string();
+    let mut candidates: Vec<HashInfo> = Vec::new();
+    for hash_type in HashType::ALL {
+        if !hash_type.is_auto_mode() {
+            continue;
+        }
+        let pattern = format!(r".*?\[([A-Fa-f0-9]{{{}}})\]", hash_type.size());
+        if let Ok(regex) = regex::Regex::new(&pattern) {
+            if let Some(captures) = regex.captures(&name) {
+                if let Some(hash) = captures.get(1) {
+                    if let Ok(info) = HashInfo::new(hash.as_str(), hash_type, false, false) {
+                        candidates.push(info);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(dir) = output_dir {
+        let mut checksum_files: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
+                    continue;
+                };
+                let lower = file_name.to_ascii_lowercase();
+                let is_checksum = lower.ends_with(".sfv")
+                    || lower.ends_with(".md5")
+                    || lower.ends_with(".sha1")
+                    || lower.ends_with(".sha256")
+                    || lower.ends_with(".sha512");
+                if !is_checksum || !path.is_file() {
+                    continue;
+                }
+                if !checksum_files.contains(&path) {
+                    checksum_files.push(path);
+                }
+            }
+        }
+        checksum_files.sort();
+        for checksum_file in checksum_files {
+            let Ok(metadata) = std::fs::metadata(&checksum_file) else {
+                continue;
+            };
+            if metadata.len() >= 512 * 1024 {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&checksum_file) else {
+                continue;
+            };
+            if content.is_empty() {
+                continue;
+            }
+            for raw_line in content.lines() {
+                let line = raw_line.trim_end_matches('\r');
+                if line.starts_with(';') || !line.contains(&name) {
+                    continue;
+                }
+                for hash_type in HashType::ALL {
+                    if !hash_type.is_auto_mode() {
+                        continue;
+                    }
+                    let pattern =
+                        format!(r"(?:^|\s+)([A-Fa-f0-9]{{{}}})(?:\s+|$)", hash_type.size());
+                    if let Ok(regex) = regex::Regex::new(&pattern) {
+                        if let Some(captures) = regex.captures(line) {
+                            if let Some(hash) = captures.get(1) {
+                                if let Ok(info) = HashInfo::with_defaults(hash.as_str(), hash_type)
+                                {
+                                    candidates.push(info);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if candidates.len() == 1 {
+        return candidates.pop();
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut best: Option<HashInfo> = None;
+    for info in candidates {
+        match &best {
+            None => best = Some(info),
+            Some(current) => {
+                if info.is_stronger_than(Some(current))
+                    && (info.is_trustworthy() || !current.is_trustworthy())
+                {
+                    best = Some(info);
+                } else if info.is_trustworthy() && !current.is_trustworthy() {
+                    best = Some(info);
+                }
+            }
+        }
+    }
+    best
+}
+
 /// 对应 `DownloadInterface.getHashResult` + `DownloadLinkDownloadable.getHashResult`：
 /// 不启用或非法 HashInfo 返回 `None`；文件读取异常时与上游一致返回空摘要的 `HashResult`。
 pub fn get_download_hash_result(
@@ -682,6 +793,56 @@ mod tests {
             .unwrap()
             .is_none());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn resolve_hash_info_reads_bracket_name_and_sidecar_files() {
+        use crate::engines::jdownloader::contract::DownloadLink;
+        let dir = std::env::temp_dir().join(format!(
+            "qw-jd-hash-resolve-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut named = DownloadLink::new(
+            "file [5d41402abc4b2a76b9719d911017c592].bin",
+            "https://example.com/file.bin",
+            "example.com",
+        );
+        let from_name = resolve_hash_info(&named, Some(&dir)).unwrap();
+        assert_eq!(from_name.hash_type(), HashType::Md5);
+        assert!(!from_name.is_trustworthy());
+
+        let mut sidecar =
+            DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
+        std::fs::write(
+            dir.join("file.bin.md5"),
+            "5d41402abc4b2a76b9719d911017c592  file.bin\n",
+        )
+        .unwrap();
+        let from_md5 = resolve_hash_info(&sidecar, Some(&dir)).unwrap();
+        assert_eq!(from_md5.hash_type(), HashType::Md5);
+        assert!(from_md5.is_trustworthy());
+
+        std::fs::write(
+            dir.join("file.bin.sha256"),
+            "; comment\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  file.bin\n",
+        )
+        .unwrap();
+        let strongest = resolve_hash_info(&sidecar, Some(&dir)).unwrap();
+        assert_eq!(strongest.hash_type(), HashType::Sha256);
+        assert!(strongest.is_trustworthy());
+        // 已有 HashInfo 优先，不扫描目录。
+        sidecar.set_hash_info(Some(
+            HashInfo::with_defaults("00000000000000000000000000000000", HashType::Md5).unwrap(),
+        ));
+        let explicit = resolve_hash_info(&sidecar, Some(&dir)).unwrap();
+        assert_eq!(explicit.hash_type(), HashType::Md5);
+        named.set_hash_info(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
