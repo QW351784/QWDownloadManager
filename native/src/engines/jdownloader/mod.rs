@@ -6,6 +6,7 @@ pub mod chunk;
 pub mod chunk_strategy;
 pub mod chunk_worker;
 pub mod connection;
+pub mod connection_validation;
 pub mod contract;
 pub mod direct_http;
 pub mod download;
@@ -51,6 +52,11 @@ pub use plugin::{
 pub use connection::{
     PrepareIoAction, PrepareRequestPlan, PrepareResponseAction, RequestMethod,
     OPEN_RANGE_HEADER_NAME, OPEN_RANGE_HEADER_VALUE, SESSION_AUTHORIZATION, SESSION_TRUST_HEAD,
+};
+
+pub use connection_validation::{
+    is_download_complete, is_file_complete, validate_connection, validate_file_bytes_map_view,
+    Validation, ValidationResult,
 };
 
 pub use probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind, IP_PATTERN};
