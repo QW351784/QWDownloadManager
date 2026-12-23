@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::contract::{
     link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin,
@@ -74,6 +74,25 @@ pub struct RateLimitRule {
     pub include_subdomain: bool,
     /// 毫秒。
     pub interval_ms: i32,
+}
+
+/// 对应 `handleRateLimit` 解析 429 Retry-After 后的重试决策。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RateLimitDecision {
+    pub wait_seconds: i32,
+    pub request_interval_ms: i32,
+    pub sleep_allowed: bool,
+    pub sleep_ms: u64,
+}
+
+fn global_request_intervals() -> &'static Mutex<HashMap<(String, bool), i32>> {
+    static INTERVALS: OnceLock<Mutex<HashMap<(String, bool), i32>>> = OnceLock::new();
+    INTERVALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn global_request_schedule() -> &'static Mutex<HashMap<String, Instant>> {
+    static SCHEDULE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    SCHEDULE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 type SessionMap = HashMap<String, HashMap<String, PropertyValue>>;
@@ -319,6 +338,137 @@ impl DirectHttp {
             }
         }
         rules
+    }
+
+    /// 对应 `Browser.setRequestIntervalLimitGlobal(host, includeSubdomain, interval)`：
+    /// 记录全局请求间隔，供后续请求查询或测试校验。
+    pub fn set_request_interval_limit_global(
+        host: &str,
+        include_subdomain: bool,
+        interval_ms: i32,
+    ) {
+        if let Ok(mut map) = global_request_intervals().lock() {
+            map.insert((host.to_ascii_lowercase(), include_subdomain), interval_ms);
+        }
+    }
+
+    /// 查询某主机当前生效的全局请求间隔（毫秒）：精确规则或 `*.rule` 包含子域规则
+    /// 同时命中时取最大值。
+    pub fn request_interval_limit_global(host: &str) -> i32 {
+        Self::matching_global_interval_rule(host)
+            .map(|(_, interval_ms)| interval_ms)
+            .unwrap_or(0)
+    }
+
+    fn matching_global_interval_rule(host: &str) -> Option<((String, bool), i32)> {
+        let host = host.to_ascii_lowercase();
+        global_request_intervals().lock().ok().and_then(|map| {
+            map.iter()
+                .filter(|((rule_host, include_subdomain), _)| {
+                    host == *rule_host
+                        || (*include_subdomain && host.ends_with(&format!(".{rule_host}")))
+                })
+                .max_by_key(|(_, interval_ms)| **interval_ms)
+                .map(|(key, interval_ms)| (key.clone(), *interval_ms))
+        })
+    }
+
+    fn schedule_key(rule_host: &str, include_subdomain: bool) -> String {
+        format!("{rule_host}|{include_subdomain}")
+    }
+
+    /// 测试与引擎重启用：清空进程内全局请求间隔表。
+    pub fn remove_request_interval_limit_global(host: &str, include_subdomain: bool) {
+        let host = host.to_ascii_lowercase();
+        if let Ok(mut map) = global_request_intervals().lock() {
+            map.remove(&(host.clone(), include_subdomain));
+        }
+        if let Ok(mut schedule) = global_request_schedule().lock() {
+            schedule.remove(&Self::schedule_key(&host, include_subdomain));
+        }
+    }
+
+    /// 对应 `Browser.setRequestIntervalLimitGlobal` 对后续请求的实际节流：按命中的全局规则
+    /// 原子预留下一次可发送时刻，返回当前请求需要等待的时长（并发/子域请求共享同一时间槽）。
+    pub fn reserve_global_request_slot(host: &str) -> Duration {
+        let Some(((rule_host, include_subdomain), interval_ms)) =
+            Self::matching_global_interval_rule(host)
+        else {
+            return Duration::ZERO;
+        };
+        let interval = Duration::from_millis(interval_ms as u64);
+        let schedule_key = Self::schedule_key(&rule_host, include_subdomain);
+        let now = Instant::now();
+        let Ok(mut schedule) = global_request_schedule().lock() else {
+            return Duration::ZERO;
+        };
+        match schedule.get(&schedule_key).copied() {
+            Some(last) => {
+                let next = last + interval;
+                if next > now {
+                    let delay = next - now;
+                    schedule.insert(schedule_key, next);
+                    delay
+                } else {
+                    schedule.insert(schedule_key, now);
+                    Duration::ZERO
+                }
+            }
+            None => {
+                schedule.insert(schedule_key, now);
+                Duration::ZERO
+            }
+        }
+    }
+
+    /// 测试与引擎重启用：清空进程内全局请求间隔表。
+    pub fn clear_global_request_interval_limits() {
+        if let Ok(mut map) = global_request_intervals().lock() {
+            map.clear();
+        }
+        if let Ok(mut schedule) = global_request_schedule().lock() {
+            schedule.clear();
+        }
+    }
+
+    /// 对应 `handleRateLimit` 的 Retry-After 判定：
+    /// `waitSeconds = max(1, 纯数字 ? parseInt(trim) : -1)`，
+    /// `requestInterval = min(waitSeconds * 1000, 3000) + 1000`，
+    /// `waitSeconds < 5` 或 `SingleDownloadController && waitSeconds < 60` 时休眠重试。
+    pub fn retry_after_decision(
+        retry_after: Option<&str>,
+        single_download_controller: bool,
+    ) -> RateLimitDecision {
+        let wait_seconds = match retry_after.map(str::trim) {
+            Some(text) if !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit()) => text
+                .parse::<i64>()
+                .ok()
+                .map(|value| value.clamp(1, i32::MAX as i64) as i32)
+                .unwrap_or(1),
+            _ => 1,
+        };
+        let request_interval_ms = wait_seconds
+            .saturating_mul(1000)
+            .min(3000)
+            .saturating_add(1000);
+        let sleep_allowed = wait_seconds < 5 || (single_download_controller && wait_seconds < 60);
+        RateLimitDecision {
+            wait_seconds,
+            request_interval_ms,
+            sleep_allowed,
+            sleep_ms: (wait_seconds as u64).saturating_mul(1000),
+        }
+    }
+
+    /// 对应 `handleRateLimit` 最终抛出的
+    /// `PluginException(ERROR_HOSTER_TEMPORARILY_UNAVAILABLE, "Error 429 rate limit reached", 5*60*1000)`。
+    pub fn rate_limit_exceeded_exception() -> PluginException {
+        let mut error = PluginException::with_message(
+            link_status::ERROR_HOSTER_TEMPORARILY_UNAVAILABLE,
+            "Error 429 rate limit reached",
+        );
+        error.link_status.value = 5 * 60 * 1000;
+        error
     }
 
     /// 对应 `DirectHTTP.getDirectHTTPRule(DownloadLink)`：读取 `lcrID` 并确认规则类型为
@@ -719,6 +869,37 @@ impl DirectHttp {
             possible_url_param,
         }
     }
+
+    /// 对应 `PluginForHost.getHost(DownloadLink, Account, includeSubdomain)` 的 DirectHTTP 实现；
+    /// 独立为固有方法，供 `handleRateLimit` 等非 trait 流程复用。
+    pub fn resolve_host(
+        &self,
+        link: &DownloadLink,
+        account: Option<&AccountView>,
+        include_subdomain: bool,
+    ) -> String {
+        if let Some(custom_host) = link.get_string_property(PROPERTY_CUSTOM_HOST, None) {
+            if !custom_host.is_empty() {
+                return custom_host;
+            }
+        }
+        let source = link
+            .get_content_url()
+            .unwrap_or_else(|| link.get_plugin_pattern_matcher());
+        if let Some(host) = Self::site_host(source, include_subdomain) {
+            if include_subdomain {
+                return host.strip_prefix("www.").unwrap_or(&host).to_string();
+            }
+            return host;
+        }
+        if !link.get_host().is_empty() {
+            link.get_host().to_string()
+        } else {
+            account
+                .map(|account| account.hoster.clone())
+                .unwrap_or_default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -806,27 +987,7 @@ impl HostPlugin for DirectHttp {
         account: Option<&AccountView>,
         include_subdomain: bool,
     ) -> String {
-        if let Some(custom_host) = link.get_string_property(PROPERTY_CUSTOM_HOST, None) {
-            if !custom_host.is_empty() {
-                return custom_host;
-            }
-        }
-        let source = link
-            .get_content_url()
-            .unwrap_or_else(|| link.get_plugin_pattern_matcher());
-        if let Some(host) = Self::site_host(source, include_subdomain) {
-            if include_subdomain {
-                return host.strip_prefix("www.").unwrap_or(&host).to_string();
-            }
-            return host;
-        }
-        if !link.get_host().is_empty() {
-            link.get_host().to_string()
-        } else {
-            account
-                .map(|account| account.hoster.clone())
-                .unwrap_or_default()
-        }
+        self.resolve_host(link, account, include_subdomain)
     }
 
     fn max_simultan_free_download_num(&self) -> i32 {
@@ -1412,5 +1573,101 @@ mod runtime_behavior_tests {
             DirectHttp::merge_cookie_header(None, &[("k".to_string(), "v".to_string())]),
             "k=v"
         );
+    }
+
+    #[test]
+    fn retry_after_decision_matches_handle_rate_limit_rules() {
+        assert_eq!(
+            DirectHttp::retry_after_decision(None, false),
+            RateLimitDecision {
+                wait_seconds: 1,
+                request_interval_ms: 2000,
+                sleep_allowed: true,
+                sleep_ms: 1000,
+            }
+        );
+        assert_eq!(
+            DirectHttp::retry_after_decision(Some(" 7 "), false),
+            RateLimitDecision {
+                wait_seconds: 7,
+                request_interval_ms: 4000,
+                sleep_allowed: false,
+                sleep_ms: 7000,
+            }
+        );
+        assert_eq!(
+            DirectHttp::retry_after_decision(Some("59"), true),
+            RateLimitDecision {
+                wait_seconds: 59,
+                request_interval_ms: 4000,
+                sleep_allowed: true,
+                sleep_ms: 59000,
+            }
+        );
+        assert!(!DirectHttp::retry_after_decision(Some("60"), true).sleep_allowed);
+        assert_eq!(
+            DirectHttp::retry_after_decision(Some("later"), false),
+            RateLimitDecision {
+                wait_seconds: 1,
+                request_interval_ms: 2000,
+                sleep_allowed: true,
+                sleep_ms: 1000,
+            }
+        );
+    }
+
+    #[test]
+    fn global_request_interval_lookup_prefers_longest_matching_interval() {
+        DirectHttp::set_request_interval_limit_global("global-rule.example.com", true, 2500);
+        DirectHttp::set_request_interval_limit_global("exact-rule.example.com", false, 1800);
+        assert_eq!(
+            DirectHttp::request_interval_limit_global("a.global-rule.example.com"),
+            2500
+        );
+        assert_eq!(
+            DirectHttp::request_interval_limit_global("global-rule.example.com"),
+            2500
+        );
+        assert_eq!(
+            DirectHttp::request_interval_limit_global("exact-rule.example.com"),
+            1800
+        );
+        assert_eq!(
+            DirectHttp::request_interval_limit_global("other.example.com"),
+            0
+        );
+        DirectHttp::remove_request_interval_limit_global("global-rule.example.com", true);
+        DirectHttp::remove_request_interval_limit_global("exact-rule.example.com", false);
+        assert_eq!(
+            DirectHttp::request_interval_limit_global("a.global-rule.example.com"),
+            0
+        );
+    }
+
+    #[test]
+    fn rate_limit_exceeded_exception_matches_upstream_message_and_cooldown() {
+        let error = DirectHttp::rate_limit_exceeded_exception();
+        assert_eq!(
+            error.link_status.status,
+            link_status::ERROR_HOSTER_TEMPORARILY_UNAVAILABLE
+        );
+        assert_eq!(
+            error.link_status.error_message.as_deref(),
+            Some("Error 429 rate limit reached")
+        );
+        assert_eq!(error.link_status.value, 5 * 60 * 1000);
+    }
+
+    #[test]
+    fn reserve_global_request_slot_spaces_consecutive_requests() {
+        let host = "reserve-slot.example.com";
+        DirectHttp::set_request_interval_limit_global(host, true, 60_000);
+        let first = DirectHttp::reserve_global_request_slot(host);
+        assert!(first.is_zero());
+        let second = DirectHttp::reserve_global_request_slot(&format!("sub.{host}"));
+        assert!(second > Duration::ZERO);
+        assert!(second <= Duration::from_secs(60));
+        DirectHttp::remove_request_interval_limit_global(host, true);
+        assert!(DirectHttp::reserve_global_request_slot(host).is_zero());
     }
 }

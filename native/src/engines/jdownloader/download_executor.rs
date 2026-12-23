@@ -116,6 +116,16 @@ impl ReqwestDownloadTransport {
 
 impl DownloadTransport for ReqwestDownloadTransport {
     fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError> {
+        // 对应 Browser 全局请求间隔：下载连接同样受 applyRateLimits/429 设置的间隔约束。
+        if let Some(host) = url::Url::parse(&request.url)
+            .ok()
+            .and_then(|url| url.host_str().map(ToString::to_string))
+        {
+            let delay = DirectHttp::reserve_global_request_slot(&host);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+        }
         let method = match request.method {
             RequestMethod::Head => reqwest::Method::HEAD,
             RequestMethod::Get => reqwest::Method::GET,

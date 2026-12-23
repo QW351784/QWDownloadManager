@@ -86,6 +86,12 @@ impl ProbeTransportError {
 
 pub trait ProbeTransport {
     fn execute(&self, plan: &PrepareRequestPlan) -> Result<ProbeHttpResponse, ProbeTransportError>;
+
+    /// 对应 `handleRateLimit` 中的 `sleep(waitSeconds * 1000l, downloadLink)`；
+    /// 测试桩可覆盖以记录等待而不真正阻塞。
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 /// 默认生产传输：reqwest 阻塞客户端，自动跟随重定向。
@@ -107,6 +113,16 @@ impl ReqwestProbeTransport {
 
 impl ProbeTransport for ReqwestProbeTransport {
     fn execute(&self, plan: &PrepareRequestPlan) -> Result<ProbeHttpResponse, ProbeTransportError> {
+        // 对应 Browser 的全局请求间隔：真正发请求前按主机预留时间槽并等待。
+        if let Some(host) = url::Url::parse(&plan.url)
+            .ok()
+            .and_then(|url| url.host_str().map(ToString::to_string))
+        {
+            let delay = DirectHttp::reserve_global_request_slot(&host);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+        }
         let method = match plan.method {
             RequestMethod::Head => reqwest::Method::HEAD,
             RequestMethod::Get => reqwest::Method::GET,
@@ -234,6 +250,53 @@ fn parse_html_refresh(page: &str, base_url: &str) -> Option<String> {
 }
 
 impl DirectHttp {
+    /// 对应 `requestFileInformation` 中 `prepareConnection` 后的 `handleRateLimit`：
+    /// 429 时解析 `Retry-After`、写入全局请求间隔；短等待（<5 秒）休眠后仅重试一次
+    /// prepareConnection，仍 429 则抛 `ERROR_HOSTER_TEMPORARILY_UNAVAILABLE`
+    /// (`Error 429 rate limit reached`, 5 分钟冷却)。
+    fn execute_plan_with_rate_limit<T: ProbeTransport>(
+        &self,
+        link: &DownloadLink,
+        options: &HashSet<String>,
+        transport: &T,
+        mut plan: PrepareRequestPlan,
+    ) -> Result<
+        (
+            RequestMethod,
+            PrepareRequestPlan,
+            Result<ProbeHttpResponse, ProbeTransportError>,
+        ),
+        PluginException,
+    > {
+        let mut slept_retry = false;
+        loop {
+            let method = plan.method;
+            let result = transport.execute(&plan);
+            let is_429 = matches!(&result, Ok(response) if response.status == Some(429));
+            if !is_429 {
+                return Ok((method, plan, result));
+            }
+            let retry_after = match &result {
+                Ok(response) => response.header_first("retry-after"),
+                Err(_) => None,
+            };
+            // 探针在 LinkChecker 上下文运行，不属于 SingleDownloadController。
+            let decision = DirectHttp::retry_after_decision(retry_after.as_deref(), false);
+            let host = self.resolve_host(link, None, true);
+            DirectHttp::set_request_interval_limit_global(
+                &host,
+                true,
+                decision.request_interval_ms,
+            );
+            if slept_retry || !decision.sleep_allowed {
+                return Err(DirectHttp::rate_limit_exceeded_exception());
+            }
+            transport.sleep(Duration::from_millis(decision.sleep_ms));
+            slept_retry = true;
+            plan = self.plan_prepare_connection(link, options)?;
+        }
+    }
+
     fn execute_prepare_round<T: ProbeTransport>(
         &mut self,
         link: &mut DownloadLink,
@@ -250,8 +313,9 @@ impl DirectHttp {
                 ));
             }
             let plan = self.plan_prepare_connection(link, options)?;
-            let method = plan.method;
-            match transport.execute(&plan) {
+            let (method, plan, result) =
+                self.execute_plan_with_rate_limit(link, options, transport, plan)?;
+            match result {
                 Ok(response) => {
                     if response.status == Some(401) {
                         let authorization = plan
@@ -313,7 +377,9 @@ impl DirectHttp {
                         let mut get_plan = plan.clone();
                         get_plan.method = RequestMethod::Get;
                         get_plan.post_data = None;
-                        match transport.execute(&get_plan) {
+                        let (_, get_plan, get_result) =
+                            self.execute_plan_with_rate_limit(link, options, transport, get_plan)?;
+                        match get_result {
                             Ok(response) => {
                                 self.remember_head_fallback_to_get(link);
                                 return Ok((RequestMethod::Get, get_plan, response));
@@ -369,6 +435,14 @@ impl DirectHttp {
         transport: &T,
     ) -> Result<AvailableStatus, PluginException> {
         let mut options = Self::get_option_set(link);
+        // 对应上游 requestFileInformation 开头的 `applyRateLimits(downloadLink, br)`。
+        for rule in self.apply_rate_limits(link) {
+            DirectHttp::set_request_interval_limit_global(
+                &rule.host,
+                rule.include_subdomain,
+                rule.interval_ms,
+            );
+        }
         let pre_set_final_name = link.get_final_file_name().map(ToString::to_string);
         let pre_set_fixname = link.get_string_property(FIXNAME, None);
         let io_exceptions = link.get_integer_property(IOEXCEPTIONS, 0);
@@ -714,6 +788,7 @@ mod tests {
     struct MockTransport {
         responses: RefCell<Vec<Result<ProbeHttpResponse, ProbeTransportError>>>,
         requests: RefCell<Vec<PrepareRequestPlan>>,
+        sleeps: RefCell<Vec<Duration>>,
     }
 
     impl MockTransport {
@@ -721,11 +796,16 @@ mod tests {
             Self {
                 responses: RefCell::new(responses.into_iter().rev().collect()),
                 requests: RefCell::new(Vec::new()),
+                sleeps: RefCell::new(Vec::new()),
             }
         }
 
         fn requests(&self) -> Vec<PrepareRequestPlan> {
             self.requests.borrow().clone()
+        }
+
+        fn sleeps(&self) -> Vec<Duration> {
+            self.sleeps.borrow().clone()
         }
     }
 
@@ -739,6 +819,10 @@ mod tests {
                 .borrow_mut()
                 .pop()
                 .unwrap_or_else(|| Err(ProbeTransportError::other("no mock response")))
+        }
+
+        fn sleep(&self, duration: Duration) {
+            self.sleeps.borrow_mut().push(duration);
         }
     }
 
@@ -1544,5 +1628,121 @@ mod tests {
             Some("sid=abc")
         );
         assert!(remove_link_crawler_rule(720_001).is_some());
+    }
+
+    #[test]
+    fn probe_429_short_retry_after_sleeps_and_retries_once() {
+        let mut plugin = DirectHttp::default();
+        let host = "429-short-probe.example.com";
+        let mut link = DownloadLink::new("fallback", format!("https://{host}/a.bin"), host);
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                429,
+                &format!("https://{host}/a.bin"),
+                &[("Retry-After", "2")],
+                None,
+            )),
+            Ok(response(
+                200,
+                &format!("https://{host}/a.bin"),
+                &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        assert_eq!(transport.sleeps(), vec![Duration::from_secs(2)]);
+        assert_eq!(transport.requests().len(), 2);
+        assert_eq!(DirectHttp::request_interval_limit_global(host), 3000);
+        DirectHttp::remove_request_interval_limit_global(host, true);
+    }
+
+    #[test]
+    fn probe_429_long_retry_after_fails_without_sleeping() {
+        let mut plugin = DirectHttp::default();
+        let host = "429-long-probe.example.com";
+        let mut link = DownloadLink::new("fallback", format!("https://{host}/a.bin"), host);
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![Ok(response(
+            429,
+            &format!("https://{host}/a.bin"),
+            &[("Retry-After", "10")],
+            None,
+        ))]);
+        let error = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap_err();
+        assert_eq!(
+            error.link_status.status,
+            link_status::ERROR_HOSTER_TEMPORARILY_UNAVAILABLE
+        );
+        assert_eq!(
+            error.link_status.error_message.as_deref(),
+            Some("Error 429 rate limit reached")
+        );
+        assert_eq!(error.link_status.value, 5 * 60 * 1000);
+        assert!(transport.sleeps().is_empty());
+        assert_eq!(transport.requests().len(), 1);
+        assert_eq!(DirectHttp::request_interval_limit_global(host), 4000);
+        DirectHttp::remove_request_interval_limit_global(host, true);
+    }
+
+    #[test]
+    fn probe_429_second_429_after_sleep_fails_immediately() {
+        let mut plugin = DirectHttp::default();
+        let host = "429-twice-probe.example.com";
+        let mut link = DownloadLink::new("fallback", format!("https://{host}/a.bin"), host);
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                429,
+                &format!("https://{host}/a.bin"),
+                &[("Retry-After", "1")],
+                None,
+            )),
+            Ok(response(
+                429,
+                &format!("https://{host}/a.bin"),
+                &[("Retry-After", "1")],
+                None,
+            )),
+        ]);
+        let error = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap_err();
+        assert_eq!(
+            error.link_status.status,
+            link_status::ERROR_HOSTER_TEMPORARILY_UNAVAILABLE
+        );
+        assert_eq!(transport.sleeps(), vec![Duration::from_secs(1)]);
+        assert_eq!(transport.requests().len(), 2);
+        assert_eq!(DirectHttp::request_interval_limit_global(host), 2000);
+        DirectHttp::remove_request_interval_limit_global(host, true);
+    }
+
+    #[test]
+    fn probe_registers_apply_rate_limits_global_rules() {
+        let mut plugin = DirectHttp::default();
+        let host = "rate-limit-probe.example.com";
+        let mut link = DownloadLink::new("fallback", format!("https://{host}/a.bin"), host);
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(
+            super::super::direct_http::PROPERTY_RATE_LIMIT,
+            PropertyValue::Int(700),
+        );
+        let transport = MockTransport::new(vec![Ok(response(
+            200,
+            &format!("https://{host}/a.bin"),
+            &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
+            None,
+        ))]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(DirectHttp::request_interval_limit_global(host), 700);
+        DirectHttp::remove_request_interval_limit_global(host, true);
     }
 }
