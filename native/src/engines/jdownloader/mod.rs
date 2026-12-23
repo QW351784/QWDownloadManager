@@ -13,6 +13,7 @@ pub mod download_executor;
 pub mod filetype;
 pub mod hash;
 pub mod headers;
+pub mod multi_chunk;
 pub mod plugin;
 pub mod probe;
 pub mod probe_executor;
@@ -79,3 +80,5 @@ pub use chunk_worker::{
     chunk_request_with_range, run_http_chunk, ChunkObserver, ChunkRunOutcome, NoopChunkObserver,
     ParallelDownloadTransport,
 };
+
+pub use multi_chunk::{run_multi_chunk, MultiChunkConfig, MultiChunkOutcome};

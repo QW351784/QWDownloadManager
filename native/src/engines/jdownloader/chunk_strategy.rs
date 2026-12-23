@@ -148,6 +148,7 @@ impl MaxJumpStrategy {
         ctx.map
             .unmarked_areas()
             .into_iter()
+            .filter(|area| area[1] < 0 || area[1] >= area[0])
             .map(|area| {
                 let to = if area[1] < 0 { Some(-1) } else { Some(area[1]) };
                 ChunkRange::new_range(area[0], to).expect("unmarked area valid")
