@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::hash::HashInfo;
+use super::hash::{HashInfo, HashResult};
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
 
@@ -250,6 +250,7 @@ pub struct DownloadLink {
     pub download_current_raw: i64,
     pub chunks_progress: Option<Vec<i64>>,
     pub hash_info: Option<HashInfo>,
+    pub hash_result: Option<HashResult>,
     pub properties: HashMap<String, PropertyValue>,
 }
 
@@ -271,6 +272,7 @@ impl DownloadLink {
             download_current_raw: 0,
             chunks_progress: None,
             hash_info: None,
+            hash_result: None,
             properties: HashMap::new(),
         }
     }
@@ -320,6 +322,14 @@ impl DownloadLink {
 
     pub fn set_hash_info(&mut self, value: Option<HashInfo>) {
         self.hash_info = value;
+    }
+
+    pub fn get_hash_result(&self) -> Option<&HashResult> {
+        self.hash_result.as_ref()
+    }
+
+    pub fn set_hash_result(&mut self, value: Option<HashResult>) {
+        self.hash_result = value;
     }
 
     pub fn get_download_url(&self) -> &str {

@@ -5,6 +5,17 @@
 
 use base64::Engine as _;
 use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+use sha2::Digest as ShaDigest;
+use whirlpool::Digest as WhirlpoolDigest;
+
+use super::contract::DownloadLink;
+
+/// 对应 `DownloadLinkDownloadable.isHashCheckEnabled` 读取的逐链接开关。
+pub const ALLOW_HASHCHECK: &str = "ALLOW_HASHCHECK";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum HashType {
@@ -339,7 +350,7 @@ pub enum HashFinalState {
     Failed(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HashResult {
     hash_info: HashInfo,
     file_hash: String,
@@ -399,6 +410,160 @@ impl fmt::Display for HashResult {
     }
 }
 
+/// 逐块读取文件并回调每块数据与累计字节数（上游 `HashProgress.setCurrent`）。
+fn stream_file(
+    path: &Path,
+    mut on_chunk: impl FnMut(&[u8]),
+    mut on_progress: impl FnMut(i64),
+) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    let mut buffer = vec![0u8; 512 * 1024];
+    let mut current = 0i64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        on_chunk(&buffer[..read]);
+        current += read as i64;
+        on_progress(current);
+    }
+    Ok(())
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use fmt::Write as _;
+        let _ = write!(&mut result, "{byte:02x}");
+    }
+    result
+}
+
+/// 对应 `DownloadLinkDownloadable.getHashResult` 的文件摘要计算：
+/// 512KB 缓冲流式读取，支持 SHA-512/Whirlpool/SHA-384/SHA-256/SHA-224/SHA1/MD5/CRC32C/CRC32；
+/// `HashType::None` 返回 `None`。文件读取错误按上游返回 `Err`。
+pub fn hash_file_with_progress(
+    path: &Path,
+    hash_type: HashType,
+    progress: &mut dyn FnMut(i64),
+) -> io::Result<Option<String>> {
+    match hash_type {
+        HashType::None => Ok(None),
+        HashType::Md5 => {
+            let mut hasher = md5::Md5::new();
+            stream_file(
+                path,
+                |chunk| hasher.update(chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(bytes_to_hex(&hasher.finalize())))
+        }
+        HashType::Sha1 => {
+            let mut hasher = sha1::Sha1::new();
+            stream_file(
+                path,
+                |chunk| hasher.update(chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(bytes_to_hex(&hasher.finalize())))
+        }
+        HashType::Sha224 => {
+            let mut hasher = sha2::Sha224::new();
+            stream_file(
+                path,
+                |chunk| hasher.update(chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(bytes_to_hex(&hasher.finalize())))
+        }
+        HashType::Sha256 => {
+            let mut hasher = sha2::Sha256::new();
+            stream_file(
+                path,
+                |chunk| hasher.update(chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(bytes_to_hex(&hasher.finalize())))
+        }
+        HashType::Sha384 => {
+            let mut hasher = sha2::Sha384::new();
+            stream_file(
+                path,
+                |chunk| hasher.update(chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(bytes_to_hex(&hasher.finalize())))
+        }
+        HashType::Sha512 => {
+            let mut hasher = sha2::Sha512::new();
+            stream_file(
+                path,
+                |chunk| hasher.update(chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(bytes_to_hex(&hasher.finalize())))
+        }
+        HashType::Whirlpool => {
+            let mut hasher = whirlpool::Whirlpool::new();
+            stream_file(
+                path,
+                |chunk| WhirlpoolDigest::update(&mut hasher, chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(bytes_to_hex(&WhirlpoolDigest::finalize(hasher))))
+        }
+        HashType::Crc32 => {
+            let mut hasher = crc32fast::Hasher::new();
+            stream_file(
+                path,
+                |chunk| hasher.update(chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(format!("{:08x}", hasher.finalize())))
+        }
+        HashType::Crc32c => {
+            let mut crc = 0u32;
+            stream_file(
+                path,
+                |chunk| crc = crc32c::crc32c_append(crc, chunk),
+                |current| progress(current),
+            )?;
+            Ok(Some(format!("{crc:08x}")))
+        }
+    }
+}
+
+/// 对应 `DownloadLinkDownloadable.isHashCheckEnabled`：
+/// `ALLOW_HASHCHECK` 默认 true 且 hashInfo 存在且类型非 NONE。
+pub fn is_hash_check_enabled(link: &DownloadLink) -> bool {
+    if !link.get_boolean_property(ALLOW_HASHCHECK, true) {
+        return false;
+    }
+    link.get_hash_info()
+        .is_some_and(|hash_info| !hash_info.is_none())
+}
+
+/// 对应 `DownloadInterface.getHashResult` + `DownloadLinkDownloadable.getHashResult`：
+/// 不启用或非法 HashInfo 返回 `None`；文件读取异常时与上游一致返回空摘要的 `HashResult`。
+pub fn get_download_hash_result(
+    link: &DownloadLink,
+    path: &Path,
+    progress: &mut dyn FnMut(i64),
+) -> io::Result<Option<HashResult>> {
+    if !is_hash_check_enabled(link) {
+        return Ok(None);
+    }
+    let Some(hash_info) = link.get_hash_info().cloned() else {
+        return Ok(None);
+    };
+    match hash_file_with_progress(path, hash_info.hash_type(), progress) {
+        Ok(Some(file_hash)) => Ok(Some(HashResult::new(hash_info, file_hash))),
+        Ok(None) => Ok(None),
+        Err(_) => Ok(Some(HashResult::new(hash_info, String::new()))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +582,106 @@ mod tests {
         assert!(sha.is_stronger_than(Some(&md5)));
         assert!(!md5.is_stronger_than(Some(&sha)));
         assert!(md5.is_stronger_than(None));
+    }
+
+    fn temp_hash_file(tag: &str, contents: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "qw-jd-hash-{tag}-{}-{}.bin",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn hash_file_matches_upstream_vectors_for_all_algorithms() {
+        let abc = temp_hash_file("abc", b"abc");
+        let mut progress_calls = 0u64;
+        let mut progress = |current: i64| {
+            progress_calls += 1;
+            assert!(current > 0);
+        };
+        let vectors = [
+            (
+                HashType::Md5,
+                "900150983cd24fb0d6963f7d28e17f72",
+            ),
+            (
+                HashType::Sha1,
+                "a9993e364706816aba3e25717850c26c9cd0d89d",
+            ),
+            (
+                HashType::Sha224,
+                "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7",
+            ),
+            (
+                HashType::Sha256,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                HashType::Sha384,
+                "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+            ),
+            (
+                HashType::Sha512,
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            ),
+            (
+                HashType::Whirlpool,
+                "4e2448a4c6f486bb16b6562c73b4020bf3043e3a731bce721ae1b303d97e6d4c7181eebdb6c57e277d0e34957114cbd6c797fc9d95d8b582d225292076d4eef5",
+            ),
+        ];
+        for (hash_type, expected) in vectors {
+            let actual = hash_file_with_progress(&abc, hash_type, &mut progress)
+                .unwrap()
+                .unwrap();
+            assert_eq!(actual, expected, "algorithm={hash_type}");
+        }
+        assert_eq!(
+            hash_file_with_progress(&abc, HashType::None, &mut progress).unwrap(),
+            None
+        );
+        let _ = std::fs::remove_file(&abc);
+
+        let digits = temp_hash_file("digits", b"123456789");
+        let crc32 = hash_file_with_progress(&digits, HashType::Crc32, &mut progress)
+            .unwrap()
+            .unwrap();
+        let crc32c = hash_file_with_progress(&digits, HashType::Crc32c, &mut progress)
+            .unwrap()
+            .unwrap();
+        assert_eq!(crc32, "cbf43926");
+        assert_eq!(crc32c, "e3069283");
+        drop(progress);
+        assert!(progress_calls >= 8);
+        let _ = std::fs::remove_file(&digits);
+    }
+
+    #[test]
+    fn download_hash_result_respects_allow_hashcheck_and_reports_match() {
+        use crate::engines::jdownloader::contract::DownloadLink;
+        let path = temp_hash_file("link", b"hello");
+        let mut link = DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
+        link.set_hash_info(Some(
+            HashInfo::with_defaults("5d41402abc4b2a76b9719d911017c592", HashType::Md5).unwrap(),
+        ));
+        let mut progress = |_current: i64| {};
+        let result = get_download_hash_result(&link, &path, &mut progress)
+            .unwrap()
+            .unwrap();
+        assert!(result.matches());
+        link.set_property(
+            ALLOW_HASHCHECK,
+            crate::engines::jdownloader::contract::PropertyValue::Bool(false),
+        );
+        assert!(get_download_hash_result(&link, &path, &mut progress)
+            .unwrap()
+            .is_none());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

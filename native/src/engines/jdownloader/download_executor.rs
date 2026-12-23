@@ -222,6 +222,37 @@ impl DirectHttp {
         }
     }
 
+    /// 对应 `HTTPDownloader.startDownload` 的哈希校验段：下载完成后计算文件摘要，
+    /// 匹配时回写 `verifiedFileSize`（文件长度），不匹配且 HashInfo 可信时抛
+    /// `ERROR_DOWNLOAD_FAILED`（上游 `system_download_doCRC2_failed(type)`）。
+    fn verify_download_hash(
+        &self,
+        link: &mut DownloadLink,
+        part_path: &Path,
+    ) -> Result<(), PluginException> {
+        let mut progress = |_current: i64| {};
+        let result = super::hash::get_download_hash_result(link, part_path, &mut progress)
+            .ok()
+            .flatten();
+        if let Some(hash_result) = result {
+            let matched = hash_result.matches();
+            let trustworthy = hash_result.hash_info().is_trustworthy();
+            let digest = hash_result.hash_info().hash_type().digest();
+            link.set_hash_result(Some(hash_result));
+            if matched {
+                if let Ok(meta) = fs::metadata(part_path) {
+                    link.set_verified_file_size(meta.len() as i64);
+                }
+            } else if trustworthy {
+                return Err(PluginException::with_message(
+                    link_status::ERROR_DOWNLOAD_FAILED,
+                    format!("system_download_doCRC2_failed({digest})"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn handle_free_failure(
         &self,
         link: &mut DownloadLink,
@@ -401,6 +432,7 @@ impl DirectHttp {
                     &chunk_observer,
                 );
                 if outcome.completed {
+                    self.verify_download_hash(link, &part_path)?;
                     if output_path.exists() {
                         let _ = fs::remove_file(output_path);
                     }
@@ -789,6 +821,7 @@ impl DirectHttp {
                 ));
             }
             drop(file);
+            self.verify_download_hash(link, &part_path)?;
             if output_path.exists() {
                 let _ = fs::remove_file(output_path);
             }
@@ -1429,5 +1462,66 @@ mod tests {
         );
         assert!(!header_has(&requests[2].headers, "Range"));
         let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn handle_free_verifies_md5_and_rejects_mismatch() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        link.set_hash_info(Some(
+            super::super::hash::HashInfo::with_defaults(
+                "5d41402abc4b2a76b9719d911017c592",
+                super::super::hash::HashType::Md5,
+            )
+            .unwrap(),
+        ));
+        let output = temp_output("hash-ok");
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5")],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        assert!(link.get_hash_result().unwrap().matches());
+        assert_eq!(link.get_verified_file_size(), 5);
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+
+        let mut link_bad = sample_link("https://dl.example.com/file.bin");
+        link_bad.set_hash_info(Some(
+            super::super::hash::HashInfo::with_defaults(
+                "00000000000000000000000000000000",
+                super::super::hash::HashType::Md5,
+            )
+            .unwrap(),
+        ));
+        let output_bad = temp_output("hash-bad");
+        let probe_bad = MockProbeTransport::single(probe_ok("5"));
+        let download_bad = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5")],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let error = plugin
+            .handle_free(&mut link_bad, &probe_bad, &download_bad, &output_bad)
+            .unwrap_err();
+        assert_eq!(error.link_status.status, link_status::ERROR_DOWNLOAD_FAILED);
+        assert!(error
+            .to_string()
+            .contains("system_download_doCRC2_failed(MD5)"));
+        assert!(!output_bad.exists());
+        assert!(link_bad
+            .get_hash_result()
+            .is_some_and(|result| !result.matches()));
+        let _ = fs::remove_dir_all(output_bad.parent().unwrap());
     }
 }
