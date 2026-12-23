@@ -13,7 +13,7 @@ use super::chunk::{check_opened_chunk_response, ChunkRange, ChunkValidationOutco
 use super::chunk_worker::ChunkObserver;
 use super::connection::RequestMethod;
 use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
-use super::direct_http::{DirectHttp, NORESUME, PROPERTY_REQUEST_TYPE};
+use super::direct_http::{DirectHttp, BYPASS_CLOUDFLARE_BGJ, NORESUME, PROPERTY_REQUEST_TYPE};
 use super::download::DownloadFailureAction;
 use super::headers::parse_content_range;
 use super::multi_chunk::{run_multi_chunk_with_connection, MultiChunkConfig};
@@ -239,7 +239,19 @@ impl DirectHttp {
         let result = super::hash::get_download_hash_result(link, part_path, &mut progress)
             .ok()
             .flatten();
-        if let Some(hash_result) = result {
+        if let Some(mut hash_result) = result {
+            // 对应 DirectHTTP.newDownloadable 的匿名 DownloadLinkDownloadable 覆写：
+            // `bpCfBgj` 绕过模式下摘要不匹配时，用文件实际摘要重建 HashInfo/HashResult。
+            if DirectHttp::should_retry_hash_without_header(
+                hash_result.matches(),
+                link.get_property(BYPASS_CLOUDFLARE_BGJ).is_some(),
+            ) {
+                let file_hash = hash_result.file_hash().to_string();
+                if let Some(parsed_hash) = super::hash::HashInfo::parse_simple(&file_hash) {
+                    link.set_hash_info(Some(parsed_hash.clone()));
+                    hash_result = super::hash::HashResult::new(parsed_hash, file_hash);
+                }
+            }
             let matched = hash_result.matches();
             let trustworthy = hash_result.hash_info().is_trustworthy();
             let digest = hash_result.hash_info().hash_type().digest();
@@ -1749,6 +1761,42 @@ mod tests {
             .is_some_and(|result| !result.matches()));
         let _ = fs::remove_dir_all(output_bad.parent().unwrap());
     }
+    #[test]
+    fn handle_free_bp_cf_bgj_uses_actual_file_hash_on_mismatch() {
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        link.set_hash_info(Some(
+            super::super::hash::HashInfo::with_defaults(
+                "00000000000000000000000000000000",
+                super::super::hash::HashType::Md5,
+            )
+            .unwrap(),
+        ));
+        link.set_property(BYPASS_CLOUDFLARE_BGJ, PropertyValue::Bool(true));
+        let output = temp_output("bgj-hash");
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5")],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        let hash_result = link.get_hash_result().unwrap();
+        assert!(hash_result.matches());
+        assert_eq!(
+            link.get_hash_info().unwrap().hash(),
+            "5d41402abc4b2a76b9719d911017c592"
+        );
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
     #[test]
     fn handle_free_multi_reuses_initial_full_response_when_range_unsupported() {
         struct NoRangeTransport {
