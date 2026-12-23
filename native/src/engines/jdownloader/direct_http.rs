@@ -13,6 +13,7 @@ use super::contract::{
     link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin,
     HostPluginDescriptor, PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
 };
+use super::link_crawler_rule::{get_link_crawler_rule, LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID};
 
 pub const ENDINGS: &str = "\\.(jdeatme|3gp|7zip|7z|abr|ac3|ace|aiff|aifc|aif|ai|au|avi|avif|appimage|apk|azw3|azw|adf|asc|ape|bin|ass|bmp|bat|bz2|cbr|csv|cab|cbz|ccf|chm|cr2|cso|cue|cpio|cvd|c\\d{2,4}|chd|dta|deb|diz|divx|djvu|dlc|dmg|dms|doc|docx|dot|dx2|eps|epub|exe|ff|flv|flac|f4v|gsd|gif|gpg|gz|hqx|iwd|idx|iso|ipa|ipsw|java|jar|jpe?g|jp2|load|lha|lzh|m2ts|m4v|m4a|md5|midi?|mkv|mp2|mo3|mp3|mp4|mobi|mov|movie|mpeg|mpe|mpg|mpq|msi|msu|msp|mv|mws|nfo|npk|nfs|oga|ogg|ogm|ogv|otrkey|par2|pak|pkg|png|pdf|pptx?|ppsx?|ppz|pdb|pot|psd|ps|qt|rmvb|rm|rar|ra|rev|rnd|rpm|run|rsdf|reg|rtf|shnf|sh(?!tml)|ssa|smi|sig|sub|srt|snd|sfv|sfx|swf|swc|sid|sit|tar\\.(gz|bz2|xz)|tar|tgz|tiff?|ts|txt|viv|vivo|vob|vtt|webm|webp|wav|wad|wmv|wma|wpt|xla|xls|xpi|xtm|zeno|zip|[r-z]\\d{2}|_?[_a-z]{2}|\\d{1,4}(?=\\?|$|#|\"|\r|\n|;))";
 
@@ -320,6 +321,62 @@ impl DirectHttp {
         rules
     }
 
+    /// 对应 `DirectHTTP.getDirectHTTPRule(DownloadLink)`：读取 `lcrID` 并确认规则类型为
+    /// `DIRECTHTTP`。`lcrID == -1` 视为未绑定规则。
+    pub fn get_direct_http_rule(&self, link: &DownloadLink) -> Option<LinkCrawlerRule> {
+        let id = match link.get_property(PROPERTY_LCR_ID) {
+            Some(PropertyValue::Int(value)) => *value,
+            Some(PropertyValue::Str(value)) => value.trim().parse::<i64>().ok()?,
+            _ => return None,
+        };
+        if id == -1 {
+            return None;
+        }
+        let rule = get_link_crawler_rule(id)?;
+        (rule.rule == Some(RuleKind::DirectHttp)).then_some(rule)
+    }
+
+    /// 把规则 Cookie 合并进已有 `Cookie` 请求头；同名键由规则覆盖（对应 Browser cookie jar
+    /// 中 `setCookie` 覆盖已有值），保持原有顺序。
+    pub fn merge_cookie_header(existing: Option<&str>, cookies: &[(String, String)]) -> String {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        if let Some(existing) = existing {
+            for item in existing.split(';') {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                let (key, value) = item
+                    .split_once('=')
+                    .map(|(key, value)| (key.trim(), value.trim()))
+                    .unwrap_or((item, ""));
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(entry) = pairs.iter_mut().find(|(name, _)| name == key) {
+                    entry.1 = value.to_string();
+                } else {
+                    pairs.push((key.to_string(), value.to_string()));
+                }
+            }
+        }
+        for (key, value) in cookies {
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(entry) = pairs.iter_mut().find(|(name, _)| name == key) {
+                entry.1 = value.clone();
+            } else {
+                pairs.push((key.clone(), value.clone()));
+            }
+        }
+        pairs
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     /// 解析 `WWW-Authenticate` 是否提供 HTTP Basic challenge（`Basic realm="..."` 形式）。
     pub fn www_authenticate_offers_basic(header: &str) -> bool {
         fn starts_basic(value: &str) -> bool {
@@ -378,7 +435,7 @@ impl DirectHttp {
         format!("Basic {encoded}")
     }
 
-    /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。    /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。
+    /// 对应 `setCustomHeaders` + `downloadWorkaround` 中不依赖 Browser 的头构造部分。
     /// 返回待写入请求头的键值（自定义头、Cookie、Referer、Origin）。
     pub fn build_request_headers(
         &self,
@@ -393,15 +450,28 @@ impl DirectHttp {
                 }
             }
         }
+        let effective_url = self
+            .custom_download_url
+            .clone()
+            .unwrap_or_else(|| link.get_download_url().to_string());
         if let Some(cookie) = link.get_string_property(PROPERTY_COOKIES, None) {
             if !cookie.is_empty() {
                 set_header(&mut headers, "Cookie", cookie);
             }
         }
-        let effective_url = self
-            .custom_download_url
-            .clone()
-            .unwrap_or_else(|| link.get_download_url().to_string());
+        // 对应 setCustomHeaders 中 `rule.applyCookies(br, url, false)`。
+        if let Some(rule) = self.get_direct_http_rule(link) {
+            if rule.is_enabled() {
+                let cookies = rule.apply_cookies(&effective_url, false);
+                if !cookies.is_empty() {
+                    let merged = Self::merge_cookie_header(
+                        header_get(&headers, "Cookie").as_deref(),
+                        &cookies,
+                    );
+                    set_header(&mut headers, "Cookie", merged);
+                }
+            }
+        }
         let mut referer = Self::get_referer_url(link);
         if referer.is_none() {
             let disabled = option_set.is_some_and(|set| {
@@ -1030,6 +1100,9 @@ mod tests {
 #[cfg(test)]
 mod runtime_behavior_tests {
     use super::*;
+    use crate::engines::jdownloader::link_crawler_rule::{
+        register_link_crawler_rule, remove_link_crawler_rule,
+    };
 
     #[test]
     fn direct_http_correct_link_and_plugin_url_overrides() {
@@ -1250,5 +1323,94 @@ mod runtime_behavior_tests {
             None
         );
         assert_eq!(DirectHttp::basic_authorization("u", "p"), "Basic dTpw");
+    }
+
+    #[test]
+    fn direct_http_rule_cookies_merge_and_override_property_cookies() {
+        let plugin = DirectHttp::new();
+        let mut rule = LinkCrawlerRule::new(710_001, RuleKind::DirectHttp);
+        rule.set_cookies(Some(vec![
+            vec!["sid".to_string(), "rule-value".to_string()],
+            vec!["theme".to_string(), "dark".to_string()],
+            vec![
+                "scoped".to_string(),
+                "ok".to_string(),
+                r"https://rule-cookie\.example\.com/.*".to_string(),
+            ],
+            vec![
+                "other".to_string(),
+                "nope".to_string(),
+                r"https://other\.example\.com/.*".to_string(),
+            ],
+        ]));
+        register_link_crawler_rule(rule);
+        let mut link = DownloadLink::new(
+            "file.bin",
+            "https://rule-cookie.example.com/file.bin",
+            "rule-cookie.example.com",
+        );
+        link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(710_001));
+        link.set_property(
+            PROPERTY_COOKIES,
+            PropertyValue::Str("existing=1; sid=old".to_string()),
+        );
+        let headers = plugin.build_request_headers(&link, None);
+        assert_eq!(
+            headers.get("Cookie").map(String::as_str),
+            Some("existing=1; sid=rule-value; theme=dark; scoped=ok")
+        );
+
+        // 禁用规则后不再应用规则 Cookie，仅保留链接属性里的 Cookie。
+        if let Some(mut rule) = remove_link_crawler_rule(710_001) {
+            rule.set_enabled(false);
+            register_link_crawler_rule(rule);
+        }
+        let headers = plugin.build_request_headers(&link, None);
+        assert_eq!(
+            headers.get("Cookie").map(String::as_str),
+            Some("existing=1; sid=old")
+        );
+        assert!(remove_link_crawler_rule(710_001).is_some());
+    }
+
+    #[test]
+    fn direct_http_rule_lookup_rejects_other_rule_types_and_missing_rules() {
+        let plugin = DirectHttp::new();
+        let mut rewrite = LinkCrawlerRule::new(710_002, RuleKind::Rewrite);
+        rewrite.set_cookies(Some(vec![vec!["x".to_string(), "1".to_string()]]));
+        register_link_crawler_rule(rewrite);
+        let mut link = DownloadLink::new(
+            "a",
+            "https://rule-type.example.com/a",
+            "rule-type.example.com",
+        );
+        link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(710_002));
+        assert!(plugin.get_direct_http_rule(&link).is_none());
+        assert!(!plugin
+            .build_request_headers(&link, None)
+            .contains_key("Cookie"));
+        link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(-1));
+        assert!(plugin.get_direct_http_rule(&link).is_none());
+        link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(710_099));
+        assert!(plugin.get_direct_http_rule(&link).is_none());
+        assert!(remove_link_crawler_rule(710_002).is_some());
+    }
+
+    #[test]
+    fn merge_cookie_header_preserves_order_and_replaces_duplicates() {
+        assert_eq!(
+            DirectHttp::merge_cookie_header(
+                Some("a=1; b=2; a=3"),
+                &[
+                    ("b".to_string(), "20".to_string()),
+                    ("c".to_string(), String::new()),
+                ]
+            ),
+            "a=3; b=20; c="
+        );
+        assert_eq!(
+            DirectHttp::merge_cookie_header(None, &[("k".to_string(), "v".to_string())]),
+            "k=v"
+        );
     }
 }

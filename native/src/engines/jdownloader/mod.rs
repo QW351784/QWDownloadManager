@@ -14,6 +14,7 @@ pub mod download_executor;
 pub mod filetype;
 pub mod hash;
 pub mod headers;
+pub mod link_crawler_rule;
 pub mod multi_chunk;
 pub mod plugin;
 pub mod probe;
@@ -69,6 +70,11 @@ pub use headers::{
 
 pub use probe_executor::{
     ProbeHttpResponse, ProbeTransport, ProbeTransportError, ReqwestProbeTransport,
+};
+
+pub use link_crawler_rule::{
+    get_link_crawler_rule, register_link_crawler_rule, register_link_crawler_rules_from_json,
+    remove_link_crawler_rule, LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID,
 };
 
 pub use chunk::{

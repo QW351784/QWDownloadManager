@@ -14,8 +14,8 @@ use super::connection::{
 };
 use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
 use super::direct_http::{
-    DirectHttp, FIXNAME, IOEXCEPTIONS, PROPERTY_AVOID_HEAD_REQUEST, PROPERTY_OPTION_SET,
-    PROPERTY_REQUEST_TYPE, TRY_ALL,
+    DirectHttp, BYPASS_CLOUDFLARE_BGJ, FIXNAME, IOEXCEPTIONS, PROPERTY_AVOID_HEAD_REQUEST,
+    PROPERTY_OPTION_SET, PROPERTY_REQUEST_TYPE, TRY_ALL,
 };
 use super::filetype::FiletypeExtension;
 use super::headers::{parse_content_range, parse_disposition_header, ResponseHeaders};
@@ -384,6 +384,14 @@ impl DirectHttp {
             }
             let (method, plan, response) =
                 self.execute_prepare_round(link, &mut options, transport, io_exceptions)?;
+            // 对应上游 requestFileInformation 中 `server.matches("(?i).*Apache/2.2.22.*")`：
+            // 该版本对开放结尾 Range 有兼容问题，后续统一避免开放式 Range 请求。
+            if response
+                .header_first("server")
+                .is_some_and(|server| server.to_ascii_lowercase().contains("apache/2.2.22"))
+            {
+                options.insert("avoidOpenRange".to_string());
+            }
             let status = response.status;
             if status == Some(401) {
                 if response.header_first("www-authenticate").is_none() {
@@ -434,10 +442,70 @@ impl DirectHttp {
                 }
             }
 
+            // 对应 `length == 0 && RequestMethod.HEAD`：改走 GET 重新探测。
+            if method == RequestMethod::Head && response.content_length() == 0 {
+                force_get_next(&mut options, link);
+                retry += 1;
+                continue;
+            }
+
+            // 对应 `urlConnection.getHeaderField("cf-bgj") != null && !hasProperty(BYPASS_CLOUDFLARE_BGJ)`：
+            // 标记 BGJ 绕过；HEAD 时顺带降级为 GET，然后重新探测。
+            if response.header_first("cf-bgj").is_some()
+                && link.get_property(BYPASS_CLOUDFLARE_BGJ).is_none()
+            {
+                if method == RequestMethod::Head {
+                    force_get_next(&mut options, link);
+                }
+                link.set_property(BYPASS_CLOUDFLARE_BGJ, PropertyValue::Bool(true));
+                retry += 1;
+                continue;
+            }
+
+            // 对应上游 streamMod 探测：`X-Mod-H264-Streaming` / `x-swarmify` 头，或 206
+            // 返回范围短于完整长度时标记 `limitedRangeLength`；首次发现写入属性并重探。
+            let mut stream_mod = response.headers.iter().find_map(|(key, _)| {
+                if key.eq_ignore_ascii_case("X-Mod-H264-Streaming")
+                    || key.to_ascii_lowercase().starts_with("x-mod-h264-streaming")
+                {
+                    Some(key.clone())
+                } else if key.eq_ignore_ascii_case("x-swarmify")
+                    || key.to_ascii_lowercase().starts_with("x-swarmify")
+                {
+                    Some(key.clone())
+                } else {
+                    None
+                }
+            });
+            if status == Some(206) {
+                if let Some(range) =
+                    parse_content_range(response.header_first("content-range").as_deref())
+                {
+                    if range[2] >= 0 && range[1] < range[2] - 1 {
+                        stream_mod = Some("limitedRangeLength".to_string());
+                    }
+                }
+            }
+            if let Some(stream_mod) = stream_mod {
+                if link.get_property("streamMod").is_none() {
+                    link.set_property("streamMod", PropertyValue::Str(stream_mod));
+                    if method == RequestMethod::Head {
+                        force_get_next(&mut options, link);
+                    }
+                    retry += 1;
+                    continue;
+                }
+            }
+
             // text/html / application/json 且无 Content-Disposition：解析跳转/嵌入链接。
+            // 绑定了 DIRECTHTTP LinkCrawlerRule 的链接与 `tryall` 一样跳过 HTML 拦截。
             let html_like = content_type_lower.starts_with("text/html")
                 || content_type_lower.starts_with("application/json");
-            if html_like && !disposition_present && !link.get_boolean_property(TRY_ALL, false) {
+            if html_like
+                && !disposition_present
+                && !link.get_boolean_property(TRY_ALL, false)
+                && self.get_direct_http_rule(link).is_none()
+            {
                 if method == RequestMethod::Head {
                     force_get_next(&mut options, link);
                     retry += 1;
@@ -636,6 +704,10 @@ mod tests {
     use crate::engines::jdownloader::connection::{OPEN_RANGE_HEADER_NAME, SESSION_TRUST_HEAD};
     use crate::engines::jdownloader::direct_http::{
         PROPERTY_AUTO_REFERER, PROPERTY_DISABLE_PREFIX, PROPERTY_ENABLE_PREFIX,
+    };
+    use crate::engines::jdownloader::link_crawler_rule::{
+        register_link_crawler_rule, remove_link_crawler_rule, LinkCrawlerRule, RuleKind,
+        PROPERTY_LCR_ID,
     };
     use std::cell::RefCell;
 
@@ -1226,5 +1298,251 @@ mod tests {
             .get_session_value(&fail_link, SESSION_AUTHORIZATION)
             .is_none());
         failing.put_session_value(&fail_link, None, None);
+    }
+
+    #[test]
+    fn probe_cf_bgj_sets_bypass_and_retries_with_cache_buster() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://cf-bgj-probe.example.com/a.bin",
+            "cf-bgj-probe.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://cf-bgj-probe.example.com/a.bin",
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "application/octet-stream"),
+                    ("cf-bgj", "1"),
+                ],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://cf-bgj-probe.example.com/a.bin",
+                &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        assert!(matches!(
+            link.get_property(BYPASS_CLOUDFLARE_BGJ),
+            Some(PropertyValue::Bool(true))
+        ));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].url.contains("bpcfbgj="));
+        assert!(requests[1].url.contains("bpcfbgj="));
+    }
+
+    #[test]
+    fn probe_stream_mod_header_triggers_open_range_and_does_not_loop() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://stream-mod-probe.example.com/a.bin",
+            "stream-mod-probe.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://stream-mod-probe.example.com/a.bin",
+                &[
+                    ("Content-Length", "100"),
+                    ("Content-Type", "video/mp4"),
+                    ("X-Mod-H264-Streaming", "yes"),
+                ],
+                None,
+            )),
+            Ok(response(
+                206,
+                "https://stream-mod-probe.example.com/a.bin",
+                &[
+                    ("Content-Length", "50"),
+                    ("Content-Range", "bytes 0-49/100"),
+                    ("Content-Type", "video/mp4"),
+                    ("X-Mod-H264-Streaming", "yes"),
+                ],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        assert_eq!(
+            link.get_string_property("streamMod", None).as_deref(),
+            Some("X-Mod-H264-Streaming")
+        );
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0]
+            .headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(OPEN_RANGE_HEADER_NAME)));
+        assert_eq!(
+            requests[1]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(OPEN_RANGE_HEADER_NAME))
+                .map(|(_, value)| value.as_str()),
+            Some("bytes=0-")
+        );
+        assert!(requests[1].temporary_range_header);
+    }
+
+    #[test]
+    fn probe_limited_range_206_marks_stream_mod_and_retries() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://limited-range-probe.example.com/a.bin",
+            "limited-range-probe.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                206,
+                "https://limited-range-probe.example.com/a.bin",
+                &[
+                    ("Content-Length", "50"),
+                    ("Content-Range", "bytes 0-49/100"),
+                    ("Content-Type", "video/mp4"),
+                ],
+                None,
+            )),
+            Ok(response(
+                206,
+                "https://limited-range-probe.example.com/a.bin",
+                &[
+                    ("Content-Length", "50"),
+                    ("Content-Range", "bytes 0-49/100"),
+                    ("Content-Type", "video/mp4"),
+                ],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        assert_eq!(
+            link.get_string_property("streamMod", None).as_deref(),
+            Some("limitedRangeLength")
+        );
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].temporary_range_header);
+        assert_eq!(
+            requests[1]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(OPEN_RANGE_HEADER_NAME))
+                .map(|(_, value)| value.as_str()),
+            Some("bytes=0-")
+        );
+    }
+
+    #[test]
+    fn probe_head_zero_length_falls_back_to_get() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://head-zero-probe.example.com/a.bin",
+            "head-zero-probe.example.com",
+        );
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                "https://head-zero-probe.example.com/a.bin",
+                &[("Content-Length", "0"), ("Content-Type", "video/mp4")],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://head-zero-probe.example.com/a.bin",
+                &[("Content-Length", "7"), ("Content-Type", "video/mp4")],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, RequestMethod::Head);
+        assert_eq!(requests[1].method, RequestMethod::Get);
+        assert_eq!(link.get_verified_file_size(), 7);
+    }
+
+    #[test]
+    fn probe_apache_2_2_22_marks_avoid_open_range() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://apache-old-probe.example.com/a.bin",
+            "apache-old-probe.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![Ok(response(
+            200,
+            "https://apache-old-probe.example.com/a.bin",
+            &[
+                ("Server", "Apache/2.2.22 (Ubuntu)"),
+                ("Content-Length", "5"),
+                ("Content-Type", "video/mp4"),
+            ],
+            None,
+        ))]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert!(link
+            .get_string_set_property(PROPERTY_OPTION_SET)
+            .is_some_and(|options| options.contains("avoidOpenRange")));
+    }
+
+    #[test]
+    fn probe_html_is_accepted_when_direct_http_rule_is_bound() {
+        let mut rule = LinkCrawlerRule::new(720_001, RuleKind::DirectHttp);
+        rule.set_cookies(Some(vec![vec!["sid".to_string(), "abc".to_string()]]));
+        register_link_crawler_rule(rule);
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://rule-html-probe.example.com/download",
+            "rule-html-probe.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(720_001));
+        let transport = MockTransport::new(vec![Ok(response(
+            200,
+            "https://rule-html-probe.example.com/download",
+            &[("Content-Length", "25"), ("Content-Type", "text/html")],
+            Some("<a href=\"https://other.example.com/file.bin\">x</a>"),
+        ))]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Cookie"))
+                .map(|(_, value)| value.as_str()),
+            Some("sid=abc")
+        );
+        assert!(remove_link_crawler_rule(720_001).is_some());
     }
 }

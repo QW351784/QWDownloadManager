@@ -3719,8 +3719,9 @@ impl engines::jdownloader::DownloadObserver for JDownloaderTaskObserver<'_> {
 /// `handle_free_with_observer` 跑完整探测、断点续传与 `.part` → 成品 rename。
 fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::jdownloader::{
-        DirectHttp, DownloadLink, PropertyValue, ReqwestDownloadTransport, ReqwestProbeTransport,
-        PROPERTY_COOKIES, PROPERTY_HEADERS, PROPERTY_REQUEST_TYPE,
+        register_link_crawler_rules_from_json, DirectHttp, DownloadLink, PropertyValue,
+        ReqwestDownloadTransport, ReqwestProbeTransport, PROPERTY_COOKIES, PROPERTY_HEADERS,
+        PROPERTY_LCR_ID, PROPERTY_REQUEST_TYPE,
     };
 
     let profile = engines::profile_for(&t.engine);
@@ -3758,6 +3759,27 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         .map(|value| value.clone())
         .unwrap_or_default();
     if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&raw_options) {
+        if let Some(rules) = object.get("linkCrawlerRules") {
+            register_link_crawler_rules_from_json(rules);
+        }
+        if let Some(rule) = object.get("linkCrawlerRule") {
+            let ids = register_link_crawler_rules_from_json(rule);
+            if link.get_property(PROPERTY_LCR_ID).is_none() {
+                if let Some(id) = ids.first() {
+                    link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(*id));
+                }
+            }
+        }
+        if let Some(lcr_id) = object.get("lcrID") {
+            let parsed = lcr_id.as_i64().or_else(|| {
+                lcr_id
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<i64>().ok())
+            });
+            if let Some(id) = parsed {
+                link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(id));
+            }
+        }
         if let Some(post) = object.get("post").and_then(|value| value.as_str()) {
             link.set_property("post", PropertyValue::Str(post.to_string()));
         }
