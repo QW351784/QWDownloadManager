@@ -4014,7 +4014,6 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
                                 }
                                 drop(v);
                                 t2.done.fetch_add(n, Ordering::Relaxed);
-                                let _ = file.flush();
                                 let limit = eng2.limit_kbps.load(Ordering::Relaxed);
                                 if limit > 0 {
                                     let per = (limit as f64 * 1024.0) / total_conns as f64;
@@ -6515,8 +6514,14 @@ mod tests {
             task.done.load(Ordering::Relaxed)
         );
         thread::sleep(Duration::from_millis(550));
+        let snapshot_deadline = Instant::now() + Duration::from_secs(5);
+        let mut mid_download_snapshot = engines::gopeed::read_snapshot(&target);
+        while mid_download_snapshot.is_none() && Instant::now() < snapshot_deadline {
+            thread::sleep(Duration::from_millis(50));
+            mid_download_snapshot = engines::gopeed::read_snapshot(&target);
+        }
         assert!(
-            engines::gopeed::read_snapshot(&target).is_some(),
+            mid_download_snapshot.is_some(),
             "下载中应写出 .gopeed 续传快照"
         );
         eng.pause(id);
@@ -8710,7 +8715,8 @@ mod tests {
 
         let mut max_running = 0usize;
         let mut all_done = false;
-        for _ in 0..300 {
+        let wait_deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < wait_deadline {
             thread::sleep(Duration::from_millis(20));
             let tasks = eng.tasks.lock().unwrap();
             let running = tasks

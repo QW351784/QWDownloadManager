@@ -523,6 +523,10 @@ fn build_snapshot(job: &Job) -> Option<ResumeSnapshot> {
         return None;
     }
     let conns = job.conns.lock().unwrap();
+    // 连接尚未建立时不能写出空 ranges 的“已完成”快照，否则会被误判为全量下载完成。
+    if conns.is_empty() {
+        return None;
+    }
     let mut ranges = Vec::new();
     for conn in conns.iter() {
         let chunk = conn.snapshot();
