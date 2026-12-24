@@ -2,7 +2,7 @@
 //! hoster 插件契约核心（注解描述、FEATURE、LinkStatus 位标志、AvailableStatus、PluginException、
 //! 默认并发/断点/限速/冷却/可用性缓存时长语义）。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：Account 完整登录/配额模型、Captcha/Challenge、DownloadInterface、ProxySelector、GUI 配置面板。
+//! 未移植：Account 完整登录/配额模型、Captcha/Challenge、DownloadInterface、GUI 配置面板；ProxySelector 已在 `proxy.rs` 移植。
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};

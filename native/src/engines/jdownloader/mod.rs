@@ -20,6 +20,7 @@ pub mod multi_chunk;
 pub mod plugin;
 pub mod probe;
 pub mod probe_executor;
+pub mod proxy;
 
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 
@@ -107,3 +108,9 @@ pub use chunk_worker::{
 };
 
 pub use multi_chunk::{run_multi_chunk, MultiChunkConfig, MultiChunkOutcome};
+
+pub use proxy::{
+    BanKind, ConnectionBan, FilterList, FilterType, HttpProxy, NoProxySelector, ProxyController,
+    ProxyData, ProxyEvent, ProxyEventType, ProxySelector, ProxyType, SelectProxyByUrlHook,
+    SelectedProxy, SelectorBase, SingleBasicProxySelector,
+};
