@@ -204,7 +204,17 @@ impl DirectHttp {
         if digest_challenge.is_none() && !basic_challenge {
             return Ok(response);
         }
-        let Some((username, password)) = self.resolve_basic_credentials(link, &request.url) else {
+        let auth_realm = digest_challenge
+            .as_ref()
+            .map(|challenge| challenge.realm.clone())
+            .or_else(|| {
+                www_headers
+                    .iter()
+                    .find_map(|header| DirectHttp::parse_basic_realm(header))
+            });
+        let Some((username, password)) =
+            self.resolve_credentials(link, &request.url, auth_realm.as_deref())
+        else {
             return Ok(response);
         };
         let authorization = digest_challenge
@@ -1160,6 +1170,9 @@ impl DirectHttp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::jdownloader::authentication::{
+        AuthenticationController, AuthenticationInfo,
+    };
     use crate::engines::jdownloader::contract::DownloadLink;
     use crate::engines::jdownloader::link_crawler_rule::{
         register_link_crawler_rule, remove_link_crawler_rule, LinkCrawlerRule, RuleKind,
@@ -1951,6 +1964,70 @@ mod tests {
             transport.requests.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn download_401_uses_authentication_controller_login_matching_realm() {
+        let host = "dl-controller-auth.example.com";
+        let url = format!("https://{host}/file.bin");
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new("file.bin", &url, host);
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let mut info = AuthenticationInfo::new();
+        info.set_hostmask(Some(host.to_string()));
+        info.set_realm(Some("controller-realm".to_string()));
+        info.set_username(Some("ctl-user".to_string()));
+        info.set_password(Some("ctl-pass".to_string()));
+        assert!(AuthenticationController::add(&info));
+        let probe = MockProbeTransport::single(ProbeHttpResponse {
+            status: Some(200),
+            final_url: url.clone(),
+            headers: vec![
+                ("Content-Length".to_string(), "5".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+                (
+                    "Content-Disposition".to_string(),
+                    "attachment; filename=\"file.bin\"".to_string(),
+                ),
+            ],
+            body: None,
+        });
+        let download = MockDownloadTransport::new(vec![
+            Ok((
+                head(
+                    401,
+                    &url,
+                    &[("WWW-Authenticate", "Basic realm=\"controller-realm\"")],
+                ),
+                Vec::new(),
+            )),
+            Ok((
+                head(200, &url, &[("Content-Length", "5")]),
+                b"hello".to_vec(),
+            )),
+        ]);
+        let output = temp_output("download-controller-auth");
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        let requests = download.requests();
+        assert_eq!(requests.len(), 2);
+        let auth = requests[1]
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone());
+        assert_eq!(
+            auth.as_deref(),
+            Some(DirectHttp::basic_authorization("ctl-user", "ctl-pass").as_str())
+        );
+        plugin.put_session_value(&mut link, None, None);
+        assert!(AuthenticationController::remove(&info));
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 

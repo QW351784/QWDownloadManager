@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::authentication::AuthenticationController;
 use super::contract::{
     link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin,
     HostPluginDescriptor, PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
@@ -721,6 +722,30 @@ impl DirectHttp {
         false
     }
 
+    /// 解析 `WWW-Authenticate` 中 Basic challenge 的 `realm` 参数，用于按 realm 在
+    /// `AuthenticationController` 中筛选登录；无 realm 或未找到 Basic scheme 时返回 None。
+    pub fn parse_basic_realm(header: &str) -> Option<String> {
+        let lower = header.to_ascii_lowercase();
+        for (index, _) in lower.match_indices("basic") {
+            let before_ok = index == 0
+                || header[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_whitespace() || ch == ',');
+            if !before_ok {
+                continue;
+            }
+            let rest = &header[index + "basic".len()..];
+            if !rest.starts_with(char::is_whitespace) {
+                continue;
+            }
+            if let Some(realm) = parse_digest_params(rest).get("realm") {
+                return Some(realm.clone());
+            }
+        }
+        None
+    }
+
     /// 对应 `URLUserInfoAuthentication`：从下载 URL 的 userinfo 提取百分号解码后的凭据。
     pub fn url_userinfo(url: &str) -> Option<(String, String)> {
         let parsed = url::Url::parse(url).ok()?;
@@ -736,20 +761,38 @@ impl DirectHttp {
         Some((username, password))
     }
 
-    /// 无头 `requestLogins` 等价实现：URL userinfo 优先，其次 `HTTP_USERNAME`/`HTTP_PASSWORD` 属性。
-    pub fn resolve_basic_credentials(
+    /// 按上游 `DirectHTTP.requestFileInformation` 的顺序解析凭据：
+    /// URL userinfo 优先，其次 `AuthenticationController.getSortedAuthenticationFactories(url, realm)`，
+    /// 最后回退到无头环境下替代 `requestLogins` 回调的 `HTTP_USERNAME`/`HTTP_PASSWORD` 属性。
+    pub fn resolve_credentials(
         &self,
         link: &DownloadLink,
         url: &str,
+        realm: Option<&str>,
     ) -> Option<(String, String)> {
         if let Some(credentials) = Self::url_userinfo(url) {
             return Some(credentials);
+        }
+        if let Some(login) = AuthenticationController::get_best_login(url, realm) {
+            return Some((
+                login.get_username().unwrap_or_default().to_string(),
+                login.get_password().unwrap_or_default().to_string(),
+            ));
         }
         let username = link.get_string_property(PROPERTY_HTTP_USERNAME, None)?;
         let password = link
             .get_string_property(PROPERTY_HTTP_PASSWORD, None)
             .unwrap_or_default();
         Some((username, password))
+    }
+
+    /// 无头 `requestLogins` 等价实现：URL userinfo 优先，其次全局认证表，再其次链接属性。
+    pub fn resolve_basic_credentials(
+        &self,
+        link: &DownloadLink,
+        url: &str,
+    ) -> Option<(String, String)> {
+        self.resolve_credentials(link, url, None)
     }
 
     /// 构造 `Authorization: Basic <base64(user:pass)>` 请求头值。
@@ -1573,6 +1616,7 @@ mod tests {
 #[cfg(test)]
 mod runtime_behavior_tests {
     use super::*;
+    use crate::engines::jdownloader::authentication::AuthenticationInfo;
     use crate::engines::jdownloader::link_crawler_rule::{
         register_link_crawler_rule, remove_link_crawler_rule,
     };
@@ -2063,6 +2107,56 @@ mod runtime_behavior_tests {
             "response=\"753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1\""
         ));
         assert!(auth.contains("algorithm=SHA-256"));
+    }
+
+    #[test]
+    fn direct_http_credentials_order_and_basic_realm_parser() {
+        let plugin = DirectHttp::new();
+        let host = "credentials-order-auth.test";
+        let url = format!("https://{host}/a.bin");
+        let mut link = DownloadLink::new("a", &url, host);
+        link.set_property(
+            PROPERTY_HTTP_USERNAME,
+            PropertyValue::Str("link-user".to_string()),
+        );
+        link.set_property(
+            PROPERTY_HTTP_PASSWORD,
+            PropertyValue::Str("link-pass".to_string()),
+        );
+
+        let mut info = AuthenticationInfo::new();
+        info.set_hostmask(Some(host.to_string()));
+        info.set_realm(Some("global-realm".to_string()));
+        info.set_username(Some("global-user".to_string()));
+        info.set_password(Some("global-pass".to_string()));
+        assert!(AuthenticationController::add(&info));
+        assert_eq!(
+            plugin.resolve_credentials(&link, &url, Some("global-realm")),
+            Some(("global-user".to_string(), "global-pass".to_string()))
+        );
+        assert_eq!(
+            plugin.resolve_credentials(&link, &url, Some("other-realm")),
+            Some(("link-user".to_string(), "link-pass".to_string()))
+        );
+        assert_eq!(
+            plugin.resolve_basic_credentials(
+                &link,
+                &format!("https://url-user:url-pass@{host}/a.bin")
+            ),
+            Some(("url-user".to_string(), "url-pass".to_string()))
+        );
+        assert!(AuthenticationController::remove(&info));
+
+        assert_eq!(
+            DirectHttp::parse_basic_realm("Basic realm=\"quoted realm\""),
+            Some("quoted realm".to_string())
+        );
+        assert_eq!(
+            DirectHttp::parse_basic_realm("Digest realm=\"digest\", Basic realm=\"basic realm\""),
+            Some("basic realm".to_string())
+        );
+        assert_eq!(DirectHttp::parse_basic_realm("Basic"), None);
+        assert_eq!(DirectHttp::parse_basic_realm("BasicX realm=\"x\""), None);
     }
 
     #[test]

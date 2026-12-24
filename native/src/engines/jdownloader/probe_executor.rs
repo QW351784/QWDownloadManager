@@ -346,6 +346,14 @@ impl DirectHttp {
                         let basic_challenge = www_headers
                             .iter()
                             .any(|header| DirectHttp::www_authenticate_offers_basic(header));
+                        let auth_realm = digest_challenge
+                            .as_ref()
+                            .map(|challenge| challenge.realm.clone())
+                            .or_else(|| {
+                                www_headers
+                                    .iter()
+                                    .find_map(|header| DirectHttp::parse_basic_realm(header))
+                            });
                         let mut allow_auth_retry = authorization.is_none();
                         if sent_session_auth {
                             // 已发送会话凭据仍被拒绝，清除会话避免后续请求携带失效凭据。
@@ -360,7 +368,7 @@ impl DirectHttp {
                         }
                         if allow_auth_retry {
                             if let Some((username, password)) =
-                                self.resolve_basic_credentials(link, &plan.url)
+                                self.resolve_credentials(link, &plan.url, auth_realm.as_deref())
                             {
                                 if let Some(challenge) = digest_challenge.as_ref() {
                                     let uri = DirectHttp::digest_request_uri(&plan.url);
