@@ -1,6 +1,7 @@
 //! JDownloader 2 引擎移植入口：先落 hoster 插件契约与 DirectHTTP 纯逻辑。
 //! 上游：https://github.com/mirror/jdownloader （GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
+pub mod account;
 pub mod authentication;
 pub mod bytes_map;
 pub mod chunk;
@@ -22,6 +23,12 @@ pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
 
+pub use account::{
+    get_list_of_cookie_storables, get_list_of_cookie_storables_without_anti_ddos, Account,
+    AccountError, AccountInfo, AccountProperty, AccountPropertyEvent, AccountType, CookieStorable,
+    ANTI_DDOS_COOKIE_PATTERN, DEFAULT_ACCOUNT_TEMP_DISABLED_TIMEOUT_MS, DEFAULT_REFRESH_TIMEOUT_MS,
+    IS_MULTI_HOSTER_ACCOUNT, MIN_REFRESH_TIMEOUT_MS, PROPERTY_REFRESH_TIMEOUT,
+};
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 
 pub use contract::{
