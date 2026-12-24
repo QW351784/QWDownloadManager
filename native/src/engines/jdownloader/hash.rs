@@ -4,10 +4,13 @@
 //! 上游 Copyright (C) JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
 use base64::Engine as _;
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use sha2::Digest as ShaDigest;
 use whirlpool::Digest as WhirlpoolDigest;
@@ -544,6 +547,123 @@ pub fn is_hash_check_enabled(link: &DownloadLink) -> bool {
         .is_some_and(|hash_info| !hash_info.is_none())
 }
 
+/// 对应 `GeneralSettings.isHashCheckEnabled()` 的默认值 true。
+pub const DEFAULT_HASH_CHECK_ENABLED: bool = true;
+/// 对应 `GeneralSettings.getMaxConcurrentHashChecks()` 的默认值 1。
+pub const DEFAULT_MAX_CONCURRENT_HASH_CHECKS: usize = 1;
+
+static HASH_CHECK_ENABLED: AtomicBool = AtomicBool::new(DEFAULT_HASH_CHECK_ENABLED);
+static MAX_CONCURRENT_HASH_CHECKS: AtomicUsize =
+    AtomicUsize::new(DEFAULT_MAX_CONCURRENT_HASH_CHECKS);
+
+/// 对应 `JsonConfig.create(GeneralSettings.class).isHashCheckEnabled()`。
+pub fn is_global_hash_check_enabled() -> bool {
+    HASH_CHECK_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_global_hash_check_enabled(enabled: bool) {
+    HASH_CHECK_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// 对应 `GeneralSettings.getMaxConcurrentHashChecks()`：下限 1。
+pub fn max_concurrent_hash_checks() -> usize {
+    MAX_CONCURRENT_HASH_CHECKS.load(Ordering::Relaxed).max(1)
+}
+
+pub fn set_max_concurrent_hash_checks(max_concurrent: usize) {
+    MAX_CONCURRENT_HASH_CHECKS.store(max_concurrent.max(1), Ordering::Relaxed);
+    if let Some(limiter) = GLOBAL_HASH_CHECK_LIMITER.get() {
+        limiter.notify_waiters();
+    }
+}
+
+/// 对应 `DownloadInterface.HASHCHECK_QEUEU` + `MAX_CONCURRENT_HASH_CHECKS`：
+/// 按提交顺序（FIFO）发放哈希检查名额；默认并发 1，超出的调用在条件变量上等待。
+pub struct HashCheckLimiter {
+    state: Mutex<HashCheckQueueState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct HashCheckQueueState {
+    active: usize,
+    next_ticket: u64,
+    waiting: VecDeque<u64>,
+}
+
+/// 持有期间占用一个并发哈希检查名额；Drop 时释放并唤醒排队者。
+pub struct HashCheckPermit<'a> {
+    limiter: &'a HashCheckLimiter,
+}
+
+impl Drop for HashCheckPermit<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.limiter.state.lock() {
+            state.active = state.active.saturating_sub(1);
+        }
+        self.limiter.ready.notify_all();
+    }
+}
+
+impl HashCheckLimiter {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(HashCheckQueueState::default()),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// 对应上游入队逻辑：当队列下标超过 `maxConcurrent - 1` 时等待；
+    /// 只有队首且当前活跃数低于上限时才能获得名额。
+    pub fn acquire(&self, max_concurrent: usize) -> HashCheckPermit<'_> {
+        let limit = max_concurrent.max(1);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let ticket = state.next_ticket;
+        state.next_ticket = state.next_ticket.wrapping_add(1);
+        state.waiting.push_back(ticket);
+        loop {
+            let is_head = state.waiting.front() == Some(&ticket);
+            if is_head && state.active < limit {
+                state.waiting.pop_front();
+                state.active += 1;
+                return HashCheckPermit { limiter: self };
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.state.lock().map(|state| state.active).unwrap_or(0)
+    }
+
+    fn notify_waiters(&self) {
+        self.ready.notify_all();
+    }
+}
+
+impl Default for HashCheckLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static GLOBAL_HASH_CHECK_LIMITER: OnceLock<HashCheckLimiter> = OnceLock::new();
+
+fn global_hash_check_limiter() -> &'static HashCheckLimiter {
+    GLOBAL_HASH_CHECK_LIMITER.get_or_init(HashCheckLimiter::new)
+}
+
+/// 综合逐链接开关与全局 `isHashCheckEnabled()`；`getHashResult` 外层门控。
+pub fn hash_check_allowed(link_check_enabled: bool, global_check_enabled: bool) -> bool {
+    link_check_enabled && global_check_enabled
+}
+
 /// 对应 `DownloadLinkDownloadable.getHashInfo` 的自动探测：
 /// 1) link 已有 HashInfo 直接返回；
 /// 2) 文件名 `[hex]` 括号摘要（非可信）；
@@ -662,9 +782,11 @@ pub fn get_download_hash_result(
     path: &Path,
     progress: &mut dyn FnMut(i64),
 ) -> io::Result<Option<HashResult>> {
-    if !is_hash_check_enabled(link) {
+    if !hash_check_allowed(is_hash_check_enabled(link), is_global_hash_check_enabled()) {
         return Ok(None);
     }
+    // 对应 DownloadInterface.getHashResult：进入全局并发哈希检查队列，默认最多 1 个。
+    let _permit = global_hash_check_limiter().acquire(max_concurrent_hash_checks());
     let Some(hash_info) = link.get_hash_info().cloned() else {
         return Ok(None);
     };
@@ -943,5 +1065,57 @@ mod tests {
             none_result.final_link_state(),
             HashFinalState::Finished("FINISHED".to_string())
         );
+    }
+
+    #[test]
+    fn hash_check_limiter_serializes_when_limit_is_one() {
+        let limiter = HashCheckLimiter::new();
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    let _permit = limiter.acquire(1);
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+        assert_eq!(limiter.active_count(), 0);
+    }
+
+    #[test]
+    fn hash_check_limiter_allows_multiple_slots_up_to_limit() {
+        let limiter = HashCheckLimiter::new();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let _permit = limiter.acquire(2);
+                    barrier.wait();
+                });
+            }
+        });
+        assert_eq!(limiter.active_count(), 0);
+    }
+
+    #[test]
+    fn hash_check_global_switches_and_allowed_gate() {
+        assert_eq!(DEFAULT_HASH_CHECK_ENABLED, true);
+        assert_eq!(DEFAULT_MAX_CONCURRENT_HASH_CHECKS, 1);
+        assert!(is_global_hash_check_enabled());
+        assert_eq!(max_concurrent_hash_checks(), 1);
+        set_max_concurrent_hash_checks(0);
+        assert_eq!(max_concurrent_hash_checks(), 1);
+        set_max_concurrent_hash_checks(4);
+        assert_eq!(max_concurrent_hash_checks(), 4);
+        set_max_concurrent_hash_checks(1);
+        assert!(hash_check_allowed(true, true));
+        assert!(!hash_check_allowed(true, false));
+        assert!(!hash_check_allowed(false, true));
+        assert!(!hash_check_allowed(false, false));
     }
 }

@@ -39,8 +39,11 @@ pub use direct_http::{
 pub use download::{DownloadFailureAction, DownloadPlan, DownloadResponseAction};
 
 pub use hash::{
-    get_download_hash_result, hash_file_with_progress, is_hash_check_enabled, resolve_hash_info,
-    HashFinalState, HashInfo, HashResult, HashType, ALLOW_HASHCHECK,
+    get_download_hash_result, hash_check_allowed, hash_file_with_progress,
+    is_global_hash_check_enabled, is_hash_check_enabled, max_concurrent_hash_checks,
+    resolve_hash_info, set_global_hash_check_enabled, set_max_concurrent_hash_checks,
+    HashCheckLimiter, HashCheckPermit, HashFinalState, HashInfo, HashResult, HashType,
+    ALLOW_HASHCHECK, DEFAULT_HASH_CHECK_ENABLED, DEFAULT_MAX_CONCURRENT_HASH_CHECKS,
 };
 
 pub use filetype::{compile_all_pattern, FiletypeExtension, FiletypeGroup};
@@ -73,8 +76,10 @@ pub use probe_executor::{
 };
 
 pub use link_crawler_rule::{
-    get_link_crawler_rule, register_link_crawler_rule, register_link_crawler_rules_from_json,
-    remove_link_crawler_rule, LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID,
+    get_link_crawler_rule, parse_set_cookie_header, register_link_crawler_rule,
+    register_link_crawler_rules_from_json, remove_link_crawler_rule,
+    update_registered_rule_cookies_from_headers, LinkCrawlerRule, RuleKind, SetCookiePair,
+    PROPERTY_LCR_ID,
 };
 
 pub use chunk::{
