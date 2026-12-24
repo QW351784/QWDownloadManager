@@ -20,6 +20,45 @@ use super::contract::DownloadLink;
 /// 对应 `DownloadLinkDownloadable.isHashCheckEnabled` 读取的逐链接开关。
 pub const ALLOW_HASHCHECK: &str = "ALLOW_HASHCHECK";
 
+static CRC_HASHING_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+struct CrcHashingGuard;
+
+impl CrcHashingGuard {
+    fn enter() -> Self {
+        CRC_HASHING_ACTIVE.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for CrcHashingGuard {
+    fn drop(&mut self) {
+        CRC_HASHING_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// 对应 `DownloadLinkDownloadable.isCrcHashingInProgress()`：文件摘要计算期间返回 true。
+pub fn is_crc_hashing_in_progress() -> bool {
+    CRC_HASHING_ACTIVE.load(Ordering::SeqCst) > 0
+}
+
+/// 对应 `DownloadLinkDownloadable.setHashInfo`：仅接受可信摘要；已有摘要为空、相同或
+/// 新摘要更强时才写回。
+pub fn set_trustworthy_hash_info(link: &mut DownloadLink, hash_info: Option<HashInfo>) -> bool {
+    let Some(hash_info) = hash_info else {
+        return false;
+    };
+    if !hash_info.is_trustworthy() {
+        return false;
+    }
+    let existing = link.get_hash_info();
+    if existing.is_none() || existing == Some(&hash_info) || hash_info.is_stronger_than(existing) {
+        link.set_hash_info(Some(hash_info));
+        return true;
+    }
+    false
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum HashType {
     // 顺序与上游 TYPE 枚举一致：ordinal 越小越强。
@@ -451,6 +490,10 @@ pub fn hash_file_with_progress(
     hash_type: HashType,
     progress: &mut dyn FnMut(i64),
 ) -> io::Result<Option<String>> {
+    if hash_type == HashType::None {
+        return Ok(None);
+    }
+    let _crc_hashing_guard = CrcHashingGuard::enter();
     match hash_type {
         HashType::None => Ok(None),
         HashType::Md5 => {
@@ -1117,5 +1160,40 @@ mod tests {
         assert!(!hash_check_allowed(true, false));
         assert!(!hash_check_allowed(false, true));
         assert!(!hash_check_allowed(false, false));
+    }
+
+    #[test]
+    fn hash_progress_reports_crc_hashing_in_progress() {
+        let path = temp_hash_file("crc-flag", b"abc");
+        let mut saw_in_progress = false;
+        let mut progress = |_current: i64| {
+            saw_in_progress = is_crc_hashing_in_progress();
+        };
+        hash_file_with_progress(&path, HashType::Md5, &mut progress).unwrap();
+        assert!(saw_in_progress);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn trustworthy_hash_info_only_overwrites_with_equal_or_stronger() {
+        let mut link = DownloadLink::new(
+            "file.bin",
+            "https://hash-info.example.com/file.bin",
+            "hash-info.example.com",
+        );
+        let untrusted = HashInfo::new(&"a".repeat(32), HashType::Md5, false, false).unwrap();
+        assert!(!set_trustworthy_hash_info(&mut link, Some(untrusted)));
+        assert!(link.get_hash_info().is_none());
+        let md5 = HashInfo::new(&"b".repeat(32), HashType::Md5, true, false).unwrap();
+        assert!(set_trustworthy_hash_info(&mut link, Some(md5.clone())));
+        assert_eq!(link.get_hash_info(), Some(&md5));
+        let sha256 = HashInfo::new(&"c".repeat(64), HashType::Sha256, true, false).unwrap();
+        assert!(set_trustworthy_hash_info(&mut link, Some(sha256.clone())));
+        assert_eq!(link.get_hash_info(), Some(&sha256));
+        let weaker = HashInfo::new(&"d".repeat(32), HashType::Md5, true, false).unwrap();
+        assert!(!set_trustworthy_hash_info(&mut link, Some(weaker)));
+        assert_eq!(link.get_hash_info(), Some(&sha256));
+        assert!(set_trustworthy_hash_info(&mut link, Some(sha256.clone())));
+        assert!(!set_trustworthy_hash_info(&mut link, None));
     }
 }

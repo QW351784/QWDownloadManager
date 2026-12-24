@@ -346,8 +346,12 @@ impl DirectHttp {
             let matched = hash_result.matches();
             let trustworthy = hash_result.hash_info().is_trustworthy();
             let digest = hash_result.hash_info().hash_type().digest();
+            let result_hash_info = hash_result.hash_info().clone();
             link.set_hash_result(Some(hash_result));
             if matched {
+                // 对应 DownloadInterface.getHashResult 在 FinalLinkState 为 Finished 时
+                // 调用 downloadable.setHashInfo(result.getHashInfo())。
+                super::hash::set_trustworthy_hash_info(link, Some(result_hash_info));
                 if let Ok(meta) = fs::metadata(part_path) {
                     link.set_verified_file_size(meta.len() as i64);
                 }

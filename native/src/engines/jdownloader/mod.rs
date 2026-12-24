@@ -40,10 +40,11 @@ pub use download::{DownloadFailureAction, DownloadPlan, DownloadResponseAction};
 
 pub use hash::{
     get_download_hash_result, hash_check_allowed, hash_file_with_progress,
-    is_global_hash_check_enabled, is_hash_check_enabled, max_concurrent_hash_checks,
-    resolve_hash_info, set_global_hash_check_enabled, set_max_concurrent_hash_checks,
-    HashCheckLimiter, HashCheckPermit, HashFinalState, HashInfo, HashResult, HashType,
-    ALLOW_HASHCHECK, DEFAULT_HASH_CHECK_ENABLED, DEFAULT_MAX_CONCURRENT_HASH_CHECKS,
+    is_crc_hashing_in_progress, is_global_hash_check_enabled, is_hash_check_enabled,
+    max_concurrent_hash_checks, resolve_hash_info, set_global_hash_check_enabled,
+    set_max_concurrent_hash_checks, set_trustworthy_hash_info, HashCheckLimiter, HashCheckPermit,
+    HashFinalState, HashInfo, HashResult, HashType, ALLOW_HASHCHECK, DEFAULT_HASH_CHECK_ENABLED,
+    DEFAULT_MAX_CONCURRENT_HASH_CHECKS,
 };
 
 pub use filetype::{compile_all_pattern, FiletypeExtension, FiletypeGroup};
