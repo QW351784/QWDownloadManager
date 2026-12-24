@@ -183,6 +183,8 @@ impl DirectHttp {
         download_transport: &D,
     ) -> Result<DownloadResponse, ProbeTransportError> {
         let response = download_transport.open(request)?;
+        let cookies_updated =
+            self.apply_response_cookie_updates(link, &request.url, &response.head.headers);
         if response.head.status != Some(401) {
             return Ok(response);
         }
@@ -233,7 +235,21 @@ impl DirectHttp {
         );
         let mut retry = request.clone();
         set_header(&mut retry.headers, "Authorization", authorization);
-        download_transport.open(&retry)
+        if cookies_updated {
+            if let Some(rule) = self.get_direct_http_rule(link) {
+                let cookies = rule.apply_cookies(&request.url, false);
+                if !cookies.is_empty() {
+                    let merged = DirectHttp::merge_cookie_header(
+                        header_get(&retry.headers, "Cookie").as_deref(),
+                        &cookies,
+                    );
+                    set_header(&mut retry.headers, "Cookie", merged);
+                }
+            }
+        }
+        let retried = download_transport.open(&retry)?;
+        self.apply_response_cookie_updates(link, &retry.url, &retried.head.headers);
+        Ok(retried)
     }
 }
 
@@ -1141,6 +1157,10 @@ impl DirectHttp {
 mod tests {
     use super::*;
     use crate::engines::jdownloader::contract::DownloadLink;
+    use crate::engines::jdownloader::link_crawler_rule::{
+        register_link_crawler_rule, remove_link_crawler_rule, LinkCrawlerRule, RuleKind,
+        PROPERTY_LCR_ID,
+    };
     use crate::engines::jdownloader::probe_executor::ProbeHttpResponse;
     use std::io::Cursor;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2001,6 +2021,85 @@ mod tests {
                 .as_deref(),
             Some(auth.as_str())
         );
+        plugin.put_session_value(&link, None, None);
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn download_401_set_cookie_updates_rule_and_auth_retry_uses_new_cookie() {
+        let url = "https://dl-user:dl-pass@dl-cookie.example.com/file.bin";
+        let mut rule = LinkCrawlerRule::new(730_001, RuleKind::DirectHttp);
+        rule.set_pattern(Some(r"https://dl-cookie\.example\.com/.*".to_string()));
+        rule.set_cookies(Some(vec![vec!["sid".to_string(), "old".to_string()]]));
+        rule.set_update_cookies(true);
+        register_link_crawler_rule(rule);
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new("file.bin", url, "dl-cookie.example.com");
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(730_001));
+        let probe = MockProbeTransport::single(ProbeHttpResponse {
+            status: Some(200),
+            final_url: url.to_string(),
+            headers: vec![
+                ("Content-Length".to_string(), "5".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+                (
+                    "Content-Disposition".to_string(),
+                    "attachment; filename=\"file.bin\"".to_string(),
+                ),
+            ],
+            body: None,
+        });
+        let download = MockDownloadTransport::new(vec![
+            Ok((
+                head(
+                    401,
+                    url,
+                    &[
+                        ("WWW-Authenticate", "Basic realm=\"cookie-realm\""),
+                        ("Set-Cookie", "sid=fresh; Path=/; Max-Age=3600"),
+                        ("Set-Cookie", "extra=1; HttpOnly"),
+                    ],
+                ),
+                Vec::new(),
+            )),
+            Ok((
+                head(200, url, &[("Content-Length", "5")]),
+                b"hello".to_vec(),
+            )),
+        ]);
+        let output = temp_output("download-cookie-auth");
+        let outcome = plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(outcome.total_bytes, 5);
+        assert_eq!(fs::read(&output).unwrap(), b"hello");
+        let requests = download.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Cookie"))
+                .map(|(_, value)| value.as_str()),
+            Some("sid=old")
+        );
+        assert_eq!(
+            requests[1]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Cookie"))
+                .map(|(_, value)| value.as_str()),
+            Some("sid=fresh; extra=1")
+        );
+        assert!(requests[1]
+            .headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("Authorization")));
+        assert!(remove_link_crawler_rule(730_001).is_some());
         plugin.put_session_value(&link, None, None);
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }

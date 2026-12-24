@@ -317,6 +317,8 @@ impl DirectHttp {
                 self.execute_plan_with_rate_limit(link, options, transport, plan)?;
             match result {
                 Ok(response) => {
+                    let cookie_url = response.url_or(&plan.url).to_string();
+                    self.apply_response_cookie_updates(link, &cookie_url, &response.headers);
                     if response.status == Some(401) {
                         let authorization = plan
                             .headers
@@ -826,8 +828,8 @@ mod tests {
         PROPERTY_AUTO_REFERER, PROPERTY_DISABLE_PREFIX, PROPERTY_ENABLE_PREFIX,
     };
     use crate::engines::jdownloader::link_crawler_rule::{
-        register_link_crawler_rule, remove_link_crawler_rule, LinkCrawlerRule, RuleKind,
-        PROPERTY_LCR_ID,
+        get_link_crawler_rule, register_link_crawler_rule, remove_link_crawler_rule,
+        LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID,
     };
     use std::cell::RefCell;
 
@@ -1674,6 +1676,71 @@ mod tests {
             Some("sid=abc")
         );
         assert!(remove_link_crawler_rule(720_001).is_some());
+    }
+
+    #[test]
+    fn probe_set_cookie_updates_registered_rule_for_next_request() {
+        let url = "https://rule-cookie-probe.example.com/file.bin";
+        let mut rule = LinkCrawlerRule::new(720_002, RuleKind::DirectHttp);
+        rule.set_pattern(Some(
+            r"https://rule-cookie-probe\.example\.com/.*".to_string(),
+        ));
+        rule.set_cookies(Some(vec![vec!["sid".to_string(), "old".to_string()]]));
+        rule.set_update_cookies(true);
+        register_link_crawler_rule(rule);
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new("file.bin", url, "rule-cookie-probe.example.com");
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(720_002));
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                url,
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "video/mp4"),
+                    ("Set-Cookie", "sid=fresh; Path=/; Max-Age=3600"),
+                    ("Set-Cookie", "extra=1; HttpOnly"),
+                ],
+                None,
+            )),
+            Ok(response(
+                200,
+                url,
+                &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
+                None,
+            )),
+        ]);
+        plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(
+            get_link_crawler_rule(720_002)
+                .unwrap()
+                .apply_cookies(url, false),
+            vec![
+                ("sid".to_string(), "fresh".to_string()),
+                ("extra".to_string(), "1".to_string()),
+            ]
+        );
+        // 第二次探测复用同一规则，请求头应带更新后的 cookie。
+        let mut second = DownloadLink::new("file.bin", url, "rule-cookie-probe.example.com");
+        second.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        second.set_property(PROPERTY_LCR_ID, PropertyValue::Int(720_002));
+        plugin
+            .probe_request_file_information(&mut second, &transport)
+            .unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1]
+                .headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Cookie"))
+                .map(|(_, value)| value.as_str()),
+            Some("sid=fresh; extra=1")
+        );
+        assert!(remove_link_crawler_rule(720_002).is_some());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! `src/jd/controlling/linkcrawler/LinkCrawler.java` 中 `getLinkCrawlerRule` 的规则查找片段：
 //! 规则类型、启用状态、URL 模式、Cookie/Header 列表、`applyCookies`/`applyHeaders`/
 //! `applyCookiesAndHeaders`、`matches`、`updateCookies` 语义（Host cookie 存储由下游 Cookie
-//! 头合并代替 Browser cookie jar）。
+//! 头合并与响应 `Set-Cookie` 回写代替 Browser cookie jar）。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
 use std::collections::HashMap;
@@ -44,6 +44,15 @@ impl RuleKind {
             Self::FollowRedirect => "FOLLOWREDIRECT",
         }
     }
+}
+
+/// 从响应 `Set-Cookie` 解析出的一条 cookie 更新。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetCookiePair {
+    pub name: String,
+    pub value: String,
+    /// `Max-Age<=0`，或未提供 Max-Age 且 `Expires` 为 Unix epoch（1970/1969），表示删除。
+    pub expired: bool,
 }
 
 /// 对应 `LinkCrawlerRule` 中 DirectHTTP 规则用到的字段。
@@ -225,6 +234,49 @@ impl LinkCrawlerRule {
         false
     }
 
+    /// 对应 `LinkCrawlerRule.updateCookies(Browser, url, false, true)`：Browser cookie jar 中
+    /// 该 URL 原有 cookie 叠加响应 `Set-Cookie` 更新后回写成规则 cookie 列表；`Max-Age=0`
+    /// 或 epoch 过期时间删除对应 cookie。返回是否实际写回（规则未启用 `updateCookies`、
+    /// URL 不匹配模式时返回 false）。
+    pub fn update_cookies_from_headers(
+        &mut self,
+        url: &str,
+        headers: &[(String, String)],
+        force_update: bool,
+        only_on_pattern_match: bool,
+    ) -> bool {
+        let updates: Vec<SetCookiePair> = headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("set-cookie"))
+            .filter_map(|(_, value)| parse_set_cookie_header(value))
+            .collect();
+        if updates.is_empty() {
+            return false;
+        }
+        if (!only_on_pattern_match || self.matches(url)) && (force_update || self.update_cookies) {
+            let mut cookies = self.apply_cookies(url, false);
+            for update in updates {
+                if let Some(index) = cookies.iter().position(|(key, _)| key == &update.name) {
+                    if update.expired {
+                        cookies.remove(index);
+                    } else {
+                        cookies[index].1 = update.value;
+                    }
+                } else if !update.expired {
+                    cookies.push((update.name, update.value));
+                }
+            }
+            self.set_cookies(Some(
+                cookies
+                    .into_iter()
+                    .map(|(key, value)| vec![key, value])
+                    .collect(),
+            ));
+            return true;
+        }
+        false
+    }
+
     /// 解析 JDownloader 规则配置 JSON（`LinkCrawlerRuleStorable` 使用的字段名）。
     pub fn from_json(value: &Value) -> Option<Self> {
         let object = value.as_object()?;
@@ -276,6 +328,48 @@ impl LinkCrawlerRule {
         }
         Some(parsed)
     }
+}
+
+/// 解析单条 `Set-Cookie` 头：`name=value; Path=/; Max-Age=...; Expires=...`。
+/// 名称为空或缺少 `=` 返回 `None`；`Max-Age` 优先于 `Expires`（RFC 6265）。
+pub fn parse_set_cookie_header(header: &str) -> Option<SetCookiePair> {
+    let mut parts = header.split(';');
+    let first = parts.next()?.trim();
+    let (name, value) = first.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut max_age: Option<i64> = None;
+    let mut expires_epoch = false;
+    for attribute in parts {
+        let Some((key, attribute_value)) = attribute.trim().split_once('=') else {
+            continue;
+        };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "max-age" => {
+                if let Ok(seconds) = attribute_value.trim().parse::<i64>() {
+                    max_age = Some(seconds);
+                }
+            }
+            "expires" => {
+                let lower = attribute_value.trim().to_ascii_lowercase();
+                if lower.contains("1970") || lower.contains("1969") {
+                    expires_epoch = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let expired = match max_age {
+        Some(seconds) => seconds <= 0,
+        None => expires_epoch,
+    };
+    Some(SetCookiePair {
+        name: name.to_string(),
+        value: value.trim().to_string(),
+        expired,
+    })
 }
 
 fn regex_full_match(pattern: &str, input: &str) -> bool {
@@ -416,6 +510,27 @@ pub fn remove_link_crawler_rule(id: i64) -> Option<LinkCrawlerRule> {
         .lock()
         .ok()
         .and_then(|mut registry| registry.remove(&id))
+}
+
+/// 把 HTTP 响应头中的 `Set-Cookie` 回写到注册表中的规则（仅 `updateCookies` 规则且 URL
+/// 匹配 pattern 时生效，对应上游 `rule.updateCookies(br, url, false, true)`）。
+pub fn update_registered_rule_cookies_from_headers(
+    id: i64,
+    url: &str,
+    headers: &[(String, String)],
+) -> bool {
+    if !headers.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case("set-cookie") && parse_set_cookie_header(value).is_some()
+    }) {
+        return false;
+    }
+    let Ok(mut registry) = rule_registry().lock() else {
+        return false;
+    };
+    let Some(rule) = registry.get_mut(&id) else {
+        return false;
+    };
+    rule.update_cookies_from_headers(url, headers, false, true)
 }
 
 /// 注册任务 options 中携带的规则（单个对象或数组）；返回规则 id 列表。
@@ -568,5 +683,84 @@ mod tests {
                 vec!["b".to_string(), "two".to_string()],
             ]
         );
+    }
+
+    #[test]
+    fn parse_set_cookie_header_reads_value_and_expiry_attributes() {
+        let live = parse_set_cookie_header("sid=abc; Path=/; HttpOnly; Max-Age=3600").unwrap();
+        assert_eq!(live.name, "sid");
+        assert_eq!(live.value, "abc");
+        assert!(!live.expired);
+        let deleted = parse_set_cookie_header("sid=gone; Path=/; Max-Age=0").unwrap();
+        assert!(deleted.expired);
+        let epoch = parse_set_cookie_header("old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+            .unwrap();
+        assert!(epoch.expired);
+        // Max-Age 优先于 Expires。
+        let overridden =
+            parse_set_cookie_header("sid=keep; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60")
+                .unwrap();
+        assert!(!overridden.expired);
+        assert!(parse_set_cookie_header("novalue; Path=/").is_none());
+        assert!(parse_set_cookie_header("=value; Path=/").is_none());
+    }
+
+    #[test]
+    fn response_cookie_updates_merge_replace_and_delete_in_registry() {
+        let url = "https://update-cookie.example.com/file.bin";
+        let mut rule = LinkCrawlerRule::new(700_010, RuleKind::DirectHttp);
+        rule.set_pattern(Some(r"https://update-cookie\.example\.com/.*".to_string()));
+        rule.set_cookies(Some(vec![
+            vec!["sid".to_string(), "old".to_string()],
+            vec!["stale".to_string(), "1".to_string()],
+        ]));
+        rule.set_update_cookies(true);
+        register_link_crawler_rule(rule);
+        let headers = vec![
+            (
+                "Set-Cookie".to_string(),
+                "sid=new; Path=/; HttpOnly".to_string(),
+            ),
+            (
+                "set-cookie".to_string(),
+                "added=2; Max-Age=3600".to_string(),
+            ),
+            ("Set-Cookie".to_string(), "stale=; Max-Age=0".to_string()),
+        ];
+        assert!(update_registered_rule_cookies_from_headers(
+            700_010, url, &headers
+        ));
+        let updated = get_link_crawler_rule(700_010).unwrap();
+        assert_eq!(
+            updated.apply_cookies(url, false),
+            vec![
+                ("sid".to_string(), "new".to_string()),
+                ("added".to_string(), "2".to_string()),
+            ]
+        );
+        // URL 不匹配 pattern 时不更新。
+        assert!(!update_registered_rule_cookies_from_headers(
+            700_010,
+            "https://other.example.com/file.bin",
+            &[("Set-Cookie".to_string(), "sid=other".to_string())]
+        ));
+        // updateCookies=false 时即使匹配也不更新。
+        if let Some(mut rule) = remove_link_crawler_rule(700_010) {
+            rule.set_update_cookies(false);
+            register_link_crawler_rule(rule);
+        }
+        assert!(!update_registered_rule_cookies_from_headers(
+            700_010, url, &headers
+        ));
+        assert_eq!(
+            get_link_crawler_rule(700_010)
+                .unwrap()
+                .apply_cookies(url, false),
+            vec![
+                ("sid".to_string(), "new".to_string()),
+                ("added".to_string(), "2".to_string()),
+            ]
+        );
+        assert!(remove_link_crawler_rule(700_010).is_some());
     }
 }

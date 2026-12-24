@@ -14,7 +14,10 @@ use super::contract::{
     link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin,
     HostPluginDescriptor, PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
 };
-use super::link_crawler_rule::{get_link_crawler_rule, LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID};
+use super::link_crawler_rule::{
+    get_link_crawler_rule, update_registered_rule_cookies_from_headers, LinkCrawlerRule, RuleKind,
+    PROPERTY_LCR_ID,
+};
 
 pub const ENDINGS: &str = "\\.(jdeatme|3gp|7zip|7z|abr|ac3|ace|aiff|aifc|aif|ai|au|avi|avif|appimage|apk|azw3|azw|adf|asc|ape|bin|ass|bmp|bat|bz2|cbr|csv|cab|cbz|ccf|chm|cr2|cso|cue|cpio|cvd|c\\d{2,4}|chd|dta|deb|diz|divx|djvu|dlc|dmg|dms|doc|docx|dot|dx2|eps|epub|exe|ff|flv|flac|f4v|gsd|gif|gpg|gz|hqx|iwd|idx|iso|ipa|ipsw|java|jar|jpe?g|jp2|load|lha|lzh|m2ts|m4v|m4a|md5|midi?|mkv|mp2|mo3|mp3|mp4|mobi|mov|movie|mpeg|mpe|mpg|mpq|msi|msu|msp|mv|mws|nfo|npk|nfs|oga|ogg|ogm|ogv|otrkey|par2|pak|pkg|png|pdf|pptx?|ppsx?|ppz|pdb|pot|psd|ps|qt|rmvb|rm|rar|ra|rev|rnd|rpm|run|rsdf|reg|rtf|shnf|sh(?!tml)|ssa|smi|sig|sub|srt|snd|sfv|sfx|swf|swc|sid|sit|tar\\.(gz|bz2|xz)|tar|tgz|tiff?|ts|txt|viv|vivo|vob|vtt|webm|webp|wav|wad|wmv|wma|wpt|xla|xls|xpi|xtm|zeno|zip|[r-z]\\d{2}|_?[_a-z]{2}|\\d{1,4}(?=\\?|$|#|\"|\r|\n|;))";
 
@@ -628,6 +631,34 @@ impl DirectHttp {
         }
         let rule = get_link_crawler_rule(id)?;
         (rule.rule == Some(RuleKind::DirectHttp)).then_some(rule)
+    }
+
+    /// 对应 LinkCrawler 处理完 DirectHTTP 请求后的 `rule.updateCookies(br, url, false, true)`：
+    /// 仅当链接绑定了启用的 DIRECTHTTP 规则时，把响应 `Set-Cookie` 合并回注册表中的规则。
+    pub fn apply_response_cookie_updates(
+        &self,
+        link: &DownloadLink,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> bool {
+        let id = match link.get_property(PROPERTY_LCR_ID) {
+            Some(PropertyValue::Int(value)) => *value,
+            Some(PropertyValue::Str(value)) => match value.trim().parse::<i64>() {
+                Ok(id) => id,
+                Err(_) => return false,
+            },
+            _ => return false,
+        };
+        if id == -1 {
+            return false;
+        }
+        let Some(rule) = get_link_crawler_rule(id) else {
+            return false;
+        };
+        if !rule.is_enabled() || rule.rule != Some(RuleKind::DirectHttp) {
+            return false;
+        }
+        update_registered_rule_cookies_from_headers(id, url, headers)
     }
 
     /// 把规则 Cookie 合并进已有 `Cookie` 请求头；同名键由规则覆盖（对应 Browser cookie jar
