@@ -105,11 +105,18 @@ pub struct ReqwestDownloadTransport {
 
 impl ReqwestDownloadTransport {
     pub fn new() -> Result<Self, String> {
-        let client = reqwest::blocking::Client::builder()
+        Self::with_proxy(None)
+    }
+
+    /// 使用 `ProxyController` 选出的代理创建传输；`None` 等同直连。
+    pub fn with_proxy(proxy: Option<&super::proxy::HttpProxy>) -> Result<Self, String> {
+        let mut builder = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::limited(10))
-            .connect_timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|error| error.to_string())?;
+            .connect_timeout(std::time::Duration::from_secs(30));
+        if let Some(proxy) = proxy {
+            builder = proxy.configure_reqwest_builder(builder)?;
+        }
+        let client = builder.build().map_err(|error| error.to_string())?;
         Ok(Self { client })
     }
 }

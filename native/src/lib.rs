@@ -3758,7 +3758,36 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         .lock()
         .map(|value| value.clone())
         .unwrap_or_default();
+    let mut task_proxy: Option<engines::jdownloader::HttpProxy> = None;
     if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&raw_options) {
+        if let Some(proxy_value) = object.get("proxy") {
+            use engines::jdownloader::{
+                ProxyController, ProxyData, ProxyType, SingleBasicProxySelector,
+            };
+            match ProxyData::from_task_json(proxy_value) {
+                Ok(proxy_data) => {
+                    if !matches!(
+                        proxy_data.proxy.proxy_type,
+                        ProxyType::None | ProxyType::Pac
+                    ) {
+                        let controller = ProxyController::new();
+                        let selector = std::sync::Arc::new(
+                            SingleBasicProxySelector::from_proxy_data(&proxy_data),
+                        );
+                        controller.set_proxy(selector);
+                        task_proxy = controller
+                            .get_proxies_with_none_fallback(&t.url, true)
+                            .into_iter()
+                            .next()
+                            .map(|selected| selected.proxy);
+                    }
+                }
+                Err(error) => {
+                    fail_task(&eng, &t, format!("JDownloader 代理配置无效: {error}"));
+                    return;
+                }
+            }
+        }
         if let Some(rules) = object.get("linkCrawlerRules") {
             register_link_crawler_rules_from_json(rules);
         }
@@ -3797,14 +3826,14 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let probe_transport = match ReqwestProbeTransport::new() {
+    let probe_transport = match ReqwestProbeTransport::with_proxy(task_proxy.as_ref()) {
         Ok(transport) => transport,
         Err(error) => {
             fail_task(&eng, &t, format!("JDownloader 传输初始化失败: {error}"));
             return;
         }
     };
-    let download_transport = match ReqwestDownloadTransport::new() {
+    let download_transport = match ReqwestDownloadTransport::with_proxy(task_proxy.as_ref()) {
         Ok(transport) => transport,
         Err(error) => {
             fail_task(&eng, &t, format!("JDownloader 下载传输初始化失败: {error}"));

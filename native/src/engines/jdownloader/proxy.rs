@@ -123,6 +123,66 @@ impl HttpProxy {
         }
         format!("{}://{}:{}", self.proxy_type.as_str(), self.host, self.port)
     }
+
+    /// 解析 `local` 绑定地址；为空或 Direct/None 时返回 `None`。
+    pub fn local_ip(&self) -> Result<Option<std::net::IpAddr>, String> {
+        let Some(local) = self
+            .local
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(None);
+        };
+        local
+            .parse::<std::net::IpAddr>()
+            .map(Some)
+            .map_err(|_| format!("无效的本地绑定地址: {local}"))
+    }
+
+    /// 将 JDownloader `HTTPProxy` 映射为 reqwest 代理。
+    /// `None`/`Direct` 返回 `None`；HTTP/HTTPS/SOCKS4/4A/5 映射到对应协议；
+    /// `Pac` 依赖脚本解析，执行层暂不支持并显式报错。
+    pub fn reqwest_proxy(&self) -> Result<Option<reqwest::Proxy>, String> {
+        let endpoint = match self.proxy_type {
+            ProxyType::None | ProxyType::Direct => return Ok(None),
+            ProxyType::Pac => return Err("暂不支持 PAC 代理".to_string()),
+            ProxyType::Http
+            | ProxyType::Https
+            | ProxyType::Socks4
+            | ProxyType::Socks4a
+            | ProxyType::Socks5 => {
+                let host = self.host.trim();
+                if host.is_empty() {
+                    return Err("代理主机不能为空".to_string());
+                }
+                if !(1..=65535).contains(&self.port) {
+                    return Err(format!("无效的代理端口: {}", self.port));
+                }
+                format!("{}://{host}:{}", self.proxy_type.as_str(), self.port)
+            }
+        };
+        let mut proxy = reqwest::Proxy::all(&endpoint)
+            .map_err(|error| format!("初始化 {endpoint} 代理失败: {error}"))?;
+        if let Some(user) = self.user.as_deref().filter(|value| !value.is_empty()) {
+            proxy = proxy.basic_auth(user, self.password.as_deref().unwrap_or(""));
+        }
+        Ok(Some(proxy))
+    }
+
+    /// 把代理与可选的本地绑定地址应用到 reqwest 客户端构造器。
+    pub fn configure_reqwest_builder(
+        &self,
+        mut builder: reqwest::blocking::ClientBuilder,
+    ) -> Result<reqwest::blocking::ClientBuilder, String> {
+        if let Some(proxy) = self.reqwest_proxy()? {
+            builder = builder.proxy(proxy);
+        }
+        if let Some(local) = self.local_ip()? {
+            builder = builder.local_address(local);
+        }
+        Ok(builder)
+    }
 }
 
 impl std::fmt::Display for HttpProxy {
@@ -153,6 +213,119 @@ impl ProxyData {
             reconnect_supported: false,
             enabled: false,
         }
+    }
+
+    /// 解析任务 options 中的 `"proxy"` 对象：`type`/`proxyType` 必填，
+    /// 可选 `host`、`port`、`user`、`password`、`local`、`preferNative`、
+    /// `connectMethodPreferred`、`filter`（`type` + `entries`，可选 `enabled`）。
+    /// 任务显式提供代理时默认启用该选择器。
+    pub fn from_task_json(value: &serde_json::Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "proxy 配置必须是对象".to_string())?;
+        let type_text = object
+            .get("type")
+            .or_else(|| object.get("proxyType"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "proxy.type 不能为空".to_string())?;
+        let proxy_type =
+            ProxyType::parse(type_text).ok_or_else(|| format!("未知的代理类型: {type_text}"))?;
+        let host = object
+            .get("host")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let port = object
+            .get("port")
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
+            })
+            .unwrap_or(0) as i32;
+        if matches!(
+            proxy_type,
+            ProxyType::Http
+                | ProxyType::Https
+                | ProxyType::Socks4
+                | ProxyType::Socks4a
+                | ProxyType::Socks5
+        ) && (host.is_empty() || !(1..=65535).contains(&port))
+        {
+            return Err("代理需要有效的 host 与 port".to_string());
+        }
+        let mut proxy = HttpProxy::new(proxy_type, host, port);
+        proxy.user = object
+            .get("user")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        proxy.password = object
+            .get("password")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        proxy.local = object
+            .get("local")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        proxy.prefer_native_implementation = object
+            .get("preferNative")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        proxy.connect_method_preferred = object
+            .get("connectMethodPreferred")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let filter = match object.get("filter") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => {
+                let filter_object = value
+                    .as_object()
+                    .ok_or_else(|| "proxy.filter 必须是对象".to_string())?;
+                let filter_type = match filter_object
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("blacklist")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "whitelist" => FilterType::Whitelist,
+                    "blacklist" => FilterType::Blacklist,
+                    other => return Err(format!("未知的过滤器类型: {other}")),
+                };
+                let entries = filter_object
+                    .get("entries")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                Some(FilterList::new(filter_type, &entries))
+            }
+        };
+        Ok(Self {
+            proxy,
+            range_requests_supported: object
+                .get("rangeRequestsSupported")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            filter,
+            pac: proxy_type == ProxyType::Pac,
+            reconnect_supported: object
+                .get("reconnectSupported")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            enabled: object
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+        })
     }
 }
 
@@ -2163,5 +2336,136 @@ mod tests {
         assert!(controller
             .convert(&HttpProxy::new(ProxyType::Pac, "pac", 0))
             .is_none());
+    }
+
+    #[test]
+    fn task_proxy_json_and_reqwest_transport_mapping() {
+        let data = ProxyData::from_task_json(&serde_json::json!({
+            "type": "http",
+            "host": "proxy.local",
+            "port": 3128,
+            "user": "alice",
+            "password": "secret",
+            "filter": {"type": "whitelist", "entries": ["*.example.com"]}
+        }))
+        .unwrap();
+        assert!(data.enabled);
+        assert!(data.range_requests_supported);
+        assert_eq!(data.proxy.user.as_deref(), Some("alice"));
+        let filter = data.filter.as_ref().unwrap();
+        assert!(filter.validate(Some("sub.example.com"), None));
+        assert!(!filter.validate(Some("other.test"), None));
+
+        let controller = ProxyController::new();
+        let selector = Arc::new(SingleBasicProxySelector::from_proxy_data(&data));
+        assert!(controller.set_proxy(selector));
+        let selected = controller
+            .get_proxies_with_none_fallback("http://sub.example.com/file.bin", true)
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(selected.proxy.host, "proxy.local");
+        let fallback = controller
+            .get_proxies_with_none_fallback("http://other.test/file.bin", true)
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(fallback.proxy.proxy_type, ProxyType::None);
+
+        let reqwest_proxy = data.proxy.reqwest_proxy().unwrap().unwrap();
+        drop(reqwest_proxy);
+        let client = data
+            .proxy
+            .configure_reqwest_builder(reqwest::blocking::Client::builder())
+            .unwrap()
+            .build();
+        assert!(client.is_ok());
+        assert!(
+            super::super::probe_executor::ReqwestProbeTransport::with_proxy(Some(&data.proxy))
+                .is_ok()
+        );
+        assert!(
+            super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(
+                &data.proxy
+            ))
+            .is_ok()
+        );
+
+        for proxy_type in [
+            ProxyType::Socks4,
+            ProxyType::Socks4a,
+            ProxyType::Socks5,
+            ProxyType::Https,
+        ] {
+            let proxy = HttpProxy::new(proxy_type, "127.0.0.1", 1080);
+            assert!(proxy.reqwest_proxy().unwrap().is_some());
+        }
+        assert!(HttpProxy::new(ProxyType::Pac, "pac.local", 1)
+            .reqwest_proxy()
+            .is_err());
+        let bad = HttpProxy::new(ProxyType::Http, "", 0);
+        assert!(bad.reqwest_proxy().is_err());
+
+        let local = HttpProxy::new(ProxyType::Direct, "", 0).with_local("127.0.0.1");
+        assert_eq!(
+            local.local_ip().unwrap(),
+            Some("127.0.0.1".parse::<std::net::IpAddr>().unwrap())
+        );
+        assert!(HttpProxy::new(ProxyType::Direct, "", 0)
+            .with_local("not-an-ip")
+            .local_ip()
+            .is_err());
+
+        assert!(
+            ProxyData::from_task_json(&serde_json::json!({"type": "http", "host": "x"})).is_err()
+        );
+        let direct =
+            ProxyData::from_task_json(&serde_json::json!({"type": "direct", "local": "127.0.0.1"}))
+                .unwrap();
+        assert_eq!(direct.proxy.proxy_type, ProxyType::Direct);
+        assert_eq!(direct.proxy.local.as_deref(), Some("127.0.0.1"));
+    }
+
+    #[test]
+    fn reqwest_http_proxy_routes_request_and_sends_auth() {
+        use std::time::Duration;
+        use tiny_http::{Response, Server};
+
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            let seen_url = request.url().to_string();
+            let auth = request
+                .headers()
+                .iter()
+                .find(|header| header.field.equiv("proxy-authorization"))
+                .map(|header| header.value.as_str().to_string());
+            let _ = request.respond(Response::from_string("proxied"));
+            (seen_url, auth)
+        });
+        let proxy = HttpProxy::new(ProxyType::Http, addr.ip().to_string(), addr.port() as i32)
+            .with_auth("alice", "secret");
+        let client = proxy
+            .configure_reqwest_builder(
+                reqwest::blocking::Client::builder().timeout(Duration::from_secs(10)),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let response = client
+            .get("http://example.invalid/via-proxy")
+            .send()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(response.text().unwrap(), "proxied");
+        let (seen_url, auth) = handle.join().unwrap();
+        assert!(seen_url.contains("example.invalid"), "{seen_url}");
+        assert!(seen_url.contains("/via-proxy"), "{seen_url}");
+        assert!(
+            auth.as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "{auth:?}"
+        );
     }
 }
