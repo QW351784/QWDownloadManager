@@ -581,15 +581,6 @@ impl DirectHttp {
                 options.insert("avoidOpenRange".to_string());
             }
             let status = response.status;
-            if status == Some(401) {
-                if response.header_first("www-authenticate").is_none() {
-                    return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
-                }
-                return Err(PluginException::with_message(
-                    link_status::ERROR_FATAL,
-                    "HTTP 401 authentication required",
-                ));
-            }
             let response_url = response.url_or(&plan.url).to_string();
             let verification_info = ConnectionVerificationInfo {
                 url: &response_url,
@@ -599,7 +590,6 @@ impl DirectHttp {
             let mut verified_plugins = std::collections::HashSet::new();
             let verify_downloadable =
                 self.verify_downloadable_content(&mut verified_plugins, &verification_info);
-            DirectHttp::classify_probe_response_code(status, verify_downloadable)?;
 
             let content_type = response.content_type();
             let content_type_lower = content_type.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -610,6 +600,58 @@ impl DirectHttp {
                 .as_ref()
                 .and_then(|header| header.filename.clone());
             let url_path = url_path_of(&response_url);
+
+            // 对应 upstream `requestFileInformation` 中 `handleRateLimit` 之后的提前重试：
+            // `retryConnection(...) || (image && length < 1024) || filename contains "expired"`，
+            // 且存在 POSSIBLE_URLPARAM 或当前为 HEAD 时，follow 旧连接后：
+            // - 有 POSSIBLE_URLPARAM：拼到当前下载 URL 并清除属性；
+            // - 否则 HEAD：setPreferHeadRequest(optionSet, false) 改走 GET；
+            // 然后重新 prepareConnection + handleRateLimit。与上游一致，这里不增加 retry 计数。
+            let connection_length =
+                parse_content_range(response.header_first("content-range").as_deref())
+                    .map(|range| {
+                        if range[2] >= 0 {
+                            range[2]
+                        } else {
+                            response.content_length()
+                        }
+                    })
+                    .unwrap_or_else(|| response.content_length());
+            let connection_filename = disposition_filename
+                .clone()
+                .or_else(|| super::plugin::extract_file_name_from_url(Some(&response_url)));
+            let early_retry = DirectHttp::retry_connection(
+                link,
+                status.unwrap_or(0),
+                method == RequestMethod::Head,
+                verify_downloadable,
+            ) || (content_type.as_deref().unwrap_or("").contains("image")
+                && connection_length < 1024)
+                || connection_filename
+                    .as_deref()
+                    .is_some_and(|name| name.to_ascii_lowercase().contains("expired"));
+            let possible_params = DirectHttp::get_possible_url_params(link);
+            if early_retry && (possible_params.is_some() || method == RequestMethod::Head) {
+                if let Some(params) = possible_params {
+                    let new_url = format!("{}{}", self.get_download_url(link)?, params);
+                    link.remove_property(super::direct_http::POSSIBLE_URLPARAM);
+                    self.set_download_url(&new_url, Some(link))?;
+                    continue;
+                }
+                DirectHttp::set_prefer_head_request(Some(&mut options), false);
+                continue;
+            }
+
+            if status == Some(401) {
+                if response.header_first("www-authenticate").is_none() {
+                    return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
+                }
+                return Err(PluginException::with_message(
+                    link_status::ERROR_FATAL,
+                    "HTTP 401 authentication required",
+                ));
+            }
+            DirectHttp::classify_probe_response_code(status, verify_downloadable)?;
 
             // application/pls + .mp3 分支（先于元数据处理）。
             let is_pls_content = content_type_lower.starts_with("application/pls");
@@ -2155,6 +2197,125 @@ mod tests {
                 calls: self.calls.clone(),
             }))
         }
+    }
+
+    struct ContentTypeVerifier;
+
+    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier
+        for ContentTypeVerifier
+    {
+        fn verify_downloadable_content(
+            &mut self,
+            _plugins: &mut std::collections::HashSet<String>,
+            connection: &ConnectionVerificationInfo<'_>,
+        ) -> Option<bool> {
+            Some(connection.content_type() != Some("text/html"))
+        }
+    }
+
+    struct ContentTypeVerifierResolver;
+
+    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifierResolver
+        for ContentTypeVerifierResolver
+    {
+        fn assign_host(&self, host: &str) -> Option<String> {
+            (host == "retry.example.com").then(|| "ContentTypeVerifier".to_string())
+        }
+
+        fn new_verifier(
+            &self,
+            _plugin_id: &str,
+        ) -> Option<
+            Box<dyn crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier>,
+        > {
+            Some(Box::new(ContentTypeVerifier))
+        }
+    }
+
+    #[test]
+    fn probe_retry_connection_disables_head_when_verifier_rejects_head_response() {
+        let mut plugin = DirectHttp::default();
+        plugin.set_connection_verifier_resolver(Some(Box::new(ContentTypeVerifierResolver)));
+        let url = "https://www.retry.example.com/file.bin";
+        let mut link = DownloadLink::new("fallback", url, "retry.example.com");
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                200,
+                url,
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "text/html"),
+                    ("Content-Disposition", "inline; filename=error.html"),
+                ],
+                None,
+            )),
+            Ok(response(
+                200,
+                url,
+                &[
+                    ("Content-Length", "5"),
+                    ("Content-Type", "application/octet-stream"),
+                ],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, RequestMethod::Head);
+        assert_eq!(requests[1].method, RequestMethod::Get);
+        assert!(link
+            .get_string_set_property(PROPERTY_OPTION_SET)
+            .is_some_and(|set| set.contains(PROPERTY_AVOID_HEAD_REQUEST)));
+        assert_eq!(link.get_verified_file_size(), 5);
+    }
+
+    #[test]
+    fn probe_retry_connection_appends_possible_url_params_once() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://retry-param.example.com/download",
+            "retry-param.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        link.set_property(
+            super::super::direct_http::POSSIBLE_URLPARAM,
+            PropertyValue::Str("?token=ok".to_string()),
+        );
+        let transport = MockTransport::new(vec![
+            Ok(response(
+                410,
+                "https://retry-param.example.com/download",
+                &[("Content-Length", "0")],
+                None,
+            )),
+            Ok(response(
+                200,
+                "https://retry-param.example.com/download?token=ok",
+                &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
+                None,
+            )),
+        ]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].url, "https://retry-param.example.com/download");
+        assert_eq!(
+            requests[1].url,
+            "https://retry-param.example.com/download?token=ok"
+        );
+        assert_eq!(
+            link.get_download_url(),
+            "https://retry-param.example.com/download?token=ok"
+        );
+        assert_eq!(DirectHttp::get_possible_url_params(&link), None);
     }
 
     #[test]
