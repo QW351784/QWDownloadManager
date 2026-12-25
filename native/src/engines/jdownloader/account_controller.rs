@@ -22,6 +22,7 @@ use super::account_checker::{is_account_checker_thread, AccountCheckJob, Account
 use super::account_data::AccountData;
 use super::account_settings::AccountSettings;
 use super::contract::PropertyValue;
+use super::plugin_finder::PluginFinder;
 
 pub const LAST_KNOWN_ACCOUNT_TYPE_PROPERTY: &str = "lastKnownAccountType";
 pub const LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY: &str = "lastKnownValidUntilTimeStamp";
@@ -280,6 +281,97 @@ impl AccountController {
         let mut controller = Self::new();
         controller.load_accounts(data);
         Ok(controller)
+    }
+
+    /// 对应构造器 `loadAccounts(config)`（带 `PluginFinder` 版本）：
+    /// 每个保存账号先按小写保存键 `setHoster`，再由 `assignPlugin(acc, true)` 解析插件：
+    /// 命中 premium/offline 插件时绑定规范插件 host 并把旧 host 追加进 hosterHistory；
+    /// 有插件时用 `AccountInfo.setMultiHostSupport(plugin, 原列表, pluginFinder)` 清洗白名单，
+    /// 无插件时清空 `multiHostSupport`；最后重建账号表与多主机映射。
+    pub fn load_accounts_with_plugin_finder(
+        &mut self,
+        data: HashMap<String, Vec<AccountData>>,
+        plugin_finder: &mut PluginFinder<'_>,
+    ) {
+        for (saved_host, list) in data {
+            if list.is_empty() {
+                continue;
+            }
+            let host = saved_host.to_lowercase();
+            for account_data in list {
+                let mut account = account_data.to_account();
+                account.set_hoster(Some(&host));
+                let assigned_plugin_host = plugin_finder.assign_plugin_account(&mut account, true);
+                if let Some(info) = account.account_info_mut() {
+                    if let Some(plugin_host) = assigned_plugin_host.as_deref() {
+                        let support = info.get_multi_host_support().map(|items| items.to_vec());
+                        match plugin_finder.get_plugin(plugin_host) {
+                            Some(plugin) => {
+                                info.set_multi_host_support_from_strings(
+                                    Some(plugin),
+                                    support.as_deref(),
+                                    plugin_finder,
+                                );
+                            }
+                            None => info.set_multi_host_support(None),
+                        }
+                    } else {
+                        // 上游 `ai.setMultiHostSupport(null, null, null)` 删除属性。
+                        info.set_multi_host_support(None);
+                    }
+                }
+                self.accounts.push(account);
+            }
+        }
+        self.accounts.sort_by_key(|account| account.get_id());
+        let ids: Vec<u64> = self.accounts.iter().map(Account::get_id).collect();
+        for id in ids {
+            self.update_internal_multi_hoster_map(id);
+        }
+    }
+
+    /// 对应 `AccountController.checkPluginUpdates()`：插件更新后重新清洗所有已绑定插件且
+    /// 有多主机信息的账号白名单，每个处理成功的账号广播 ACCOUNT_CHECKED 事件。
+    /// 说明：上游逐个 `account.getPlugin()` 获取实例并捕获 Throwable 记日志；
+    /// 本层插件来自 `plugin_finder.registry()`，找不到插件时跳过（等同于 plugin == null）。
+    pub fn check_plugin_updates(&mut self, plugin_finder: &PluginFinder<'_>) {
+        let ids: Vec<u64> = self
+            .accounts
+            .iter()
+            .filter(|account| {
+                account.has_plugin()
+                    && account.is_multi_host()
+                    && account.get_account_info().is_some()
+            })
+            .map(Account::get_id)
+            .collect();
+        for account_id in ids {
+            let Some(account) = self.get_account_mut(account_id) else {
+                continue;
+            };
+            let Some(hoster) = account.get_hoster().map(str::to_string) else {
+                continue;
+            };
+            let Some(plugin) = plugin_finder.get_plugin(&hoster) else {
+                continue;
+            };
+            let Some(info) = account.account_info_mut() else {
+                continue;
+            };
+            let support = info.get_multi_host_support().map(|items| items.to_vec());
+            info.set_multi_host_support_from_strings(
+                Some(plugin),
+                support.as_deref(),
+                plugin_finder,
+            );
+            self.push_event(AccountControllerEvent {
+                event_type: AccountControllerEventType::AccountChecked,
+                account_id,
+                property: None,
+                value: None,
+                up_or_downgrade: None,
+            });
+        }
     }
 
     /// 对应 `AccountController.importAccounts(File)` 的账号导入部分：从 `AccountSettings`
@@ -2027,5 +2119,183 @@ mod tests {
             assert_eq!(account.get_long_property("slid", 0), 333);
             assert_eq!(account.get_long_property("slv", 0), 444);
         }
+    }
+
+    struct ControllerTestHostPlugin {
+        descriptor: crate::engines::jdownloader::contract::HostPluginDescriptor,
+        sites: Vec<String>,
+        premium: bool,
+    }
+
+    impl ControllerTestHostPlugin {
+        fn new(host: &str, sites: &[&str]) -> Self {
+            Self {
+                descriptor: crate::engines::jdownloader::contract::HostPluginDescriptor {
+                    names: vec![host.to_string()],
+                    urls: vec![format!("https://{host}/.*")],
+                    interface_version: 2,
+                    revision: "1".to_string(),
+                },
+                sites: sites.iter().map(|site| site.to_string()).collect(),
+                premium: false,
+            }
+        }
+
+        fn premium(mut self) -> Self {
+            self.premium = true;
+            self
+        }
+    }
+
+    impl crate::engines::jdownloader::contract::HostPlugin for ControllerTestHostPlugin {
+        fn descriptor(&self) -> &crate::engines::jdownloader::contract::HostPluginDescriptor {
+            &self.descriptor
+        }
+
+        fn sites_supported(&self) -> Vec<String> {
+            self.sites.clone()
+        }
+
+        fn is_premium_enabled(&self) -> bool {
+            self.premium
+        }
+
+        fn request_file_information(
+            &self,
+            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
+        ) -> Result<
+            crate::engines::jdownloader::contract::AvailableStatus,
+            crate::engines::jdownloader::contract::PluginException,
+        > {
+            Ok(crate::engines::jdownloader::contract::AvailableStatus::True)
+        }
+
+        fn handle_free(
+            &self,
+            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
+        ) -> Result<(), crate::engines::jdownloader::contract::PluginException> {
+            Ok(())
+        }
+
+        fn reset_download_link(
+            &mut self,
+            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
+        ) {
+        }
+    }
+
+    #[test]
+    fn load_accounts_with_plugin_finder_assigns_plugins_and_rewrites_multi_host_support() {
+        use crate::engines::jdownloader::contract::HostPluginRegistry;
+        use crate::engines::jdownloader::plugin_finder::PluginFinder;
+        let mut registry = HostPluginRegistry::new();
+        registry.register(Box::new(
+            ControllerTestHostPlugin::new("rapidgator", &["rapidgator.net"]).premium(),
+        ));
+        let mut finder = PluginFinder::new(&registry);
+
+        let mut source = AccountController::new();
+        let mut alice = account_with_host("alice", "pw", "rapidgator");
+        let mut info = AccountInfo::new();
+        info.set_multi_host_support(Some(vec![
+            "rapidgator.net".to_string(),
+            "bad.example".to_string(),
+            "https://ignored.example".to_string(),
+        ]));
+        alice.set_account_info(Some(info));
+        source.add_account(alice, true);
+        let mut orphan = account_with_host("orphan", "pw2", "unknown.example");
+        let mut orphan_info = AccountInfo::new();
+        orphan_info.set_multi_host_support(Some(vec!["rapidgator.net".to_string()]));
+        orphan.set_account_info(Some(orphan_info));
+        source.add_account(orphan, true);
+
+        let data = source.save_accounts();
+        assert!(data.contains_key("rapidgator"));
+        assert!(data.contains_key("unknown.example"));
+        let mut restored = AccountController::new();
+        restored.load_accounts_with_plugin_finder(data, &mut finder);
+        assert_eq!(restored.accounts().len(), 2);
+        assert!(restored.get_events().is_empty());
+
+        let alice = restored
+            .accounts()
+            .iter()
+            .find(|account| account.get_user() == Some("alice"))
+            .unwrap();
+        assert_eq!(alice.get_hoster(), Some("rapidgator"));
+        assert_eq!(
+            alice.get_account_info().unwrap().get_multi_host_support(),
+            Some(&["rapidgator".to_string()][..])
+        );
+        assert!(restored.has_multi_host_accounts("rapidgator"));
+
+        let orphan = restored
+            .accounts()
+            .iter()
+            .find(|account| account.get_user() == Some("orphan"))
+            .unwrap();
+        assert_eq!(orphan.get_hoster(), Some("unknown.example"));
+        assert_eq!(
+            orphan.get_account_info().unwrap().get_multi_host_support(),
+            None,
+            "无插件账号按 setMultiHostSupport(null,null,null) 清空 multiHostSupport"
+        );
+    }
+
+    #[test]
+    fn check_plugin_updates_rechecks_only_multi_host_accounts_with_plugins() {
+        use crate::engines::jdownloader::contract::HostPluginRegistry;
+        use crate::engines::jdownloader::plugin_finder::PluginFinder;
+        let mut registry = HostPluginRegistry::new();
+        registry.register(Box::new(
+            ControllerTestHostPlugin::new("rapidgator", &["rapidgator.net"]).premium(),
+        ));
+        let finder = PluginFinder::new(&registry);
+
+        let mut controller = AccountController::new();
+        let mut bob = account_with_host("bob", "pw", "rapidgator");
+        bob.set_property(
+            IS_MULTI_HOSTER_ACCOUNT.to_string(),
+            Some(PropertyValue::Bool(true)),
+        );
+        let mut bob_info = AccountInfo::new();
+        bob_info.set_multi_host_support(Some(vec![
+            "rapidgator.net".to_string(),
+            "http://ignored.example".to_string(),
+        ]));
+        bob.set_account_info(Some(bob_info));
+        let bob_id = controller.add_account(bob, true);
+
+        // 未标记为多主机的账号不在 checkPluginUpdates 处理范围内。
+        let mut carol = account_with_host("carol", "pw2", "rapidgator");
+        let mut carol_info = AccountInfo::new();
+        carol_info.set_multi_host_support(Some(vec!["rapidgator.net".to_string()]));
+        carol.set_account_info(Some(carol_info));
+        let carol_id = controller.add_account(carol, true);
+        controller.get_account_mut(carol_id).unwrap().set_property(
+            IS_MULTI_HOSTER_ACCOUNT.to_string(),
+            Some(PropertyValue::Bool(false)),
+        );
+
+        controller.check_plugin_updates(&finder);
+        let bob = controller.get_account(bob_id).unwrap();
+        assert_eq!(
+            bob.get_account_info().unwrap().get_multi_host_support(),
+            Some(&["rapidgator".to_string()][..])
+        );
+        let carol = controller.get_account(carol_id).unwrap();
+        assert_eq!(
+            carol.get_account_info().unwrap().get_multi_host_support(),
+            Some(&["rapidgator.net".to_string()][..]),
+            "非多主机账号保持原始列表"
+        );
+        let checked: Vec<u64> = controller
+            .get_events()
+            .iter()
+            .filter(|event| event.event_type == AccountControllerEventType::AccountChecked)
+            .map(|event| event.account_id)
+            .collect();
+        assert_eq!(checked, vec![bob_id]);
     }
 }

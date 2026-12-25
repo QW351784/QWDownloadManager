@@ -595,6 +595,11 @@ pub trait HostPlugin {
         vec![self.host().to_ascii_lowercase()]
     }
 
+    /// 对应 `LazyHostPlugin.isPremium()`：决定 `assignPlugin(Account, boolean)` 是否会绑定该账号。
+    fn is_premium_plugin(&self) -> bool {
+        self.is_premium_enabled()
+    }
+
     /// 对应 `LazyHostPlugin.isOfflinePlugin()`。
     fn is_offline_plugin(&self) -> bool {
         false

@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::account::Account;
 use super::contract::{Feature, HostPlugin, HostPluginRegistry};
 
 const BROKEN_PLUGIN_PROBE_HOST: &str = "__plugin_finder_probe__.invalid";
@@ -156,6 +157,37 @@ impl<'a> PluginFinder<'a> {
         visiting.remove(&visit_key);
         None
     }
+
+    /// 对应 `PluginFinder.assignPlugin(Account acc, boolean assignPlugin)`（账号分支）：
+    /// 先按 `acc.getHoster()` 解析插件；命中且插件为 premium/offline 时执行
+    /// `PluginForHost.assignPlugin(Account)`（旧 host 追加进 hosterHistory、hoster 设为插件规范 host），
+    /// 返回最终插件 host；未命中或非 premium/offline 插件返回 `None`（调用方保留原 hoster）。
+    /// 说明：`assignPlugin=false` 时只做插件归属判定，不改写账号 hoster/history。
+    pub fn assign_plugin_account(
+        &mut self,
+        account: &mut Account,
+        assign_plugin: bool,
+    ) -> Option<String> {
+        let old_host = account.get_hoster().map(str::to_string)?;
+        let resolved_host = self.assign_host(&old_host)?;
+        let plugin = self.registry.find_exact_host(&resolved_host)?;
+        if !(plugin.is_premium_plugin() || plugin.is_offline_plugin()) {
+            return None;
+        }
+        let canonical_host = plugin.host();
+        if assign_plugin {
+            let mut history = account
+                .get_hoster_history()
+                .map(|items| items.to_vec())
+                .unwrap_or_default();
+            if !history.iter().any(|item| item == &old_host) {
+                history.push(old_host);
+            }
+            account.set_hoster_history(Some(&history));
+            account.set_hoster(Some(&canonical_host));
+        }
+        Some(canonical_host)
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +205,7 @@ mod tests {
         fallback: bool,
         has_rewrite: bool,
         has_allow_handle: bool,
+        premium: bool,
         rewrite: Option<fn(&str) -> Option<String>>,
     }
 
@@ -191,8 +224,14 @@ mod tests {
                 fallback: false,
                 has_rewrite: false,
                 has_allow_handle: false,
+                premium: false,
                 rewrite: None,
             }
+        }
+
+        fn premium(mut self) -> Self {
+            self.premium = true;
+            self
         }
 
         fn with_rewrite(mut self, rewrite: fn(&str) -> Option<String>) -> Self {
@@ -237,6 +276,10 @@ mod tests {
 
         fn has_allow_handle(&self) -> bool {
             self.has_allow_handle
+        }
+
+        fn is_premium_enabled(&self) -> bool {
+            self.premium
         }
 
         fn allow_handle(&self, _link: &DownloadLink, other: &dyn HostPlugin) -> bool {
@@ -338,5 +381,62 @@ mod tests {
         assert_eq!(finder.assign_host("unknown"), None);
         // 直接精确命中的 host 仍按自身 rewrite 语义返回。
         assert_eq!(finder.assign_host("broken"), Some("broken".to_string()));
+    }
+
+    #[test]
+    fn account_assignment_rewrites_hoster_history_for_premium_only() {
+        fn rewrite_to_premium(host: &str) -> Option<String> {
+            match host {
+                "oldhost" | "premium" => Some("premium".to_string()),
+                _ => None,
+            }
+        }
+        let mut registry = HostPluginRegistry::new();
+        registry.register(
+            TestPlugin::new("premium")
+                .premium()
+                .with_rewrite(rewrite_to_premium)
+                .boxed(),
+        );
+        registry.register(TestPlugin::new("freehost").boxed());
+        let mut finder = PluginFinder::new(&registry);
+
+        let mut account = Account::new("alice", "pw");
+        account.set_hoster(Some("oldhost"));
+        assert_eq!(
+            finder.assign_plugin_account(&mut account, true),
+            Some("premium".to_string())
+        );
+        assert_eq!(account.get_hoster(), Some("premium"));
+        assert_eq!(
+            account.get_hoster_history(),
+            Some(&["oldhost".to_string()][..])
+        );
+        // 再次绑定会把当前 host 也追加进历史（与上游 assignPlugin(Account) 一致）。
+        assert_eq!(
+            finder.assign_plugin_account(&mut account, true),
+            Some("premium".to_string())
+        );
+        assert_eq!(
+            account.get_hoster_history(),
+            Some(&["oldhost".to_string(), "premium".to_string()][..])
+        );
+
+        // assignPlugin=false 只判定归属，不改写账号。
+        let mut dry_run = Account::new("bob", "pw");
+        dry_run.set_hoster(Some("oldhost"));
+        assert_eq!(
+            finder.assign_plugin_account(&mut dry_run, false),
+            Some("premium".to_string())
+        );
+        assert_eq!(dry_run.get_hoster(), Some("oldhost"));
+        assert_eq!(dry_run.get_hoster_history(), None);
+
+        // 非 premium 且非 offline 插件不会被绑定，账号保持原 host。
+        let mut free = Account::new("carol", "pw");
+        free.set_hoster(Some("freehost"));
+        assert_eq!(finder.assign_plugin_account(&mut free, true), None);
+        assert_eq!(free.get_hoster(), Some("freehost"));
+        assert_eq!(free.get_hoster_history(), None);
     }
 }
