@@ -324,6 +324,11 @@ impl AccountInfo {
         &self.properties
     }
 
+    /// 对应继承自 `Property` 的 `setProperties(Map)`：整表替换。
+    pub fn set_properties(&mut self, properties: HashMap<String, PropertyValue>) {
+        self.properties = properties;
+    }
+
     pub fn set_property(&mut self, key: &str, value: Option<PropertyValue>) {
         match value {
             Some(value) => {
@@ -678,6 +683,11 @@ impl Account {
         self.accinfo.as_ref()
     }
 
+    /// 对应 Java 可变 `AccountInfo` 引用（`getAccountInfo()` 返回对象后原地写入字段）。
+    pub fn account_info_mut(&mut self) -> Option<&mut AccountInfo> {
+        self.accinfo.as_mut()
+    }
+
     /// 对应 `setAccountInfo(AccountInfo)`：premium 且未过期时记录
     /// `VALID_UNTIL`，状态为空时按账号类型填充默认文案。
     pub fn set_account_info(&mut self, info: Option<AccountInfo>) {
@@ -738,6 +748,19 @@ impl Account {
     pub fn set_id(&mut self, id: u64) {
         if id > 0 {
             self.id = id;
+            // 恢复持久化账号后提高全局分配水位，避免新账号与已载入 ID 冲突。
+            let mut current = NEXT_ACCOUNT_ID.load(std::sync::atomic::Ordering::Relaxed);
+            while current <= id {
+                match NEXT_ACCOUNT_ID.compare_exchange(
+                    current,
+                    id + 1,
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => current = actual,
+                }
+            }
         }
     }
 

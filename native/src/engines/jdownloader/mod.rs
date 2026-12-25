@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod account_controller;
+pub mod account_data;
 pub mod authentication;
 pub mod bytes_map;
 pub mod chunk;
@@ -36,6 +37,7 @@ pub use account_controller::{
     AccountUpdatePrecheck, LAST_KNOWN_ACCOUNT_TYPE_PROPERTY,
     LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY, MINIMUM_EXTEND_TIME_MS,
 };
+pub use account_data::{json_to_property_value, property_value_to_json, AccountData};
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 
 pub use contract::{

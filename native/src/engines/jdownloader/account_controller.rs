@@ -3,13 +3,17 @@
 //! 多主机支持映射维护与 premium 升降级/续期事件。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 未移植（依赖 PluginForHost/Browser/GUI/CheckerThread）：插件实例查找与登录检查、
-//! AccountChecker 线程调度、配置持久化/账号导入导出文件、Swing 事件分发。
+//! AccountChecker 线程调度、AccountSettings 自动刷新/延迟落盘定时器/账号导入导出文件、
+//! PluginFinder 多主机白名单重写、Swing 事件分发。
+//! 账号表持久化 DTO（`AccountData`）与 `AccountController.save/loadAccounts` 的 JSON 表
+//! 已在 `account_data.rs` 与下方 `save_accounts/load_accounts/from_accounts_json` 移植。
 
 use std::collections::HashMap;
 
 use super::account::{
     Account, AccountError, AccountInfo, AccountProperty, AccountType, IS_MULTI_HOSTER_ACCOUNT,
 };
+use super::account_data::AccountData;
 use super::contract::PropertyValue;
 
 pub const LAST_KNOWN_ACCOUNT_TYPE_PROPERTY: &str = "lastKnownAccountType";
@@ -162,6 +166,67 @@ pub struct AccountController {
 impl AccountController {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 对应 `AccountController.save()` 的账号表：`host -> AccountData[]`（跳过空数组）。
+    pub fn save_accounts(&self) -> HashMap<String, Vec<AccountData>> {
+        let mut result: HashMap<String, Vec<AccountData>> = HashMap::new();
+        for account in &self.accounts {
+            let Some(hoster) = account.get_hoster().filter(|host| !host.is_empty()) else {
+                continue;
+            };
+            result
+                .entry(hoster.to_string())
+                .or_default()
+                .push(AccountData::create(account));
+        }
+        result.retain(|_, accounts| !accounts.is_empty());
+        result
+    }
+
+    /// 对应 `AccountSettings.accounts` 的 JSON 序列化（与上游 Storable 的
+    /// `{ "hoster": [AccountData...] }` 顶层结构一致）。
+    pub fn save_accounts_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(&self.save_accounts())
+            .map_err(|error| format!("序列化账号表失败: {error}"))
+    }
+
+    /// 对应构造器 `loadAccounts(config)`（无 PluginFinder 版本）：按小写 host 归组，
+    /// 恢复账号并重建多主机映射；不触发 Added 事件（与上游直接填 ACCOUNTS 一致）。
+    pub fn load_accounts(&mut self, data: HashMap<String, Vec<AccountData>>) {
+        for (saved_host, list) in data {
+            if list.is_empty() {
+                continue;
+            }
+            let host = saved_host.to_lowercase();
+            for account_data in list {
+                let mut account = account_data.to_account();
+                // loadAccounts 先 setHoster(nextHost)，再由 PluginFinder 决定最终 host；
+                // 移植层无插件查找器，以保存键作为 host 并保持账号可用（hoster 即插件绑定标记）。
+                account.set_hoster(Some(&host));
+                if let Some(info) = account.account_info_mut() {
+                    if info.get_multi_host_support().unwrap_or(&[]).is_empty() {
+                        // 与上游无插件分支 ai.setMultiHostSupport(null, null, null) 对齐：清空空列表。
+                        info.set_multi_host_support(None);
+                    }
+                }
+                self.accounts.push(account);
+            }
+        }
+        self.accounts.sort_by_key(|account| account.get_id());
+        let ids: Vec<u64> = self.accounts.iter().map(Account::get_id).collect();
+        for id in ids {
+            self.update_internal_multi_hoster_map(id);
+        }
+    }
+
+    /// 从 `save_accounts_json` / 上游 AccountSettings JSON 载入账号控制器。
+    pub fn from_accounts_json(json: &str) -> Result<Self, String> {
+        let data: HashMap<String, Vec<AccountData>> =
+            serde_json::from_str(json).map_err(|error| format!("解析账号表失败: {error}"))?;
+        let mut controller = Self::new();
+        controller.load_accounts(data);
+        Ok(controller)
     }
 
     pub fn get_events(&self) -> &[AccountControllerEvent] {
@@ -870,5 +935,88 @@ mod tests {
             AccountControllerEventType::AccountUpOrDowngrade
         );
         assert_eq!(tail[1].up_or_downgrade.as_ref().unwrap().account_id, id);
+    }
+
+    #[test]
+    fn save_and_load_accounts_json_preserves_controller_state() {
+        let mut controller = AccountController::new();
+        let mut alice = account_with_host("alice", "secret", "Example.COM");
+        alice.set_id(900_000);
+        alice.set_max_simultan_downloads(4);
+        alice.set_property("customFlag".to_string(), Some(PropertyValue::Bool(true)));
+        let mut info = AccountInfo::new();
+        info.set_traffic_left(123);
+        info.set_valid_until(5_000);
+        info.set_status(Some("Premium Account"));
+        info.set_traffic_refill(false);
+        info.set_multi_host_support(Some(vec!["HostA".to_string(), "hostB".to_string()]));
+        alice.set_type(Some(AccountType::Premium));
+        alice.set_account_info(Some(info));
+        let alice_id = controller.add_account(alice, true);
+
+        let mut bob = account_with_host("bob", "pw2", "other.example");
+        bob.set_id(900_001);
+        bob.set_account_info(Some(AccountInfo::new()));
+        let bob_id = controller.add_account(bob, true);
+        assert_eq!(alice_id, 900_000);
+        assert_eq!(bob_id, 900_001);
+
+        let json = controller.save_accounts_json().unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(raw.get("Example.COM").is_some());
+        assert_eq!(
+            raw["Example.COM"][0]["properties"]["ACCOUNT_TYPE"],
+            "PREMIUM"
+        );
+        assert_eq!(raw["Example.COM"][0]["maxSimultanDownloads"], 4);
+        assert_eq!(
+            raw["Example.COM"][0]["infoProperties"]["multiHostSupport"],
+            serde_json::json!(["HostA", "hostB"])
+        );
+
+        let mut restored = AccountController::from_accounts_json(&json).unwrap();
+        assert_eq!(restored.accounts().len(), 2);
+        // Added 事件不随持久化重放。
+        assert!(restored.get_events().is_empty());
+        let alice = restored.get_account(900_000).unwrap();
+        assert_eq!(alice.get_hoster(), Some("example.com"));
+        assert_eq!(alice.get_user(), Some("alice"));
+        assert_eq!(alice.get_pass().as_deref(), Some("secret"));
+        assert_eq!(alice.get_max_simultan_downloads(), 4);
+        assert_eq!(
+            alice.get_property("customFlag"),
+            Some(&PropertyValue::Bool(true))
+        );
+        assert_eq!(alice.get_type(), AccountType::Premium);
+        let restored_info = alice.get_account_info().unwrap();
+        assert_eq!(restored_info.get_traffic_left(), 123);
+        assert_eq!(restored_info.get_valid_until(), 5_000);
+        assert_eq!(restored_info.get_status(), Some("Premium Account"));
+        assert!(!restored_info.is_traffic_refill());
+        assert_eq!(
+            restored_info.get_multi_host_support(),
+            Some(["HostA".to_string(), "hostB".to_string()].as_slice())
+        );
+        assert!(alice.is_multi_host());
+        assert_eq!(restored.get_multi_host_accounts("hosta").len(), 1);
+        assert_eq!(restored.get_multi_host_accounts("HOSTB").len(), 1);
+        assert_eq!(restored.get_accounts_size("example.com"), 1);
+        assert_eq!(restored.get_accounts_size("other.example"), 1);
+        assert!(restored.get_valid_account("example.com", 1_000).is_some());
+        assert!(restored
+            .get_account(900_001)
+            .unwrap()
+            .get_account_info()
+            .is_some());
+
+        // 载入高 ID 后新建账号不再复用已占用的 ID。
+        let fresh = Account::new("new", "pw");
+        assert!(fresh.get_id() > 900_001);
+
+        // 再保存一次，结构与首次保存等价。
+        let again: serde_json::Value =
+            serde_json::from_str(&restored.save_accounts_json().unwrap()).unwrap();
+        assert_eq!(again["example.com"][0]["id"], 900_000);
+        assert!(AccountController::from_accounts_json("{bad json").is_err());
     }
 }
