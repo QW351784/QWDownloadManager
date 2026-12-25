@@ -203,10 +203,30 @@ impl<'a> PluginFinder<'a> {
         let current_host = link.get_host().to_string();
         if let Some(resolved_host) = self.assign_host(&current_host) {
             if let Some(plugin) = self.registry.find_exact_host(&resolved_host) {
-                if !assign_plugin || plugin.assign_plugin(link) {
-                    if assign_plugin {
-                        plugin.on_plugin_assigned(link);
+                if !assign_plugin {
+                    return Some(plugin.host());
+                }
+                // DirectHTTP.assignPlugin 覆盖：当链接 host 仍是 DirectHTTP 时，先把链接交给
+                // ASSIGN_PLUGIN 列表中的专用插件，全部失败后再执行 DirectHTTP 默认绑定。
+                if plugin.is_direct_http_plugin()
+                    && plugin.host().eq_ignore_ascii_case(link.get_host())
+                {
+                    let assign_hosts = self.assign_plugins.clone();
+                    for candidate_host in assign_hosts {
+                        if candidate_host.eq_ignore_ascii_case(&plugin.host()) {
+                            continue;
+                        }
+                        let Some(candidate) = self.registry.find_exact_host(&candidate_host) else {
+                            continue;
+                        };
+                        if candidate.assign_plugin(link) {
+                            candidate.on_plugin_assigned(link);
+                            return Some(candidate.host());
+                        }
                     }
+                }
+                if plugin.assign_plugin(link) {
+                    plugin.on_plugin_assigned(link);
                     return Some(plugin.host());
                 }
             }
@@ -249,6 +269,7 @@ mod tests {
         premium: bool,
         reject_assign: bool,
         assigned_hook: bool,
+        direct_http: bool,
         rewrite: Option<fn(&str) -> Option<String>>,
     }
 
@@ -270,6 +291,7 @@ mod tests {
                 premium: false,
                 reject_assign: false,
                 assigned_hook: false,
+                direct_http: false,
                 rewrite: None,
             }
         }
@@ -286,6 +308,16 @@ mod tests {
 
         fn assigned_hook(mut self) -> Self {
             self.assigned_hook = true;
+            self
+        }
+
+        fn direct_http(mut self) -> Self {
+            self.direct_http = true;
+            self
+        }
+
+        fn with_feature(mut self, feature: Feature) -> Self {
+            self.features.push(feature);
             self
         }
 
@@ -335,6 +367,10 @@ mod tests {
 
         fn is_premium_enabled(&self) -> bool {
             self.premium
+        }
+
+        fn is_direct_http_plugin(&self) -> bool {
+            self.direct_http
         }
 
         fn assign_plugin(&self, link: &mut DownloadLink) -> bool {
@@ -571,5 +607,44 @@ mod tests {
             Some("fallback".to_string())
         );
         assert_eq!(unknown.get_host(), "fallback");
+    }
+
+    #[test]
+    fn direct_http_link_delegates_to_assign_plugins_before_self() {
+        let mut registry = HostPluginRegistry::new();
+        registry.register(TestPlugin::new("directhttp").direct_http().boxed());
+        registry.register(
+            TestPlugin::new("special")
+                .assigned_hook()
+                .with_feature(Feature::AssignPlugin)
+                .boxed(),
+        );
+        let mut finder = PluginFinder::new(&registry);
+        let mut link = DownloadLink::new("v.bin", "https://x/v.bin", "directhttp");
+        assert_eq!(
+            finder.assign_plugin_to_link(&mut link, true),
+            Some("special".to_string())
+        );
+        assert_eq!(link.get_host(), "special");
+        assert_eq!(link.get_default_plugin_host(), Some("special"));
+        assert_eq!(link.get_final_file_name(), Some("assigned:special"));
+
+        // AssignPlugin 插件拒绝时回到 DirectHTTP 自身默认绑定。
+        let mut registry = HostPluginRegistry::new();
+        registry.register(TestPlugin::new("directhttp").direct_http().boxed());
+        registry.register(
+            TestPlugin::new("special")
+                .reject_assign()
+                .with_feature(Feature::AssignPlugin)
+                .boxed(),
+        );
+        let mut finder = PluginFinder::new(&registry);
+        let mut link = DownloadLink::new("v.bin", "https://x/v.bin", "directhttp");
+        assert_eq!(
+            finder.assign_plugin_to_link(&mut link, true),
+            Some("directhttp".to_string())
+        );
+        assert_eq!(link.get_host(), "directhttp");
+        assert_eq!(link.get_default_plugin_host(), Some("directhttp"));
     }
 }

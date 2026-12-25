@@ -1325,6 +1325,10 @@ impl HostPlugin for DirectHttp {
         vec![Feature::Generic]
     }
 
+    fn is_direct_http_plugin(&self) -> bool {
+        true
+    }
+
     fn request_file_information(
         &self,
         _link: &mut DownloadLink,
@@ -1341,6 +1345,10 @@ impl HostPlugin for DirectHttp {
             link_status::ERROR_PLUGIN_DEFECT,
             "DirectHTTP handleFree 需要 HTTP 连接层",
         ))
+    }
+
+    fn correct_download_link(&self, link: &mut DownloadLink) {
+        DirectHttp::correct_download_link(self, link);
     }
 
     fn reset(&mut self) {

@@ -643,6 +643,12 @@ pub trait HostPlugin {
         vec![self.host().to_ascii_lowercase()]
     }
 
+    /// 本插件是否为 DirectHTTP 本体（上游通过 `DirectHTTP.class.equals(getClass())` 判定，
+    /// 用于在非 `assignPlugin=false` 时优先把链接交给 ASSIGN_PLUGIN 列表中的插件）。
+    fn is_direct_http_plugin(&self) -> bool {
+        false
+    }
+
     /// 对应 `LazyHostPlugin.isPremium()`：决定 `assignPlugin(Account, boolean)` 是否会绑定该账号。
     fn is_premium_plugin(&self) -> bool {
         self.is_premium_enabled()
