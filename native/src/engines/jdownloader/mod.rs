@@ -24,7 +24,9 @@ pub mod hash;
 pub mod headers;
 pub mod link_crawler_rule;
 pub mod multi_chunk;
+pub mod multi_host_host;
 pub mod plugin;
+pub mod plugin_finder;
 pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
@@ -61,6 +63,8 @@ pub use account_settings::{
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
+pub use multi_host_host::{MultiHostHost, MultihosterHostStatus, MAX_UNAVAILABLE_TIME_MS};
+pub use plugin_finder::PluginFinder;
 pub use size_formatter::{
     get_best_unit, get_bigger_unit, get_size, get_size_with_kibi, get_size_with_options,
     get_smaller_unit, SizeUnit,

@@ -2,8 +2,9 @@
 //! 账号凭据/启停/错误与临时禁用超时/刷新超时/账号类型与 premium 到期时间、
 //! 账号信息（流量、余额、积分、有效期、状态）与账号级 Cookie 存储、对象存储校验。
 //! 上游 Copyright (C) 2008 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植（依赖 Browser/PluginForHost/GUI/多主机插件发现）：
-//! 多主机支持列表的插件白名单归一化、插件密码更新钩子、Cookie 完整字段解析；
+//! 未移植（依赖 Browser/GUI/真实账号插件）：
+//! 插件密码更新钩子、Cookie 完整字段解析；多主机支持列表白名单归一化已按
+//! `AccountInfo.setMultiHostSupport/V2` 移植到本文件（依赖 `PluginFinder` 与 `HostPluginRegistry`）；
 //! AccountController 同步状态机与事件已在 `account_controller.rs` 移植。
 
 use std::collections::HashMap;
@@ -13,7 +14,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::contract::PropertyValue;
+use super::contract::{DownloadLink, HostPlugin, PropertyValue};
+use super::multi_host_host::{MultiHostHost, MultihosterHostStatus};
+use super::plugin_finder::PluginFinder;
 
 const VALID_UNTIL: &str = "VALID_UNTIL";
 const ACCOUNT_TYPE: &str = "ACCOUNT_TYPE";
@@ -390,6 +393,200 @@ impl AccountInfo {
             }
             None => self.remove_property("multiHostSupport"),
         }
+    }
+
+    /// 对应 `AccountInfo.setMultiHostSupport(PluginForHost, List<String>, PluginFinder)`：
+    /// 把字符串域名包装成 `MultiHostHost` 后转交 V2 白名单评估。
+    pub fn set_multi_host_support_from_strings(
+        &mut self,
+        multi_host_plugin: Option<&dyn HostPlugin>,
+        multi_host_support_list: Option<&[String]>,
+        plugin_finder: &PluginFinder<'_>,
+    ) -> Option<Vec<String>> {
+        let mut mhosts: Vec<MultiHostHost> = multi_host_support_list
+            .unwrap_or(&[])
+            .iter()
+            .map(|domain| MultiHostHost::with_domain(domain))
+            .collect();
+        self.set_multi_host_support_v2(multi_host_plugin, &mut mhosts, plugin_finder)
+    }
+
+    /// 对应 `AccountInfo.setMultiHostSupportV2(PluginForHost, List<MultiHostHost>, PluginFinder)`：
+    /// 清洗/过滤域名 -> 按插件 host 精确命中或 sitesSupportedNames 精确/前缀匹配 ->
+    /// 过滤离线、fallback、allowHandle 拒绝、非 WORKING/WORKING_UNSTABLE 的候选 ->
+    /// 仅保留唯一候选并把域名改写为插件规范 host，去重排序后写回 `multiHostSupport` 属性。
+    /// 说明：上游 logger 日志与 `finalresults2` 返回值本层不输出；中间状态仍写回传入条目。
+    pub fn set_multi_host_support_v2(
+        &mut self,
+        multi_host_plugin: Option<&dyn HostPlugin>,
+        multi_host_support_list: &mut [MultiHostHost],
+        plugin_finder: &PluginFinder<'_>,
+    ) -> Option<Vec<String>> {
+        const PROPERTY_MULTI_HOST_SUPPORT: &str = "multiHostSupport";
+        const INVALID_TOKENS: [&str; 9] = [
+            "http",
+            "directhttp",
+            "https",
+            "file",
+            "up",
+            "upload",
+            "video",
+            "torrent",
+            "ftp",
+        ];
+        if multi_host_support_list.is_empty() {
+            self.remove_property(PROPERTY_MULTI_HOST_SUPPORT);
+            return None;
+        }
+        let registry = plugin_finder.registry();
+        let mut clean_list: HashMap<String, usize> = HashMap::new();
+        let mut clean_order: Vec<String> = Vec::new();
+        let mut mapping: HashMap<String, Vec<&dyn HostPlugin>> = HashMap::new();
+
+        for (index, mhost) in multi_host_support_list.iter().enumerate() {
+            let mut cleaned_domains: Vec<String> = Vec::new();
+            let mut maindomain_cleaned: Option<String> = None;
+            for domain in mhost.get_domains() {
+                let cleaned: String = domain
+                    .to_lowercase()
+                    .chars()
+                    .filter(|character| !character.is_whitespace())
+                    .collect();
+                if cleaned.is_empty() {
+                    continue;
+                }
+                if INVALID_TOKENS.iter().any(|token| cleaned.contains(token)) {
+                    continue;
+                }
+                if maindomain_cleaned.is_none() {
+                    maindomain_cleaned = Some(cleaned.clone());
+                }
+                cleaned_domains.push(cleaned);
+            }
+            let Some(maindomain) = maindomain_cleaned else {
+                continue;
+            };
+            if !clean_list.contains_key(&maindomain) {
+                clean_order.push(maindomain.clone());
+            }
+            clean_list.insert(maindomain.clone(), index);
+
+            let mut safe_hit: Option<&dyn HostPlugin> = None;
+            let mut hits: Vec<&dyn HostPlugin> = Vec::new();
+            for plugin in registry.plugins() {
+                let plugin_ref = plugin.as_ref();
+                let mut exact_match = false;
+                for domain in &cleaned_domains {
+                    if *domain == plugin_ref.host() {
+                        safe_hit = Some(plugin_ref);
+                        exact_match = true;
+                        break;
+                    }
+                }
+                if exact_match {
+                    break;
+                }
+                let site_supported_names = plugin_ref.sites_supported();
+                for site_supported_name in &site_supported_names {
+                    if cleaned_domains
+                        .iter()
+                        .any(|domain| domain == site_supported_name)
+                    {
+                        safe_hit = Some(plugin_ref);
+                        exact_match = true;
+                        break;
+                    }
+                }
+                if exact_match {
+                    break;
+                }
+                let mut unsafe_hit = false;
+                'domains: for domain in &cleaned_domains {
+                    for site_supported_name in &site_supported_names {
+                        if site_supported_name.starts_with(domain.as_str()) {
+                            hits.push(plugin_ref);
+                            unsafe_hit = true;
+                            break 'domains;
+                        }
+                    }
+                }
+                if unsafe_hit {
+                    continue;
+                }
+            }
+            if let Some(safe) = safe_hit {
+                hits.clear();
+                hits.push(safe);
+            }
+            if hits.is_empty() {
+                continue;
+            }
+            let entry = mapping.entry(maindomain).or_default();
+            for hit in hits {
+                if !entry.iter().any(|existing| existing.host() == hit.host()) {
+                    entry.push(hit);
+                }
+            }
+        }
+
+        let mut final_results: Vec<String> = Vec::new();
+        for maindomain_cleaned in &clean_order {
+            let Some(index) = clean_list.get(maindomain_cleaned).copied() else {
+                continue;
+            };
+            let mhost = &mut multi_host_support_list[index];
+            let Some(plugins) = mapping.get(maindomain_cleaned) else {
+                mhost.set_status(Some(
+                    MultihosterHostStatus::DeactivatedJdownloaderUnsupported,
+                ));
+                continue;
+            };
+            let mut best: Vec<&dyn HostPlugin> = Vec::new();
+            for plugin in plugins {
+                if plugin.is_offline_plugin() {
+                    continue;
+                }
+                if plugin.is_fallback_plugin() {
+                    continue;
+                }
+                if let Some(multi_host_plugin) = multi_host_plugin {
+                    if plugin.has_allow_handle() {
+                        let link = DownloadLink::new("", "", plugin.host());
+                        if !plugin.allow_handle(&link, multi_host_plugin) {
+                            continue;
+                        }
+                    }
+                }
+                best.push(*plugin);
+            }
+            if best.len() != 1 {
+                continue;
+            }
+            let host_is_working_according_to_multihost = matches!(
+                mhost.get_status(),
+                MultihosterHostStatus::Working | MultihosterHostStatus::WorkingUnstable
+            );
+            if !host_is_working_according_to_multihost {
+                continue;
+            }
+            let plugin_host = best[0].host();
+            if !final_results.contains(&plugin_host) {
+                final_results.push(plugin_host.clone());
+            }
+            mhost.domains.clear();
+            mhost.add_domain(&plugin_host);
+        }
+
+        if final_results.is_empty() {
+            self.remove_property(PROPERTY_MULTI_HOST_SUPPORT);
+            return None;
+        }
+        final_results.sort();
+        self.set_property(
+            PROPERTY_MULTI_HOST_SUPPORT,
+            Some(PropertyValue::StrList(final_results.clone())),
+        );
+        Some(final_results)
     }
 
     pub fn get_timestamp_in_server_context(timestamp: i64, server_time: i64, now_ms: i64) -> i64 {
@@ -1559,5 +1756,208 @@ mod tests {
         // 负数被 SizeFormatter 解析后同样被 setter 夹到 0。
         info.set_traffic_left_str("-2 GB");
         assert_eq!(info.get_traffic_left(), 0);
+    }
+
+    struct MultiHostTestPlugin {
+        descriptor: crate::engines::jdownloader::contract::HostPluginDescriptor,
+        sites: Vec<String>,
+        offline: bool,
+        fallback: bool,
+        has_allow: bool,
+        allow_ok: bool,
+    }
+
+    impl MultiHostTestPlugin {
+        fn new(host: &str, sites: &[&str]) -> Self {
+            Self {
+                descriptor: crate::engines::jdownloader::contract::HostPluginDescriptor {
+                    names: vec![host.to_string()],
+                    urls: vec![format!("https://{host}/.*")],
+                    interface_version: 2,
+                    revision: "1".to_string(),
+                },
+                sites: sites.iter().map(|site| site.to_string()).collect(),
+                offline: false,
+                fallback: false,
+                has_allow: false,
+                allow_ok: true,
+            }
+        }
+    }
+
+    impl HostPlugin for MultiHostTestPlugin {
+        fn descriptor(&self) -> &crate::engines::jdownloader::contract::HostPluginDescriptor {
+            &self.descriptor
+        }
+
+        fn sites_supported(&self) -> Vec<String> {
+            self.sites.clone()
+        }
+
+        fn is_offline_plugin(&self) -> bool {
+            self.offline
+        }
+
+        fn is_fallback_plugin(&self) -> bool {
+            self.fallback
+        }
+
+        fn has_allow_handle(&self) -> bool {
+            self.has_allow
+        }
+
+        fn allow_handle(&self, _link: &DownloadLink, _other: &dyn HostPlugin) -> bool {
+            self.allow_ok
+        }
+
+        fn request_file_information(
+            &self,
+            _link: &mut DownloadLink,
+        ) -> Result<
+            crate::engines::jdownloader::contract::AvailableStatus,
+            crate::engines::jdownloader::contract::PluginException,
+        > {
+            Ok(crate::engines::jdownloader::contract::AvailableStatus::True)
+        }
+
+        fn handle_free(
+            &self,
+            _link: &mut DownloadLink,
+        ) -> Result<(), crate::engines::jdownloader::contract::PluginException> {
+            Ok(())
+        }
+
+        fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+    }
+
+    fn multi_host_registry() -> crate::engines::jdownloader::contract::HostPluginRegistry {
+        use crate::engines::jdownloader::contract::HostPluginRegistry;
+        let mut registry = HostPluginRegistry::new();
+        registry.register(Box::new(MultiHostTestPlugin::new(
+            "rapidgator",
+            &["rapidgator.net", "rg.to"],
+        )));
+        registry.register(Box::new(MultiHostTestPlugin::new("mega", &["mega.nz"])));
+        registry.register(Box::new(MultiHostTestPlugin::new(
+            "mediafire",
+            &["mediafire.com"],
+        )));
+        registry.register(Box::new(MultiHostTestPlugin::new("dead", &["dead.com"])));
+        let mut blocked = MultiHostTestPlugin::new("blocked", &["blocked.com"]);
+        blocked.has_allow = true;
+        blocked.allow_ok = false;
+        registry.register(Box::new(blocked));
+        let mut offline = MultiHostTestPlugin::new("offline", &["offline.com"]);
+        offline.offline = true;
+        registry.register(Box::new(offline));
+        let mut fallback = MultiHostTestPlugin::new("fallback", &["fallback.com"]);
+        fallback.fallback = true;
+        registry.register(Box::new(fallback));
+        registry.register(Box::new(MultiHostTestPlugin::new("ambig1", &["ambig.com"])));
+        registry.register(Box::new(MultiHostTestPlugin::new("ambig2", &["ambig.net"])));
+        registry
+    }
+
+    #[test]
+    fn multi_host_support_v2_filters_and_rewrites_domains() {
+        use crate::engines::jdownloader::multi_host_host::MultiHostHost;
+        use crate::engines::jdownloader::plugin_finder::PluginFinder;
+        let registry = multi_host_registry();
+        let finder = PluginFinder::new(&registry);
+        let multi_plugin = MultiHostTestPlugin::new("multi", &["multi.example"]);
+        let mut info = AccountInfo::new();
+        info.set_multi_host_support(Some(vec!["old.example".to_string()]));
+        let mut mhosts = vec![
+            MultiHostHost::with_domain("rapidgator.net"),
+            MultiHostHost::with_domain(" Rapid Gator "),
+            MultiHostHost::with_domain("mega"),
+            MultiHostHost::with_domain("http://ignored"),
+            MultiHostHost::with_domain("filefactory"),
+            MultiHostHost::with_domain("blocked.com"),
+            MultiHostHost::with_domain("offline.com"),
+            MultiHostHost::with_domain("fallback.com"),
+            MultiHostHost::with_domain("ambig"),
+            MultiHostHost::with_domain("dead.com"),
+            MultiHostHost::with_domain("unknown.net"),
+            MultiHostHost::with_domain(" mediafire.com "),
+        ];
+        mhosts[9].set_status(Some(MultihosterHostStatus::DeactivatedMultihost));
+
+        let result = info.set_multi_host_support_v2(Some(&multi_plugin), &mut mhosts, &finder);
+        assert_eq!(
+            result,
+            Some(vec![
+                "mediafire".to_string(),
+                "mega".to_string(),
+                "rapidgator".to_string()
+            ])
+        );
+        assert_eq!(
+            info.get_multi_host_support(),
+            Some(
+                &[
+                    "mediafire".to_string(),
+                    "mega".to_string(),
+                    "rapidgator".to_string()
+                ][..]
+            )
+        );
+        // 同一条目里多个域名先清洗再匹配，命中后 domains 改写为规范插件 host。
+        assert_eq!(mhosts[0].get_domains(), &["rapidgator".to_string()]);
+        assert_eq!(mhosts[1].get_domains(), &["rapidgator".to_string()]);
+        assert_eq!(mhosts[2].get_domains(), &["mega".to_string()]);
+        assert_eq!(mhosts[3].get_domains(), &["http://ignored".to_string()]);
+        // 含黑名单短语（file）的域名被整体清洗丢弃，保持原条目不变。
+        assert_eq!(mhosts[4].get_domains(), &["filefactory".to_string()]);
+        // allowHandle/offline/fallback/多候选/非工作状态都不进入结果。
+        assert_eq!(mhosts[5].get_domains(), &["blocked.com".to_string()]);
+        assert_eq!(mhosts[8].get_domains(), &["ambig".to_string()]);
+        assert_eq!(mhosts[9].get_domains(), &["dead.com".to_string()]);
+        // 完全无插件命中的条目状态标记为 JDOWNLOADER_UNSUPPORTED。
+        assert_eq!(
+            mhosts[10].get_status(),
+            MultihosterHostStatus::DeactivatedJdownloaderUnsupported
+        );
+        assert_eq!(mhosts[11].get_domains(), &["mediafire".to_string()]);
+    }
+
+    #[test]
+    fn multi_host_support_v2_empty_or_all_filtered_removes_property_and_duplicate_last_wins() {
+        use crate::engines::jdownloader::multi_host_host::MultiHostHost;
+        use crate::engines::jdownloader::plugin_finder::PluginFinder;
+        let registry = multi_host_registry();
+        let finder = PluginFinder::new(&registry);
+        let mut info = AccountInfo::new();
+        info.set_multi_host_support(Some(vec!["old.example".to_string()]));
+        assert_eq!(
+            info.set_multi_host_support_from_strings(None, Some(&[]), &finder),
+            None
+        );
+        assert_eq!(info.get_multi_host_support(), None);
+
+        info.set_multi_host_support(Some(vec!["old.example".to_string()]));
+        let only_invalid = vec!["https://bad.example".to_string(), "  ".to_string()];
+        assert_eq!(
+            info.set_multi_host_support_from_strings(None, Some(&only_invalid), &finder),
+            None
+        );
+        assert_eq!(info.get_multi_host_support(), None);
+
+        // 同一 maindomain 重复出现时 HashMap.put 覆盖前一条索引，只处理最后一条。
+        let mut mhosts = vec![
+            MultiHostHost::with_domain("rapidgator.net"),
+            MultiHostHost::with_domain("rapidgator.net"),
+        ];
+        mhosts[1].set_status(Some(MultihosterHostStatus::DeactivatedMultihost));
+        assert_eq!(
+            info.set_multi_host_support_v2(None, &mut mhosts, &finder),
+            None
+        );
+        assert_eq!(
+            mhosts[0].get_domains(),
+            &["rapidgator.net".to_string()],
+            "被覆盖的较早条目不再参与结果写回"
+        );
+        assert_eq!(info.get_multi_host_support(), None);
     }
 }

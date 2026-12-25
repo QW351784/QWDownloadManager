@@ -590,6 +590,31 @@ pub trait HostPlugin {
         false
     }
 
+    /// 对应 `LazyHostPlugin.getSitesSupported()`：默认仅插件自身 host。
+    fn sites_supported(&self) -> Vec<String> {
+        vec![self.host().to_ascii_lowercase()]
+    }
+
+    /// 对应 `LazyHostPlugin.isOfflinePlugin()`。
+    fn is_offline_plugin(&self) -> bool {
+        false
+    }
+
+    /// 对应 `LazyHostPlugin.isFallbackPlugin()`。
+    fn is_fallback_plugin(&self) -> bool {
+        false
+    }
+
+    /// 对应 `LazyHostPlugin.isHasAllowHandle()`。
+    fn has_allow_handle(&self) -> bool {
+        false
+    }
+
+    /// 对应 `LazyHostPlugin.isHasRewrite()`。
+    fn has_rewrite(&self) -> bool {
+        false
+    }
+
     fn get_buy_premium_url(&self) -> String {
         String::new()
     }
@@ -616,7 +641,7 @@ pub trait HostPlugin {
 
     fn rewrite_host(&self, host: Option<&str>) -> Option<String> {
         match host {
-            Some(host) if host == self.host() => Some(self.host()),
+            Some(host) if host.eq_ignore_ascii_case(&self.host()) => Some(self.host()),
             _ => None,
         }
     }
@@ -734,6 +759,16 @@ impl HostPluginRegistry {
                 .any(|name| {
                     name.eq_ignore_ascii_case(&host) || plugin.host().eq_ignore_ascii_case(&host)
                 })
+                .then_some(plugin.as_ref())
+        })
+    }
+
+    /// 对应 `HostPluginController.get(host)` 的 host 精确匹配（忽略大小写，不做 `www.` 归一化）。
+    pub fn find_exact_host(&self, host: &str) -> Option<&dyn HostPlugin> {
+        self.plugins.iter().find_map(|plugin| {
+            plugin
+                .host()
+                .eq_ignore_ascii_case(host)
                 .then_some(plugin.as_ref())
         })
     }
