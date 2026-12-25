@@ -589,6 +589,33 @@ impl AccountInfo {
         Some(final_results)
     }
 
+    /// 对应 `AccountInfo.getMultiHostSupport2()`：把 `multiHostSupport` 字符串列表包装为
+    /// `MultiHostHost`（name 与 domains 均为该域名）；列表缺失/空返回 `None`。
+    pub fn get_multi_host_support2(&self) -> Option<Vec<MultiHostHost>> {
+        let domains = self.get_multi_host_support()?;
+        if domains.is_empty() {
+            return None;
+        }
+        Some(
+            domains
+                .iter()
+                .map(|domain| MultiHostHost::with_domain(domain))
+                .collect(),
+        )
+    }
+
+    /// 对应 `AccountInfo.getMultihostSupportedHost(String domain)`：按顺序找到第一个
+    /// `supportsDomain(domain)` 为真的条目；无列表或无匹配返回 `None`。
+    pub fn get_multihost_supported_host(&self, domain: &str) -> Option<MultiHostHost> {
+        let mhosts = self.get_multi_host_support2()?;
+        if mhosts.is_empty() {
+            return None;
+        }
+        mhosts
+            .into_iter()
+            .find(|mhost| mhost.supports_domain(Some(domain)))
+    }
+
     pub fn get_timestamp_in_server_context(timestamp: i64, server_time: i64, now_ms: i64) -> i64 {
         if server_time > 0 {
             timestamp + (now_ms - server_time)
@@ -1959,5 +1986,29 @@ mod tests {
             "被覆盖的较早条目不再参与结果写回"
         );
         assert_eq!(info.get_multi_host_support(), None);
+    }
+
+    #[test]
+    fn multi_host_support_2_wrapper_and_lookup_match_upstream() {
+        let mut info = AccountInfo::new();
+        assert!(info.get_multi_host_support2().is_none());
+        assert!(info.get_multihost_supported_host("rapidgator").is_none());
+
+        info.set_multi_host_support(Some(vec!["rapidgator".to_string(), "mega".to_string()]));
+        let mhosts = info.get_multi_host_support2().unwrap();
+        assert_eq!(mhosts.len(), 2);
+        assert_eq!(mhosts[0].get_name(), Some("rapidgator"));
+        assert_eq!(mhosts[0].get_domains(), &["rapidgator".to_string()]);
+        assert_eq!(mhosts[1].get_domains(), &["mega".to_string()]);
+
+        let found = info.get_multihost_supported_host("MEGA").unwrap();
+        assert_eq!(found.get_name(), Some("mega"));
+        assert_eq!(found.get_status(), MultihosterHostStatus::Working);
+        assert!(info.get_multihost_supported_host("unknown").is_none());
+
+        // 空列表经 get_multi_host_support 已返回 None，getMultiHostSupport2 同样 None。
+        info.set_multi_host_support(Some(Vec::new()));
+        assert!(info.get_multi_host_support2().is_none());
+        assert!(info.get_multihost_supported_host("rapidgator").is_none());
     }
 }

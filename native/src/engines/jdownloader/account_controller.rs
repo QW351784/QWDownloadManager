@@ -579,6 +579,11 @@ impl AccountController {
         self.list(None)
     }
 
+    /// 对应 `AccountController.getAllAccounts(String host)`：直接委托 `list(host)`。
+    pub fn get_all_accounts(&self, host: &str) -> Vec<&Account> {
+        self.list(Some(host))
+    }
+
     pub fn get_accounts_size(&self, host: &str) -> usize {
         self.accounts
             .iter()
