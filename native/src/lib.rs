@@ -3802,7 +3802,7 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         .lock()
         .map(|value| value.clone())
         .unwrap_or_default();
-    let mut proxy_controller = engines::jdownloader::ProxyController::new();
+    let proxy_controller = engines::jdownloader::ProxyController::new();
     if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&raw_options) {
         if let Some(proxy_value) = object.get("proxies").or_else(|| object.get("proxy")) {
             match parse_jdownloader_proxy_datas(proxy_value) {
