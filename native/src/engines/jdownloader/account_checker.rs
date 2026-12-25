@@ -14,6 +14,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::account::AccountInfo;
+use super::account_controller::{AccountController, AccountPluginFactory};
+use super::contract::current_time_millis;
 
 /// 对应 `AccountCheckerEvent.Types`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +214,18 @@ impl AccountChecker {
         }
     }
 
+    /// 对应上游单例 `AccountChecker.getInstance().check(...)` 实际调用的
+    /// `AccountController.getInstance().updateAccountInfo(account, force)`：
+    /// 通过共享控制器与插件工厂创建 `ControllerAccountCheckExecutor` 完成接线。
+    pub fn with_controller(
+        controller: Arc<Mutex<AccountController>>,
+        factory: Arc<dyn AccountPluginFactory>,
+    ) -> Self {
+        Self::new(Arc::new(ControllerAccountCheckExecutor::new(
+            controller, factory,
+        )))
+    }
+
     pub fn get_event_sender(&self) -> Vec<AccountCheckerEvent> {
         lock(&self.inner.state).events.clone()
     }
@@ -328,6 +342,38 @@ impl AccountChecker {
     /// 测试/诊断用：当前存活检查线程数。
     pub fn active_threads(&self) -> usize {
         lock(&self.inner.state).check_threads.len()
+    }
+}
+
+/// 对应 `AccountCheckJob.check()` 中 `AccountController.getInstance().updateAccountInfo(account, force)`：
+/// 检查线程通过 `Arc<Mutex<AccountController>>` 串行访问共享控制器，并用插件工厂按账号创建
+/// 上游 `plugin.getLazyP().newInstance(cl)` 对应实例。
+pub struct ControllerAccountCheckExecutor {
+    controller: Arc<Mutex<AccountController>>,
+    factory: Arc<dyn AccountPluginFactory>,
+}
+
+impl ControllerAccountCheckExecutor {
+    pub fn new(
+        controller: Arc<Mutex<AccountController>>,
+        factory: Arc<dyn AccountPluginFactory>,
+    ) -> Self {
+        Self {
+            controller,
+            factory,
+        }
+    }
+}
+
+impl AccountCheckExecutor for ControllerAccountCheckExecutor {
+    fn update_account_info(&self, account_id: u64, force: bool) -> Option<AccountInfo> {
+        let mut controller = lock(&self.controller);
+        controller.update_account_info_with_factory(
+            account_id,
+            force,
+            current_time_millis(),
+            self.factory.as_ref(),
+        )
     }
 }
 
@@ -549,5 +595,71 @@ mod tests {
             .unwrap();
         assert_eq!(info.get_traffic_left(), 2);
         wait_until(|| !checker.is_running() && checker.active_threads() == 0);
+    }
+
+    struct StaticAccountPlugin;
+
+    impl super::super::account_controller::AccountPlugin for StaticAccountPlugin {
+        fn validate_logins(
+            &mut self,
+            account: &mut super::super::account::Account,
+        ) -> Result<(), String> {
+            assert!(account.is_checking());
+            Ok(())
+        }
+
+        fn fetch_account_info(
+            &mut self,
+            _account: &mut super::super::account::Account,
+        ) -> Result<Option<AccountInfo>, String> {
+            let mut info = AccountInfo::new();
+            info.set_traffic_left(88);
+            Ok(Some(info))
+        }
+    }
+
+    struct StaticPluginFactory {
+        created: std::sync::atomic::AtomicUsize,
+    }
+
+    impl AccountPluginFactory for StaticPluginFactory {
+        fn create_plugin(
+            &self,
+            _account: &super::super::account::Account,
+        ) -> Result<Option<Box<dyn super::super::account_controller::AccountPlugin>>, String>
+        {
+            self.created.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(Box::new(StaticAccountPlugin)))
+        }
+    }
+
+    #[test]
+    fn with_controller_executor_wires_checker_into_account_controller() {
+        let mut account = super::super::account::Account::new("alice", "pw");
+        account.set_hoster(Some("example.com"));
+        let controller = Arc::new(Mutex::new(AccountController::new()));
+        let account_id = lock(&controller).add_account(account, true);
+        let factory = Arc::new(StaticPluginFactory {
+            created: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let checker = AccountChecker::with_controller(controller.clone(), factory.clone());
+        let job = checker
+            .check(account_id, Some("example.com"), true)
+            .unwrap();
+        let info = job
+            .wait_checked_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.get_traffic_left(), 88);
+        assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+        wait_until(|| !checker.is_running() && checker.active_threads() == 0);
+        let controller = lock(&controller);
+        let account = controller.get_account(account_id).unwrap();
+        assert!(!account.is_checking());
+        assert_eq!(account.get_error(), None);
+        assert_eq!(account.last_update_time() > 0, true);
+        assert_eq!(account.get_account_info().unwrap().get_traffic_left(), 88);
+        assert!(controller.get_events().iter().any(|event| event.event_type
+            == super::super::account_controller::AccountControllerEventType::AccountChecked));
     }
 }

@@ -2,10 +2,11 @@
 //! 账号注册表去重/合并、已启用/有效/临时禁用/多主机账号查询、账号检查前置判定、
 //! 多主机支持映射维护与 premium 升降级/续期事件。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植（依赖具体 host 插件/Browser/GUI/CheckerThread）：具体插件的 validateLogins/fetchAccountInfo
-//! 实现、插件实例查找与 Browser/验证码生命周期、AccountChecker 线程调度、
-//! AccountSettings 自动刷新/延迟落盘定时器/账号导入导出文件、PluginFinder 多主机白名单重写、
-//! Swing 事件分发；`updateAccountInfo` 的账号状态机与 `AccountPlugin` 调用顺序已移植。
+//! 未移植（依赖具体 host 插件/Browser/GUI）：具体插件的 validateLogins/fetchAccountInfo
+//! 实现、Browser/验证码生命周期、AccountSettings 自动刷新/延迟落盘定时器/账号导入导出文件、
+//! PluginFinder 多主机白名单重写、Swing 事件分发；`updateAccountInfo` 的账号状态机与
+//! `AccountPlugin` 调用顺序（含 `AccountPluginFactory` 插件实例化失败分支及 ERROR 属性事件）
+//! 已移植，`ControllerAccountCheckExecutor` 完成 `AccountChecker` 到共享控制器的线程安全接线。
 //! 账号表持久化 DTO（`AccountData`）与 `AccountController.save/loadAccounts` 的 JSON 表
 //! 已在 `account_data.rs` 与下方 `save_accounts/load_accounts/from_accounts_json` 移植。
 
@@ -163,6 +164,12 @@ pub trait AccountPlugin {
 
     fn fetch_account_info(&mut self, account: &mut Account) -> Result<Option<AccountInfo>, String>;
 
+    /// 对应 `plugin.validateLastChallengeResponse()`：默认无操作。
+    fn validate_last_challenge_response(&mut self, _account: &mut Account) {}
+
+    /// 对应 `plugin.invalidateLastChallengeResponse()`：finally 中调用，默认无操作。
+    fn invalidate_last_challenge_response(&mut self, _account: &mut Account) {}
+
     /// 对应 `plugin.handleAccountException(account, logger, e)`：默认把账号标为 PluginError。
     fn handle_account_exception(
         &mut self,
@@ -179,6 +186,20 @@ pub trait AccountPlugin {
         );
         account.get_account_info().cloned()
     }
+}
+
+/// 对应 `account.getPlugin().getLazyP().newInstance(cl)`：
+/// 返回 `Ok(None)` 对应插件实例为 null，`Err(msg)` 对应实例化抛异常（写 PluginError 及异常文本）。
+pub trait AccountPluginFactory: Send + Sync {
+    fn create_plugin(&self, account: &Account) -> Result<Option<Box<dyn AccountPlugin>>, String>;
+}
+
+/// `begin_account_update` 的结果：区分无账号/无插件/前置跳过/进入插件检查。
+enum AccountUpdateStart {
+    NoAccount,
+    NoPlugin,
+    Skipped(Option<AccountError>),
+    NeedsCheck(Option<AccountError>),
 }
 
 /// 对应 `jd.controlling.AccountController` 的无插件/无 Swing 同步状态机。
@@ -559,33 +580,128 @@ impl AccountController {
     /// 对应 `AccountController.updateAccountInfo(Account, forceupdate)` 的插件调用主体：
     /// 前置判定复刻（无插件直接返回、未强制时按过期/无效/刷新超时跳过）；通过后清空错误、
     /// 先重置 AccountInfo（lastValidUntil=validUntil、expired=false、validUntil=-1）再调用
-    /// 插件 `validateLogins`/`fetchAccountInfo`，回写 info/updateTime、校验 invalid/expired/
-    /// 临时禁用解除，最后无论成功失败都清 checking 并触发 ACCOUNT_CHECKED + 升降级检查。
-    /// 插件实例创建/Browser 生命周期/classloader 与异常逻辑由实现 `AccountPlugin` 的上层承接。
-    pub fn update_account_info<P: AccountPlugin>(
+    /// 插件 `validateLogins`/`fetchAccountInfo`/`validateLastChallengeResponse`，回写
+    /// info/updateTime、校验 invalid/expired/临时禁用解除，finally 调
+    /// `invalidateLastChallengeResponse` 后清 checking，触发 ACCOUNT_CHECKED、升降级检查，
+    /// 若错误变化再广播 ERROR 属性事件。
+    pub fn update_account_info(
         &mut self,
         account_id: u64,
         force_update: bool,
         now_ms: i64,
-        plugin: &mut P,
+        plugin: &mut dyn AccountPlugin,
     ) -> Option<AccountInfo> {
+        let error_before = match self.begin_account_update(account_id, force_update, now_ms) {
+            AccountUpdateStart::NoAccount => return None,
+            AccountUpdateStart::NoPlugin => {
+                return self
+                    .get_account(account_id)
+                    .and_then(|account| account.get_account_info().cloned());
+            }
+            AccountUpdateStart::Skipped(error_before) => {
+                self.finalize_account_update(account_id, error_before, now_ms);
+                return self
+                    .get_account(account_id)
+                    .and_then(|account| account.get_account_info().cloned());
+            }
+            AccountUpdateStart::NeedsCheck(error_before) => error_before,
+        };
+        self.run_account_plugin_update(account_id, now_ms, plugin, error_before)
+    }
+
+    /// 对应完整上游 `updateAccountInfo` 中 `getLazyP().newInstance(cl)` 的插件实例化分支：
+    /// 实例为 null 或实例化抛异常时写 `PLUGIN_ERROR`（异常分支写异常文本）、走 finally 收尾并返回 None。
+    pub fn update_account_info_with_factory(
+        &mut self,
+        account_id: u64,
+        force_update: bool,
+        now_ms: i64,
+        factory: &dyn AccountPluginFactory,
+    ) -> Option<AccountInfo> {
+        let error_before = match self.begin_account_update(account_id, force_update, now_ms) {
+            AccountUpdateStart::NoAccount => return None,
+            AccountUpdateStart::NoPlugin => {
+                return self
+                    .get_account(account_id)
+                    .and_then(|account| account.get_account_info().cloned());
+            }
+            AccountUpdateStart::Skipped(error_before) => {
+                self.finalize_account_update(account_id, error_before, now_ms);
+                return self
+                    .get_account(account_id)
+                    .and_then(|account| account.get_account_info().cloned());
+            }
+            AccountUpdateStart::NeedsCheck(error_before) => error_before,
+        };
+        let created = self
+            .get_account(account_id)
+            .map(|account| factory.create_plugin(account))
+            .unwrap_or(Ok(None));
+        match created {
+            Ok(Some(mut plugin)) => {
+                self.run_account_plugin_update(account_id, now_ms, plugin.as_mut(), error_before)
+            }
+            Ok(None) => {
+                if let Some(account) = self.get_account_mut(account_id) {
+                    account.set_error(Some(AccountError::PluginError), -1, None, true, now_ms);
+                    account.set_checking(false);
+                }
+                self.finalize_account_update(account_id, error_before, now_ms);
+                None
+            }
+            Err(message) => {
+                if let Some(account) = self.get_account_mut(account_id) {
+                    account.set_error(
+                        Some(AccountError::PluginError),
+                        -1,
+                        Some(&message),
+                        true,
+                        now_ms,
+                    );
+                    account.set_checking(false);
+                }
+                self.finalize_account_update(account_id, error_before, now_ms);
+                None
+            }
+        }
+    }
+
+    /// 对应 `setChecking(true)` + 非强制刷新前置判定；`Skipped` 时已清 checking，
+    /// 由调用方走统一的 finally 收尾。
+    fn begin_account_update(
+        &mut self,
+        account_id: u64,
+        force_update: bool,
+        now_ms: i64,
+    ) -> AccountUpdateStart {
         let Some(account) = self.get_account_mut(account_id) else {
-            return None;
+            return AccountUpdateStart::NoAccount;
         };
         if !account.has_plugin() {
-            return account.get_account_info().cloned();
+            return AccountUpdateStart::NoPlugin;
         }
+        let error_before = account.get_error();
         // 上游 setChecking(true) 在预检查之前；预检查提前 return 也会走 finally 广播
         // ACCOUNT_CHECKED 并执行升降级检查。
         account.set_checking(true);
         let precheck = update_account_info_precheck(account, force_update, now_ms);
         if precheck != AccountUpdatePrecheck::NeedsCheck {
             account.set_checking(false);
-            self.on_account_checked(account_id, now_ms);
-            return self
-                .get_account(account_id)
-                .and_then(|account| account.get_account_info().cloned());
+            return AccountUpdateStart::Skipped(error_before);
         }
+        AccountUpdateStart::NeedsCheck(error_before)
+    }
+
+    fn run_account_plugin_update(
+        &mut self,
+        account_id: u64,
+        now_ms: i64,
+        plugin: &mut dyn AccountPlugin,
+        error_before: Option<AccountError>,
+    ) -> Option<AccountInfo> {
+        let Some(account) = self.get_account_mut(account_id) else {
+            return None;
+        };
         let mut returned: Option<Option<AccountInfo>> = None;
         // 对应 plugin.init() 后的 account.setError(null, -1, null)。
         account.set_error(None, -1, None, true, now_ms);
@@ -599,9 +715,9 @@ impl AccountController {
         let fetched = validated.and_then(|_| plugin.fetch_account_info(account));
         match fetched {
             Ok(info) => {
-                let fetched = info;
+                plugin.validate_last_challenge_response(account);
+                account.set_account_info(info.clone());
                 account.set_update_time(now_ms);
-                account.set_account_info(fetched.clone());
                 if !account.is_valid() {
                     account.set_error(Some(AccountError::Invalid), -1, None, true, now_ms);
                 } else {
@@ -617,7 +733,7 @@ impl AccountController {
                         account.set_temp_disabled(false, now_ms);
                     }
                 }
-                returned = Some(fetched);
+                returned = Some(info);
             }
             Err(message) => {
                 // 上游 validateLogins/fetchAccountInfo 的 finally 仍写入 updateTime。
@@ -625,12 +741,36 @@ impl AccountController {
                 returned = Some(plugin.handle_account_exception(account, &message, now_ms));
             }
         }
+        // 对应插件最内层 finally 的 invalidateLastChallengeResponse（clean/logger close 无状态）。
+        plugin.invalidate_last_challenge_response(account);
         account.set_checking(false);
-        self.on_account_checked(account_id, now_ms);
+        self.finalize_account_update(account_id, error_before, now_ms);
         returned.unwrap_or_else(|| {
             self.get_account(account_id)
                 .and_then(|account| account.get_account_info().cloned())
         })
+    }
+
+    /// 对应 `updateAccountInfo` 外层 finally：清 checking 后的 ACCOUNT_CHECKED、
+    /// checkAccountUpOrDowngrade，以及错误状态变化时的 ERROR 属性事件。
+    fn finalize_account_update(
+        &mut self,
+        account_id: u64,
+        error_before: Option<AccountError>,
+        now_ms: i64,
+    ) {
+        let error_now = self
+            .get_account(account_id)
+            .and_then(|account| account.get_error());
+        self.on_account_checked(account_id, now_ms);
+        if error_before != error_now {
+            self.push_event(AccountControllerEvent {
+                event_type: AccountControllerEventType::AccountPropertyUpdate,
+                account_id,
+                property: Some(AccountProperty::Error),
+                up_or_downgrade: None,
+            });
+        }
     }
 
     pub fn on_account_checked(
@@ -1123,6 +1263,229 @@ mod tests {
         assert!(AccountController::from_accounts_json("{bad json").is_err());
     }
 
+    #[derive(Default)]
+    struct PluginHookCounters {
+        validate: std::sync::atomic::AtomicUsize,
+        fetch: std::sync::atomic::AtomicUsize,
+        challenge_validated: std::sync::atomic::AtomicUsize,
+        challenge_invalidated: std::sync::atomic::AtomicUsize,
+    }
+
+    struct HookRecordingPlugin {
+        counters: std::sync::Arc<PluginHookCounters>,
+        info: AccountInfo,
+        fail_message: Option<String>,
+    }
+
+    impl AccountPlugin for HookRecordingPlugin {
+        fn validate_logins(&mut self, account: &mut Account) -> Result<(), String> {
+            self.counters
+                .validate
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(account.is_checking());
+            match &self.fail_message {
+                Some(message) => Err(message.clone()),
+                None => Ok(()),
+            }
+        }
+
+        fn fetch_account_info(
+            &mut self,
+            _account: &mut Account,
+        ) -> Result<Option<AccountInfo>, String> {
+            self.counters
+                .fetch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(self.info.clone()))
+        }
+
+        fn validate_last_challenge_response(&mut self, _account: &mut Account) {
+            self.counters
+                .challenge_validated
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn invalidate_last_challenge_response(&mut self, _account: &mut Account) {
+            self.counters
+                .challenge_invalidated
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    enum TestFactoryOutcome {
+        Missing,
+        Fail(String),
+        Plugin {
+            info: AccountInfo,
+            fail_message: Option<String>,
+        },
+    }
+
+    struct TestAccountPluginFactory {
+        outcome: TestFactoryOutcome,
+        calls: std::sync::atomic::AtomicUsize,
+        counters: std::sync::Arc<PluginHookCounters>,
+    }
+
+    impl TestAccountPluginFactory {
+        fn new(outcome: TestFactoryOutcome) -> Self {
+            Self {
+                outcome,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                counters: std::sync::Arc::new(PluginHookCounters::default()),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl AccountPluginFactory for TestAccountPluginFactory {
+        fn create_plugin(
+            &self,
+            _account: &Account,
+        ) -> Result<Option<Box<dyn AccountPlugin>>, String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match &self.outcome {
+                TestFactoryOutcome::Missing => Ok(None),
+                TestFactoryOutcome::Fail(message) => Err(message.clone()),
+                TestFactoryOutcome::Plugin { info, fail_message } => {
+                    Ok(Some(Box::new(HookRecordingPlugin {
+                        counters: self.counters.clone(),
+                        info: info.clone(),
+                        fail_message: fail_message.clone(),
+                    })))
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn update_account_info_factory_instantiates_plugins_and_handles_missing_or_error() {
+        let now = 2_000_000_000_000i64;
+        let mut controller = AccountController::new();
+        let account = account_with_host("factory", "pw", "example.com");
+        let id = controller.add_account(account, true);
+
+        // 成功实例化：走完整状态机与 challenge 校验/失效钩子，返回账号检查结果。
+        let mut info = AccountInfo::new();
+        info.set_traffic_left(321);
+        let factory = TestAccountPluginFactory::new(TestFactoryOutcome::Plugin {
+            info: info.clone(),
+            fail_message: None,
+        });
+        let returned = controller
+            .update_account_info_with_factory(id, true, now, &factory)
+            .unwrap();
+        assert_eq!(returned.get_traffic_left(), 321);
+        assert_eq!(factory.calls(), 1);
+        assert_eq!(
+            factory
+                .counters
+                .validate
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            factory
+                .counters
+                .fetch
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            factory
+                .counters
+                .challenge_validated
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            factory
+                .counters
+                .challenge_invalidated
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert!(!controller.get_account(id).unwrap().is_checking());
+
+        // 未强制且刷新超时未到：不实例化插件，预检查提前收尾但仍发 ACCOUNT_CHECKED。
+        let skipped = controller
+            .update_account_info_with_factory(id, false, now + 1_000, &factory)
+            .unwrap();
+        assert_eq!(skipped.get_traffic_left(), 321);
+        assert_eq!(factory.calls(), 1);
+        assert_eq!(
+            controller.get_events().last().unwrap().event_type,
+            AccountControllerEventType::AccountChecked
+        );
+
+        // 插件实例为 null：PLUGIN_ERROR、无异常文本，返回 None，finally 广播检查与 ERROR 事件。
+        let missing_account = account_with_host("missing", "pw", "example.com");
+        let missing_id = controller.add_account(missing_account, true);
+        let missing_factory = TestAccountPluginFactory::new(TestFactoryOutcome::Missing);
+        assert!(controller
+            .update_account_info_with_factory(missing_id, true, now, &missing_factory)
+            .is_none());
+        let missing = controller.get_account(missing_id).unwrap();
+        assert_eq!(missing.get_error(), Some(AccountError::PluginError));
+        assert_eq!(missing.get_error_string(), None);
+        assert!(!missing.is_checking());
+        let events = controller.get_events();
+        assert_eq!(
+            events[events.len() - 2].event_type,
+            AccountControllerEventType::AccountChecked
+        );
+        assert_eq!(
+            events.last().unwrap().event_type,
+            AccountControllerEventType::AccountPropertyUpdate
+        );
+
+        // 实例化抛异常：写 PLUGIN_ERROR 与异常文本，返回 None。
+        let error_account = account_with_host("error", "pw", "example.com");
+        let error_id = controller.add_account(error_account, true);
+        let fail_factory = TestAccountPluginFactory::new(TestFactoryOutcome::Fail(
+            "class init failed".to_string(),
+        ));
+        assert!(controller
+            .update_account_info_with_factory(error_id, true, now, &fail_factory)
+            .is_none());
+        let failed = controller.get_account(error_id).unwrap();
+        assert_eq!(failed.get_error(), Some(AccountError::PluginError));
+        assert_eq!(failed.get_error_string(), Some("class init failed"));
+        assert!(!failed.is_checking());
+
+        // 插件执行抛异常：finally 仍调用 invalidateLastChallengeResponse 并转 PluginError。
+        let failing_account = account_with_host("failing", "pw", "example.com");
+        let failing_id = controller.add_account(failing_account, true);
+        let failing_factory = TestAccountPluginFactory::new(TestFactoryOutcome::Plugin {
+            info: AccountInfo::new(),
+            fail_message: Some("login failed".to_string()),
+        });
+        assert!(controller
+            .update_account_info_with_factory(failing_id, true, now, &failing_factory)
+            .is_none());
+        assert_eq!(
+            failing_factory
+                .counters
+                .challenge_validated
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            failing_factory
+                .counters
+                .challenge_invalidated
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            controller.get_account(failing_id).unwrap().get_error(),
+            Some(AccountError::PluginError)
+        );
+    }
+
     struct ScriptedAccountPlugin {
         validate_calls: u32,
         fetch_calls: u32,
@@ -1270,10 +1633,18 @@ mod tests {
         assert_eq!(account.get_error_string(), Some("login failed"));
         assert_eq!(account.last_update_time(), now);
         assert_eq!(account.get_last_valid_timestamp(), -1);
+        let events = controller.get_events();
         assert_eq!(
-            controller.get_events().last().unwrap().event_type,
+            events[events.len() - 2].event_type,
             AccountControllerEventType::AccountChecked
         );
+        // 上游 finally 在 ACCOUNT_CHECKED 后因 errorBefore != errorNow 广播 ERROR 属性变化。
+        let error_event = events.last().unwrap();
+        assert_eq!(
+            error_event.event_type,
+            AccountControllerEventType::AccountPropertyUpdate
+        );
+        assert_eq!(error_event.property, Some(AccountProperty::Error));
 
         // 过期账号：先记录 lastValidTimestamp，再标 Expired。
         let expired_account = account_with_host("carol", "pw", "example.com");
