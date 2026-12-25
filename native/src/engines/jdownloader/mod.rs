@@ -28,6 +28,7 @@ pub mod plugin;
 pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
+pub mod size_formatter;
 
 pub use account::{
     get_list_of_cookie_storables, get_list_of_cookie_storables_without_anti_ddos,
@@ -60,6 +61,10 @@ pub use account_settings::{
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
+pub use size_formatter::{
+    get_best_unit, get_bigger_unit, get_size, get_size_with_kibi, get_size_with_options,
+    get_smaller_unit, SizeUnit,
+};
 
 pub use contract::{
     current_time_millis, link_status, AccountView, AvailableStatus, DownloadLink, Feature,

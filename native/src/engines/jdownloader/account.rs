@@ -279,6 +279,12 @@ impl AccountInfo {
         self.account_traffic_left = value.max(0);
     }
 
+    /// 对应 `setTrafficLeft(String freeTraffic)`：`SizeFormatter.getSize(freeTraffic, true, true)`。
+    pub fn set_traffic_left_str(&mut self, value: &str) {
+        let size = super::size_formatter::get_size_with_options(value, true, true);
+        self.set_traffic_left(size);
+    }
+
     pub fn set_unlimited_traffic(&mut self) {
         self.account_traffic_left = -1;
     }
@@ -291,8 +297,20 @@ impl AccountInfo {
         self.account_traffic_max = value.max(0);
     }
 
+    /// 对应 `setTrafficMax(String trafficMax)`。
+    pub fn set_traffic_max_str(&mut self, value: &str) {
+        let size = super::size_formatter::get_size_with_options(value, true, true);
+        self.set_traffic_max(size);
+    }
+
     pub fn set_used_space(&mut self, value: i64) {
         self.account_used_space = value.max(0);
+    }
+
+    /// 对应 `setUsedSpace(String string)`。
+    pub fn set_used_space_str(&mut self, value: &str) {
+        let size = super::size_formatter::get_size_with_options(value, true, true);
+        self.set_used_space(size);
     }
 
     /// 对应 `setValidUntil(long, Browser)`：`validuntil == -1` 表示永不过期；
@@ -1515,5 +1533,31 @@ mod tests {
             now,
         );
         assert_eq!(explicit.get_tmp_disabled_timeout(), now + now + offset);
+    }
+
+    #[test]
+    fn account_info_string_size_setters_use_size_formatter() {
+        let mut info = AccountInfo::new();
+        info.set_traffic_left_str("1.5 GB");
+        assert_eq!(info.get_traffic_left(), 1_610_612_736);
+        info.set_traffic_left_str("0.5 GB");
+        assert_eq!(info.get_traffic_left(), 536_870_912);
+        info.set_traffic_max_str("2 GB");
+        assert_eq!(info.get_traffic_max(), 2 * 1_073_741_824);
+        assert_eq!(info.get_traffic_max(), 2 * 1_073_741_824);
+        info.set_used_space_str("512 MB");
+        assert_eq!(info.get_used_space(), 536_870_912);
+
+        // SizeFormatter 解析失败返回 -1，setter 的 Math.max(0, size) 落到 0。
+        info.set_traffic_left_str("unknown");
+        assert_eq!(info.get_traffic_left(), 0);
+        info.set_traffic_max_str("n/a");
+        assert_eq!(info.get_traffic_max(), 0);
+        info.set_used_space_str("");
+        assert_eq!(info.get_used_space(), 0);
+
+        // 负数被 SizeFormatter 解析后同样被 setter 夹到 0。
+        info.set_traffic_left_str("-2 GB");
+        assert_eq!(info.get_traffic_left(), 0);
     }
 }
