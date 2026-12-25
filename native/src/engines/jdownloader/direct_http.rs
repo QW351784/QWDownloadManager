@@ -180,6 +180,7 @@ pub struct DirectHttp {
     descriptor: HostPluginDescriptor,
     ssl_trust_all: bool,
     custom_download_url: Option<String>,
+    use_original_last_modified: bool,
 }
 
 impl Default for DirectHttp {
@@ -308,7 +309,18 @@ impl DirectHttp {
             },
             ssl_trust_all,
             custom_download_url: None,
+            use_original_last_modified: false,
         }
+    }
+
+    /// 对应 `GeneralSettings.isUseOriginalLastModified()`（默认 false）：
+    /// 下载完成重命名后用源文件 Last-Modified/DownloadLink 时间戳写回本地文件 mtime。
+    pub fn set_use_original_last_modified(&mut self, value: bool) {
+        self.use_original_last_modified = value;
+    }
+
+    pub fn is_use_original_last_modified(&self) -> bool {
+        self.use_original_last_modified
     }
 
     /// 对应 `isSSLTrustALL()`；配置层可写入 `SSLTRUSTALL`（默认 true）。

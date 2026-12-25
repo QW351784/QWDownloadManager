@@ -3803,6 +3803,8 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         .map(|value| value.clone())
         .unwrap_or_default();
     let proxy_controller = engines::jdownloader::ProxyController::new();
+    let mut use_original_last_modified = false;
+    let mut last_modified_timestamp: Option<i64> = None;
     if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&raw_options) {
         if let Some(proxy_value) = object.get("proxies").or_else(|| object.get("proxy")) {
             match parse_jdownloader_proxy_datas(proxy_value) {
@@ -3868,6 +3870,25 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
                 link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str(request_type));
             }
         }
+        if let Some(value) = object
+            .get("useOriginalLastModified")
+            .and_then(|value| value.as_bool())
+        {
+            use_original_last_modified = value;
+        }
+        if let Some(value) = object.get("lastModifiedTimestamp") {
+            let parsed = value.as_i64().or_else(|| {
+                value
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<i64>().ok())
+            });
+            if let Some(timestamp) = parsed {
+                last_modified_timestamp = Some(timestamp);
+            }
+        }
+    }
+    if let Some(timestamp) = last_modified_timestamp {
+        link.set_last_modified_timestamp(timestamp);
     }
 
     let output_path = PathBuf::from(&t.dir).join(&t.name);
@@ -3909,6 +3930,7 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             }
         };
         let mut plugin = DirectHttp::default();
+        plugin.set_use_original_last_modified(use_original_last_modified);
         let attempt = plugin.handle_free_multi_with_observer(
             &mut link,
             &probe_transport,
@@ -7327,6 +7349,103 @@ mod tests {
     }
 
     #[test]
+    fn end_to_end_jdownloader_applies_original_last_modified_mtime() {
+        let body: Vec<u8> = (0..(48 * 1024u32)).map(|i| (i % 211) as u8).collect();
+        let (origin_url, stop_origin, origin_thread) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-jd-mtime-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let header_time = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+
+        // 1) 仅开启 useOriginalLastModified：写回 Last-Modified 头。
+        let id = eng.add(
+            &format!("{origin_url}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file-header.bin",
+            1,
+            "http",
+            "jdownloader",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        *task.options.lock().unwrap() = serde_json::json!({
+            "useOriginalLastModified": true
+        })
+        .to_string();
+        run_jdownloader_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        assert_eq!(status, 3, "jdownloader mtime task failed: {error}");
+        assert_eq!(
+            std::fs::read(download_dir.join("file-header.bin")).unwrap(),
+            body
+        );
+        assert_eq!(
+            std::fs::metadata(download_dir.join("file-header.bin"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            header_time
+        );
+
+        // 2) DownloadLink.lastModifiedTimestamp 优先于响应头。
+        let id = eng.add(
+            &format!("{origin_url}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file-link-ts.bin",
+            1,
+            "http",
+            "jdownloader",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        *task.options.lock().unwrap() = serde_json::json!({
+            "useOriginalLastModified": true,
+            "lastModifiedTimestamp": 1700000000000i64
+        })
+        .to_string();
+        run_jdownloader_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        assert_eq!(status, 3, "jdownloader link timestamp task failed: {error}");
+        assert_eq!(
+            std::fs::metadata(download_dir.join("file-link-ts.bin"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+        );
+
+        // 3) 默认不开启时写当前时间（不使用 2015 头）。
+        let id = eng.add(
+            &format!("{origin_url}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file-current.bin",
+            1,
+            "http",
+            "jdownloader",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        run_jdownloader_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        assert_eq!(status, 3, "jdownloader default mtime task failed: {error}");
+        stop_origin.store(true, Ordering::Relaxed);
+        let _ = origin_thread.join();
+        let modified = std::fs::metadata(download_dir.join("file-current.bin"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(modified > header_time);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn end_to_end_jdownloader_proxy_rotation_bans_dead_and_407_proxies() {
         let body: Vec<u8> = (0..(128 * 1024u32)).map(|i| (i % 239) as u8).collect();
         let (live_url, stop_live, live_thread) = spawn_range_test_server(body.clone(), None);
@@ -8756,11 +8875,15 @@ mod tests {
                         let slice = body[start..=end].to_vec();
                         let len = slice.len();
                         let status = if partial { 206 } else { 200 };
-                        let mut headers = vec![tiny_http::Header::from_bytes(
-                            &b"Accept-Ranges"[..],
-                            &b"bytes"[..],
-                        )
-                        .unwrap()];
+                        let mut headers = vec![
+                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                                .unwrap(),
+                            tiny_http::Header::from_bytes(
+                                &b"Last-Modified"[..],
+                                &b"Wed, 21 Oct 2015 07:28:00 GMT"[..],
+                            )
+                            .unwrap(),
+                        ];
                         if partial {
                             headers.push(
                                 tiny_http::Header::from_bytes(

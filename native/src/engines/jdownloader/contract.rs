@@ -249,6 +249,7 @@ pub struct DownloadLink {
     pub verified_file_size: i64,
     pub download_current: i64,
     pub download_current_raw: i64,
+    pub last_modified_timestamp: i64,
     pub chunks_progress: Option<Vec<i64>>,
     pub hash_info: Option<HashInfo>,
     pub hash_result: Option<HashResult>,
@@ -271,6 +272,7 @@ impl DownloadLink {
             verified_file_size: -1,
             download_current: 0,
             download_current_raw: 0,
+            last_modified_timestamp: -1,
             chunks_progress: None,
             hash_info: None,
             hash_result: None,
@@ -308,6 +310,15 @@ impl DownloadLink {
 
     pub fn set_download_current_raw(&mut self, value: i64) {
         self.download_current_raw = value;
+    }
+
+    /// 对应 `DownloadLink.getLastModifiedTimestamp()`：服务器/插件已知的源文件修改时间（毫秒），-1 表示未知。
+    pub fn get_last_modified_timestamp(&self) -> i64 {
+        self.last_modified_timestamp
+    }
+
+    pub fn set_last_modified_timestamp(&mut self, value: i64) {
+        self.last_modified_timestamp = value;
     }
 
     pub fn get_chunks_progress(&self) -> Option<&[i64]> {

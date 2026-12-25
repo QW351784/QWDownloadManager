@@ -108,8 +108,9 @@ pub use chunk::{
 pub use bytes_map::{BytesMapError, FileBytesMap, FileBytesMapView};
 
 pub use download_executor::{
-    DownloadObserver, DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport,
-    HandleFreeOutcome, NoopDownloadObserver, ReqwestDownloadTransport,
+    get_last_modified_date, DownloadObserver, DownloadRequest, DownloadResponse,
+    DownloadResponseHead, DownloadTransport, HandleFreeOutcome, NoopDownloadObserver,
+    ReqwestDownloadTransport,
 };
 
 pub use chunk_strategy::{

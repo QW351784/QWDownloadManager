@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::chunk::{check_opened_chunk_response, ChunkRange, ChunkValidationOutcome};
 use super::chunk_worker::ChunkObserver;
@@ -223,7 +224,51 @@ impl DownloadTransport for ReqwestDownloadTransport {
     }
 }
 
+/// 对应 `HTTPDownloader.getLastModifiedDate(Downloadable, URLConnectionAdapter)`：
+/// 优先取 `DownloadLink.lastModifiedTimestamp`（非 -1），否则解析响应头 `Last-Modified`。
+pub fn get_last_modified_date(
+    downloadable: &DownloadLink,
+    response_head: Option<&DownloadResponseHead>,
+) -> Option<SystemTime> {
+    let timestamp = downloadable.get_last_modified_timestamp();
+    if timestamp >= 0 {
+        return UNIX_EPOCH.checked_add(Duration::from_millis(timestamp as u64));
+    }
+    response_head
+        .and_then(|head| head.header_first("last-modified"))
+        .and_then(|value| httpdate::parse_http_date(value.trim()).ok())
+}
+
 impl DirectHttp {
+    /// 对应 `HTTPDownloader.finalizeDownload`：把 `.part` 重命名为成品并按设置写回 mtime。
+    /// `useOriginalLastModified=true` 且有源时间时写源时间，否则写当前时间；设置 mtime 失败只忽略。
+    fn finalize_download(
+        &self,
+        link: &DownloadLink,
+        part_path: &Path,
+        output_path: &Path,
+        response_head: Option<&DownloadResponseHead>,
+    ) -> Result<(), PluginException> {
+        if output_path.exists() {
+            let _ = fs::remove_file(output_path);
+        }
+        if let Err(error) = fs::rename(part_path, output_path) {
+            return Err(PluginException::with_message(
+                link_status::ERROR_FATAL,
+                format!("rename failed: {error}"),
+            ));
+        }
+        let original = self
+            .is_use_original_last_modified()
+            .then(|| get_last_modified_date(link, response_head))
+            .flatten();
+        let modified = original
+            .map(filetime::FileTime::from_system_time)
+            .unwrap_or_else(filetime::FileTime::now);
+        let _ = filetime::set_file_mtime(output_path, modified);
+        Ok(())
+    }
+
     /// 下载连接打开时的 HTTP 认证兜底：若 401 响应带 Digest（优先）或 Basic challenge 且
     /// 能解析到凭据，生成对应 `Authorization` 写入会话并重开一次连接；探测阶段已缓存会话
     /// 时正常不会走到这里，用于 nonce/签名过期等下载期才挑战的场景。
@@ -644,6 +689,7 @@ impl DirectHttp {
                 if let Some(kind) = download_transport.peek_proxy_failure() {
                     return Err(proxy_failure_exception(kind));
                 }
+                let initial_head = initial_response.head.clone();
                 let initial_status = initial_response.head.status;
                 let initial_code = initial_status.unwrap_or(0);
                 let initial_length = initial_response.head.content_length();
@@ -810,15 +856,7 @@ impl DirectHttp {
                 );
                 if outcome.completed {
                     self.verify_download_hash(link, &part_path)?;
-                    if output_path.exists() {
-                        let _ = fs::remove_file(output_path);
-                    }
-                    if let Err(error) = fs::rename(&part_path, output_path) {
-                        return Err(PluginException::with_message(
-                            link_status::ERROR_FATAL,
-                            format!("rename failed: {error}"),
-                        ));
-                    }
+                    self.finalize_download(link, &part_path, output_path, Some(&initial_head))?;
                     link.set_download_current(multi_total);
                     link.set_download_current_raw(multi_total);
                     if link.get_verified_file_size() < 0 {
@@ -1210,15 +1248,7 @@ impl DirectHttp {
             }
             drop(file);
             self.verify_download_hash(link, &part_path)?;
-            if output_path.exists() {
-                let _ = fs::remove_file(output_path);
-            }
-            if let Err(error) = fs::rename(&part_path, output_path) {
-                return Err(PluginException::with_message(
-                    link_status::ERROR_FATAL,
-                    format!("rename failed: {error}"),
-                ));
-            }
+            self.finalize_download(link, &part_path, output_path, Some(&head))?;
             link.set_download_current(total_written);
             link.set_download_current_raw(total_written);
             if link.get_verified_file_size() < 0 {
@@ -1755,6 +1785,10 @@ mod tests {
                                 format!("bytes {from}-{to}/{total}"),
                             ),
                             ("Content-Length".to_string(), body.len().to_string()),
+                            (
+                                "Last-Modified".to_string(),
+                                "Wed, 21 Oct 2015 07:28:00 GMT".to_string(),
+                            ),
                         ],
                     },
                     body: Box::new(Cursor::new(body)),
@@ -1764,7 +1798,13 @@ mod tests {
                 head: DownloadResponseHead {
                     status: Some(200),
                     final_url: request.url.clone(),
-                    headers: vec![("Content-Length".to_string(), total.to_string())],
+                    headers: vec![
+                        ("Content-Length".to_string(), total.to_string()),
+                        (
+                            "Last-Modified".to_string(),
+                            "Wed, 21 Oct 2015 07:28:00 GMT".to_string(),
+                        ),
+                    ],
                 },
                 body: Box::new(Cursor::new(self.data.clone())),
             })
@@ -1794,10 +1834,16 @@ mod tests {
             last: Mutex::new((0, 0)),
         };
         let mut plugin = DirectHttp::default();
+        plugin.set_use_original_last_modified(true);
         let mut link = sample_link("https://dl.example.com/file.bin");
         let outcome = plugin
             .handle_free_multi_with_observer(&mut link, &probe, &transport, &output, 2, &observer)
             .unwrap();
+        let expected_mtime = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        assert_eq!(
+            fs::metadata(&output).unwrap().modified().unwrap(),
+            expected_mtime
+        );
         assert_eq!(outcome.total_bytes, size as i64);
         assert_eq!(outcome.resumed_from, prefix as i64);
         assert_eq!(outcome.final_status, AvailableStatus::True);
@@ -2255,6 +2301,98 @@ mod tests {
             .any(|key| key.eq_ignore_ascii_case("Authorization")));
         assert!(remove_link_crawler_rule(730_001).is_some());
         plugin.put_session_value(&link, None, None);
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+
+    #[test]
+    fn get_last_modified_date_prefers_link_timestamp_then_header() {
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let response_head = head(
+            200,
+            "https://dl.example.com/file.bin",
+            &[("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")],
+        );
+        assert_eq!(
+            get_last_modified_date(&link, Some(&response_head)),
+            Some(httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap())
+        );
+        link.set_last_modified_timestamp(1_700_000_000_123);
+        assert_eq!(
+            get_last_modified_date(&link, Some(&response_head)),
+            Some(UNIX_EPOCH + Duration::from_millis(1_700_000_000_123))
+        );
+        let mut link_without_source = sample_link("https://dl.example.com/file.bin");
+        link_without_source.set_last_modified_timestamp(-1);
+        assert_eq!(get_last_modified_date(&link_without_source, None), None);
+    }
+
+    #[test]
+    fn finalize_download_sets_original_or_current_mtime() {
+        let last_modified = "Wed, 21 Oct 2015 07:28:00 GMT";
+        let expected = httpdate::parse_http_date(last_modified).unwrap();
+        let mut plugin = DirectHttp::default();
+        plugin.set_use_original_last_modified(true);
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5"), ("Last-Modified", last_modified)],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let output = temp_output("original-mtime");
+        plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(fs::metadata(&output).unwrap().modified().unwrap(), expected);
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+
+        // 默认 GeneralSettings.isUseOriginalLastModified=false：写入当前时间。
+        let mut plugin = DirectHttp::default();
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5"), ("Last-Modified", last_modified)],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let output = temp_output("current-mtime");
+        let before = SystemTime::now() - Duration::from_secs(2);
+        plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        let modified = fs::metadata(&output).unwrap().modified().unwrap();
+        assert!(modified >= before);
+        assert!(modified > expected);
+        let _ = fs::remove_dir_all(output.parent().unwrap());
+
+        // DownloadLink.lastModifiedTimestamp 优先于 Last-Modified 头。
+        let mut plugin = DirectHttp::default();
+        plugin.set_use_original_last_modified(true);
+        let mut link = sample_link("https://dl.example.com/file.bin");
+        link.set_last_modified_timestamp(1_700_000_000_000);
+        let probe = MockProbeTransport::single(probe_ok("5"));
+        let download = MockDownloadTransport::new(vec![Ok((
+            head(
+                200,
+                "https://dl.example.com/file.bin",
+                &[("Content-Length", "5"), ("Last-Modified", last_modified)],
+            ),
+            b"hello".to_vec(),
+        ))]);
+        let output = temp_output("link-mtime");
+        plugin
+            .handle_free(&mut link, &probe, &download, &output)
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&output).unwrap().modified().unwrap(),
+            UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+        );
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 }
