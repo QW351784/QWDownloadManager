@@ -2,7 +2,7 @@
 //! hoster 插件契约核心（注解描述、FEATURE、LinkStatus 位标志、AvailableStatus、PluginException、
 //! 默认并发/断点/限速/冷却/可用性缓存时长语义）。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：Account 完整插件登录/配额抓取流程、Captcha/Challenge、DownloadInterface、GUI 配置面板；Account/AccountInfo 纯状态与 Cookie/对象存储在 `account.rs` 移植，ProxySelector 已在 `proxy.rs` 移植。
+//! 未移植：Account 完整插件登录/配额抓取流程、Captcha/Challenge、DownloadInterface、GUI 配置面板；Account/AccountInfo 纯状态与 Cookie/对象存储在 `account.rs` 移植，AccountController 去重/查询/升降级事件在 `account_controller.rs` 移植，ProxySelector 已在 `proxy.rs` 移植。
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -232,6 +232,7 @@ pub enum PropertyValue {
     Str(String),
     StringSet(std::collections::HashSet<String>),
     Pairs(Vec<(String, String)>),
+    StrList(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

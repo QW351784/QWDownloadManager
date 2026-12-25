@@ -2,6 +2,7 @@
 //! 上游：https://github.com/mirror/jdownloader （GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
 pub mod account;
+pub mod account_controller;
 pub mod authentication;
 pub mod bytes_map;
 pub mod chunk;
@@ -28,6 +29,12 @@ pub use account::{
     AccountError, AccountInfo, AccountProperty, AccountPropertyEvent, AccountType, CookieStorable,
     ANTI_DDOS_COOKIE_PATTERN, DEFAULT_ACCOUNT_TEMP_DISABLED_TIMEOUT_MS, DEFAULT_REFRESH_TIMEOUT_MS,
     IS_MULTI_HOSTER_ACCOUNT, MIN_REFRESH_TIMEOUT_MS, PROPERTY_REFRESH_TIMEOUT,
+};
+pub use account_controller::{
+    check_account_up_or_downgrade, reset_account_info_for_update, update_account_info_precheck,
+    AccountController, AccountControllerEvent, AccountControllerEventType, AccountUpOrDowngrade,
+    AccountUpdatePrecheck, LAST_KNOWN_ACCOUNT_TYPE_PROPERTY,
+    LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY, MINIMUM_EXTEND_TIME_MS,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 

@@ -1,0 +1,874 @@
+//! 逐行移植自 JDownloader 2 `src/jd/controlling/{AccountController.java,AccountControllerEvent.java,AccountPropertyChangedEvent.java}`：
+//! 账号注册表去重/合并、已启用/有效/临时禁用/多主机账号查询、账号检查前置判定、
+//! 多主机支持映射维护与 premium 升降级/续期事件。
+//! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
+//! 未移植（依赖 PluginForHost/Browser/GUI/CheckerThread）：插件实例查找与登录检查、
+//! AccountChecker 线程调度、配置持久化/账号导入导出文件、Swing 事件分发。
+
+use std::collections::HashMap;
+
+use super::account::{
+    Account, AccountError, AccountInfo, AccountProperty, AccountType, IS_MULTI_HOSTER_ACCOUNT,
+};
+use super::contract::PropertyValue;
+
+pub const LAST_KNOWN_ACCOUNT_TYPE_PROPERTY: &str = "lastKnownAccountType";
+pub const LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY: &str = "lastKnownValidUntilTimeStamp";
+/// `AccountController.minimumExtendTime`：续期时长必须超过 24 小时才算有限续期。
+pub const MINIMUM_EXTEND_TIME_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 对应 `AccountControllerEvent.Types`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountControllerEventType {
+    Added,
+    Removed,
+    AccountPropertyUpdate,
+    AccountChecked,
+    AccountUpOrDowngrade,
+}
+
+/// 对应 `AccountUpOrDowngradeEvent` 的纯数据快照。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountUpOrDowngrade {
+    pub account_id: u64,
+    pub is_premium_account: bool,
+    pub is_premium_upgraded: bool,
+    pub is_premium_downgraded: bool,
+    pub is_premium_limited_renewal: bool,
+    pub is_premium_unlimited_renewal: bool,
+    pub premium_renewal_duration: i64,
+    pub expire_time_stamp: i64,
+}
+
+/// 对应 `AccountControllerEvent` / `AccountPropertyChangedEvent`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountControllerEvent {
+    pub event_type: AccountControllerEventType,
+    pub account_id: u64,
+    pub property: Option<AccountProperty>,
+    pub up_or_downgrade: Option<AccountUpOrDowngrade>,
+}
+
+/// 对应 `AccountController.updateAccountInfo` 中不依赖插件调用的前置判定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountUpdatePrecheck {
+    NoPlugin,
+    SkipExpired,
+    SkipInvalid,
+    SkipFresh,
+    NeedsCheck,
+}
+
+fn temp_disabled_now(account: &Account, now_ms: i64) -> bool {
+    if account.get_error() != Some(AccountError::TempDisabled) {
+        return false;
+    }
+    let timeout = account.get_tmp_disabled_timeout();
+    timeout < 0 || now_ms < timeout
+}
+
+/// 对应 `AccountController.checkAccountUpOrDowngrade`：写入 lastKnown 属性并返回事件数据。
+pub fn check_account_up_or_downgrade(
+    account: &mut Account,
+    now_ms: i64,
+) -> Option<AccountUpOrDowngrade> {
+    if account.get_account_info().is_none() {
+        return None;
+    }
+    if account.get_error().is_some()
+        || account.get_last_valid_timestamp() <= 0
+        || !account.has_plugin()
+    {
+        return None;
+    }
+    let current_type = account.get_type();
+    let last_known_account_type = account
+        .get_string_property(
+            LAST_KNOWN_ACCOUNT_TYPE_PROPERTY,
+            Some(current_type.as_str()),
+        )
+        .unwrap_or_else(|| AccountType::Unknown.as_str().to_string());
+    account.set_property(
+        LAST_KNOWN_ACCOUNT_TYPE_PROPERTY.to_string(),
+        Some(PropertyValue::Str(current_type.as_str().to_string())),
+    );
+    let current_valid_until = account.get_valid_premium_until();
+    let has_last_known_valid_until = account
+        .get_property(LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY)
+        .is_some();
+    let last_known_valid_until = account.get_long_property(
+        LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY,
+        current_valid_until,
+    );
+    let is_premium_account = matches!(current_type, AccountType::Premium | AccountType::Lifetime);
+    let was_premium_account = last_known_account_type == AccountType::Premium.as_str()
+        || last_known_account_type == AccountType::Lifetime.as_str();
+    let is_premium_upgraded = is_premium_account && !was_premium_account;
+    let is_premium_downgraded = !is_premium_account && was_premium_account;
+    let is_limited_renewal = current_valid_until > last_known_valid_until
+        && current_valid_until - last_known_valid_until > MINIMUM_EXTEND_TIME_MS;
+    let is_premium_limited_renewal = is_premium_account && is_limited_renewal;
+    let is_unlimited_renewal =
+        current_valid_until != last_known_valid_until && current_valid_until == -1;
+    let is_premium_unlimited_renewal = is_premium_account && is_unlimited_renewal;
+    if is_premium_limited_renewal || is_premium_unlimited_renewal {
+        account.set_property(
+            LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY.to_string(),
+            Some(PropertyValue::Int(current_valid_until)),
+        );
+    } else if is_premium_account && !has_last_known_valid_until {
+        account.set_property(
+            LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY.to_string(),
+            Some(PropertyValue::Int(current_valid_until)),
+        );
+    }
+    let renewal_duration = if current_valid_until > 0 {
+        if last_known_valid_until > 0 && last_known_valid_until - now_ms > 0 {
+            current_valid_until - last_known_valid_until
+        } else {
+            current_valid_until - now_ms
+        }
+    } else {
+        0
+    };
+    if is_premium_downgraded
+        || is_premium_upgraded
+        || is_premium_limited_renewal
+        || is_premium_unlimited_renewal
+    {
+        Some(AccountUpOrDowngrade {
+            account_id: account.get_id(),
+            is_premium_account,
+            is_premium_upgraded,
+            is_premium_downgraded,
+            is_premium_limited_renewal,
+            is_premium_unlimited_renewal,
+            premium_renewal_duration: renewal_duration,
+            expire_time_stamp: current_valid_until,
+        })
+    } else {
+        None
+    }
+}
+
+/// 对应 `jd.controlling.AccountController` 的无插件/无 Swing 同步状态机。
+#[derive(Default)]
+pub struct AccountController {
+    accounts: Vec<Account>,
+    events: Vec<AccountControllerEvent>,
+    multihoster_accounts: HashMap<String, Vec<u64>>,
+}
+
+impl AccountController {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get_events(&self) -> &[AccountControllerEvent] {
+        &self.events
+    }
+
+    fn push_event(&mut self, event: AccountControllerEvent) {
+        self.events.push(event);
+    }
+
+    fn index_of_id(&self, account_id: u64) -> Option<usize> {
+        self.accounts
+            .iter()
+            .position(|account| account.get_id() == account_id)
+    }
+
+    pub fn get_account(&self, account_id: u64) -> Option<&Account> {
+        self.accounts
+            .iter()
+            .find(|account| account.get_id() == account_id)
+    }
+
+    pub fn get_account_mut(&mut self, account_id: u64) -> Option<&mut Account> {
+        self.accounts
+            .iter_mut()
+            .find(|account| account.get_id() == account_id)
+    }
+
+    pub fn accounts(&self) -> &[Account] {
+        &self.accounts
+    }
+
+    /// 对应 `updateInternalMultiHosterMap(Account, AccountInfo)`。
+    pub fn update_internal_multi_hoster_map(&mut self, account_id: u64) {
+        self.multihoster_accounts.retain(|_, ids| {
+            ids.retain(|id| *id != account_id);
+            !ids.is_empty()
+        });
+        let support = self
+            .get_account(account_id)
+            .and_then(|account| account.get_account_info())
+            .and_then(|info| info.get_multi_host_support().map(|items| items.to_vec()));
+        let mut is_multi = false;
+        if let Some(support) = support {
+            is_multi = true;
+            for domain in support {
+                self.multihoster_accounts
+                    .entry(domain.to_ascii_lowercase())
+                    .or_default()
+                    .push(account_id);
+            }
+        }
+        if let Some(account) = self.get_account_mut(account_id) {
+            account.set_property(
+                IS_MULTI_HOSTER_ACCOUNT.to_string(),
+                Some(PropertyValue::Bool(is_multi)),
+            );
+        }
+    }
+
+    /// 对应 `AccountController.addAccount(Account, boolean)`：同 host 下按对象/同用户名同密码/
+    /// 同用户名查找已有账号；存在则合并密码、错误、账号信息与属性并重新启用，不存在则新增。
+    pub fn add_account(
+        &mut self,
+        account: Account,
+        force_account_check_on_property_change: bool,
+    ) -> u64 {
+        let Some(raw_host) = account.get_hoster().map(str::to_string) else {
+            return account.get_id();
+        };
+        if raw_host.is_empty() {
+            return account.get_id();
+        }
+        let host = raw_host.to_ascii_lowercase();
+        let username = account.get_user().filter(|user| !user.is_empty());
+        let existing_index = self.accounts.iter().position(|candidate| {
+            candidate
+                .get_hoster()
+                .is_some_and(|candidate_host| candidate_host.to_ascii_lowercase() == host)
+                && (candidate.get_id() == account.get_id()
+                    || (username.is_some()
+                        && candidate.get_user() == username
+                        && candidate.get_pass() == account.get_pass())
+                    || (username.is_some() && candidate.get_user() == username))
+        });
+        if let Some(index) = existing_index {
+            let existing = &mut self.accounts[index];
+            if existing.get_pass() != account.get_pass() {
+                let new_pass = account.get_pass();
+                existing.set_pass(new_pass.as_deref(), false);
+            }
+            let new_error = account.get_error();
+            let new_account_info = account.get_account_info().cloned();
+            if new_error.is_none() {
+                existing.set_error(None, -1, None, false, 0);
+                existing.set_account_info(new_account_info);
+                existing.set_properties(account.clone_properties());
+            } else {
+                existing.set_error(new_error, -1, account.get_error_string(), false, 0);
+                existing.set_tmp_disabled_timeout(account.get_tmp_disabled_timeout());
+                if let Some(mut new_info) = new_account_info {
+                    if let Some(old_info) = existing.get_account_info() {
+                        for (key, value) in old_info.get_properties() {
+                            // 上游用旧 AccountInfo 的属性覆盖新对象中的同名项。
+                            new_info.set_property(key, Some(value.clone()));
+                        }
+                    }
+                    existing.set_account_info(Some(new_info));
+                }
+                for (key, value) in account.clone_properties() {
+                    existing.set_property(key, Some(value));
+                }
+            }
+            existing.set_enabled(true, force_account_check_on_property_change);
+            let existing_id = existing.get_id();
+            self.update_internal_multi_hoster_map(existing_id);
+            self.push_event(AccountControllerEvent {
+                event_type: AccountControllerEventType::AccountChecked,
+                account_id: existing_id,
+                property: None,
+                up_or_downgrade: None,
+            });
+            existing_id
+        } else {
+            let account_id = account.get_id();
+            self.accounts.push(account);
+            self.update_internal_multi_hoster_map(account_id);
+            self.push_event(AccountControllerEvent {
+                event_type: AccountControllerEventType::Added,
+                account_id,
+                property: None,
+                up_or_downgrade: None,
+            });
+            account_id
+        }
+    }
+
+    /// 对应 `AccountController.removeAccount(Account)`。
+    pub fn remove_account(&mut self, account_id: u64) -> bool {
+        let Some(index) = self.index_of_id(account_id) else {
+            return false;
+        };
+        self.accounts.remove(index);
+        self.update_internal_multi_hoster_map(account_id);
+        self.push_event(AccountControllerEvent {
+            event_type: AccountControllerEventType::Removed,
+            account_id,
+            property: None,
+            up_or_downgrade: None,
+        });
+        true
+    }
+
+    /// 对应 `AccountController.list(String host)`：只返回已绑定插件的账号。
+    pub fn list(&self, host: Option<&str>) -> Vec<&Account> {
+        self.accounts
+            .iter()
+            .filter(|account| account.has_plugin())
+            .filter(|account| match host {
+                None => true,
+                Some(host) => account
+                    .get_hoster()
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(host)),
+            })
+            .collect()
+    }
+
+    pub fn list_all(&self) -> Vec<&Account> {
+        self.list(None)
+    }
+
+    pub fn get_accounts_size(&self, host: &str) -> usize {
+        self.accounts
+            .iter()
+            .filter(|account| {
+                account
+                    .get_hoster()
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(host))
+            })
+            .count()
+    }
+
+    /// 对应 `AccountController.getValidAccounts(host)`：已启用、有效、未临时禁用且已绑定插件，
+    /// 保持注册表原顺序（上游逆序移除等价于保序过滤）。
+    pub fn get_valid_accounts(&self, host: &str, now_ms: i64) -> Vec<&Account> {
+        if host.is_empty() {
+            return Vec::new();
+        }
+        self.accounts
+            .iter()
+            .filter(|account| {
+                account
+                    .get_hoster()
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(host))
+            })
+            .filter(|account| {
+                account.has_plugin()
+                    && account.is_enabled()
+                    && account.is_valid()
+                    && !temp_disabled_now(account, now_ms)
+            })
+            .collect()
+    }
+
+    pub fn get_valid_account(&self, host: &str, now_ms: i64) -> Option<&Account> {
+        self.get_valid_accounts(host, now_ms).into_iter().next()
+    }
+
+    /// 对应 `AccountController.hasAccount(host, isEnabled, isValid, isPremium, isExpired)`。
+    /// 注：上游此处 `isValid` 以 `getError()==null` 判定，`isPremium` 只认 PREMIUM（不含 LIFETIME）。
+    pub fn has_account(
+        &self,
+        host: &str,
+        is_enabled: Option<bool>,
+        is_valid: Option<bool>,
+        is_premium: Option<bool>,
+        is_expired: Option<bool>,
+        now_ms: i64,
+    ) -> bool {
+        if host.is_empty() {
+            return false;
+        }
+        let accounts = self.accounts.iter().filter(|account| account.has_plugin());
+        for account in accounts {
+            if !account
+                .get_hoster()
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(host))
+            {
+                continue;
+            }
+            if is_enabled.is_some_and(|expected| expected != account.is_enabled()) {
+                continue;
+            }
+            if is_valid.is_some_and(|expected| expected != (account.get_error().is_none())) {
+                continue;
+            }
+            if is_premium
+                .is_some_and(|expected| expected != (account.get_type() == AccountType::Premium))
+            {
+                continue;
+            }
+            if let Some(expected) = is_expired {
+                if let Some(info) = account.get_account_info() {
+                    let valid_until = info.get_valid_until();
+                    let expired = valid_until > 0 && valid_until - now_ms < 0;
+                    if expected != expired {
+                        continue;
+                    }
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn get_multi_host_accounts(&self, host: &str) -> Vec<&Account> {
+        let Some(ids) = self.multihoster_accounts.get(&host.to_ascii_lowercase()) else {
+            return Vec::new();
+        };
+        ids.iter().filter_map(|id| self.get_account(*id)).collect()
+    }
+
+    pub fn has_multi_host_accounts(&self, host: &str) -> bool {
+        self.multihoster_accounts
+            .contains_key(&host.to_ascii_lowercase())
+    }
+
+    /// 对应 `refreshAccountStats` 的待检查账号列表。
+    pub fn refresh_account_stats(&self, now_ms: i64) -> Vec<u64> {
+        self.accounts
+            .iter()
+            .filter(|account| {
+                account.has_plugin()
+                    && account.is_enabled()
+                    && account.is_valid()
+                    && account.refresh_timeout_reached_at(now_ms)
+            })
+            .map(Account::get_id)
+            .collect()
+    }
+
+    /// 对应 `AccountController.fireAccountPropertyChange`：检查中的属性变化不向外广播。
+    pub fn fire_account_property_change(
+        &mut self,
+        account_id: u64,
+        property: AccountProperty,
+    ) -> bool {
+        let Some(account) = self.get_account(account_id) else {
+            return false;
+        };
+        if account.is_checking() {
+            return false;
+        }
+        self.push_event(AccountControllerEvent {
+            event_type: AccountControllerEventType::AccountPropertyUpdate,
+            account_id,
+            property: Some(property),
+            up_or_downgrade: None,
+        });
+        true
+    }
+
+    /// 对应账号检查收尾的 `ACCOUNT_CHECKED` + `checkAccountUpOrDowngrade` 事件。
+    pub fn on_account_checked(
+        &mut self,
+        account_id: u64,
+        now_ms: i64,
+    ) -> Option<AccountUpOrDowngrade> {
+        let Some(account) = self.get_account_mut(account_id) else {
+            return None;
+        };
+        let upgrade = check_account_up_or_downgrade(account, now_ms);
+        self.update_internal_multi_hoster_map(account_id);
+        self.push_event(AccountControllerEvent {
+            event_type: AccountControllerEventType::AccountChecked,
+            account_id,
+            property: None,
+            up_or_downgrade: None,
+        });
+        if let Some(upgrade) = &upgrade {
+            self.push_event(AccountControllerEvent {
+                event_type: AccountControllerEventType::AccountUpOrDowngrade,
+                account_id,
+                property: None,
+                up_or_downgrade: Some(upgrade.clone()),
+            });
+        }
+        upgrade
+    }
+}
+
+/// 对应 `updateAccountInfo` 中插件调用前的纯判定：无插件直接返回；非强制刷新时按
+/// 已过期/无效/刷新超时跳过，其余进入插件登录与配额抓取。
+pub fn update_account_info_precheck(
+    account: &mut Account,
+    force_update: bool,
+    now_ms: i64,
+) -> AccountUpdatePrecheck {
+    if !account.has_plugin() {
+        return AccountUpdatePrecheck::NoPlugin;
+    }
+    if !force_update {
+        if account.last_update_time() != 0 {
+            if account
+                .get_account_info()
+                .is_some_and(|info| info.is_expired_at(now_ms))
+            {
+                account.set_error(Some(AccountError::Expired), -1, None, false, now_ms);
+                return AccountUpdatePrecheck::SkipExpired;
+            }
+            if !account.is_valid() {
+                account.set_error(Some(AccountError::Invalid), -1, None, false, now_ms);
+                return AccountUpdatePrecheck::SkipInvalid;
+            }
+        }
+        if now_ms - account.last_update_time() < account.get_refresh_timeout() {
+            return AccountUpdatePrecheck::SkipFresh;
+        }
+    }
+    AccountUpdatePrecheck::NeedsCheck
+}
+
+/// 对应 `AccountInfo` 新检查前的重置：lastValidUntil=validUntil，清过期，validUntil=-1。
+pub fn reset_account_info_for_update(info: &mut AccountInfo) {
+    let previous = info.get_valid_until();
+    info.set_last_valid_until(previous);
+    info.set_expired(false);
+    info.set_valid_until(-1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::jdownloader::account::current_time_millis;
+
+    fn account_with_host(user: &str, pass: &str, host: &str) -> Account {
+        let mut account = Account::new(user, pass);
+        account.set_hoster(Some(host));
+        account
+    }
+
+    #[test]
+    fn add_account_dedupes_by_username_and_merges_state() {
+        let mut controller = AccountController::new();
+        let mut first = account_with_host("alice", "old", "Example.COM");
+        first.set_enabled(true, false);
+        let first_id = controller.add_account(first, true);
+        assert_eq!(controller.get_events().len(), 1);
+        assert_eq!(controller.list(Some("example.com")).len(), 1);
+        assert_eq!(controller.get_accounts_size("EXAMPLE.com"), 1);
+
+        // 同用户名（密码不同）命中已有账号：更新密码并重新启用。
+        let mut second = account_with_host("alice", "new", "example.com");
+        second.set_error(Some(AccountError::Invalid), -1, Some("bad"), false, 0);
+        let mut info = AccountInfo::new();
+        info.set_traffic_left(777);
+        second.set_account_info(Some(info));
+        second.set_error(None, -1, None, false, 0);
+        controller
+            .get_account_mut(first_id)
+            .unwrap()
+            .set_enabled(false, false);
+        let got_id = controller.add_account(second, true);
+        assert_eq!(got_id, first_id);
+        let existing = controller.get_account(first_id).unwrap();
+        assert_eq!(existing.get_pass().as_deref(), Some("new"));
+        assert!(existing.is_enabled());
+        assert_eq!(existing.get_account_info().unwrap().get_traffic_left(), 777);
+        assert!(matches!(
+            controller.get_events().last().unwrap().event_type,
+            AccountControllerEventType::AccountChecked
+        ));
+
+        // 同用户名同密码也去重，不会增加注册表大小。
+        let duplicate = account_with_host("alice", "new", "example.com");
+        controller.add_account(duplicate, true);
+        assert_eq!(controller.accounts().len(), 1);
+
+        // 无 hoster（无插件）的账号直接原样返回，不进入注册表。
+        let orphan = Account::new("bob", "pw");
+        let orphan_id = orphan.get_id();
+        assert_eq!(controller.add_account(orphan, true), orphan_id);
+        assert_eq!(controller.accounts().len(), 1);
+    }
+
+    #[test]
+    fn add_account_error_merge_keeps_old_info_properties() {
+        let mut controller = AccountController::new();
+        let mut first = account_with_host("alice", "pw", "host");
+        let mut old_info = AccountInfo::new();
+        old_info.set_property("cookie", Some(PropertyValue::Str("keep".to_string())));
+        old_info.set_traffic_left(100);
+        first.set_account_info(Some(old_info));
+        let id = controller.add_account(first, true);
+
+        let mut second = account_with_host("alice", "pw", "host");
+        let mut new_info = AccountInfo::new();
+        new_info.set_property("cookie", Some(PropertyValue::Str("new".to_string())));
+        new_info.set_traffic_left(200);
+        second.set_account_info(Some(new_info));
+        second.set_error(
+            Some(AccountError::TempDisabled),
+            999,
+            Some("wait"),
+            false,
+            0,
+        );
+        second.set_tmp_disabled_timeout(12345);
+        second.set_property("custom".to_string(), Some(PropertyValue::Int(5)));
+        controller.add_account(second, true);
+
+        let existing = controller.get_account(id).unwrap();
+        assert_eq!(existing.get_error(), Some(AccountError::TempDisabled));
+        assert_eq!(existing.get_error_string(), Some("wait"));
+        assert_eq!(existing.get_tmp_disabled_timeout(), 12345);
+        let merged = existing.get_account_info().unwrap();
+        assert_eq!(merged.get_traffic_left(), 200);
+        // 旧 AccountInfo 属性覆盖新对象同键。
+        assert_eq!(
+            merged.get_property("cookie"),
+            Some(&PropertyValue::Str("keep".to_string()))
+        );
+        assert_eq!(
+            existing.get_property("custom"),
+            Some(&PropertyValue::Int(5))
+        );
+    }
+
+    #[test]
+    fn remove_account_updates_registry_events_and_multihoster_map() {
+        let mut controller = AccountController::new();
+        let mut account = account_with_host("u", "p", "host");
+        account.set_id(99);
+        let mut info = AccountInfo::new();
+        info.set_multi_host_support(Some(vec!["a.example".into(), "B.example".into()]));
+        account.set_account_info(Some(info));
+        controller.add_account(account, true);
+        assert!(controller.has_multi_host_accounts("a.example"));
+        assert!(controller.has_multi_host_accounts("b.example"));
+        assert_eq!(controller.get_multi_host_accounts("A.example").len(), 1);
+        let stored = controller.get_account(99).unwrap();
+        assert!(stored.is_multi_host());
+
+        // 更新支持列表后旧 host 映射清理。
+        controller
+            .get_account_mut(99)
+            .unwrap()
+            .get_account_info()
+            .unwrap();
+        let mut info = AccountInfo::new();
+        info.set_multi_host_support(Some(vec!["c.example".into()]));
+        controller
+            .get_account_mut(99)
+            .unwrap()
+            .set_account_info(Some(info));
+        controller.update_internal_multi_hoster_map(99);
+        assert!(!controller.has_multi_host_accounts("a.example"));
+        assert!(controller.has_multi_host_accounts("c.example"));
+        assert!(controller.get_account(99).unwrap().is_multi_host());
+
+        assert!(controller.remove_account(99));
+        assert!(!controller.remove_account(99));
+        assert!(controller.get_account(99).is_none());
+        assert!(!controller.has_multi_host_accounts("c.example"));
+        assert!(matches!(
+            controller.get_events().last().unwrap().event_type,
+            AccountControllerEventType::Removed
+        ));
+    }
+
+    #[test]
+    fn valid_and_has_account_queries_match_upstream_filters() {
+        let now = current_time_millis();
+        let mut controller = AccountController::new();
+        let mut valid = account_with_host("u1", "p", "host");
+        valid.set_id(1);
+        valid.set_valid(true, now);
+        let mut info = AccountInfo::new();
+        info.set_valid_until(now + 60_000);
+        valid.set_account_info(Some(info));
+        controller.add_account(valid, true);
+
+        let mut expired = account_with_host("u2", "p", "host");
+        expired.set_id(2);
+        expired.set_valid(true, now);
+        let mut info = AccountInfo::new();
+        info.set_valid_until(now - 60_000);
+        expired.set_account_info(Some(info));
+        controller.add_account(expired, true);
+
+        let mut temp = account_with_host("u3", "p", "host");
+        temp.set_id(3);
+        temp.set_valid(true, now);
+        temp.set_error(Some(AccountError::TempDisabled), 60_000, None, false, now);
+        controller.add_account(temp, true);
+
+        // getValidAccounts 只过滤 disabled/invalid/tempDisabled/无插件，过期账号仍在列表内。
+        let valid_accounts = controller.get_valid_accounts("HOST", now);
+        assert_eq!(valid_accounts.len(), 2);
+        assert_eq!(valid_accounts[0].get_id(), 1);
+        assert_eq!(valid_accounts[1].get_id(), 2);
+        assert_eq!(
+            controller.get_valid_account("host", now).unwrap().get_id(),
+            1
+        );
+        assert!(controller.get_valid_accounts("", now).is_empty());
+
+        assert!(controller.has_account("host", Some(true), Some(true), None, None, now));
+        assert!(controller.has_account("host", Some(true), Some(true), None, Some(false), now));
+        assert!(controller.has_account("host", Some(true), Some(true), None, Some(true), now));
+        // isValid 上游以 error==null 判定：临时禁用账号不算 valid。
+        assert!(controller.has_account("host", None, Some(false), None, None, now));
+        assert!(!controller.has_account("host", Some(false), Some(false), None, None, now));
+        assert!(!controller.has_account("", None, None, None, None, now));
+    }
+
+    #[test]
+    fn update_precheck_skips_expired_invalid_fresh_and_checks_stale() {
+        let now = 1_000_000_000i64;
+        let mut orphan = Account::new("u", "p");
+        assert_eq!(
+            update_account_info_precheck(&mut orphan, false, now),
+            AccountUpdatePrecheck::NoPlugin
+        );
+
+        let mut account = account_with_host("u", "p", "host");
+        assert_eq!(
+            update_account_info_precheck(&mut account, false, now),
+            AccountUpdatePrecheck::NeedsCheck
+        );
+        account.set_update_time(now - 10_000);
+        assert_eq!(
+            update_account_info_precheck(&mut account, false, now - 9_000),
+            AccountUpdatePrecheck::SkipFresh
+        );
+        // 超过默认 30 分钟刷新间隔进入检查。
+        assert_eq!(
+            update_account_info_precheck(&mut account, false, now + 31 * 60 * 1000),
+            AccountUpdatePrecheck::NeedsCheck
+        );
+        // forceUpdate 忽略过期/无效/超时限制。
+        account.set_error(Some(AccountError::Invalid), -1, None, false, now);
+        assert_eq!(
+            update_account_info_precheck(&mut account, true, now),
+            AccountUpdatePrecheck::NeedsCheck
+        );
+
+        let mut expired = account_with_host("u", "p", "host");
+        expired.set_update_time(now - 10_000);
+        let mut info = AccountInfo::new();
+        info.set_valid_until(now - 1);
+        expired.set_account_info(Some(info));
+        assert_eq!(
+            update_account_info_precheck(&mut expired, false, now),
+            AccountUpdatePrecheck::SkipExpired
+        );
+        assert_eq!(expired.get_error(), Some(AccountError::Expired));
+
+        let mut invalid = account_with_host("u", "p", "host");
+        invalid.set_update_time(now - 10_000);
+        invalid.set_error(Some(AccountError::Invalid), -1, None, false, now);
+        assert_eq!(
+            update_account_info_precheck(&mut invalid, false, now),
+            AccountUpdatePrecheck::SkipInvalid
+        );
+    }
+
+    #[test]
+    fn upgrade_downgrade_limited_and_unlimited_renewal_events() {
+        let now = 2_000_000_000_000i64;
+        let mut account = account_with_host("u", "p", "host");
+        account.set_id(7);
+        account.set_last_valid_timestamp(now);
+        let mut info = AccountInfo::new();
+        info.set_valid_until(now + 60 * 60 * 1000);
+        account.set_account_info(Some(info.clone()));
+        account.set_type(Some(AccountType::Free));
+        // 首次检查记录 lastKnownAccountType=FREE（上游只有检查完成后才持久化该属性）。
+        assert!(check_account_up_or_downgrade(&mut account, now).is_none());
+        assert_eq!(
+            account.get_property(LAST_KNOWN_ACCOUNT_TYPE_PROPERTY),
+            Some(&PropertyValue::Str("FREE".to_string()))
+        );
+
+        // FREE → PREMIUM 升级并首次记录 lastKnownValidUntil。
+        account.set_type(Some(AccountType::Premium));
+        let up = check_account_up_or_downgrade(&mut account, now).unwrap();
+        assert!(up.is_premium_account && up.is_premium_upgraded);
+        assert!(!up.is_premium_downgraded);
+        assert_eq!(up.expire_time_stamp, now + 60 * 60 * 1000);
+        // 首次升级前没有 lastKnownValidUntil，按默认=当前到期时间计算续期时长为 0。
+        assert_eq!(up.premium_renewal_duration, 0);
+        assert_eq!(
+            account.get_property(LAST_KNOWN_ACCOUNT_TYPE_PROPERTY),
+            Some(&PropertyValue::Str("PREMIUM".to_string()))
+        );
+        assert_eq!(
+            account.get_long_property(LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY, 0),
+            now + 60 * 60 * 1000
+        );
+
+        // 再次检查无变化不发事件。
+        assert!(check_account_up_or_downgrade(&mut account, now).is_none());
+
+        // 到期时间延长超过 24 小时 → 有限续期。
+        account.get_account_info().unwrap();
+        let mut renewed = AccountInfo::new();
+        renewed.set_valid_until(now + 48 * 60 * 60 * 1000);
+        account.set_account_info(Some(renewed));
+        let up = check_account_up_or_downgrade(&mut account, now).unwrap();
+        assert!(up.is_premium_limited_renewal);
+        assert_eq!(up.premium_renewal_duration, 47 * 60 * 60 * 1000);
+        assert_eq!(
+            account.get_long_property(LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY, 0),
+            now + 48 * 60 * 60 * 1000
+        );
+
+        // 延长不足 24 小时不算续期事件。
+        let mut small = AccountInfo::new();
+        small.set_valid_until(now + 48 * 60 * 60 * 1000 + 60_000);
+        account.set_account_info(Some(small));
+        assert!(check_account_up_or_downgrade(&mut account, now).is_none());
+
+        // 无限续期：有效期为 -1（持久化 VALID_UNTIL 属性为 -1，区别于 0 默认值）。
+        account.set_property("VALID_UNTIL".to_string(), Some(PropertyValue::Int(-1)));
+        let mut unlimited_info = AccountInfo::new();
+        unlimited_info.set_valid_until(-1);
+        account.set_account_info(Some(unlimited_info));
+        let up = check_account_up_or_downgrade(&mut account, now).unwrap();
+        assert!(up.is_premium_unlimited_renewal);
+        assert_eq!(up.expire_time_stamp, -1);
+        assert_eq!(
+            account.get_long_property(LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY, 0),
+            -1
+        );
+
+        // PREMIUM → FREE 降级。
+        account.set_type(Some(AccountType::Free));
+        let up = check_account_up_or_downgrade(&mut account, now).unwrap();
+        assert!(up.is_premium_downgraded);
+        assert!(!up.is_premium_account);
+
+        // 控制器事件流：先 ACCOUNT_CHECKED 再 ACCOUNT_UP_OR_DOWNGRADE。
+        let mut controller = AccountController::new();
+        account.set_id(8);
+        account.set_type(Some(AccountType::Free));
+        account.set_property(
+            LAST_KNOWN_ACCOUNT_TYPE_PROPERTY.to_string(),
+            Some(PropertyValue::Str("FREE".to_string())),
+        );
+        let id = controller.add_account(account, true);
+        let events_before = controller.get_events().len();
+        controller
+            .get_account_mut(id)
+            .unwrap()
+            .set_type(Some(AccountType::Premium));
+        let upgrade = controller.on_account_checked(id, now).unwrap();
+        assert!(upgrade.is_premium_upgraded);
+        let tail = &controller.get_events()[events_before..];
+        assert_eq!(
+            tail[0].event_type,
+            AccountControllerEventType::AccountChecked
+        );
+        assert_eq!(
+            tail[1].event_type,
+            AccountControllerEventType::AccountUpOrDowngrade
+        );
+        assert_eq!(tail[1].up_or_downgrade.as_ref().unwrap().account_id, id);
+    }
+}

@@ -2,8 +2,9 @@
 //! 账号凭据/启停/错误与临时禁用超时/刷新超时/账号类型与 premium 到期时间、
 //! 账号信息（流量、余额、积分、有效期、状态）与账号级 Cookie 存储、对象存储校验。
 //! 上游 Copyright (C) 2008 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植（依赖 Browser/PluginForHost/AccountController/GUI/多主机插件发现）：
-//! 多主机支持列表重写、插件密码更新钩子、AccountController 事件总线、Cookie 完整字段解析。
+//! 未移植（依赖 Browser/PluginForHost/GUI/多主机插件发现）：
+//! 多主机支持列表的插件白名单归一化、插件密码更新钩子、Cookie 完整字段解析；
+//! AccountController 同步状态机与事件已在 `account_controller.rs` 移植。
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -99,7 +100,7 @@ pub struct AccountPropertyEvent {
 }
 
 /// 对应 `AccountInfo` 中不依赖插件查找器的账号配额/有效期状态。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AccountInfo {
     account_valid_until: i64,
     account_last_valid_until: i64,
@@ -113,6 +114,7 @@ pub struct AccountInfo {
     account_create_time: i64,
     special_traffic: bool,
     account_traffic_refill: bool,
+    properties: HashMap<String, PropertyValue>,
 }
 
 impl Default for AccountInfo {
@@ -130,6 +132,7 @@ impl Default for AccountInfo {
             account_create_time: 0,
             special_traffic: false,
             account_traffic_refill: true,
+            properties: HashMap::new(),
         }
     }
 }
@@ -312,6 +315,48 @@ impl AccountInfo {
     }
 
     /// 对应 `AccountInfo.getTimestampInServerContext(Browser, long)`。
+    /// 对应 `AccountInfo` 继承自 `Property` 的通用属性表（`getProperty`/`setProperty`）。
+    pub fn get_property(&self, key: &str) -> Option<&PropertyValue> {
+        self.properties.get(key)
+    }
+
+    pub fn get_properties(&self) -> &HashMap<String, PropertyValue> {
+        &self.properties
+    }
+
+    pub fn set_property(&mut self, key: &str, value: Option<PropertyValue>) {
+        match value {
+            Some(value) => {
+                self.properties.insert(key.to_string(), value);
+            }
+            None => {
+                self.properties.remove(key);
+            }
+        }
+    }
+
+    pub fn remove_property(&mut self, key: &str) {
+        self.properties.remove(key);
+    }
+
+    /// 对应 `AccountInfo.getMultiHostSupport()`：非 `List` 或空列表都返回 null。
+    pub fn get_multi_host_support(&self) -> Option<&[String]> {
+        match self.get_property("multiHostSupport") {
+            Some(PropertyValue::StrList(list)) if !list.is_empty() => Some(list.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// 对应 `setMultiHostSupportV2` 收尾写入 `multiHostSupport` 列表。
+    pub fn set_multi_host_support(&mut self, values: Option<Vec<String>>) {
+        match values {
+            Some(values) => {
+                self.set_property("multiHostSupport", Some(PropertyValue::StrList(values)))
+            }
+            None => self.remove_property("multiHostSupport"),
+        }
+    }
+
     pub fn get_timestamp_in_server_context(timestamp: i64, server_time: i64, now_ms: i64) -> i64 {
         if server_time > 0 {
             timestamp + (now_ms - server_time)
@@ -856,6 +901,25 @@ impl Account {
                 );
             }
         }
+    }
+
+    /// 账号是否已绑定插件（移植层以 hoster 是否已设置作为插件绑定标记）。
+    pub fn has_plugin(&self) -> bool {
+        self.hoster.is_some()
+    }
+
+    pub fn clone_properties(&self) -> HashMap<String, PropertyValue> {
+        self.properties.clone()
+    }
+
+    /// 对应 `Account.setProperties(Map)`：整表替换并同步 `IS_MULTI_HOSTER_ACCOUNT`。
+    pub fn set_properties(&mut self, properties: HashMap<String, PropertyValue>) {
+        self.properties = properties;
+        self.is_multi = self
+            .properties
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(IS_MULTI_HOSTER_ACCOUNT))
+            .is_some_and(|(_, value)| matches!(value, PropertyValue::Bool(true)));
     }
 
     pub fn set_property(&mut self, key: String, value: Option<PropertyValue>) {
