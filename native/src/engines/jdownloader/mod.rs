@@ -5,6 +5,7 @@ pub mod account;
 pub mod account_checker;
 pub mod account_controller;
 pub mod account_data;
+pub mod account_scheduler;
 pub mod account_settings;
 pub mod authentication;
 pub mod bytes_map;
@@ -47,6 +48,11 @@ pub use account_controller::{
     MINIMUM_EXTEND_TIME_MS,
 };
 pub use account_data::{json_to_property_value, property_value_to_json, AccountData};
+pub use account_scheduler::{
+    AccountAutoRefreshSchedule, AccountPersistenceTracker, DelayedSaveScheduler,
+    ACCOUNT_AUTO_REFRESH_INITIAL_DELAY_MS, ACCOUNT_AUTO_REFRESH_INTERVAL_MS,
+    ACCOUNT_DELAYED_SAVE_DELAY_MS, ACCOUNT_DELAYED_SAVE_MAX_DELAY_MS,
+};
 pub use account_settings::{
     AccountSettings, DEFAULT_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,

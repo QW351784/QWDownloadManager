@@ -3,10 +3,13 @@
 //! 多主机支持映射维护与 premium 升降级/续期事件。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 未移植（依赖具体 host 插件/Browser/GUI）：具体插件的 validateLogins/fetchAccountInfo
-//! 实现、Browser/验证码生命周期、AccountSettings 自动刷新/延迟落盘定时器/账号导入导出文件、
-//! PluginFinder 多主机白名单重写、Swing 事件分发；`updateAccountInfo` 的账号状态机与
-//! `AccountPlugin` 调用顺序（含 `AccountPluginFactory` 插件实例化失败分支及 ERROR 属性事件）
-//! 已移植，`ControllerAccountCheckExecutor` 完成 `AccountChecker` 到共享控制器的线程安全接线。
+//! 实现、Browser/验证码生命周期、真实后台线程宿主与磁盘文件导入导出外壳、
+//! PluginFinder 多主机白名单重写、Swing 事件分发；`AccountSettings` 配置模型
+//!（`account_settings.rs`）、延迟落盘/关机保存/5 分钟自动刷新调度
+//!（`account_scheduler.rs`）与 `import_accounts_from_settings` 已移植；`updateAccountInfo`
+//! 的账号状态机与 `AccountPlugin` 调用顺序（含 `AccountPluginFactory` 插件实例化失败分支
+//! 及 ERROR 属性事件）已移植，`ControllerAccountCheckExecutor` 完成 `AccountChecker` 到
+//! 共享控制器的线程安全接线。
 //! 账号表持久化 DTO（`AccountData`）与 `AccountController.save/loadAccounts` 的 JSON 表
 //! 已在 `account_data.rs` 与下方 `save_accounts/load_accounts/from_accounts_json` 移植。
 
