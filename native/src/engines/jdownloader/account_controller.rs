@@ -2,9 +2,10 @@
 //! 账号注册表去重/合并、已启用/有效/临时禁用/多主机账号查询、账号检查前置判定、
 //! 多主机支持映射维护与 premium 升降级/续期事件。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植（依赖 PluginForHost/Browser/GUI/CheckerThread）：插件实例查找与登录检查、
-//! AccountChecker 线程调度、AccountSettings 自动刷新/延迟落盘定时器/账号导入导出文件、
-//! PluginFinder 多主机白名单重写、Swing 事件分发。
+//! 未移植（依赖具体 host 插件/Browser/GUI/CheckerThread）：具体插件的 validateLogins/fetchAccountInfo
+//! 实现、插件实例查找与 Browser/验证码生命周期、AccountChecker 线程调度、
+//! AccountSettings 自动刷新/延迟落盘定时器/账号导入导出文件、PluginFinder 多主机白名单重写、
+//! Swing 事件分发；`updateAccountInfo` 的账号状态机与 `AccountPlugin` 调用顺序已移植。
 //! 账号表持久化 DTO（`AccountData`）与 `AccountController.save/loadAccounts` 的 JSON 表
 //! 已在 `account_data.rs` 与下方 `save_accounts/load_accounts/from_accounts_json` 移植。
 
@@ -152,6 +153,31 @@ pub fn check_account_up_or_downgrade(
         })
     } else {
         None
+    }
+}
+
+/// 对应 `PluginForHost` 在账号检查中使用的两个入口与异常处理钩子。
+/// 插件查找器/Browser/验证码等由实现方负责，调用顺序与回写由 `update_account_info` 保持一致。
+pub trait AccountPlugin {
+    fn validate_logins(&mut self, account: &mut Account) -> Result<(), String>;
+
+    fn fetch_account_info(&mut self, account: &mut Account) -> Result<Option<AccountInfo>, String>;
+
+    /// 对应 `plugin.handleAccountException(account, logger, e)`：默认把账号标为 PluginError。
+    fn handle_account_exception(
+        &mut self,
+        account: &mut Account,
+        message: &str,
+        now_ms: i64,
+    ) -> Option<AccountInfo> {
+        account.set_error(
+            Some(AccountError::PluginError),
+            -1,
+            Some(message),
+            true,
+            now_ms,
+        );
+        account.get_account_info().cloned()
     }
 }
 
@@ -530,6 +556,83 @@ impl AccountController {
     }
 
     /// 对应账号检查收尾的 `ACCOUNT_CHECKED` + `checkAccountUpOrDowngrade` 事件。
+    /// 对应 `AccountController.updateAccountInfo(Account, forceupdate)` 的插件调用主体：
+    /// 前置判定复刻（无插件直接返回、未强制时按过期/无效/刷新超时跳过）；通过后清空错误、
+    /// 先重置 AccountInfo（lastValidUntil=validUntil、expired=false、validUntil=-1）再调用
+    /// 插件 `validateLogins`/`fetchAccountInfo`，回写 info/updateTime、校验 invalid/expired/
+    /// 临时禁用解除，最后无论成功失败都清 checking 并触发 ACCOUNT_CHECKED + 升降级检查。
+    /// 插件实例创建/Browser 生命周期/classloader 与异常逻辑由实现 `AccountPlugin` 的上层承接。
+    pub fn update_account_info<P: AccountPlugin>(
+        &mut self,
+        account_id: u64,
+        force_update: bool,
+        now_ms: i64,
+        plugin: &mut P,
+    ) -> Option<AccountInfo> {
+        let Some(account) = self.get_account_mut(account_id) else {
+            return None;
+        };
+        if !account.has_plugin() {
+            return account.get_account_info().cloned();
+        }
+        // 上游 setChecking(true) 在预检查之前；预检查提前 return 也会走 finally 广播
+        // ACCOUNT_CHECKED 并执行升降级检查。
+        account.set_checking(true);
+        let precheck = update_account_info_precheck(account, force_update, now_ms);
+        if precheck != AccountUpdatePrecheck::NeedsCheck {
+            account.set_checking(false);
+            self.on_account_checked(account_id, now_ms);
+            return self
+                .get_account(account_id)
+                .and_then(|account| account.get_account_info().cloned());
+        }
+        let mut returned: Option<Option<AccountInfo>> = None;
+        // 对应 plugin.init() 后的 account.setError(null, -1, null)。
+        account.set_error(None, -1, None, true, now_ms);
+        // 上游在清空错误后才记录临时禁用超时。
+        let temp_disabled_before = account.get_tmp_disabled_timeout();
+        // 对应 try 内：账号信息先原地重置（保留旧 validUntil 到 lastValidUntil）。
+        if let Some(info) = account.account_info_mut() {
+            reset_account_info_for_update(info);
+        }
+        let validated = plugin.validate_logins(account);
+        let fetched = validated.and_then(|_| plugin.fetch_account_info(account));
+        match fetched {
+            Ok(info) => {
+                let fetched = info;
+                account.set_update_time(now_ms);
+                account.set_account_info(fetched.clone());
+                if !account.is_valid() {
+                    account.set_error(Some(AccountError::Invalid), -1, None, true, now_ms);
+                } else {
+                    account.set_last_valid_timestamp(now_ms);
+                    if account
+                        .get_account_info()
+                        .is_some_and(|info| info.is_expired_at(now_ms))
+                    {
+                        account.set_error(Some(AccountError::Expired), -1, None, true, now_ms);
+                    } else if temp_disabled_before > 0
+                        && account.get_tmp_disabled_timeout() == temp_disabled_before
+                    {
+                        account.set_temp_disabled(false, now_ms);
+                    }
+                }
+                returned = Some(fetched);
+            }
+            Err(message) => {
+                // 上游 validateLogins/fetchAccountInfo 的 finally 仍写入 updateTime。
+                account.set_update_time(now_ms);
+                returned = Some(plugin.handle_account_exception(account, &message, now_ms));
+            }
+        }
+        account.set_checking(false);
+        self.on_account_checked(account_id, now_ms);
+        returned.unwrap_or_else(|| {
+            self.get_account(account_id)
+                .and_then(|account| account.get_account_info().cloned())
+        })
+    }
+
     pub fn on_account_checked(
         &mut self,
         account_id: u64,
@@ -574,11 +677,11 @@ pub fn update_account_info_precheck(
                 .get_account_info()
                 .is_some_and(|info| info.is_expired_at(now_ms))
             {
-                account.set_error(Some(AccountError::Expired), -1, None, false, now_ms);
+                account.set_error(Some(AccountError::Expired), -1, None, true, now_ms);
                 return AccountUpdatePrecheck::SkipExpired;
             }
             if !account.is_valid() {
-                account.set_error(Some(AccountError::Invalid), -1, None, false, now_ms);
+                account.set_error(Some(AccountError::Invalid), -1, None, true, now_ms);
                 return AccountUpdatePrecheck::SkipInvalid;
             }
         }
@@ -1018,5 +1121,191 @@ mod tests {
             serde_json::from_str(&restored.save_accounts_json().unwrap()).unwrap();
         assert_eq!(again["example.com"][0]["id"], 900_000);
         assert!(AccountController::from_accounts_json("{bad json").is_err());
+    }
+
+    struct ScriptedAccountPlugin {
+        validate_calls: u32,
+        fetch_calls: u32,
+        info: Option<AccountInfo>,
+        fail_message: Option<String>,
+        mark_invalid: bool,
+        upgrade_to_premium: bool,
+        saw_checking: bool,
+    }
+
+    impl ScriptedAccountPlugin {
+        fn returning(info: AccountInfo) -> Self {
+            Self {
+                validate_calls: 0,
+                fetch_calls: 0,
+                info: Some(info),
+                fail_message: None,
+                mark_invalid: false,
+                upgrade_to_premium: false,
+                saw_checking: false,
+            }
+        }
+    }
+
+    impl AccountPlugin for ScriptedAccountPlugin {
+        fn validate_logins(&mut self, account: &mut Account) -> Result<(), String> {
+            self.validate_calls += 1;
+            self.saw_checking |= account.is_checking();
+            match &self.fail_message {
+                Some(message) => Err(message.clone()),
+                None => Ok(()),
+            }
+        }
+
+        fn fetch_account_info(
+            &mut self,
+            account: &mut Account,
+        ) -> Result<Option<AccountInfo>, String> {
+            self.fetch_calls += 1;
+            self.saw_checking |= account.is_checking();
+            if self.upgrade_to_premium {
+                account.set_type(Some(AccountType::Premium));
+            }
+            if self.mark_invalid {
+                account.set_valid(false, 0);
+            }
+            Ok(self.info.clone())
+        }
+    }
+
+    #[test]
+    fn update_account_info_runs_plugin_respects_refresh_and_emits_upgrade() {
+        let now = 2_000_000_000_000i64;
+        let mut controller = AccountController::new();
+        let mut account = account_with_host("alice", "pw", "example.com");
+        account.set_type(Some(AccountType::Free));
+        account.set_property(
+            LAST_KNOWN_ACCOUNT_TYPE_PROPERTY.to_string(),
+            Some(PropertyValue::Str("FREE".to_string())),
+        );
+        let id = controller.add_account(account, true);
+
+        let mut info = AccountInfo::new();
+        info.set_traffic_left(500);
+        info.set_valid_until(now + 100_000);
+        info.set_status(Some("Premium Account"));
+        info.set_multi_host_support(Some(vec!["HostA".to_string()]));
+        let mut plugin = ScriptedAccountPlugin::returning(info);
+        plugin.upgrade_to_premium = true;
+        let returned = controller
+            .update_account_info(id, false, now, &mut plugin)
+            .unwrap();
+        assert_eq!(plugin.validate_calls, 1);
+        assert_eq!(plugin.fetch_calls, 1);
+        assert!(plugin.saw_checking);
+        assert_eq!(returned.get_traffic_left(), 500);
+        let account = controller.get_account(id).unwrap();
+        assert!(!account.is_checking());
+        assert_eq!(account.get_error(), None);
+        assert_eq!(account.last_update_time(), now);
+        assert_eq!(account.get_last_valid_timestamp(), now);
+        assert_eq!(account.get_type(), AccountType::Premium);
+        assert_eq!(
+            account.get_account_info().unwrap().get_status(),
+            Some("Premium Account")
+        );
+        let tail = &controller.get_events()[controller.get_events().len() - 2..];
+        assert_eq!(
+            tail[0].event_type,
+            AccountControllerEventType::AccountChecked
+        );
+        assert_eq!(
+            tail[1].event_type,
+            AccountControllerEventType::AccountUpOrDowngrade
+        );
+        let upgrade = tail[1].up_or_downgrade.as_ref().unwrap();
+        assert!(upgrade.is_premium_upgraded);
+        assert_eq!(upgrade.account_id, id);
+        assert_eq!(controller.get_multi_host_accounts("hosta").len(), 1);
+
+        // 刷新超时未到：跳过插件调用，直接返回当前 AccountInfo；上游 finally 仍广播 ACCOUNT_CHECKED。
+        let events_before = controller.get_events().len();
+        let returned = controller
+            .update_account_info(id, false, now + 1_000, &mut plugin)
+            .unwrap();
+        assert_eq!(plugin.validate_calls, 1);
+        assert_eq!(plugin.fetch_calls, 1);
+        assert_eq!(returned.get_traffic_left(), 500);
+        let events = controller.get_events();
+        assert_eq!(events.len(), events_before + 1);
+        assert_eq!(
+            events.last().unwrap().event_type,
+            AccountControllerEventType::AccountChecked
+        );
+
+        // forceUpdate=true 绕过刷新超时检查。
+        let returned = controller
+            .update_account_info(id, true, now + 1_000, &mut plugin)
+            .unwrap();
+        assert_eq!(plugin.validate_calls, 2);
+        assert_eq!(plugin.fetch_calls, 2);
+        assert_eq!(returned.get_traffic_left(), 500);
+        assert!(controller.get_events().len() > events_before + 1);
+    }
+
+    #[test]
+    fn update_account_info_handles_plugin_error_expired_and_invalid() {
+        let now = 2_000_000_000_000i64;
+        let mut controller = AccountController::new();
+        let mut account = account_with_host("bob", "pw", "example.com");
+        let mut old_info = AccountInfo::new();
+        old_info.set_traffic_left(9);
+        account.set_account_info(Some(old_info));
+        let id = controller.add_account(account, true);
+
+        let mut failing = ScriptedAccountPlugin::returning(AccountInfo::new());
+        failing.fail_message = Some("login failed".to_string());
+        let returned = controller.update_account_info(id, true, now, &mut failing);
+        assert!(failing.saw_checking);
+        // 默认异常处理返回重置后仍保留的旧 AccountInfo（trafficLeft 未丢）。
+        assert_eq!(returned.unwrap().get_traffic_left(), 9);
+        let account = controller.get_account(id).unwrap();
+        assert!(!account.is_checking());
+        assert_eq!(account.get_error(), Some(AccountError::PluginError));
+        assert_eq!(account.get_error_string(), Some("login failed"));
+        assert_eq!(account.last_update_time(), now);
+        assert_eq!(account.get_last_valid_timestamp(), -1);
+        assert_eq!(
+            controller.get_events().last().unwrap().event_type,
+            AccountControllerEventType::AccountChecked
+        );
+
+        // 过期账号：先记录 lastValidTimestamp，再标 Expired。
+        let expired_account = account_with_host("carol", "pw", "example.com");
+        let expired_id = controller.add_account(expired_account, true);
+        let mut expired_info = AccountInfo::new();
+        expired_info.set_valid_until(now - 1);
+        let mut expired_plugin = ScriptedAccountPlugin::returning(expired_info);
+        let returned = controller
+            .update_account_info(expired_id, true, now, &mut expired_plugin)
+            .unwrap();
+        assert_eq!(returned.get_valid_until(), now - 1);
+        let account = controller.get_account(expired_id).unwrap();
+        assert_eq!(account.get_error(), Some(AccountError::Expired));
+        assert_eq!(account.get_last_valid_timestamp(), now);
+        assert_eq!(account.last_update_time(), now);
+        assert!(!account.is_checking());
+
+        // 插件判定无效（setValid(false)）：保持 Invalid 且不写 lastValidTimestamp。
+        let invalid_account = account_with_host("dave", "pw", "example.com");
+        let invalid_id = controller.add_account(invalid_account, true);
+        let mut invalid_info = AccountInfo::new();
+        invalid_info.set_traffic_left(5);
+        let mut invalid_plugin = ScriptedAccountPlugin::returning(invalid_info);
+        invalid_plugin.mark_invalid = true;
+        let returned = controller
+            .update_account_info(invalid_id, true, now, &mut invalid_plugin)
+            .unwrap();
+        assert_eq!(returned.get_traffic_left(), 5);
+        let account = controller.get_account(invalid_id).unwrap();
+        assert_eq!(account.get_error(), Some(AccountError::Invalid));
+        assert_eq!(account.get_last_valid_timestamp(), -1);
+        assert_eq!(account.last_update_time(), now);
+        assert!(!account.is_checking());
     }
 }
