@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use super::account::{
     Account, AccountError, AccountInfo, AccountProperty, AccountType, IS_MULTI_HOSTER_ACCOUNT,
 };
+use super::account_checker::{is_account_checker_thread, AccountCheckJob, AccountChecker};
 use super::account_data::AccountData;
 use super::contract::PropertyValue;
 
@@ -46,12 +47,13 @@ pub struct AccountUpOrDowngrade {
     pub expire_time_stamp: i64,
 }
 
-/// 对应 `AccountControllerEvent` / `AccountPropertyChangedEvent`。
+/// 对应 `AccountControllerEvent` / `AccountPropertyChangedEvent`（`value` 对应 `AccountProperty.getValue()`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountControllerEvent {
     pub event_type: AccountControllerEventType,
     pub account_id: u64,
     pub property: Option<AccountProperty>,
+    pub value: Option<String>,
     pub up_or_downgrade: Option<AccountUpOrDowngrade>,
 }
 
@@ -394,6 +396,7 @@ impl AccountController {
                 event_type: AccountControllerEventType::AccountChecked,
                 account_id: existing_id,
                 property: None,
+                value: None,
                 up_or_downgrade: None,
             });
             existing_id
@@ -405,6 +408,7 @@ impl AccountController {
                 event_type: AccountControllerEventType::Added,
                 account_id,
                 property: None,
+                value: None,
                 up_or_downgrade: None,
             });
             account_id
@@ -422,6 +426,7 @@ impl AccountController {
             event_type: AccountControllerEventType::Removed,
             account_id,
             property: None,
+            value: None,
             up_or_downgrade: None,
         });
         true
@@ -555,11 +560,102 @@ impl AccountController {
             .collect()
     }
 
+    /// 对应 `refreshAccountStats()` 中对每个待刷新账号调用
+    /// `AccountChecker.getInstance().check(acc, false)` 的接线部分。
+    pub fn refresh_account_stats_and_schedule(
+        &self,
+        now_ms: i64,
+        checker: &AccountChecker,
+    ) -> Vec<AccountCheckJob> {
+        let candidates: Vec<(u64, String)> = self
+            .refresh_account_stats(now_ms)
+            .into_iter()
+            .filter_map(|account_id| {
+                self.get_account(account_id)
+                    .and_then(|account| account.get_hoster())
+                    .filter(|host| !host.is_empty())
+                    .map(|host| (account_id, host.to_string()))
+            })
+            .collect();
+        candidates
+            .into_iter()
+            .filter_map(|(account_id, hoster)| checker.check(account_id, Some(&hoster), false).ok())
+            .collect()
+    }
+
+    /// 对应 `AccountController.onAccountControllerEvent` 的事件监听/自动重检调度：
+    /// - ADDED/ACCOUNT_CHECKED 只更新多主机映射后返回；REMOVED 清理映射后返回；
+    /// - ACCOUNT_PROPERTY_UPDATE 中 Enabled=false 或 Error 非空直接返回，否则按
+    ///   Enabled=true/Error=null/Username/Password 强制重检（其余属性不强制）；
+    /// - ACCOUNT_UP_OR_DOWNGRADE 落入默认分支，不强制重检；
+    /// - 账号不存在/未启用或在 `AccountCheckerThread` 中时不再入队。
+    pub fn on_account_controller_event(
+        &mut self,
+        event: &AccountControllerEvent,
+        checker: &AccountChecker,
+    ) -> Option<AccountCheckJob> {
+        self.on_account_controller_event_on_thread(event, checker, is_account_checker_thread())
+    }
+
+    /// 与 `on_account_controller_event` 相同，可显式指定当前线程是否 `AccountCheckerThread`。
+    pub fn on_account_controller_event_on_thread(
+        &mut self,
+        event: &AccountControllerEvent,
+        checker: &AccountChecker,
+        on_checker_thread: bool,
+    ) -> Option<AccountCheckJob> {
+        let mut force_recheck = false;
+        match event.event_type {
+            AccountControllerEventType::Added | AccountControllerEventType::AccountChecked => {
+                self.update_internal_multi_hoster_map(event.account_id);
+                return None;
+            }
+            AccountControllerEventType::Removed => {
+                // 账号已从注册表移除；update_internal_multi_hoster_map 会清理残留映射。
+                self.update_internal_multi_hoster_map(event.account_id);
+                return None;
+            }
+            AccountControllerEventType::AccountPropertyUpdate => {
+                let property = event.property?;
+                match property {
+                    AccountProperty::Enabled => {
+                        if event.value.as_deref() == Some("false") {
+                            return None;
+                        }
+                        force_recheck = true;
+                    }
+                    AccountProperty::Error => {
+                        if event.value.is_some() {
+                            return None;
+                        }
+                        force_recheck = true;
+                    }
+                    AccountProperty::Password | AccountProperty::Username => {
+                        force_recheck = true;
+                    }
+                }
+            }
+            AccountControllerEventType::AccountUpOrDowngrade => {}
+        }
+        let account = self.get_account(event.account_id)?;
+        if !account.is_enabled() {
+            return None;
+        }
+        if on_checker_thread {
+            return None;
+        }
+        let hoster = account.get_hoster()?;
+        checker
+            .check(account.get_id(), Some(hoster), force_recheck)
+            .ok()
+    }
+
     /// 对应 `AccountController.fireAccountPropertyChange`：检查中的属性变化不向外广播。
     pub fn fire_account_property_change(
         &mut self,
         account_id: u64,
         property: AccountProperty,
+        value: Option<String>,
     ) -> bool {
         let Some(account) = self.get_account(account_id) else {
             return false;
@@ -571,6 +667,7 @@ impl AccountController {
             event_type: AccountControllerEventType::AccountPropertyUpdate,
             account_id,
             property: Some(property),
+            value,
             up_or_downgrade: None,
         });
         true
@@ -768,6 +865,7 @@ impl AccountController {
                 event_type: AccountControllerEventType::AccountPropertyUpdate,
                 account_id,
                 property: Some(AccountProperty::Error),
+                value: error_now.map(|error| format!("{error:?}")),
                 up_or_downgrade: None,
             });
         }
@@ -787,6 +885,7 @@ impl AccountController {
             event_type: AccountControllerEventType::AccountChecked,
             account_id,
             property: None,
+            value: None,
             up_or_downgrade: None,
         });
         if let Some(upgrade) = &upgrade {
@@ -794,6 +893,7 @@ impl AccountController {
                 event_type: AccountControllerEventType::AccountUpOrDowngrade,
                 account_id,
                 property: None,
+                value: None,
                 up_or_downgrade: Some(upgrade.clone()),
             });
         }
@@ -1678,5 +1778,174 @@ mod tests {
         assert_eq!(account.get_last_valid_timestamp(), -1);
         assert_eq!(account.last_update_time(), now);
         assert!(!account.is_checking());
+    }
+
+    struct RecordingCheckExecutor {
+        log: std::sync::Mutex<Vec<(u64, bool)>>,
+    }
+
+    impl RecordingCheckExecutor {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                log: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn log(&self) -> Vec<(u64, bool)> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    impl super::super::account_checker::AccountCheckExecutor for RecordingCheckExecutor {
+        fn update_account_info(&self, account_id: u64, force: bool) -> Option<AccountInfo> {
+            self.log.lock().unwrap().push((account_id, force));
+            Some(AccountInfo::new())
+        }
+    }
+
+    fn wait_until(mut predicate: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if predicate() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("condition not reached before timeout");
+    }
+
+    fn property_event(
+        account_id: u64,
+        property: AccountProperty,
+        value: Option<&str>,
+    ) -> AccountControllerEvent {
+        AccountControllerEvent {
+            event_type: AccountControllerEventType::AccountPropertyUpdate,
+            account_id,
+            property: Some(property),
+            value: value.map(str::to_string),
+            up_or_downgrade: None,
+        }
+    }
+
+    #[test]
+    fn controller_event_listener_schedules_rechecks_like_upstream() {
+        let mut controller = AccountController::new();
+        let account = account_with_host("sched", "pw", "example.com");
+        let id = controller.add_account(account, true);
+        let executor = RecordingCheckExecutor::new();
+        let checker = AccountChecker::new(executor.clone());
+
+        // Enabled=false 不重检；Error 非空不重检。
+        assert!(controller
+            .on_account_controller_event(
+                &property_event(id, AccountProperty::Enabled, Some("false")),
+                &checker
+            )
+            .is_none());
+        assert!(controller
+            .on_account_controller_event(
+                &property_event(id, AccountProperty::Error, Some("PluginError")),
+                &checker
+            )
+            .is_none());
+        assert!(executor.log().is_empty());
+
+        // Enabled=true、Error=null、Password、Username 均强制重检。
+        for (index, (property, value)) in [
+            (AccountProperty::Enabled, Some("true")),
+            (AccountProperty::Error, None),
+            (AccountProperty::Password, Some("pw2")),
+            (AccountProperty::Username, Some("sched2")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            controller
+                .on_account_controller_event(&property_event(id, property, value), &checker)
+                .unwrap();
+            wait_until(|| executor.log().len() == index + 1);
+            assert_eq!(executor.log()[index], (id, true));
+        }
+
+        // 检查线程内不再二次入队；普通线程遇到 UP_OR_DOWNGRADE 落默认分支非强制重检。
+        let upgrade = AccountControllerEvent {
+            event_type: AccountControllerEventType::AccountUpOrDowngrade,
+            account_id: id,
+            property: None,
+            value: None,
+            up_or_downgrade: None,
+        };
+        assert!(controller
+            .on_account_controller_event_on_thread(&upgrade, &checker, true)
+            .is_none());
+        assert!(controller
+            .on_account_controller_event_on_thread(&upgrade, &checker, false)
+            .is_some());
+        wait_until(|| executor.log().len() == 5);
+        assert_eq!(executor.log()[4], (id, false));
+
+        // ACCOUNT_CHECKED/ADDED 只维护映射不调度。
+        let checked = AccountControllerEvent {
+            event_type: AccountControllerEventType::AccountChecked,
+            account_id: id,
+            property: None,
+            value: None,
+            up_or_downgrade: None,
+        };
+        assert!(controller
+            .on_account_controller_event(&checked, &checker)
+            .is_none());
+        assert_eq!(executor.log().len(), 5);
+
+        // fireAccountPropertyChange 在检查中返回 false，平时携带 value 记录事件。
+        assert!(controller.fire_account_property_change(
+            id,
+            AccountProperty::Password,
+            Some("newpass".to_string())
+        ));
+        let last = controller.get_events().last().unwrap();
+        assert_eq!(last.value.as_deref(), Some("newpass"));
+        controller.get_account_mut(id).unwrap().set_checking(true);
+        assert!(!controller.fire_account_property_change(id, AccountProperty::Error, None));
+        controller.get_account_mut(id).unwrap().set_checking(false);
+
+        // 禁用账号不调度。
+        controller
+            .get_account_mut(id)
+            .unwrap()
+            .set_enabled(false, false);
+        assert!(controller
+            .on_account_controller_event(
+                &property_event(id, AccountProperty::Error, None),
+                &checker
+            )
+            .is_none());
+        assert_eq!(executor.log().len(), 5);
+    }
+
+    #[test]
+    fn refresh_account_stats_and_schedule_enqueues_due_accounts() {
+        let now = 2_000_000_000_000i64;
+        let mut controller = AccountController::new();
+        let due = account_with_host("due", "pw", "example.com");
+        let due_id = controller.add_account(due, true);
+        let fresh = account_with_host("fresh", "pw", "example.com");
+        let fresh_id = controller.add_account(fresh, true);
+        controller
+            .get_account_mut(fresh_id)
+            .unwrap()
+            .set_update_time(now);
+        let mut disabled = account_with_host("disabled", "pw", "example.com");
+        disabled.set_enabled(false, false);
+        let _disabled_id = controller.add_account(disabled, true);
+        assert_eq!(controller.refresh_account_stats(now), vec![due_id]);
+        let executor = RecordingCheckExecutor::new();
+        let checker = AccountChecker::new(executor.clone());
+        let jobs = controller.refresh_account_stats_and_schedule(now, &checker);
+        assert_eq!(jobs.len(), 1);
+        wait_until(|| executor.log().len() == 1);
+        assert_eq!(executor.log()[0], (due_id, false));
+        assert!(jobs[0].is_checked());
     }
 }

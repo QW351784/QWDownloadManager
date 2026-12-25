@@ -6,6 +6,7 @@
 //! `AccountCheckExecutor`，线程/队列/事件语义保持 1:1；上游 Copyright (C) JD-Team support@jdownloader.org
 //! （GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -16,6 +17,16 @@ use std::time::{Duration, Instant};
 use super::account::AccountInfo;
 use super::account_controller::{AccountController, AccountPluginFactory};
 use super::contract::current_time_millis;
+
+thread_local! {
+    /// 对应上游 `Thread.currentThread() instanceof AccountCheckerThread`。
+    static IN_ACCOUNT_CHECKER_THREAD: Cell<bool> = Cell::new(false);
+}
+
+/// 当前线程是否对应 `AccountCheckerThread`。
+pub fn is_account_checker_thread() -> bool {
+    IN_ACCOUNT_CHECKER_THREAD.with(Cell::get)
+}
 
 /// 对应 `AccountCheckerEvent.Types`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +290,7 @@ impl AccountChecker {
         let inner = self.inner.clone();
         let thread_name = format!("AccountChecker: {hoster}");
         let worker = move || {
+            IN_ACCOUNT_CHECKER_THREAD.with(|flag| flag.set(true));
             let stopped = 'worker: loop {
                 let job = {
                     let mut state = lock(&inner.state);

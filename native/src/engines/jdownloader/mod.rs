@@ -34,8 +34,9 @@ pub use account::{
     IS_MULTI_HOSTER_ACCOUNT, MIN_REFRESH_TIMEOUT_MS, PROPERTY_REFRESH_TIMEOUT,
 };
 pub use account_checker::{
-    AccountCheckExecutor, AccountCheckJob, AccountChecker, AccountCheckerError,
-    AccountCheckerEvent, AccountCheckerEventType, ControllerAccountCheckExecutor,
+    is_account_checker_thread, AccountCheckExecutor, AccountCheckJob, AccountChecker,
+    AccountCheckerError, AccountCheckerEvent, AccountCheckerEventType,
+    ControllerAccountCheckExecutor,
 };
 pub use account_controller::{
     check_account_up_or_downgrade, reset_account_info_for_update, update_account_info_precheck,
