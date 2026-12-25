@@ -4,7 +4,7 @@
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 未移植（依赖具体 host 插件/Browser/GUI）：具体插件的 validateLogins/fetchAccountInfo
 //! 实现、Browser/验证码生命周期、真实后台线程宿主与磁盘文件导入导出外壳、
-//! PluginFinder 多主机白名单重写、Swing 事件分发；`AccountSettings` 配置模型
+//! Swing 事件分发；`load_accounts_with_plugin_finder` 已接入 `PluginFinder` 的插件归属与多主机白名单重写；`AccountSettings` 配置模型
 //!（`account_settings.rs`）、延迟落盘/关机保存/5 分钟自动刷新调度
 //!（`account_scheduler.rs`）与 `import_accounts_from_settings` 已移植；`updateAccountInfo`
 //! 的账号状态机与 `AccountPlugin` 调用顺序（含 `AccountPluginFactory` 插件实例化失败分支

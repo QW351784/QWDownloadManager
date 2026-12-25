@@ -244,6 +244,10 @@ pub struct DownloadLink {
     pub content_url: Option<String>,
     pub referrer_url: Option<String>,
     pub final_file_name: Option<String>,
+    /// 对应 `DownloadLink.defaultplugin`：插件注册表中规范插件 host（本项目以 host 标识原型实例）。
+    pub default_plugin_host: Option<String>,
+    /// 对应 `DownloadLink.liveplugin`：当前下载会话临时绑定的插件 host。
+    pub live_plugin_host: Option<String>,
     pub available_status: AvailableStatus,
     pub download_size: i64,
     pub verified_file_size: i64,
@@ -267,6 +271,8 @@ impl DownloadLink {
             content_url: None,
             referrer_url: None,
             final_file_name: None,
+            default_plugin_host: None,
+            live_plugin_host: None,
             available_status: AvailableStatus::Unchecked,
             download_size: -1,
             verified_file_size: -1,
@@ -373,7 +379,24 @@ impl DownloadLink {
     }
 
     pub fn set_host(&mut self, host: impl Into<String>) {
-        self.host = host.into();
+        // 对应 `DownloadLink.setHost(String)`：英文小写后去重存储。
+        self.host = host.into().to_lowercase();
+    }
+
+    pub fn get_default_plugin_host(&self) -> Option<&str> {
+        self.default_plugin_host.as_deref()
+    }
+
+    pub fn set_default_plugin_host(&mut self, plugin_host: Option<String>) {
+        self.default_plugin_host = plugin_host;
+    }
+
+    pub fn get_live_plugin_host(&self) -> Option<&str> {
+        self.live_plugin_host.as_deref()
+    }
+
+    pub fn set_live_plugin_host(&mut self, plugin_host: Option<String>) {
+        self.live_plugin_host = plugin_host;
     }
 
     pub fn get_final_file_name(&self) -> Option<&str> {
@@ -618,6 +641,18 @@ pub trait HostPlugin {
     /// 对应 `LazyHostPlugin.isHasRewrite()`。
     fn has_rewrite(&self) -> bool {
         false
+    }
+
+    /// 对应 `PluginForHost.onPluginAssigned(DownloadLink)`：插件绑定后修正链接，默认无操作。
+    fn on_plugin_assigned(&self, _link: &mut DownloadLink) {}
+
+    /// 对应 `PluginForHost.assignPlugin(PluginFinder, DownloadLink)` 的默认实现：
+    /// 把链接 host 设为插件规范 host（小写）并绑定为 defaultPlugin。
+    /// 返回 `false` 等价于上游覆盖实现返回 `null`，调用方将尝试 fallback 插件。
+    fn assign_plugin(&self, link: &mut DownloadLink) -> bool {
+        link.set_host(self.host());
+        link.set_default_plugin_host(Some(self.host()));
+        true
     }
 
     fn get_buy_premium_url(&self) -> String {

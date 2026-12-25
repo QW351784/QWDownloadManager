@@ -4,7 +4,8 @@
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 说明：`PropertyValue` 仅保留 Bool/Int/Str/StringSet/Pairs/StrList，通用属性表中的其它 JSON 值
 //! （对象/混合数组/浮点）以紧凑 JSON 字符串保存；`StringSet` 恢复为 `StrList`。
-//! 未移植：`AccountController.loadAccounts` 中依赖 `PluginFinder` 的插件归属与多主机白名单重写。
+//! `AccountController.loadAccounts` 的 `PluginFinder` 插件归属与多主机白名单重写在 `account_controller.rs` 的
+//! `load_accounts_with_plugin_finder` 中完成；真实磁盘文件导入导出外壳仍待补。
 
 use std::collections::HashMap;
 

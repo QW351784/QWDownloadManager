@@ -3,13 +3,13 @@
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 说明：本层以 `HostPluginRegistry` 扁平插件目录承载上游 `HostPluginController` 的静态列表，
 //! 插件实例即原型（`rewrite_host`/`allow_handle` 均为只读）；`assignPlugin(DownloadLink/Account, boolean)`
-//! 的多链路重写与回退逻辑待插件工厂/离线插件基础设施补齐后接入；递归重写增加了循环保护，
+//! 已按上游顺序实现（懒解析→插件绑定→onPluginAssigned→fallback 插件）；递归重写增加了循环保护，
 //! 避免上游无环假设下出现无限递归。
 
 use std::collections::{HashMap, HashSet};
 
 use super::account::Account;
-use super::contract::{Feature, HostPlugin, HostPluginRegistry};
+use super::contract::{DownloadLink, Feature, HostPlugin, HostPluginRegistry};
 
 const BROKEN_PLUGIN_PROBE_HOST: &str = "__plugin_finder_probe__.invalid";
 
@@ -188,6 +188,47 @@ impl<'a> PluginFinder<'a> {
         }
         Some(canonical_host)
     }
+
+    /// 对应 `PluginFinder.assignPlugin(DownloadLink link, boolean assignPlugin)`：
+    /// 1. `_assignHost(link.getHost())` 命中插件后，若 `assign_plugin=false` 直接返回插件 host；
+    ///    否则调用 `plugin.assignPlugin(link)`，成功后再调 `onPluginAssigned(link)` 返回插件 host；
+    ///    返回 `false`/未命中则继续回退；
+    /// 2. 回退到注册表中第一个 `isFallbackPlugin()` 插件，同样按 `assign_plugin` 决定是否绑定；
+    /// 3. 均失败返回 `None`（对应上游 `Could not assign any plugin for link`）。
+    pub fn assign_plugin_to_link(
+        &mut self,
+        link: &mut DownloadLink,
+        assign_plugin: bool,
+    ) -> Option<String> {
+        let current_host = link.get_host().to_string();
+        if let Some(resolved_host) = self.assign_host(&current_host) {
+            if let Some(plugin) = self.registry.find_exact_host(&resolved_host) {
+                if !assign_plugin || plugin.assign_plugin(link) {
+                    if assign_plugin {
+                        plugin.on_plugin_assigned(link);
+                    }
+                    return Some(plugin.host());
+                }
+            }
+        }
+        let fallback_host = self
+            .registry
+            .plugins()
+            .iter()
+            .find(|plugin| plugin.is_fallback_plugin())
+            .map(|plugin| plugin.host());
+        if let Some(fallback_host) = fallback_host {
+            if let Some(plugin) = self.registry.find_exact_host(&fallback_host) {
+                if !assign_plugin || plugin.assign_plugin(link) {
+                    if assign_plugin {
+                        plugin.on_plugin_assigned(link);
+                    }
+                    return Some(plugin.host());
+                }
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -206,6 +247,8 @@ mod tests {
         has_rewrite: bool,
         has_allow_handle: bool,
         premium: bool,
+        reject_assign: bool,
+        assigned_hook: bool,
         rewrite: Option<fn(&str) -> Option<String>>,
     }
 
@@ -225,12 +268,24 @@ mod tests {
                 has_rewrite: false,
                 has_allow_handle: false,
                 premium: false,
+                reject_assign: false,
+                assigned_hook: false,
                 rewrite: None,
             }
         }
 
         fn premium(mut self) -> Self {
             self.premium = true;
+            self
+        }
+
+        fn reject_assign(mut self) -> Self {
+            self.reject_assign = true;
+            self
+        }
+
+        fn assigned_hook(mut self) -> Self {
+            self.assigned_hook = true;
             self
         }
 
@@ -280,6 +335,21 @@ mod tests {
 
         fn is_premium_enabled(&self) -> bool {
             self.premium
+        }
+
+        fn assign_plugin(&self, link: &mut DownloadLink) -> bool {
+            if self.reject_assign {
+                return false;
+            }
+            link.set_host(self.host());
+            link.set_default_plugin_host(Some(self.host()));
+            true
+        }
+
+        fn on_plugin_assigned(&self, link: &mut DownloadLink) {
+            if self.assigned_hook {
+                link.set_final_file_name(format!("assigned:{}", self.host()));
+            }
         }
 
         fn allow_handle(&self, _link: &DownloadLink, other: &dyn HostPlugin) -> bool {
@@ -438,5 +508,68 @@ mod tests {
         assert_eq!(finder.assign_plugin_account(&mut free, true), None);
         assert_eq!(free.get_hoster(), Some("freehost"));
         assert_eq!(free.get_hoster_history(), None);
+    }
+
+    #[test]
+    fn link_assignment_handles_rewrite_dry_run_reject_and_fallback() {
+        fn rewrite_old(host: &str) -> Option<String> {
+            (host == "oldhost").then(|| "normal".to_string())
+        }
+        let mut registry = HostPluginRegistry::new();
+        registry.register(
+            TestPlugin::new("rewriter")
+                .with_rewrite(rewrite_old)
+                .boxed(),
+        );
+        registry.register(TestPlugin::new("normal").assigned_hook().boxed());
+        registry.register(TestPlugin::new("reject").reject_assign().boxed());
+        let mut finder = PluginFinder::new(&registry);
+
+        let mut link = DownloadLink::new("a.bin", "https://example/a.bin", "oldhost");
+        assert_eq!(
+            finder.assign_plugin_to_link(&mut link, false),
+            Some("normal".to_string())
+        );
+        assert_eq!(link.get_host(), "oldhost");
+        assert_eq!(link.get_default_plugin_host(), None);
+        assert_eq!(link.get_final_file_name(), None);
+        assert_eq!(link.get_live_plugin_host(), None);
+
+        assert_eq!(
+            finder.assign_plugin_to_link(&mut link, true),
+            Some("normal".to_string())
+        );
+        assert_eq!(link.get_host(), "normal");
+        assert_eq!(link.get_default_plugin_host(), Some("normal"));
+        assert_eq!(link.get_final_file_name(), Some("assigned:normal"));
+
+        // 拒绝绑定 -> 无 fallback -> None，链接保持原样。
+        let mut rejected = DownloadLink::new("r.bin", "https://example/r.bin", "reject");
+        assert_eq!(finder.assign_plugin_to_link(&mut rejected, true), None);
+        assert_eq!(rejected.get_host(), "reject");
+        assert_eq!(rejected.get_default_plugin_host(), None);
+
+        // 加入 fallback 插件后，拒绝绑定会自动落到 fallback。
+        let mut fallback = TestPlugin::new("fallback");
+        fallback.fallback = true;
+        fallback = fallback.assigned_hook();
+        registry.register(fallback.boxed());
+        let mut finder_with_fallback = PluginFinder::new(&registry);
+        let mut rejected = DownloadLink::new("r.bin", "https://example/r.bin", "reject");
+        assert_eq!(
+            finder_with_fallback.assign_plugin_to_link(&mut rejected, true),
+            Some("fallback".to_string())
+        );
+        assert_eq!(rejected.get_host(), "fallback");
+        assert_eq!(rejected.get_default_plugin_host(), Some("fallback"));
+        assert_eq!(rejected.get_final_file_name(), Some("assigned:fallback"));
+
+        // 完全未命中且存在 fallback 时同样走 fallback。
+        let mut unknown = DownloadLink::new("u.bin", "https://example/u.bin", "unknown");
+        assert_eq!(
+            finder_with_fallback.assign_plugin_to_link(&mut unknown, true),
+            Some("fallback".to_string())
+        );
+        assert_eq!(unknown.get_host(), "fallback");
     }
 }
