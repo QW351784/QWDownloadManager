@@ -30,10 +30,12 @@ pub mod probe_executor;
 pub mod proxy;
 
 pub use account::{
-    get_list_of_cookie_storables, get_list_of_cookie_storables_without_anti_ddos, Account,
-    AccountError, AccountInfo, AccountProperty, AccountPropertyEvent, AccountType, CookieStorable,
-    ANTI_DDOS_COOKIE_PATTERN, DEFAULT_ACCOUNT_TEMP_DISABLED_TIMEOUT_MS, DEFAULT_REFRESH_TIMEOUT_MS,
-    IS_MULTI_HOSTER_ACCOUNT, MIN_REFRESH_TIMEOUT_MS, PROPERTY_REFRESH_TIMEOUT,
+    get_list_of_cookie_storables, get_list_of_cookie_storables_without_anti_ddos,
+    next_day_reset_offset_ms, Account, AccountError, AccountInfo, AccountProperty,
+    AccountPropertyEvent, AccountType, CookieStorable, ANTI_DDOS_COOKIE_PATTERN,
+    DEFAULT_ACCOUNT_TEMP_DISABLED_TIMEOUT_MS, DEFAULT_NEXT_DAY_DATE_FORMATTER,
+    DEFAULT_NEXT_DAY_FAILOVER_MS, DEFAULT_REFRESH_TIMEOUT_MS, IS_MULTI_HOSTER_ACCOUNT,
+    MIN_REFRESH_TIMEOUT_MS, PROPERTY_REFRESH_TIMEOUT,
 };
 pub use account_checker::{
     is_account_checker_thread, AccountCheckExecutor, AccountCheckJob, AccountChecker,

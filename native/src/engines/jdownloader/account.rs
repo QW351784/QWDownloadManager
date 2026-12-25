@@ -34,6 +34,18 @@ pub const MIN_REFRESH_TIMEOUT_MS: i64 = 5 * 60 * 1000;
 /// CF/Incapsula/Sucuri/BlazingFast 防 DDoS Cookie 不进入账号级 Cookie 存储。
 pub const ANTI_DDOS_COOKIE_PATTERN: &str = "__cfduid|cf_clearance|visid_incap_\\d+|incap_ses_\\d+_\\d+|sucuri_cloudproxy_uuid_[a-f0-9]+|rcksid|BLAZINGFAST-WEB-PROTECT";
 
+/// `setNextDayAsTempTimeout` 默认日期格式（HTTP `Date` 头）。
+pub const DEFAULT_NEXT_DAY_DATE_FORMATTER: &str = "EEE, dd MMM yyyy HH:mm:ss z";
+/// `setNextDayAsTempTimeout` 中 `failOverTime <= 0` 时的默认 1 小时。
+pub const DEFAULT_NEXT_DAY_FAILOVER_MS: i64 = 60 * 60 * 1000;
+
+/// `setNextDayAsTempTimeout` 的 GMT 次日 00:01:00 计算：`stTomorrow - serverTime`。
+pub fn next_day_reset_offset_ms(server_ms: i64) -> i64 {
+    let day = server_ms.div_euclid(86_400_000);
+    let tomorrow = (day + 1) * 86_400_000 + 60_000;
+    tomorrow - server_ms
+}
+
 pub fn current_time_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -764,6 +776,49 @@ impl Account {
         }
     }
 
+    /// `setNextDayAsTempTimeout` 的日期解析/失败回退实现。
+    /// `date_header` 对应 `br.getHttpConnection().getHeaderField("Date")`；`formatter` 为
+    /// `None` 或默认格式时按 HTTP 日期解析，其余自定义格式无法解析时退回 `fail_over_time`。
+    /// 日期合法时按 GMT 次日 00:01:00 计算 `result = now_ms + (stTomorrow - serverTime)`，
+    /// 再走 `set_error(TEMP_DISABLED, timeout, error_string)`（与上游相同）。
+    pub fn set_next_day_as_temp_timeout(
+        &mut self,
+        date_header: Option<&str>,
+        formatter: Option<&str>,
+        fail_over_time: i64,
+        error_string: Option<&str>,
+        now_ms: i64,
+    ) {
+        let mut result = -1i64;
+        let fail_over_time = if fail_over_time <= 0 {
+            DEFAULT_NEXT_DAY_FAILOVER_MS
+        } else {
+            fail_over_time
+        };
+        if let Some(date_string) = date_header {
+            let default_formatter = formatter
+                .map(|value| value == DEFAULT_NEXT_DAY_DATE_FORMATTER)
+                .unwrap_or(true);
+            if default_formatter {
+                if let Ok(parsed) = httpdate::parse_http_date(date_string) {
+                    if let Ok(duration) = parsed.duration_since(UNIX_EPOCH) {
+                        let server_time = duration.as_millis() as i64;
+                        let st_tomorrow_difference = next_day_reset_offset_ms(server_time);
+                        result = now_ms.saturating_add(st_tomorrow_difference);
+                    }
+                }
+            }
+        }
+        let timeout = if result > 0 { result } else { fail_over_time };
+        self.set_error(
+            Some(AccountError::TempDisabled),
+            timeout,
+            error_string,
+            true,
+            now_ms,
+        );
+    }
+
     pub fn is_temp_disabled_at(&mut self, now_ms: i64) -> bool {
         if self.error == Some(AccountError::TempDisabled) {
             if self.get_tmp_disabled_timeout() < 0 || now_ms >= self.get_tmp_disabled_timeout() {
@@ -1393,5 +1448,72 @@ mod tests {
         assert_eq!(account.restore_object("state"), None);
         assert_eq!(account.get_object_time_stamp("state"), -1);
         assert_eq!(account.restore_object("state"), None);
+    }
+
+    #[test]
+    fn set_next_day_as_temp_timeout_uses_gmt_next_day_or_fallback() {
+        let now = 1_700_000_000_000i64;
+        let server_ms = 1_445_412_480_000i64; // Wed, 21 Oct 2015 07:28:00 GMT
+        let offset = next_day_reset_offset_ms(server_ms);
+        // 2015-10-22 00:01:00 GMT - 2015-10-21 07:28:00 GMT = 16h33m
+        assert_eq!(offset, 59_580_000);
+
+        let mut account = Account::new("u", "p");
+        account.set_next_day_as_temp_timeout(
+            Some("Wed, 21 Oct 2015 07:28:00 GMT"),
+            None,
+            -1,
+            Some("daily limit"),
+            now,
+        );
+        assert_eq!(account.get_error(), Some(AccountError::TempDisabled));
+        assert_eq!(account.get_error_string(), Some("daily limit"));
+        // 上游 result = ut + stDifference；setError(TEMP_DISABLED, timeout) 再按
+        // currentTimeMillis + timeout 写绝对超时，故此处按同样顺序累加。
+        let timeout = now + offset;
+        assert_eq!(account.get_tmp_disabled_timeout(), now + timeout);
+        assert!(account.is_temp_disabled_at(now));
+        assert!(!account.is_temp_disabled_at(now + timeout));
+
+        // Date 缺失/非法且 failOverTime<=0：退回默认 1 小时（按相对时长处理）。
+        let mut missing = Account::new("u", "p");
+        missing.set_next_day_as_temp_timeout(None, None, -1, None, now);
+        assert_eq!(
+            missing.get_tmp_disabled_timeout(),
+            now + DEFAULT_NEXT_DAY_FAILOVER_MS
+        );
+        assert_eq!(missing.get_error_string(), None);
+
+        // 显式 failOverTime 生效；无法识别的自定义 formatter 也退回 failOverTime。
+        let mut failed = Account::new("u", "p");
+        failed.set_next_day_as_temp_timeout(
+            Some("not a date"),
+            None,
+            5_000,
+            Some("retry later"),
+            now,
+        );
+        assert_eq!(failed.get_tmp_disabled_timeout(), now + 5_000);
+        assert_eq!(failed.get_error_string(), Some("retry later"));
+        let mut custom = Account::new("u", "p");
+        custom.set_next_day_as_temp_timeout(
+            Some("Wed, 21 Oct 2015 07:28:00 GMT"),
+            Some("yyyy-MM-dd"),
+            7_000,
+            None,
+            now,
+        );
+        assert_eq!(custom.get_tmp_disabled_timeout(), now + 7_000);
+
+        // 默认 formatter 字面值与 HTTP Date 头格式一致。
+        let mut explicit = Account::new("u", "p");
+        explicit.set_next_day_as_temp_timeout(
+            Some("Wed, 21 Oct 2015 07:28:00 GMT"),
+            Some(DEFAULT_NEXT_DAY_DATE_FORMATTER),
+            -1,
+            None,
+            now,
+        );
+        assert_eq!(explicit.get_tmp_disabled_timeout(), now + now + offset);
     }
 }
