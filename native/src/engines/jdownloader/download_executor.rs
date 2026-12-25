@@ -262,10 +262,8 @@ impl DirectHttp {
             .is_use_original_last_modified()
             .then(|| get_last_modified_date(link, response_head))
             .flatten();
-        let modified = original
-            .map(filetime::FileTime::from_system_time)
-            .unwrap_or_else(filetime::FileTime::now);
-        let _ = filetime::set_file_mtime(output_path, modified);
+        let modified = original.unwrap_or_else(SystemTime::now);
+        let _ = fs::set_times(output_path, fs::FileTimes::new().set_modified(modified));
         Ok(())
     }
 

@@ -12,6 +12,7 @@ use super::connection::{
     upgrade_http_to_https, PrepareRequestPlan, RequestMethod, SESSION_AUTHORIZATION,
     SESSION_TRUST_HEAD,
 };
+use super::connection_verifier::ConnectionVerificationInfo;
 use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
 use super::direct_http::{
     DirectHttp, BYPASS_CLOUDFLARE_BGJ, FIXNAME, IOEXCEPTIONS, PROPERTY_AVOID_HEAD_REQUEST,
@@ -589,9 +590,17 @@ impl DirectHttp {
                     "HTTP 401 authentication required",
                 ));
             }
-            DirectHttp::classify_probe_response_code(status, None)?;
-
             let response_url = response.url_or(&plan.url).to_string();
+            let verification_info = ConnectionVerificationInfo {
+                url: &response_url,
+                status,
+                headers: &response.headers,
+            };
+            let mut verified_plugins = std::collections::HashSet::new();
+            let verify_downloadable =
+                self.verify_downloadable_content(&mut verified_plugins, &verification_info);
+            DirectHttp::classify_probe_response_code(status, verify_downloadable)?;
+
             let content_type = response.content_type();
             let content_type_lower = content_type.as_deref().unwrap_or("").to_ascii_lowercase();
             let disposition =
@@ -2103,5 +2112,81 @@ mod tests {
             Some(auth.as_str())
         );
         plugin.put_session_value(&link, None, None);
+    }
+
+    struct ProbeVerifier {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier
+        for ProbeVerifier
+    {
+        fn verify_downloadable_content(
+            &mut self,
+            plugins: &mut std::collections::HashSet<String>,
+            connection: &ConnectionVerificationInfo<'_>,
+        ) -> Option<bool> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(plugins.contains("DirectHTTP"));
+            assert_eq!(connection.content_type(), Some("text/html"));
+            Some(false)
+        }
+    }
+
+    struct ProbeVerifierResolver {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifierResolver
+        for ProbeVerifierResolver
+    {
+        fn assign_host(&self, host: &str) -> Option<String> {
+            (host == "verify.example.com").then(|| "ProbeVerifier".to_string())
+        }
+
+        fn new_verifier(
+            &self,
+            _plugin_id: &str,
+        ) -> Option<
+            Box<dyn crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier>,
+        > {
+            Some(Box::new(ProbeVerifier {
+                calls: self.calls.clone(),
+            }))
+        }
+    }
+
+    #[test]
+    fn probe_consults_download_connection_verifier_and_rejects_false() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut plugin = DirectHttp::default();
+        plugin.set_connection_verifier_resolver(Some(Box::new(ProbeVerifierResolver {
+            calls: calls.clone(),
+        })));
+        let mut link = DownloadLink::new(
+            "fallback",
+            "https://www.verify.example.com/file.bin",
+            "verify.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![Ok(response(
+            200,
+            "https://www.verify.example.com/file.bin",
+            &[("Content-Length", "5"), ("Content-Type", "text/html")],
+            None,
+        ))]);
+        let error = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap_err();
+        assert_eq!(
+            error.link_status.status,
+            crate::engines::jdownloader::link_status::ERROR_FILE_NOT_FOUND
+        );
+        assert_eq!(error.link_status.error_message.as_deref(), Some("HTTP 200"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, RequestMethod::Get);
     }
 }

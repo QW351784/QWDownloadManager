@@ -11,6 +11,7 @@ pub mod chunk_strategy;
 pub mod chunk_worker;
 pub mod connection;
 pub mod connection_validation;
+pub mod connection_verifier;
 pub mod contract;
 pub mod direct_http;
 pub mod download;
@@ -83,6 +84,10 @@ pub use connection::{
 pub use connection_validation::{
     chunk_validation_outcome, is_download_complete, is_file_complete, validate_connection,
     validate_file_bytes_map_view, Validation, ValidationResult,
+};
+pub use connection_verifier::{
+    verification_host, ConnectionVerificationInfo, DownloadConnectionVerifier,
+    DownloadConnectionVerifierResolver, SharedConnectionVerifierResolver,
 };
 
 pub use probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind, IP_PATTERN};

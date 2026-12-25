@@ -11,6 +11,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::authentication::AuthenticationController;
+use super::connection_verifier::{
+    verification_host, ConnectionVerificationInfo, DownloadConnectionVerifier,
+    DownloadConnectionVerifierResolver, SharedConnectionVerifierResolver,
+};
 use super::contract::{
     link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin,
     HostPluginDescriptor, PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
@@ -181,6 +185,7 @@ pub struct DirectHttp {
     ssl_trust_all: bool,
     custom_download_url: Option<String>,
     use_original_last_modified: bool,
+    connection_verifier_resolver: Option<SharedConnectionVerifierResolver>,
 }
 
 impl Default for DirectHttp {
@@ -310,7 +315,16 @@ impl DirectHttp {
             ssl_trust_all,
             custom_download_url: None,
             use_original_last_modified: false,
+            connection_verifier_resolver: None,
         }
+    }
+
+    /// 注入插件查找器（对应上游 `PluginFinder` 与插件实例创建）。
+    pub fn set_connection_verifier_resolver(
+        &mut self,
+        resolver: Option<Box<dyn DownloadConnectionVerifierResolver>>,
+    ) {
+        self.connection_verifier_resolver = resolver.map(SharedConnectionVerifierResolver::new);
     }
 
     /// 对应 `GeneralSettings.isUseOriginalLastModified()`（默认 false）：
@@ -455,6 +469,31 @@ impl DirectHttp {
 
     pub fn get_possible_url_params(link: &DownloadLink) -> Option<String> {
         link.get_string_property(POSSIBLE_URLPARAM, None)
+    }
+
+    /// 对应 `DirectHTTP.verifyDownloadableContent(Set<LazyHostPlugin>, URLConnectionAdapter)`：
+    /// 先把 DirectHTTP 自身加入插件集合，再按最终 URL host 分配插件；若该插件尚未在集合中
+    /// 且实现验证接口，则委托其判断。无查找器/未分配/非验证插件/已访问过均返回 `None`。
+    pub fn verify_downloadable_content(
+        &self,
+        plugins: &mut std::collections::HashSet<String>,
+        connection: &ConnectionVerificationInfo<'_>,
+    ) -> Option<bool> {
+        plugins.insert(
+            self.descriptor
+                .names
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "DirectHTTP".to_string()),
+        );
+        let host = verification_host(connection.url)?;
+        let resolver = self.connection_verifier_resolver.as_ref()?.as_resolver();
+        let plugin_id = resolver.assign_host(&host)?;
+        if !plugins.insert(plugin_id.clone()) {
+            return None;
+        }
+        let mut verifier = resolver.new_verifier(&plugin_id)?;
+        verifier.verify_downloadable_content(plugins, connection)
     }
 
     /// 对应 `retryConnection(DownloadLink, URLConnectionAdapter)` 的状态码判定。
@@ -2210,5 +2249,124 @@ mod runtime_behavior_tests {
             "/a/b?x=1"
         );
         assert_eq!(DirectHttp::digest_request_uri("https://example.com"), "/");
+    }
+
+    struct RecordingVerifier {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        seen_plugins: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        result: Option<bool>,
+    }
+
+    impl DownloadConnectionVerifier for RecordingVerifier {
+        fn verify_downloadable_content(
+            &mut self,
+            plugins: &mut std::collections::HashSet<String>,
+            connection: &ConnectionVerificationInfo<'_>,
+        ) -> Option<bool> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut sorted: Vec<String> = plugins.iter().cloned().collect();
+            sorted.sort();
+            self.seen_plugins.lock().unwrap().push(sorted);
+            assert_eq!(connection.status, Some(200));
+            assert_eq!(connection.content_type(), Some("text/html"));
+            assert_eq!(
+                verification_host(connection.url).as_deref(),
+                Some("example.com")
+            );
+            self.result
+        }
+    }
+
+    struct MapVerifierResolver {
+        mapping: std::collections::HashMap<String, String>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        seen_plugins: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        result: Option<bool>,
+    }
+
+    impl DownloadConnectionVerifierResolver for MapVerifierResolver {
+        fn assign_host(&self, host: &str) -> Option<String> {
+            self.mapping.get(host).cloned()
+        }
+
+        fn new_verifier(&self, _plugin_id: &str) -> Option<Box<dyn DownloadConnectionVerifier>> {
+            Some(Box::new(RecordingVerifier {
+                calls: self.calls.clone(),
+                seen_plugins: self.seen_plugins.clone(),
+                result: self.result,
+            }))
+        }
+    }
+
+    #[test]
+    fn verify_downloadable_content_resolves_host_and_guards_cycles() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen_plugins = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut mapping = std::collections::HashMap::new();
+        mapping.insert("example.com".to_string(), "ExampleVerifier".to_string());
+        let mut plugin = DirectHttp::default();
+        plugin.set_connection_verifier_resolver(Some(Box::new(MapVerifierResolver {
+            mapping,
+            calls: calls.clone(),
+            seen_plugins: seen_plugins.clone(),
+            result: Some(false),
+        })));
+        let headers = vec![("Content-Type".to_string(), "text/html".to_string())];
+        let info = ConnectionVerificationInfo {
+            url: "https://www.Example.com/file.html",
+            status: Some(200),
+            headers: &headers,
+        };
+        let mut plugins = std::collections::HashSet::new();
+        assert_eq!(
+            plugin.verify_downloadable_content(&mut plugins, &info),
+            Some(false)
+        );
+        assert!(plugins.contains("DirectHTTP"));
+        assert!(plugins.contains("ExampleVerifier"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            *seen_plugins.lock().unwrap(),
+            vec![vec![
+                "DirectHTTP".to_string(),
+                "ExampleVerifier".to_string()
+            ]]
+        );
+
+        // 插件集合已包含该 host 插件：不再递归实例化，返回 None（上游 plugins.add 返回 false）。
+        let mut visited: std::collections::HashSet<String> =
+            ["ExampleVerifier".to_string()].into_iter().collect();
+        assert_eq!(
+            plugin.verify_downloadable_content(&mut visited, &info),
+            None
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(visited.contains("DirectHTTP"));
+
+        // 未分配插件的 host：只加入 DirectHTTP 自身，返回 None。
+        let mut unknown = std::collections::HashSet::new();
+        let other_headers = vec![("Content-Type".to_string(), "text/html".to_string())];
+        let other = ConnectionVerificationInfo {
+            url: "https://unknown.example/x",
+            status: Some(200),
+            headers: &other_headers,
+        };
+        assert_eq!(
+            plugin.verify_downloadable_content(&mut unknown, &other),
+            None
+        );
+        assert!(unknown.contains("DirectHTTP"));
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // 未注入查找器：直接返回 None。
+        let plain = DirectHttp::default();
+        let mut none_plugins = std::collections::HashSet::new();
+        assert_eq!(
+            plain.verify_downloadable_content(&mut none_plugins, &info),
+            None
+        );
+        assert!(none_plugins.contains("DirectHTTP"));
     }
 }
