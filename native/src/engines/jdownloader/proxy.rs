@@ -1468,6 +1468,59 @@ pub struct ProxyEvent {
     pub selector_id: Option<u64>,
 }
 
+/// 代理连接失败分类（对应 `ProxyConnectException` / `ProxyEndpointConnectException` /
+/// `ProxyAuthException` 三种上游异常）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyFailureKind {
+    EndpointConnect,
+    Connect,
+    Auth,
+}
+
+impl ProxyFailureKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EndpointConnect => "endpoint-connect",
+            Self::Connect => "connect",
+            Self::Auth => "auth",
+        }
+    }
+}
+
+/// 从 reqwest 错误链判断是否为代理层连接失败；`None` 表示与代理无关。
+pub fn classify_reqwest_proxy_error(error: &reqwest::Error) -> Option<ProxyFailureKind> {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push(' ');
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("proxy authentication") || lower.contains("407") {
+        return Some(ProxyFailureKind::Auth);
+    }
+    if error.is_connect() || error.is_timeout() {
+        if lower.contains("proxy")
+            || lower.contains("socks")
+            || lower.contains("tunnel")
+            || error.is_connect()
+        {
+            return Some(ProxyFailureKind::Connect);
+        }
+    }
+    if lower.contains("proxy")
+        && (lower.contains("connect")
+            || lower.contains("refused")
+            || lower.contains("timed out")
+            || lower.contains("timeout")
+            || lower.contains("unreachable"))
+    {
+        return Some(ProxyFailureKind::Connect);
+    }
+    None
+}
+
 /// 对应 `jd.controlling.proxy.ProxyController`（去掉 Swing/JSonStorage/Queue 调度外壳，
 /// 保留同步状态机与选择算法）。
 pub struct ProxyController {
@@ -1788,6 +1841,83 @@ impl ProxyController {
             .iter()
             .find(|item| item.id() == selector_id)
             .cloned()
+    }
+
+    /// 对应 `ProxyController.getSelectedProxy(HTTPProxy)`：按代理对象反查当前选择器。
+    pub fn get_selected_proxy(&self, proxy: &HttpProxy) -> Option<SelectedProxy> {
+        self.selectors
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|selector| selector.selected_proxy())
+            .find(|selected| selected.proxy == *proxy)
+    }
+
+    /// 对应 `ProxyController.reportHTTPProxyException`：把 HTTP 代理异常按
+    /// EndpointConnect / Connect / Auth 写入对应选择器的会话封禁表。
+    pub fn report_http_proxy_exception(
+        &self,
+        selected: &SelectedProxy,
+        url: &str,
+        kind: ProxyFailureKind,
+    ) -> bool {
+        let Some(selector) = self.find_selector(selected.selector_id) else {
+            return false;
+        };
+        let ban = match kind {
+            ProxyFailureKind::EndpointConnect => ConnectionBan::endpoint_connect_exception(
+                selector.id(),
+                selected.proxy.clone(),
+                url,
+            ),
+            ProxyFailureKind::Connect => {
+                ConnectionBan::generic_connect_exception(selector.id(), selected.proxy.clone(), url)
+            }
+            ProxyFailureKind::Auth => {
+                ConnectionBan::auth_exception_generic(selector.id(), selected.proxy.clone(), url)
+            }
+        };
+        selector.add_session_ban(ban);
+        true
+    }
+
+    /// 对应 `ProxyController.reportConnectException`：认证异常返回 false 由认证流程处理；
+    /// 插件上下文存在时写入 ConnectExceptionInPluginBan，否则按端点/通用连接异常封禁。
+    pub fn report_connect_exception(
+        &self,
+        selected: &SelectedProxy,
+        url: &str,
+        plugin_host: Option<&str>,
+        kind: ProxyFailureKind,
+    ) -> bool {
+        if kind == ProxyFailureKind::Auth {
+            return false;
+        }
+        let Some(selector) = self.find_selector(selected.selector_id) else {
+            return false;
+        };
+        let ban = if let Some(plugin_host) = plugin_host.filter(|host| !host.is_empty()) {
+            ConnectionBan::connect_exception_in_plugin(
+                selector.id(),
+                selected.proxy.clone(),
+                plugin_host,
+            )
+        } else {
+            match kind {
+                ProxyFailureKind::EndpointConnect => ConnectionBan::endpoint_connect_exception(
+                    selector.id(),
+                    selected.proxy.clone(),
+                    url,
+                ),
+                _ => ConnectionBan::generic_connect_exception(
+                    selector.id(),
+                    selected.proxy.clone(),
+                    url,
+                ),
+            }
+        };
+        selector.add_session_ban(ban);
+        true
     }
 
     /// 对应 `updateProxy(SelectedProxy, HTTPProxy, proxyAuths, URL, retryCounter)`：
@@ -2424,6 +2554,149 @@ mod tests {
                 .unwrap();
         assert_eq!(direct.proxy.proxy_type, ProxyType::Direct);
         assert_eq!(direct.proxy.local.as_deref(), Some("127.0.0.1"));
+    }
+
+    #[test]
+    fn controller_reports_proxy_failures_into_session_bans() {
+        let controller = ProxyController::new();
+        let s = Arc::new(SingleBasicProxySelector::new(HttpProxy::new(
+            ProxyType::Http,
+            "p",
+            8080,
+        )));
+        let selected = s.selected_proxy();
+        let s_dyn: Arc<dyn ProxySelector> = s.clone();
+        controller.set_proxy(s_dyn);
+        assert_eq!(
+            controller
+                .get_selected_proxy(&selected.proxy)
+                .unwrap()
+                .proxy,
+            selected.proxy
+        );
+        assert!(controller.report_http_proxy_exception(
+            &selected,
+            "http://example.com/file",
+            ProxyFailureKind::EndpointConnect
+        ));
+        let bans = s.get_ban_list();
+        assert_eq!(bans.len(), 1);
+        assert!(matches!(
+            bans[0].kind,
+            BanKind::EndPointConnectException { .. }
+        ));
+        // 端点封禁只匹配同端点，其他 URL 仍可用该代理。
+        assert!(s.is_proxy_banned_for(&selected.proxy, "http://example.com/other", false));
+        assert!(!s.is_proxy_banned_for(&selected.proxy, "http://other.example/file", false));
+
+        let s2 = Arc::new(SingleBasicProxySelector::new(HttpProxy::new(
+            ProxyType::Http,
+            "q",
+            8080,
+        )));
+        let selected2 = s2.selected_proxy();
+        controller.set_proxy(s2.clone());
+        // reportConnectException: Auth 返回 false；插件上下文写 ConnectExceptionInPluginBan。
+        assert!(!controller.report_connect_exception(
+            &selected2,
+            "http://example.com/file",
+            Some("DirectHTTP"),
+            ProxyFailureKind::Auth
+        ));
+        assert!(s2.get_ban_list().is_empty());
+        assert!(controller.report_connect_exception(
+            &selected2,
+            "http://example.com/file",
+            Some("DirectHTTP"),
+            ProxyFailureKind::Connect
+        ));
+        let bans = s2.get_ban_list();
+        assert!(matches!(
+            &bans[0].kind,
+            BanKind::ConnectExceptionInPlugin { host } if host == "DirectHTTP"
+        ));
+        assert!(s2.is_selector_banned_for(Some("DirectHTTP"), false));
+
+        let s3 = Arc::new(SingleBasicProxySelector::new(HttpProxy::new(
+            ProxyType::Http,
+            "r",
+            8080,
+        )));
+        let selected3 = s3.selected_proxy();
+        controller.set_proxy(s3.clone());
+        assert!(controller.report_connect_exception(
+            &selected3,
+            "http://example.com/file",
+            None,
+            ProxyFailureKind::Connect
+        ));
+        assert!(matches!(
+            s3.get_ban_list()[0].kind,
+            BanKind::GenericConnectException
+        ));
+    }
+
+    #[test]
+    fn reqwest_proxy_transport_records_connect_and_http_407_failures() {
+        use super::super::connection::{PrepareRequestPlan, RequestMethod};
+        use super::super::download_executor::{DownloadRequest, DownloadTransport};
+        use super::super::probe_executor::{ProbeTransport, ReqwestProbeTransport};
+        use std::collections::HashMap;
+
+        // 绑定后立即释放得到稳定拒绝连接的本地端口。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port() as i32;
+        drop(listener);
+        let dead = HttpProxy::new(ProxyType::Http, "127.0.0.1", port);
+        let plan = PrepareRequestPlan {
+            method: RequestMethod::Get,
+            url: "http://example.invalid/file.bin".to_string(),
+            headers: HashMap::new(),
+            post_data: None,
+            temporary_range_header: false,
+        };
+        let probe = ReqwestProbeTransport::with_proxy(Some(&dead)).unwrap();
+        assert!(probe.execute(&plan).is_err());
+        assert_eq!(probe.peek_proxy_failure(), Some(ProxyFailureKind::Connect));
+        assert_eq!(probe.take_proxy_failure(), Some(ProxyFailureKind::Connect));
+        assert_eq!(probe.peek_proxy_failure(), None);
+
+        let download =
+            super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(&dead))
+                .unwrap();
+        let request = DownloadRequest {
+            method: RequestMethod::Get,
+            url: "http://example.invalid/file.bin".to_string(),
+            headers: HashMap::new(),
+            post_data: None,
+        };
+        assert!(download.open(&request).is_err());
+        assert_eq!(
+            download.peek_proxy_failure(),
+            Some(ProxyFailureKind::Connect)
+        );
+
+        // 代理返回 407 时记录 Auth，并让探测执行层立即中断重试。
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let req = server.recv().unwrap();
+                let _ = req.respond(tiny_http::Response::empty(407));
+            }
+        });
+        let auth_proxy = HttpProxy::new(ProxyType::Http, addr.ip().to_string(), addr.port() as i32);
+        let probe = ReqwestProbeTransport::with_proxy(Some(&auth_proxy)).unwrap();
+        let response = probe.execute(&plan).unwrap();
+        assert_eq!(response.status, Some(407));
+        assert_eq!(probe.peek_proxy_failure(), Some(ProxyFailureKind::Auth));
+        let download = super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(
+            &auth_proxy,
+        ))
+        .unwrap();
+        assert!(download.open(&request).is_ok());
+        assert_eq!(download.peek_proxy_failure(), Some(ProxyFailureKind::Auth));
+        let _ = handle.join();
     }
 
     #[test]

@@ -3715,6 +3715,50 @@ impl engines::jdownloader::DownloadObserver for JDownloaderTaskObserver<'_> {
     }
 }
 
+/// 解析任务 options 的 `"proxies"` 数组或单个 `"proxy"` 对象。
+fn parse_jdownloader_proxy_datas(
+    value: &Value,
+) -> Result<Vec<engines::jdownloader::ProxyData>, String> {
+    use engines::jdownloader::ProxyData;
+    if let Some(items) = value.as_array() {
+        if items.is_empty() {
+            return Err("proxies 不能为空数组".to_string());
+        }
+        let mut datas = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let data = ProxyData::from_task_json(item)
+                .map_err(|error| format!("proxies[{index}]: {error}"))?;
+            datas.push(data);
+        }
+        Ok(datas)
+    } else {
+        Ok(vec![ProxyData::from_task_json(value)?])
+    }
+}
+
+/// 对应 `ProxyController.getProxiesWithNoneFallBack` 的任务层候选推进：
+/// 先取未封禁的启用代理，全部尝试/封禁后回退 NoProxy（并避免重复尝试同一代理）。
+fn next_jdownloader_proxy_candidate(
+    controller: &engines::jdownloader::ProxyController,
+    url: &str,
+    tried: &[(u64, engines::jdownloader::HttpProxy)],
+) -> Option<engines::jdownloader::SelectedProxy> {
+    let is_tried = |candidate: &engines::jdownloader::SelectedProxy| {
+        tried
+            .iter()
+            .any(|(id, proxy)| *id == candidate.selector_id && *proxy == candidate.proxy)
+    };
+    if let Some(selected) = controller
+        .get_proxies_with_none_fallback(url, true)
+        .into_iter()
+        .find(|candidate| !is_tried(candidate))
+    {
+        return Some(selected);
+    }
+    let none = controller.get_none_proxy();
+    (!is_tried(&none)).then_some(none)
+}
+
 /// JDownloader 2 执行层接入：`DirectHttp::probe_request_file_information` +
 /// `handle_free_with_observer` 跑完整探测、断点续传与 `.part` → 成品 rename。
 fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
@@ -3758,28 +3802,34 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         .lock()
         .map(|value| value.clone())
         .unwrap_or_default();
-    let mut task_proxy: Option<engines::jdownloader::HttpProxy> = None;
+    let mut proxy_controller = engines::jdownloader::ProxyController::new();
     if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&raw_options) {
-        if let Some(proxy_value) = object.get("proxy") {
-            use engines::jdownloader::{
-                ProxyController, ProxyData, ProxyType, SingleBasicProxySelector,
-            };
-            match ProxyData::from_task_json(proxy_value) {
-                Ok(proxy_data) => {
-                    if !matches!(
-                        proxy_data.proxy.proxy_type,
-                        ProxyType::None | ProxyType::Pac
-                    ) {
-                        let controller = ProxyController::new();
-                        let selector = std::sync::Arc::new(
-                            SingleBasicProxySelector::from_proxy_data(&proxy_data),
-                        );
-                        controller.set_proxy(selector);
-                        task_proxy = controller
-                            .get_proxies_with_none_fallback(&t.url, true)
-                            .into_iter()
-                            .next()
-                            .map(|selected| selected.proxy);
+        if let Some(proxy_value) = object.get("proxies").or_else(|| object.get("proxy")) {
+            match parse_jdownloader_proxy_datas(proxy_value) {
+                Ok(proxy_datas) => {
+                    for proxy_data in proxy_datas {
+                        use engines::jdownloader::{ProxyType, SingleBasicProxySelector};
+                        match proxy_data.proxy.proxy_type {
+                            ProxyType::None => {}
+                            ProxyType::Pac => {
+                                fail_task(&eng, &t, "JDownloader 代理配置无效: 暂不支持 PAC 代理");
+                                return;
+                            }
+                            _ => {
+                                if let Err(error) = proxy_data.proxy.local_ip() {
+                                    fail_task(
+                                        &eng,
+                                        &t,
+                                        format!("JDownloader 代理配置无效: {error}"),
+                                    );
+                                    return;
+                                }
+                                let selector = std::sync::Arc::new(
+                                    SingleBasicProxySelector::from_proxy_data(&proxy_data),
+                                );
+                                proxy_controller.set_proxy(selector);
+                            }
+                        }
                     }
                 }
                 Err(error) => {
@@ -3826,34 +3876,67 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let probe_transport = match ReqwestProbeTransport::with_proxy(task_proxy.as_ref()) {
-        Ok(transport) => transport,
-        Err(error) => {
-            fail_task(&eng, &t, format!("JDownloader 传输初始化失败: {error}"));
-            return;
-        }
-    };
-    let download_transport = match ReqwestDownloadTransport::with_proxy(task_proxy.as_ref()) {
-        Ok(transport) => transport,
-        Err(error) => {
-            fail_task(&eng, &t, format!("JDownloader 下载传输初始化失败: {error}"));
-            return;
-        }
-    };
     let max_connections = t.conns.min(profile.max_conns).max(1) as i32;
     let observer = JDownloaderTaskObserver {
         task: &t,
         started: Instant::now(),
     };
-    let mut plugin = DirectHttp::default();
-    let result = plugin.handle_free_multi_with_observer(
-        &mut link,
-        &probe_transport,
-        &download_transport,
-        &output_path,
-        max_connections,
-        &observer,
-    );
+    let mut tried: Vec<(u64, engines::jdownloader::HttpProxy)> = Vec::new();
+    let mut last_error: Option<engines::jdownloader::PluginException> = None;
+    let result = loop {
+        let Some(selected) = next_jdownloader_proxy_candidate(&proxy_controller, &t.url, &tried)
+        else {
+            break Err(last_error.unwrap_or_else(|| {
+                engines::jdownloader::PluginException::with_message(
+                    engines::jdownloader::link_status::ERROR_RETRY,
+                    "no proxy candidate",
+                )
+            }));
+        };
+        tried.push((selected.selector_id, selected.proxy.clone()));
+        let probe_transport = match ReqwestProbeTransport::with_proxy(Some(&selected.proxy)) {
+            Ok(transport) => transport,
+            Err(error) => {
+                fail_task(&eng, &t, format!("JDownloader 传输初始化失败: {error}"));
+                return;
+            }
+        };
+        let download_transport = match ReqwestDownloadTransport::with_proxy(Some(&selected.proxy)) {
+            Ok(transport) => transport,
+            Err(error) => {
+                fail_task(&eng, &t, format!("JDownloader 下载传输初始化失败: {error}"));
+                return;
+            }
+        };
+        let mut plugin = DirectHttp::default();
+        let attempt = plugin.handle_free_multi_with_observer(
+            &mut link,
+            &probe_transport,
+            &download_transport,
+            &output_path,
+            max_connections,
+            &observer,
+        );
+        let proxy_failure = probe_transport
+            .take_proxy_failure()
+            .or_else(|| download_transport.take_proxy_failure());
+        match attempt {
+            Ok(outcome) => break Ok(outcome),
+            Err(error) => {
+                let Some(failure) = proxy_failure else {
+                    break Err(error);
+                };
+                if t.stop.load(Ordering::Relaxed)
+                    || t.pause.load(Ordering::Relaxed)
+                    || error.link_status.error_message.as_deref() == Some("cancelled")
+                {
+                    break Err(error);
+                }
+                proxy_controller.report_http_proxy_exception(&selected, &t.url, failure);
+                last_error = Some(error);
+            }
+        }
+    };
     t.speed.store(0, Ordering::Relaxed);
     match result {
         Ok(outcome) => {
@@ -7191,6 +7274,142 @@ mod tests {
         assert_eq!(status, 3, "ab task failed: {error}");
         assert_eq!(task.done.load(Ordering::Relaxed), body.len() as u64);
         assert!(!download_dir.join(".qwget-ab").join("1.json").exists());
+        let got = std::fs::read(download_dir.join("file.bin")).unwrap();
+        assert_eq!(got, body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_jdownloader_proxies_accepts_single_and_array() {
+        let single = parse_jdownloader_proxy_datas(&serde_json::json!({
+            "type": "http", "host": "127.0.0.1", "port": 8080
+        }))
+        .unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].proxy.port, 8080);
+        let list = parse_jdownloader_proxy_datas(&serde_json::json!([
+            {"type": "http", "host": "a", "port": 1},
+            {"type": "socks5", "host": "b", "port": 2}
+        ]))
+        .unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            list[1].proxy.proxy_type,
+            engines::jdownloader::ProxyType::Socks5
+        );
+        assert!(parse_jdownloader_proxy_datas(&serde_json::json!([])).is_err());
+        let err = parse_jdownloader_proxy_datas(&serde_json::json!([
+            {"type": "http", "host": "a", "port": 1},
+            {"type": "http", "host": "missing-port"}
+        ]))
+        .unwrap_err();
+        assert!(err.contains("proxies[1]"), "{err}");
+    }
+
+    fn unused_local_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn spawn_407_proxy() -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(100)) {
+                    let _ = request.respond(tiny_http::Response::empty(407));
+                }
+            }
+        });
+        (format!("127.0.0.1:{}", addr.port()), stop, handle)
+    }
+
+    #[test]
+    fn end_to_end_jdownloader_proxy_rotation_bans_dead_and_407_proxies() {
+        let body: Vec<u8> = (0..(128 * 1024u32)).map(|i| (i % 239) as u8).collect();
+        let (live_url, stop_live, live_thread) = spawn_range_test_server(body.clone(), None);
+        let live_port: i32 = url::Url::parse(&live_url).unwrap().port().unwrap() as i32;
+        let dead_port = unused_local_port();
+        let (auth_host, stop_auth, auth_thread) = spawn_407_proxy();
+        let auth_port: i32 = auth_host.split(':').nth(1).unwrap().parse().unwrap();
+
+        let root = std::env::temp_dir().join(format!("qwget-jd-proxy-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            "http://origin.invalid/file.bin",
+            download_dir.to_str().unwrap(),
+            "file.bin",
+            2,
+            "http",
+            "jdownloader",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        *task.options.lock().unwrap() = serde_json::json!({
+            "proxies": [
+                {"type": "http", "host": "127.0.0.1", "port": dead_port},
+                {"type": "http", "host": "127.0.0.1", "port": auth_port},
+                {"type": "http", "host": "127.0.0.1", "port": live_port}
+            ]
+        })
+        .to_string();
+        run_jdownloader_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        stop_live.store(true, Ordering::Relaxed);
+        stop_auth.store(true, Ordering::Relaxed);
+        let _ = live_thread.join();
+        let _ = auth_thread.join();
+        assert_eq!(status, 3, "jdownloader proxy rotation failed: {error}");
+        assert_eq!(task.done.load(Ordering::Relaxed), body.len() as u64);
+        let got = std::fs::read(download_dir.join("file.bin")).unwrap();
+        assert_eq!(got, body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_jdownloader_proxy_falls_back_direct_when_all_banned() {
+        let body: Vec<u8> = (0..(64 * 1024u32)).map(|i| (i % 197) as u8).collect();
+        let (origin_url, stop_origin, origin_thread) = spawn_range_test_server(body.clone(), None);
+        let dead_port = unused_local_port();
+        let root = std::env::temp_dir().join(format!("qwget-jd-proxy-direct-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/file.bin"),
+            download_dir.to_str().unwrap(),
+            "file.bin",
+            1,
+            "http",
+            "jdownloader",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        *task.options.lock().unwrap() = serde_json::json!({
+            "proxy": {"type": "http", "host": "127.0.0.1", "port": dead_port}
+        })
+        .to_string();
+        run_jdownloader_task(eng.clone(), task.clone());
+        let status = task.status.load(Ordering::Relaxed);
+        let error = task.error.lock().unwrap().clone();
+        stop_origin.store(true, Ordering::Relaxed);
+        let _ = origin_thread.join();
+        assert_eq!(status, 3, "jdownloader direct fallback failed: {error}");
         let got = std::fs::read(download_dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
         let _ = std::fs::remove_dir_all(&root);

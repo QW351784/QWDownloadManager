@@ -92,11 +92,18 @@ pub trait ProbeTransport {
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
+
+    /// 代理层失败后由执行层立即中断重试循环，任务层读取并写入会话封禁表。
+    fn peek_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        None
+    }
 }
 
 /// 默认生产传输：reqwest 阻塞客户端，自动跟随重定向。
 pub struct ReqwestProbeTransport {
     client: reqwest::blocking::Client,
+    uses_proxy: bool,
+    proxy_failure: std::sync::Arc<std::sync::Mutex<Option<super::proxy::ProxyFailureKind>>>,
 }
 
 impl ReqwestProbeTransport {
@@ -110,11 +117,36 @@ impl ReqwestProbeTransport {
             .redirect(reqwest::redirect::Policy::limited(10))
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(30));
+        let uses_proxy = proxy.is_some_and(|proxy| {
+            !matches!(
+                proxy.proxy_type,
+                super::proxy::ProxyType::None | super::proxy::ProxyType::Direct
+            )
+        });
         if let Some(proxy) = proxy {
             builder = proxy.configure_reqwest_builder(builder)?;
         }
         let client = builder.build().map_err(|error| error.to_string())?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            uses_proxy,
+            proxy_failure: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        })
+    }
+
+    fn record_proxy_failure(&self, kind: super::proxy::ProxyFailureKind) {
+        let mut failure = self.proxy_failure.lock().unwrap();
+        if failure.is_none() {
+            *failure = Some(kind);
+        }
+    }
+
+    pub fn peek_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        *self.proxy_failure.lock().unwrap()
+    }
+
+    pub fn take_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        self.proxy_failure.lock().unwrap().take()
     }
 }
 
@@ -143,6 +175,11 @@ impl ProbeTransport for ReqwestProbeTransport {
             request = request.body(post_data.clone());
         }
         let mut response = request.send().map_err(|error| {
+            if self.uses_proxy {
+                if let Some(failure) = super::proxy::classify_reqwest_proxy_error(&error) {
+                    self.record_proxy_failure(failure);
+                }
+            }
             let kind = if error.is_connect() {
                 ProbeIoErrorKind::Connect
             } else {
@@ -154,6 +191,9 @@ impl ProbeTransport for ReqwestProbeTransport {
             }
         })?;
         let status = Some(response.status().as_u16());
+        if self.uses_proxy && status == Some(407) {
+            self.record_proxy_failure(super::proxy::ProxyFailureKind::Auth);
+        }
         let final_url = response.url().to_string();
         let headers: Vec<(String, String)> = response
             .headers()
@@ -186,6 +226,10 @@ impl ProbeTransport for ReqwestProbeTransport {
             headers,
             body,
         })
+    }
+
+    fn peek_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        ReqwestProbeTransport::peek_proxy_failure(self)
     }
 }
 
@@ -279,6 +323,12 @@ impl DirectHttp {
         loop {
             let method = plan.method;
             let result = transport.execute(&plan);
+            if let Some(failure) = transport.peek_proxy_failure() {
+                return Err(PluginException::with_message(
+                    link_status::ERROR_RETRY,
+                    format!("proxy failure: {}", failure.as_str()),
+                ));
+            }
             let is_429 = matches!(&result, Ok(response) if response.status == Some(429));
             if !is_429 {
                 return Ok((method, plan, result));

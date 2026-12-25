@@ -117,7 +117,8 @@ pub use chunk_worker::{
 pub use multi_chunk::{run_multi_chunk, MultiChunkConfig, MultiChunkOutcome};
 
 pub use proxy::{
-    BanKind, ConnectionBan, FilterList, FilterType, HttpProxy, NoProxySelector, ProxyController,
-    ProxyData, ProxyEvent, ProxyEventType, ProxySelector, ProxyType, SelectProxyByUrlHook,
-    SelectedProxy, SelectorBase, SingleBasicProxySelector,
+    classify_reqwest_proxy_error, BanKind, ConnectionBan, FilterList, FilterType, HttpProxy,
+    NoProxySelector, ProxyController, ProxyData, ProxyEvent, ProxyEventType, ProxyFailureKind,
+    ProxySelector, ProxyType, SelectProxyByUrlHook, SelectedProxy, SelectorBase,
+    SingleBasicProxySelector,
 };

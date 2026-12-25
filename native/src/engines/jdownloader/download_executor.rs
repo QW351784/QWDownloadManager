@@ -66,6 +66,11 @@ pub struct DownloadResponse {
 
 pub trait DownloadTransport {
     fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError>;
+
+    /// 代理层失败时由下载循环立即中断，任务层读取后执行代理封禁/轮换。
+    fn peek_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        None
+    }
 }
 
 /// `handleFree` 执行期进度/取消观察者；生产任务层用它把进度回写到任务表并响应暂停/停止。
@@ -101,6 +106,8 @@ impl<O: DownloadObserver + Sync + ?Sized> ChunkObserver for DownloadChunkObserve
 /// 生产实现：reqwest 阻塞客户端（自动跟随重定向，仅设置连接超时，不限制总下载时长）。
 pub struct ReqwestDownloadTransport {
     client: reqwest::blocking::Client,
+    uses_proxy: bool,
+    proxy_failure: std::sync::Arc<std::sync::Mutex<Option<super::proxy::ProxyFailureKind>>>,
 }
 
 impl ReqwestDownloadTransport {
@@ -113,11 +120,36 @@ impl ReqwestDownloadTransport {
         let mut builder = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::limited(10))
             .connect_timeout(std::time::Duration::from_secs(30));
+        let uses_proxy = proxy.is_some_and(|proxy| {
+            !matches!(
+                proxy.proxy_type,
+                super::proxy::ProxyType::None | super::proxy::ProxyType::Direct
+            )
+        });
         if let Some(proxy) = proxy {
             builder = proxy.configure_reqwest_builder(builder)?;
         }
         let client = builder.build().map_err(|error| error.to_string())?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            uses_proxy,
+            proxy_failure: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        })
+    }
+
+    fn record_proxy_failure(&self, kind: super::proxy::ProxyFailureKind) {
+        let mut failure = self.proxy_failure.lock().unwrap();
+        if failure.is_none() {
+            *failure = Some(kind);
+        }
+    }
+
+    pub fn peek_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        *self.proxy_failure.lock().unwrap()
+    }
+
+    pub fn take_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        self.proxy_failure.lock().unwrap().take()
     }
 }
 
@@ -146,6 +178,11 @@ impl DownloadTransport for ReqwestDownloadTransport {
             builder = builder.body(post_data.clone());
         }
         let response = builder.send().map_err(|error| {
+            if self.uses_proxy {
+                if let Some(failure) = super::proxy::classify_reqwest_proxy_error(&error) {
+                    self.record_proxy_failure(failure);
+                }
+            }
             let kind = if error.is_connect() {
                 ProbeIoErrorKind::Connect
             } else {
@@ -157,6 +194,9 @@ impl DownloadTransport for ReqwestDownloadTransport {
             }
         })?;
         let status = Some(response.status().as_u16());
+        if self.uses_proxy && status == Some(407) {
+            self.record_proxy_failure(super::proxy::ProxyFailureKind::Auth);
+        }
         let final_url = response.url().to_string();
         let headers = response
             .headers()
@@ -176,6 +216,10 @@ impl DownloadTransport for ReqwestDownloadTransport {
             },
             body: Box::new(response),
         })
+    }
+
+    fn peek_proxy_failure(&self) -> Option<super::proxy::ProxyFailureKind> {
+        ReqwestDownloadTransport::peek_proxy_failure(self)
     }
 }
 
@@ -278,6 +322,13 @@ pub struct HandleFreeOutcome {
     pub resumed_from: i64,
     pub attempts: u32,
     pub range_ignored: bool,
+}
+
+fn proxy_failure_exception(kind: super::proxy::ProxyFailureKind) -> PluginException {
+    PluginException::with_message(
+        link_status::ERROR_RETRY,
+        format!("proxy failure: {}", kind.as_str()),
+    )
 }
 
 fn header_has(headers: &HashMap<String, String>, name: &str) -> bool {
@@ -564,6 +615,9 @@ impl DirectHttp {
                 ) {
                     Ok(response) => response,
                     Err(error) => {
+                        if let Some(kind) = download_transport.peek_proxy_failure() {
+                            return Err(proxy_failure_exception(kind));
+                        }
                         let exception = PluginException::with_message(
                             link_status::ERROR_DOWNLOAD_FAILED,
                             format!(
@@ -587,6 +641,9 @@ impl DirectHttp {
                         }
                     }
                 };
+                if let Some(kind) = download_transport.peek_proxy_failure() {
+                    return Err(proxy_failure_exception(kind));
+                }
                 let initial_status = initial_response.head.status;
                 let initial_code = initial_status.unwrap_or(0);
                 let initial_length = initial_response.head.content_length();
@@ -785,6 +842,9 @@ impl DirectHttp {
                         range_ignored,
                     });
                 }
+                if let Some(kind) = download_transport.peek_proxy_failure() {
+                    return Err(proxy_failure_exception(kind));
+                }
                 if outcome.cancelled || observer.is_cancelled() {
                     return Err(PluginException::with_message(
                         link_status::ERROR_RETRY,
@@ -820,6 +880,9 @@ impl DirectHttp {
                 match self.open_download_with_auth_retry(link, &request, download_transport) {
                     Ok(response) => response,
                     Err(error) => {
+                        if let Some(kind) = download_transport.peek_proxy_failure() {
+                            return Err(proxy_failure_exception(kind));
+                        }
                         let exception = PluginException::with_message(
                             link_status::ERROR_DOWNLOAD_FAILED,
                             format!(
@@ -843,6 +906,9 @@ impl DirectHttp {
                         }
                     }
                 };
+            if let Some(kind) = download_transport.peek_proxy_failure() {
+                return Err(proxy_failure_exception(kind));
+            }
             let DownloadResponse { head, mut body } = response;
             let status = head.status;
             let content_length = head.content_length();
