@@ -21,7 +21,7 @@ use super::account::{
 use super::account_checker::{is_account_checker_thread, AccountCheckJob, AccountChecker};
 use super::account_data::AccountData;
 use super::account_settings::AccountSettings;
-use super::contract::PropertyValue;
+use super::contract::{HostPlugin, PropertyValue};
 use super::plugin_finder::PluginFinder;
 
 pub const LAST_KNOWN_ACCOUNT_TYPE_PROPERTY: &str = "lastKnownAccountType";
@@ -390,7 +390,11 @@ impl AccountController {
             }
             let host = saved_host.to_lowercase();
             for account_data in list {
-                let mut account = account_data.to_account();
+                // 上游 importAccounts 只取 user/pass 新建 Account，不复制 AccountInfo 等运行态。
+                let mut account = Account::new(
+                    account_data.get_user().unwrap_or(""),
+                    account_data.get_password().unwrap_or(""),
+                );
                 account.set_hoster(Some(&host));
                 account.set_property("im".to_string(), Some(PropertyValue::Int(now_ms)));
                 account.set_property(
@@ -405,6 +409,23 @@ impl AccountController {
             }
         }
         added
+    }
+
+    /// `importAccounts(File)` 的磁盘入口：读取 `AccountSettings` JSON 文件（上游读取
+    /// `f.getParent()/org.jdownloader.settings.AccountSettings`，本函数直接接收该文件路径）
+    /// 并以当前时间为导入时间戳调用 `import_accounts_from_settings`。
+    pub fn import_accounts_from_file(
+        &mut self,
+        settings_file: &std::path::Path,
+    ) -> Result<Vec<u64>, String> {
+        let text = std::fs::read_to_string(settings_file)
+            .map_err(|error| format!("读取账号设置失败 {}: {error}", settings_file.display()))?;
+        let settings = AccountSettings::from_json(&text)?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        Ok(self.import_accounts_from_settings(&settings, now_ms))
     }
 
     pub fn get_events(&self) -> &[AccountControllerEvent] {
@@ -545,6 +566,18 @@ impl AccountController {
     }
 
     /// 对应 `AccountController.removeAccount(Account)`。
+    /// 对应已弃用的 `AccountController.addAccount(PluginForHost, Account)`：
+    /// 先按插件规范 host 设置账号 hoster，再走 `addAccount(account)`（强制检查模式）。
+    pub fn add_account_with_plugin(
+        &mut self,
+        plugin: &dyn HostPlugin,
+        mut account: Account,
+        force_account_check_on_property_change: bool,
+    ) -> u64 {
+        account.set_hoster(Some(&plugin.host()));
+        self.add_account(account, force_account_check_on_property_change)
+    }
+
     pub fn remove_account(&mut self, account_id: u64) -> bool {
         let Some(index) = self.index_of_id(account_id) else {
             return false;
@@ -619,6 +652,26 @@ impl AccountController {
 
     pub fn get_valid_account(&self, host: &str, now_ms: i64) -> Option<&Account> {
         self.get_valid_accounts(host, now_ms).into_iter().next()
+    }
+
+    /// 对应 `getValidAccounts(PluginForHost)` / `getValidAccount(PluginForHost)`：
+    /// 以插件规范 host 查询有效账号。
+    pub fn get_valid_accounts_for_plugin(
+        &self,
+        plugin: &dyn HostPlugin,
+        now_ms: i64,
+    ) -> Vec<&Account> {
+        self.get_valid_accounts(&plugin.host(), now_ms)
+    }
+
+    pub fn get_valid_account_for_plugin(
+        &self,
+        plugin: &dyn HostPlugin,
+        now_ms: i64,
+    ) -> Option<&Account> {
+        self.get_valid_accounts_for_plugin(plugin, now_ms)
+            .into_iter()
+            .next()
     }
 
     /// 对应 `AccountController.hasAccount(host, isEnabled, isValid, isPremium, isExpired)`。
@@ -1033,6 +1086,211 @@ impl AccountController {
         }
         upgrade
     }
+
+    /// 对应 `AccountController.createFullBuyPremiumUrl(String buyPremiumUrl, String id)`：
+    /// id 追加 `""/ddMMyyyy_HHmm"` 本地时间戳，经 Java `URLEncoder` 语义编码后拼到
+    /// `http://update3.jdownloader.org/jdserv/BuyPremiumInterface/redirect?`。
+    pub fn create_full_buy_premium_url(buy_premium_url: &str, id: &str) -> String {
+        Self::create_full_buy_premium_url_at(
+            buy_premium_url,
+            id,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+        )
+    }
+
+    /// 同 `createFullBuyPremiumUrl`，时间戳由参数指定（内部/测试可复现用）。
+    pub fn create_full_buy_premium_url_at(
+        buy_premium_url: &str,
+        id: &str,
+        epoch_seconds: i64,
+    ) -> String {
+        let timestamp = format_afflink_timestamp_local(epoch_seconds);
+        let id = format!("{id}/{timestamp}");
+        format!(
+            "http://update3.jdownloader.org/jdserv/BuyPremiumInterface/redirect?{}&{}",
+            java_url_encode(buy_premium_url),
+            java_url_encode(&id)
+        )
+    }
+
+    /// 对应 `AccountController.buildAfflink(LazyHostPlugin, PluginForHost, String source)`：
+    /// 优先使用插件 `getBuyPremiumUrl()`，URL 不合法时回退到 `https://<lazy host>`；
+    /// 仍为空返回 `None`，否则经 `createFullBuyPremiumUrl` 包装。
+    /// 本项目插件目录为扁平 `HostPluginRegistry`，`plugin` 对应已解析的原型插件，
+    /// `lazy_host` 对应未解析时的 `LazyHostPlugin.getHost()`（无懒加载原型时传 `None`）。
+    pub fn build_afflink(
+        plugin: Option<&dyn HostPlugin>,
+        lazy_host: Option<&str>,
+        source: &str,
+    ) -> Option<String> {
+        let mut ret = plugin
+            .map(|plugin| plugin.get_buy_premium_url())
+            .unwrap_or_default();
+        if !is_valid_http_url(&ret) {
+            ret.clear();
+        }
+        if ret.is_empty() {
+            if let Some(host) = lazy_host.filter(|host| !host.is_empty()) {
+                ret = format!("https://{host}");
+            }
+        }
+        if ret.is_empty() {
+            return None;
+        }
+        Some(Self::create_full_buy_premium_url(&ret, source))
+    }
+
+    /// 对应 `AccountController.openAfflink(...)`：构造 afflink 后经系统默认浏览器打开
+    ///（上游 `CrossSystem.openURL`）。返回实际打开的 URL，构造失败或启动失败返回 `None`。
+    pub fn open_afflink(
+        plugin: Option<&dyn HostPlugin>,
+        lazy_host: Option<&str>,
+        source: &str,
+    ) -> Option<String> {
+        let url = Self::build_afflink(plugin, lazy_host, source)?;
+        let mut command = if cfg!(target_os = "windows") {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "start", "", &url]);
+            command
+        } else if cfg!(target_os = "macos") {
+            let mut command = std::process::Command::new("open");
+            command.arg(&url);
+            command
+        } else {
+            let mut command = std::process::Command::new("xdg-open");
+            command.arg(&url);
+            command
+        };
+        match command.spawn() {
+            Ok(_) => Some(url),
+            Err(_) => None,
+        }
+    }
+}
+
+/// Java `URLEncoder.encode(value, "UTF-8")` 语义：字母数字与 `. - * _` 保留，
+/// 空格转 `+`，其余按 UTF-8 字节输出大写 `%XX`。
+pub fn java_url_encode(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => {
+                out.push(*byte as char)
+            }
+            b' ' => out.push('+'),
+            other => {
+                out.push('%');
+                out.push(HEX[(other >> 4) as usize] as char);
+                out.push(HEX[(other & 0x0F) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+/// 近似 `URLHelper.verifyURL(new URL(ret))`：要求 http/https 且 host 非空、不含空白。
+fn is_valid_http_url(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed != value || value.is_empty() || value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    let rest = if let Some(rest) = lower.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        rest
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(stripped) = host.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    !host.is_empty()
+}
+
+/// 本地时区 `ddMMyyyy_HHmm`（对应上游 `SimpleDateFormat("ddMMyyyy'_'HHmm")`）。
+fn format_afflink_timestamp_local(epoch_seconds: i64) -> String {
+    let (year, month, day, hour, minute) = local_time_components(epoch_seconds);
+    format!("{day:02}{month:02}{year:04}_{hour:02}{minute:02}")
+}
+
+#[cfg(unix)]
+fn local_time_components(epoch_seconds: i64) -> (i32, i32, i32, i32, i32) {
+    let time = epoch_seconds as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let converted = unsafe { libc::localtime_r(&time, &mut tm) };
+    if converted.is_null() {
+        return utc_time_components(epoch_seconds);
+    }
+    (
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+    )
+}
+
+#[cfg(windows)]
+fn local_time_components(epoch_seconds: i64) -> (i32, i32, i32, i32, i32) {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = (epoch_seconds + 11_644_473_600).max(0) as u64 * 10_000_000;
+    let file_time = FILETIME {
+        dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        if FileTimeToSystemTime(&file_time, &mut utc).is_ok() {
+            let target = if SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok() {
+                &local
+            } else {
+                &utc
+            };
+            return (
+                target.wYear as i32,
+                target.wMonth as i32,
+                target.wDay as i32,
+                target.wHour as i32,
+                target.wMinute as i32,
+            );
+        }
+    }
+    utc_time_components(epoch_seconds)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_time_components(epoch_seconds: i64) -> (i32, i32, i32, i32, i32) {
+    utc_time_components(epoch_seconds)
+}
+
+/// 公历 UTC 分解（Howard Hinnant civil_from_days 算法）。
+fn utc_time_components(epoch_seconds: i64) -> (i32, i32, i32, i32, i32) {
+    let days = epoch_seconds.div_euclid(86_400);
+    let seconds = epoch_seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (if m <= 2 { y + 1 } else { y }) as i32;
+    let hour = (seconds / 3_600) as i32;
+    let minute = ((seconds % 3_600) / 60) as i32;
+    (year, m as i32, d as i32, hour, minute)
 }
 
 /// 对应 `updateAccountInfo` 中插件调用前的纯判定：无插件直接返回；非强制刷新时按
@@ -2130,6 +2388,7 @@ mod tests {
         descriptor: crate::engines::jdownloader::contract::HostPluginDescriptor,
         sites: Vec<String>,
         premium: bool,
+        buy_premium_url: String,
     }
 
     impl ControllerTestHostPlugin {
@@ -2143,11 +2402,17 @@ mod tests {
                 },
                 sites: sites.iter().map(|site| site.to_string()).collect(),
                 premium: false,
+                buy_premium_url: String::new(),
             }
         }
 
         fn premium(mut self) -> Self {
             self.premium = true;
+            self
+        }
+
+        fn buy_premium_url(mut self, url: &str) -> Self {
+            self.buy_premium_url = url.to_string();
             self
         }
     }
@@ -2163,6 +2428,10 @@ mod tests {
 
         fn is_premium_enabled(&self) -> bool {
             self.premium
+        }
+
+        fn get_buy_premium_url(&self) -> String {
+            self.buy_premium_url.clone()
         }
 
         fn request_file_information(
@@ -2302,5 +2571,101 @@ mod tests {
             .map(|event| event.account_id)
             .collect();
         assert_eq!(checked, vec![bob_id]);
+    }
+
+    #[test]
+    fn buy_premium_url_and_afflink_follow_upstream_encoding_and_fallback() {
+        assert_eq!(
+            java_url_encode("http://example.com/a b?x=1&y=~*"),
+            "http%3A%2F%2Fexample.com%2Fa+b%3Fx%3D1%26y%3D%7E*"
+        );
+        let wrapped = AccountController::create_full_buy_premium_url_at(
+            "https://example.com/buy?plan=premium",
+            "source/1",
+            0,
+        );
+        let prefix =
+            "http://update3.jdownloader.org/jdserv/BuyPremiumInterface/redirect?https%3A%2F%2Fexample.com%2Fbuy%3Fplan%3Dpremium&source%2F1%2F";
+        assert!(wrapped.starts_with(prefix), "{wrapped}");
+        let timestamp = &wrapped[prefix.len()..];
+        assert_eq!(timestamp.len(), 13, "{timestamp}");
+        assert_eq!(timestamp.as_bytes()[8], b'_');
+        assert!(timestamp[..8].bytes().all(|b| b.is_ascii_digit()));
+        assert!(timestamp[9..].bytes().all(|b| b.is_ascii_digit()));
+
+        let valid = ControllerTestHostPlugin::new("example", &["example.com"])
+            .buy_premium_url("https://example.com/buy?plan=premium");
+        let aff = AccountController::build_afflink(Some(&valid), Some("fallback.example"), "src/1")
+            .expect("afflink");
+        assert!(aff.contains("https%3A%2F%2Fexample.com%2Fbuy%3Fplan%3Dpremium"));
+        assert!(aff.contains("src%2F1%2F"));
+
+        // 非法 buyPremiumUrl 丢弃后回退 https://<lazy host>。
+        let invalid =
+            ControllerTestHostPlugin::new("example", &["example.com"]).buy_premium_url("not a url");
+        let aff = AccountController::build_afflink(Some(&invalid), Some("fallback.example"), "s")
+            .expect("fallback afflink");
+        assert!(aff.contains("https%3A%2F%2Ffallback.example&s%2F"));
+        assert!(AccountController::build_afflink(Some(&invalid), None, "s").is_none());
+        assert!(AccountController::build_afflink(None, None, "s").is_none());
+        assert!(
+            AccountController::build_afflink(None, Some("hoster.example"), "s")
+                .unwrap()
+                .contains("https%3A%2F%2Fhoster.example&s%2F")
+        );
+    }
+
+    #[test]
+    fn import_accounts_from_file_loads_account_settings_json() {
+        let mut seed = AccountController::new();
+        seed.add_account(
+            account_with_host("disk-user", "disk-pass", "hoster.example"),
+            true,
+        );
+        let mut settings = AccountSettings::with_initialized_list_id(77);
+        settings.set_list_version(88);
+        settings.set_accounts(seed.save_accounts());
+        let path = std::env::temp_dir().join(format!(
+            "qw-jd-account-settings-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, settings.to_json().unwrap()).unwrap();
+        let mut controller = AccountController::new();
+        let ids = controller.import_accounts_from_file(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(ids.len(), 1);
+        let account = controller.get_account(ids[0]).unwrap();
+        assert_eq!(account.get_user(), Some("disk-user"));
+        assert_eq!(account.get_pass().as_deref(), Some("disk-pass"));
+        assert_eq!(account.get_hoster(), Some("hoster.example"));
+        assert_eq!(account.get_long_property("slid", 0), 77);
+        assert_eq!(account.get_long_property("slv", 0), 88);
+        assert!(account.get_long_property("im", 0) > 0);
+    }
+
+    #[test]
+    fn plugin_account_overloads_set_canonical_host_and_query_valid_accounts() {
+        let plugin = ControllerTestHostPlugin::new("canonical", &["canonical.example"]);
+        let mut controller = AccountController::new();
+        let id = controller.add_account_with_plugin(&plugin, Account::new("u", "p"), true);
+        let account = controller.get_account(id).unwrap();
+        assert_eq!(account.get_hoster(), Some("canonical"));
+        assert!(account.has_plugin());
+        assert_eq!(controller.get_accounts_size("CANONICAL"), 1);
+        let now = crate::engines::jdownloader::account::current_time_millis();
+        assert_eq!(
+            controller
+                .get_valid_account_for_plugin(&plugin, now)
+                .map(|account| account.get_user()),
+            Some(Some("u"))
+        );
+        assert_eq!(
+            controller.get_valid_accounts_for_plugin(&plugin, now).len(),
+            1
+        );
     }
 }
