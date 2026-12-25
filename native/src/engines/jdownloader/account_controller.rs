@@ -17,6 +17,7 @@ use super::account::{
 };
 use super::account_checker::{is_account_checker_thread, AccountCheckJob, AccountChecker};
 use super::account_data::AccountData;
+use super::account_settings::AccountSettings;
 use super::contract::PropertyValue;
 
 pub const LAST_KNOWN_ACCOUNT_TYPE_PROPERTY: &str = "lastKnownAccountType";
@@ -276,6 +277,39 @@ impl AccountController {
         let mut controller = Self::new();
         controller.load_accounts(data);
         Ok(controller)
+    }
+
+    /// 对应 `AccountController.importAccounts(File)` 的账号导入部分：从 `AccountSettings`
+    /// 读出账号表，为每个账号新建 `Account(user, pass)`、按保存 host 设置 hoster，并写入
+    /// `im`（导入时间戳）、`slid`（listID）、`slv`（listVersion）三个属性，再调用
+    /// `add_account(acc, true)`；返回加入/合并后的账号 id 列表（与上游返回列表顺序对应）。
+    pub fn import_accounts_from_settings(
+        &mut self,
+        settings: &AccountSettings,
+        now_ms: i64,
+    ) -> Vec<u64> {
+        let mut added = Vec::new();
+        for (saved_host, list) in &settings.accounts {
+            if list.is_empty() {
+                continue;
+            }
+            let host = saved_host.to_lowercase();
+            for account_data in list {
+                let mut account = account_data.to_account();
+                account.set_hoster(Some(&host));
+                account.set_property("im".to_string(), Some(PropertyValue::Int(now_ms)));
+                account.set_property(
+                    "slid".to_string(),
+                    Some(PropertyValue::Int(settings.list_id)),
+                );
+                account.set_property(
+                    "slv".to_string(),
+                    Some(PropertyValue::Int(settings.list_version)),
+                );
+                added.push(self.add_account(account, true));
+            }
+        }
+        added
     }
 
     pub fn get_events(&self) -> &[AccountControllerEvent] {
@@ -1947,5 +1981,48 @@ mod tests {
         wait_until(|| executor.log().len() == 1);
         assert_eq!(executor.log()[0], (due_id, false));
         assert!(jobs[0].is_checked());
+    }
+
+    #[test]
+    fn import_accounts_from_settings_sets_import_markers_and_merges_duplicates() {
+        let mut seed = AccountController::new();
+        seed.add_account(account_with_host("u1", "p1", "Example.com"), true);
+        seed.add_account(account_with_host("u2", "p2", "Example.com"), true);
+        let mut settings = AccountSettings::with_initialized_list_id(111);
+        settings.set_list_version(222);
+        settings.set_accounts(seed.save_accounts());
+
+        let mut target = AccountController::new();
+        let imported = target.import_accounts_from_settings(&settings, 999);
+        assert_eq!(imported.len(), 2);
+        assert_eq!(target.accounts().len(), 2);
+        for id in &imported {
+            let account = target.get_account(*id).unwrap();
+            assert_eq!(account.get_hoster(), Some("example.com"));
+            assert_eq!(account.get_long_property("im", 0), 999);
+            assert_eq!(account.get_long_property("slid", 0), 111);
+            assert_eq!(account.get_long_property("slv", 0), 222);
+        }
+        assert_eq!(
+            target
+                .get_events()
+                .iter()
+                .filter(|event| event.event_type == AccountControllerEventType::Added)
+                .count(),
+            2
+        );
+
+        // 再次导入同用户名：命中已有账号合并，属性更新为新的 listID/version，不新增账号。
+        settings.set_list_id(333);
+        settings.set_list_version(444);
+        let again = target.import_accounts_from_settings(&settings, 1000);
+        assert_eq!(again.len(), 2);
+        assert_eq!(target.accounts().len(), 2);
+        for id in &again {
+            let account = target.get_account(*id).unwrap();
+            assert_eq!(account.get_long_property("im", 0), 1000);
+            assert_eq!(account.get_long_property("slid", 0), 333);
+            assert_eq!(account.get_long_property("slv", 0), 444);
+        }
     }
 }

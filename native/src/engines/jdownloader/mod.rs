@@ -5,6 +5,7 @@ pub mod account;
 pub mod account_checker;
 pub mod account_controller;
 pub mod account_data;
+pub mod account_settings;
 pub mod authentication;
 pub mod bytes_map;
 pub mod chunk;
@@ -46,6 +47,10 @@ pub use account_controller::{
     MINIMUM_EXTEND_TIME_MS,
 };
 pub use account_data::{json_to_property_value, property_value_to_json, AccountData};
+pub use account_settings::{
+    AccountSettings, DEFAULT_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
+    MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
+};
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 
 pub use contract::{
