@@ -4,7 +4,13 @@
 //! `getFileNameFromURL`。依赖 `filetype.rs` 中完整移植的 `CompiledFiletypeFilter`。
 //! 上游 Copyright (C) JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
+use std::collections::HashMap;
+
+use regex::Regex;
+
+use super::contract::{DownloadLink, HostPlugin, HostPluginRegistry};
 use super::filetype::{FiletypeExtension, FiletypeGroup};
+use super::hash::{HashInfo, HashType};
 
 /// 对应 `Encoding.htmlOnlyDecode` 的常见实体单次解码（含数字实体）。
 pub fn html_only_decode(input: &str) -> String {
@@ -351,6 +357,191 @@ pub fn apply_filename_extension(
     Some(format!("{filename}{new_extension}"))
 }
 
+/// 对应 `PluginForHost.autoFilenameCorrection(...)`：网盘镜像文件名自动纠错。
+/// 上游 `cache` 仅用于复用正则/字符替换结果，省略后输出完全一致。
+pub fn auto_filename_correction(
+    plugin: &dyn HostPlugin,
+    original_filename: &str,
+    download_link: &DownloadLink,
+    links: &[DownloadLink],
+    registry: &HostPluginRegistry,
+) -> Option<String> {
+    let patterns = [
+        Regex::new(r"(?i)^(.*)(\.pa?r?t?\.?[0-9]+.*?\.rar)$").ok()?,
+        Regex::new(r"(?i)^(.*)(\..*?)$").ok()?,
+    ];
+    let mut split_name: Option<(String, String)> = None;
+    let mut pattern_index: Option<usize> = None;
+    for (index, pattern) in patterns.iter().enumerate() {
+        if let Some(captures) = pattern.captures(original_filename) {
+            if let (Some(name), Some(extension)) = (captures.get(1), captures.get(2)) {
+                split_name = Some((name.as_str().to_string(), extension.as_str().to_string()));
+                pattern_index = Some(index);
+                break;
+            }
+        }
+    }
+    let (file_stem, file_ext) =
+        split_name.unwrap_or_else(|| split_file_name_fallback(original_filename));
+    let filtered_name = plugin.filter_package_id(&file_stem);
+    let original_replaces = plugin.filename_replace_map().to_vec();
+    let original_md5 = link_hash(download_link, HashType::Md5).map(str::to_string);
+    let original_sha1 = link_hash(download_link, HashType::Sha1).map(str::to_string);
+    let original_sha256 = link_hash(download_link, HashType::Sha256).map(str::to_string);
+
+    for next in links {
+        if std::ptr::eq(download_link, next) {
+            continue;
+        }
+        if next.get_host() == plugin.host() {
+            continue;
+        }
+        let prototype_name = next.get_name_set_by_plugin().to_string();
+        if prototype_name == original_filename {
+            continue;
+        }
+        if equals_ignore_case(&prototype_name, original_filename) {
+            if let Some(fixed) = fix_case(original_filename, &prototype_name) {
+                return Some(fixed);
+            }
+        }
+        let prototype_split = if let Some(index) = pattern_index {
+            patterns[index]
+                .captures(&prototype_name)
+                .and_then(|captures| captures.get(1).map(|m| m.as_str().to_string()))
+        } else {
+            Some(split_file_name_fallback(&prototype_name).0)
+        };
+        let Some(prototype_split) = prototype_split else {
+            continue;
+        };
+        if file_stem == prototype_split {
+            continue;
+        }
+        if plugin.is_hoster_manipulates_filenames()
+            && file_stem.chars().count() == prototype_split.chars().count()
+            && equals_ignore_case(&filtered_name, &plugin.filter_package_id(&prototype_split))
+        {
+            let prototype_replaces: Vec<char> = next
+                .get_default_plugin_host()
+                .and_then(|host| registry.find_exact_host(host))
+                .map(|next_plugin| next_plugin.filename_replace_map().to_vec())
+                .unwrap_or_default();
+            if let Some(new_name) = get_fixed_file_name(
+                original_filename,
+                &original_replaces,
+                &prototype_split,
+                &prototype_replaces,
+            ) {
+                let combined = format!("{new_name}{file_ext}");
+                if let Some(case_fixed) = fix_case(&combined, &prototype_name) {
+                    return Some(case_fixed);
+                }
+                return Some(combined);
+            }
+        }
+        let mirror = |left: &Option<String>, right: Option<&str>| matches!((left.as_deref(), right), (Some(a), Some(b)) if !a.is_empty() && equals_ignore_case(a, b));
+        if mirror(&original_md5, link_hash(next, HashType::Md5))
+            || mirror(&original_sha1, link_hash(next, HashType::Sha1))
+            || mirror(&original_sha256, link_hash(next, HashType::Sha256))
+        {
+            return Some(next.name.clone());
+        }
+    }
+    None
+}
+
+fn link_hash(link: &DownloadLink, hash_type: HashType) -> Option<&str> {
+    let info: &HashInfo = link.get_hash_info()?;
+    (info.hash_type() == hash_type).then(|| info.hash())
+}
+
+fn split_file_name_fallback(name: &str) -> (String, String) {
+    match name.rfind('.') {
+        Some(index) => (name[..index].to_string(), name[index..].to_string()),
+        None => (name.to_string(), String::new()),
+    }
+}
+
+fn equals_ignore_case(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+/// 对应 `PluginForHost.fixCase(...)`：按原型文件名修正大小写，数字位置允许保留原字符。
+fn fix_case(original_filename: &str, prototype_name: &str) -> Option<String> {
+    let equal = original_filename == prototype_name;
+    let original_chars: Vec<char> = original_filename.chars().collect();
+    let prototype_chars: Vec<char> = prototype_name.chars().collect();
+    if original_chars.len() != prototype_chars.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(prototype_name.len());
+    for (original, prototype) in original_chars.iter().zip(prototype_chars.iter()) {
+        if original.to_lowercase().eq(prototype.to_lowercase()) {
+            if equal {
+                if original.is_uppercase() {
+                    out.push(*original);
+                } else {
+                    out.push(*prototype);
+                }
+            } else {
+                out.push(*prototype);
+            }
+        } else if original.is_ascii_digit() {
+            out.push(*original);
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// 对应 `PluginForHost.getFixedFileName(...)`：仅替换在替换表中的字符位置。
+/// 保留上游原判断 `foundOriginal.isEmpty && foundOriginal.isEmpty` 的行为（原文件未命中替换表直接失败）。
+fn get_fixed_file_name(
+    original_filename: &str,
+    original_replaces: &[char],
+    prototype_name: &str,
+    prototype_replaces: &[char],
+) -> Option<String> {
+    if original_replaces.is_empty() && prototype_replaces.is_empty() {
+        return None;
+    }
+    let found_original: Vec<char> = original_replaces
+        .iter()
+        .copied()
+        .filter(|ch| original_filename.contains(*ch))
+        .collect();
+    let found_prototype: Vec<char> = prototype_replaces
+        .iter()
+        .copied()
+        .filter(|ch| prototype_name.contains(*ch))
+        .collect();
+    if found_original.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(prototype_name.len());
+    for (index, prototype_char) in prototype_name.chars().enumerate() {
+        let original_char = original_filename.chars().nth(index)?;
+        if !original_char
+            .to_lowercase()
+            .eq(prototype_char.to_lowercase())
+        {
+            if found_original.contains(&original_char) {
+                out.push(prototype_char);
+                continue;
+            }
+            if found_prototype.contains(&prototype_char) {
+                out.push(original_char);
+                continue;
+            }
+            return None;
+        }
+        out.push(original_char);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +728,134 @@ mod tests {
         assert_eq!(
             apply_filename_extension(Some("file.mp4"), Some("")).as_deref(),
             Some("file.mp4")
+        );
+    }
+
+    struct CorrectionHost {
+        descriptor: crate::engines::jdownloader::contract::HostPluginDescriptor,
+        manipulates: bool,
+        replaces: Vec<char>,
+    }
+
+    impl HostPlugin for CorrectionHost {
+        fn descriptor(&self) -> &crate::engines::jdownloader::contract::HostPluginDescriptor {
+            &self.descriptor
+        }
+
+        fn request_file_information(
+            &self,
+            _link: &mut DownloadLink,
+        ) -> Result<
+            crate::engines::jdownloader::contract::AvailableStatus,
+            crate::engines::jdownloader::contract::PluginException,
+        > {
+            Ok(crate::engines::jdownloader::contract::AvailableStatus::True)
+        }
+
+        fn handle_free(
+            &self,
+            _link: &mut DownloadLink,
+        ) -> Result<(), crate::engines::jdownloader::contract::PluginException> {
+            Ok(())
+        }
+
+        fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+
+        fn is_hoster_manipulates_filenames(&self) -> bool {
+            self.manipulates
+        }
+
+        fn filename_replace_map(&self) -> &[char] {
+            &self.replaces
+        }
+
+        fn filter_package_id(&self, package_identifier: &str) -> String {
+            package_identifier.replace('_', " ")
+        }
+    }
+
+    #[test]
+    fn auto_filename_correction_fixes_case_and_uses_mirror_metadata() {
+        use crate::engines::jdownloader::contract::HostPluginDescriptor;
+        let host = CorrectionHost {
+            descriptor: HostPluginDescriptor {
+                names: vec!["hoster".to_string()],
+                urls: vec!["https://hoster/.*".to_string()],
+                interface_version: 2,
+                revision: "1".to_string(),
+            },
+            manipulates: true,
+            replaces: vec!['_'],
+        };
+        let mut registry = HostPluginRegistry::new();
+        registry.register(Box::new(CorrectionHost {
+            descriptor: HostPluginDescriptor {
+                names: vec!["mirror".to_string()],
+                urls: vec!["https://mirror/.*".to_string()],
+                interface_version: 2,
+                revision: "1".to_string(),
+            },
+            manipulates: false,
+            replaces: vec![' '],
+        }));
+
+        // 大小写差异：按原型文件名修正大小写。
+        let mut link = DownloadLink::new("movie.mkv", "https://hoster/a", "hoster");
+        link.set_final_file_name("MOVIE.mkv");
+        let other = DownloadLink::new("Movie.mkv", "https://mirror/a", "otherhost");
+        assert_eq!(
+            auto_filename_correction(
+                &host,
+                "movie.mkv",
+                &link,
+                &[other.clone(), link.clone()],
+                &registry
+            ),
+            Some("Movie.mkv".to_string())
+        );
+
+        // 替换表纠错：原文件用 '_'，原型用空格，修正为原型形式。
+        let mut link = DownloadLink::new("a_b.mkv", "https://hoster/b", "hoster");
+        link.set_final_file_name("a_b.mkv");
+        let mut prototype = DownloadLink::new("a b.mkv", "https://mirror/b", "mirrorhost");
+        prototype.set_final_file_name("a b.mkv");
+        prototype.set_default_plugin_host(Some("mirror".to_string()));
+        assert_eq!(
+            auto_filename_correction(
+                &host,
+                "a_b.mkv",
+                &link,
+                &[prototype, link.clone()],
+                &registry
+            ),
+            Some("a b.mkv".to_string())
+        );
+
+        // 相同摘要命中 100% 镜像：直接采用下一链接的展示文件名。
+        let mut link = DownloadLink::new("same.bin", "https://hoster/c", "hoster");
+        link.set_hash_info(Some(
+            HashInfo::new_instance_safe(
+                "ABCDEF0123456789ABCDEF0123456789",
+                HashType::Md5,
+                true,
+                false,
+            )
+            .unwrap(),
+        ));
+        let mut mirror = DownloadLink::new("mirror-name.bin", "https://mirror/c", "mirrorhost");
+        mirror.set_final_file_name("mirror-name.bin");
+        mirror.set_hash_info(Some(
+            HashInfo::new_instance_safe(
+                "abcdef0123456789abcdef0123456789",
+                HashType::Md5,
+                true,
+                false,
+            )
+            .unwrap(),
+        ));
+        assert_eq!(
+            auto_filename_correction(&host, "same.bin", &link, &[mirror, link.clone()], &registry),
+            Some("mirror-name.bin".to_string())
         );
     }
 }

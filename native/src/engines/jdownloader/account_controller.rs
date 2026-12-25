@@ -501,16 +501,29 @@ impl AccountController {
         }
         let host = raw_host.to_ascii_lowercase();
         let username = account.get_user().filter(|user| !user.is_empty());
-        let existing_index = self.accounts.iter().position(|candidate| {
+        // 上游按两轮扫描：先找同 user+pass（或同一对象），再退回仅同用户名。
+        let host_matches = |candidate: &Account| {
             candidate
                 .get_hoster()
                 .is_some_and(|candidate_host| candidate_host.to_ascii_lowercase() == host)
-                && (candidate.get_id() == account.get_id()
-                    || (username.is_some()
+        };
+        let existing_index = self
+            .accounts
+            .iter()
+            .position(|candidate| {
+                host_matches(candidate)
+                    && (candidate.get_id() == account.get_id()
+                        || (username.is_some()
+                            && candidate.get_user() == username
+                            && candidate.get_pass() == account.get_pass()))
+            })
+            .or_else(|| {
+                self.accounts.iter().position(|candidate| {
+                    host_matches(candidate)
+                        && username.is_some()
                         && candidate.get_user() == username
-                        && candidate.get_pass() == account.get_pass())
-                    || (username.is_some() && candidate.get_user() == username))
-        });
+                })
+            });
         if let Some(index) = existing_index {
             let existing = &mut self.accounts[index];
             if existing.get_pass() != account.get_pass() {
@@ -565,7 +578,6 @@ impl AccountController {
         }
     }
 
-    /// 对应 `AccountController.removeAccount(Account)`。
     /// 对应已弃用的 `AccountController.addAccount(PluginForHost, Account)`：
     /// 先按插件规范 host 设置账号 hoster，再走 `addAccount(account)`（强制检查模式）。
     pub fn add_account_with_plugin(
@@ -578,6 +590,7 @@ impl AccountController {
         self.add_account(account, force_account_check_on_property_change)
     }
 
+    /// 对应 `AccountController.removeAccount(Account)`。
     pub fn remove_account(&mut self, account_id: u64) -> bool {
         let Some(index) = self.index_of_id(account_id) else {
             return false;

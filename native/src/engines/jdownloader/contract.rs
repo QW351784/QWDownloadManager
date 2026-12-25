@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::hash::{HashInfo, HashResult};
+use super::hash::{HashInfo, HashResult, HashType};
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
 
@@ -399,6 +399,31 @@ impl DownloadLink {
         self.live_plugin_host = plugin_host;
     }
 
+    /// 对应 `DownloadLink.getNameSetbyPlugin()`：优先 finalFileName，否则原名。
+    pub fn get_name_set_by_plugin(&self) -> &str {
+        self.get_final_file_name().unwrap_or(&self.name)
+    }
+
+    /// 对应 `DownloadLink.getMD5Hash()`：仅当 hashInfo 类型正好是 MD5 时返回。
+    pub fn get_md5_hash(&self) -> Option<&str> {
+        self.get_hash_for_type(HashType::Md5)
+    }
+
+    /// 对应 `DownloadLink.getSha1Hash()`。
+    pub fn get_sha1_hash(&self) -> Option<&str> {
+        self.get_hash_for_type(HashType::Sha1)
+    }
+
+    /// 对应 `DownloadLink.getSha256Hash()`。
+    pub fn get_sha256_hash(&self) -> Option<&str> {
+        self.get_hash_for_type(HashType::Sha256)
+    }
+
+    fn get_hash_for_type(&self, hash_type: HashType) -> Option<&str> {
+        let info = self.get_hash_info()?;
+        (info.hash_type() == hash_type).then(|| info.hash())
+    }
+
     pub fn get_final_file_name(&self) -> Option<&str> {
         self.final_file_name.as_deref()
     }
@@ -641,6 +666,55 @@ pub trait HostPlugin {
     /// 对应 `LazyHostPlugin.isHasRewrite()`。
     fn has_rewrite(&self) -> bool {
         false
+    }
+
+    /// 对应 `PluginForHost.correctDownloadLink(DownloadLink)`：需要修正链接的插件覆盖，默认无操作。
+    fn correct_download_link(&self, _link: &mut DownloadLink) {}
+
+    /// 对应 `PluginForHost.getFilenameReplaceMap()`：主机替换非法文件名字符时返回其替换字符表。
+    fn filename_replace_map(&self) -> &[char] {
+        &[]
+    }
+
+    /// 对应 `PluginForHost.buildExternalDownloadURL(DownloadLink, PluginForHost)`。
+    fn build_external_download_url(
+        &self,
+        link: &DownloadLink,
+        _build_for_this_plugin: &dyn HostPlugin,
+    ) -> String {
+        link.get_plugin_pattern_matcher().to_string()
+    }
+
+    /// 对应 `PluginForHost.buildContainerDownloadURL(DownloadLink, PluginForHost)`：
+    /// contentUrl 优先，缺失时退回 pluginPatternMatcher。
+    fn build_container_download_url(
+        &self,
+        link: &DownloadLink,
+        _build_for_this_plugin: &dyn HostPlugin,
+    ) -> String {
+        link.get_content_url()
+            .unwrap_or_else(|| link.get_plugin_pattern_matcher())
+            .to_string()
+    }
+
+    /// 对应 `PluginForHost.autoFilenameCorrection(...)`：依据同包其它链接的文件名/摘要修正镜像文件名。
+    fn auto_filename_correction(
+        &self,
+        original_filename: &str,
+        download_link: &DownloadLink,
+        links: &[DownloadLink],
+        registry: &HostPluginRegistry,
+    ) -> Option<String>
+    where
+        Self: Sized,
+    {
+        super::plugin::auto_filename_correction(
+            self,
+            original_filename,
+            download_link,
+            links,
+            registry,
+        )
     }
 
     /// 对应 `PluginForHost.onPluginAssigned(DownloadLink)`：插件绑定后修正链接，默认无操作。
