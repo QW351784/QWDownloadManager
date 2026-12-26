@@ -5,6 +5,8 @@
 //! 未移植：Account 完整插件登录/配额抓取流程、Captcha/Challenge、DownloadInterface、GUI 配置面板；Account/AccountInfo 纯状态与 Cookie/对象存储在 `account.rs` 移植，AccountController 去重/查询/升降级事件在 `account_controller.rs` 移植，ProxySelector 已在 `proxy.rs` 移植。
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::account::{Account, AccountError, AccountInfo};
@@ -3039,6 +3041,27 @@ pub trait HostPlugin {
         }
     }
 
+    /// 对应 `PluginForHost.isSameAccount(Account, AbstractProxySelectorImpl, Account,
+    /// AbstractProxySelectorImpl)`：上游按 Java 对象身份比较（`==`），
+    /// 代理选择器与账号都同一引用才为 true；None 仅与 None 相等。
+    fn is_same_account(
+        &self,
+        download_account: Option<&AccountView>,
+        download_proxy_selector: Option<&dyn super::proxy::ProxySelector>,
+        candidate_account: Option<&AccountView>,
+        candidate_proxy_selector: Option<&dyn super::proxy::ProxySelector>,
+    ) -> bool {
+        fn same_ref<T: ?Sized>(left: Option<&T>, right: Option<&T>) -> bool {
+            match (left, right) {
+                (Some(left), Some(right)) => std::ptr::eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        same_ref(download_proxy_selector, candidate_proxy_selector)
+            && same_ref(download_account, candidate_account)
+    }
+
     /// 对应 `PluginForHost.getPluginContentURL(DownloadLink)`。
     fn get_plugin_content_url(&self, link: &DownloadLink) -> Option<String> {
         link.get_string_property(URL_CONTENT, None)
@@ -3157,6 +3180,93 @@ pub trait HostPlugin {
 
     fn get_start_interval(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> i64 {
         0
+    }
+
+    /// 对应 `PluginForHost.waitForNextStartAllowed(DownloadLink, Account)`：
+    /// 使用插件 `get_start_interval` 与 `WaitingQueueItem` 的开始间隔排队，返回
+    /// `Err(ERROR_RETRY)` 表示等待期间控制器 abort；等待期间临时挂 WAIT 进度条目。
+    fn wait_for_next_start_allowed(
+        &self,
+        link: &mut DownloadLink,
+        account: Option<&AccountView>,
+        queue: &super::connection_throttle::WaitingQueueItem,
+        is_aborting: &dyn Fn() -> bool,
+        now: &dyn Fn() -> i64,
+    ) -> Result<(), PluginException> {
+        let interval = self.get_start_interval(link, account);
+        let progress = Arc::new(super::connection_throttle::WaitForNextStartProgress::new());
+        progress
+            .base()
+            .set_progress_source(Some(Arc::new(self.host())));
+        queue.wait_for_next_start_allowed(link, interval, progress, is_aborting, now)
+    }
+
+    /// 对应 `PluginForHost.waitForNextConnectionAllowed(DownloadLink)`：
+    /// 使用 `get_timegap_between_connections` 在 `WaitingQueueItem` 上等待连接间隔；
+    /// abort 时返回 `ConnectionWaitError::Interrupted("Controller aborted")`。
+    fn wait_for_next_connection_allowed(
+        &self,
+        queue: &super::connection_throttle::WaitingQueueItem,
+        is_aborting: &dyn Fn() -> bool,
+        now: &dyn Fn() -> i64,
+    ) -> Result<(), super::connection_throttle::ConnectionWaitError> {
+        queue.wait_for_next_connection_allowed(
+            self.get_timegap_between_connections(),
+            is_aborting,
+            now,
+        )
+    }
+
+    /// 对应 `PluginForHost.handleMultiHost(DownloadLink, Account)` 默认实现：
+    /// 直接抛 `ERROR_PLUGIN_DEFECT`（只有覆盖该方法的 multihost 插件才处理）。
+    fn handle_multihost(
+        &self,
+        _link: &mut DownloadLink,
+        _account: &AccountView,
+    ) -> Result<(), PluginException> {
+        Err(PluginException::new(link_status::ERROR_PLUGIN_DEFECT))
+    }
+
+    /// 对应 `PluginForHost.listProcessFiles(DownloadLink)`：返回
+    /// `<output(false,false)>.part`、`<output(false,false)>`、`<output(false,true)>` 去重集合。
+    fn list_process_files(
+        &self,
+        link: &DownloadLink,
+        session: Option<&super::single_download_controller::SingleDownloadSession>,
+        fallback_directory: &str,
+    ) -> Vec<PathBuf> {
+        let mut ret: Vec<PathBuf> = Vec::new();
+        let mut push = |path: PathBuf| {
+            if !ret.contains(&path) {
+                ret.push(path);
+            }
+        };
+        if let Some(output) =
+            link.get_file_output_for_plugin(session, fallback_directory, false, false)
+        {
+            push(PathBuf::from(format!("{output}.part")));
+            push(PathBuf::from(output));
+        }
+        if let Some(output) =
+            link.get_file_output_for_plugin(session, fallback_directory, false, true)
+        {
+            push(PathBuf::from(output));
+        }
+        ret
+    }
+
+    /// 对应 `PluginForHost.sortAccounts(DownloadLink, List<Account>)`：默认保持输入顺序。
+    fn sort_accounts(&self, _link: &DownloadLink, accounts: Vec<AccountView>) -> Vec<AccountView> {
+        accounts
+    }
+
+    /// 对应 `PluginForHost.sortDownloadLinks(Account, List<DownloadLink>)`：默认保持输入顺序。
+    fn sort_download_links(
+        &self,
+        _account: Option<&AccountView>,
+        download_links: Vec<DownloadLink>,
+    ) -> Vec<DownloadLink> {
+        download_links
     }
 
     fn get_available_status_timeout(
@@ -6386,5 +6496,92 @@ mod tests {
         assert_eq!(link.get_internal_tmp_filename_append(), None);
         assert!(link.plugin_progress_entries().is_empty());
         crate::engines::jdownloader::cleanup_test_dir(&dir);
+    }
+    #[test]
+    fn host_plugin_default_throttle_process_files_and_multihost_match_upstream() {
+        let plugin = dummy();
+        let mut link = DownloadLink::new(
+            "name.mp4",
+            "https://dummy.example/name.mp4",
+            "dummy.example",
+        );
+        link.set_internal_tmp_filename(Some("name.mp4"));
+        let custom = link
+            .get_file_output_for_plugin(None, "/d", false, false)
+            .unwrap();
+        let display = link
+            .get_file_output_for_plugin(None, "/d", false, true)
+            .unwrap();
+        assert_eq!(custom, display);
+        let files = plugin.list_process_files(&link, None, "/d");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0], PathBuf::from("/d/name.mp4.part"));
+        assert_eq!(files[1], PathBuf::from("/d/name.mp4"));
+
+        let mut session =
+            crate::engines::jdownloader::single_download_controller::SingleDownloadSession::new();
+        session.set_session_download_directory(Some("/session"));
+        session.set_session_download_filename(Some("session.mp4"));
+        let files = plugin.list_process_files(&link, Some(&session), "/d");
+        assert_eq!(files[0], PathBuf::from("/session/name.mp4.part"));
+        assert_eq!(files[1], PathBuf::from("/session/name.mp4"));
+        assert_eq!(files[2], PathBuf::from("/session/session.mp4"));
+
+        let account = AccountView::new("dummy.example", "user");
+        let err = plugin.handle_multihost(&mut link, &account).unwrap_err();
+        assert!(err.link_status.has_status(link_status::ERROR_PLUGIN_DEFECT));
+
+        let accounts = vec![
+            AccountView::new("dummy.example", "b"),
+            AccountView::new("dummy.example", "a"),
+        ];
+        assert_eq!(plugin.sort_accounts(&link, accounts.clone()), accounts);
+        let links = vec![DownloadLink::new(
+            "a",
+            "https://dummy.example/a",
+            "dummy.example",
+        )];
+        assert_eq!(
+            plugin.sort_download_links(Some(&account), links.clone()),
+            links
+        );
+
+        let queue = crate::engines::jdownloader::connection_throttle::WaitingQueueItem::new();
+        plugin
+            .wait_for_next_start_allowed(&mut link, None, &queue, &|| false, &|| 1000)
+            .unwrap();
+        assert_eq!(queue.last_start_timestamp(), 1000);
+        assert_eq!(plugin.get_timegap_between_connections(), 50);
+        queue.set_last_connection_timestamp(900);
+        plugin
+            .wait_for_next_connection_allowed(&queue, &|| false, &|| 1000)
+            .unwrap();
+        assert_eq!(queue.last_connection_timestamp(), 1000);
+        queue.set_last_connection_timestamp(0);
+        let err = plugin
+            .wait_for_next_connection_allowed(&queue, &|| true, &|| 0)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            crate::engines::jdownloader::connection_throttle::ConnectionWaitError::Interrupted(
+                "Controller aborted".to_string()
+            )
+        );
+    }
+    #[test]
+    fn host_plugin_is_same_account_uses_identity_semantics() {
+        let plugin = dummy();
+        let a = AccountView::new("dummy.example", "same");
+        let b = AccountView::new("dummy.example", "same");
+        assert_eq!(a, b); // 值相等但对象身份不同
+        assert!(plugin.is_same_account(Some(&a), None, Some(&a), None));
+        assert!(!plugin.is_same_account(Some(&a), None, Some(&b), None));
+        assert!(plugin.is_same_account(None, None, None, None));
+        assert!(!plugin.is_same_account(Some(&a), None, None, None));
+        let proxy_a = crate::engines::jdownloader::proxy::NoProxySelector::new();
+        let proxy_b = crate::engines::jdownloader::proxy::NoProxySelector::new();
+        assert!(plugin.is_same_account(Some(&a), Some(&proxy_a), Some(&a), Some(&proxy_a)));
+        assert!(!plugin.is_same_account(Some(&a), Some(&proxy_a), Some(&a), Some(&proxy_b)));
+        assert!(!plugin.is_same_account(Some(&a), Some(&proxy_a), Some(&a), None));
     }
 }

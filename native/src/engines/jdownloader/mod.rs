@@ -18,6 +18,7 @@ pub mod chunk_strategy;
 pub mod chunk_worker;
 pub mod clean_url;
 pub mod connection;
+pub mod connection_throttle;
 pub mod connection_validation;
 pub mod connection_verifier;
 pub mod contract;
@@ -274,6 +275,7 @@ pub use connection::{
     OPEN_RANGE_HEADER_NAME, OPEN_RANGE_HEADER_VALUE, SESSION_AUTHORIZATION, SESSION_TRUST_HEAD,
 };
 
+pub use connection_throttle::{ConnectionWaitError, WaitForNextStartProgress, WaitingQueueItem};
 pub use connection_validation::{
     chunk_validation_outcome, is_download_complete, is_file_complete, validate_connection,
     validate_file_bytes_map_view, Validation, ValidationResult,

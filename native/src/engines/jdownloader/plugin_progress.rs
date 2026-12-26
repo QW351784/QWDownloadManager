@@ -125,7 +125,7 @@ pub trait PluginDownloadStatus: Send + Sync {
     fn start_timestamp(&self) -> i64;
 }
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis_for_progress() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
@@ -150,7 +150,7 @@ impl PluginProgressBase {
             total: AtomicI64::new(total),
             current: AtomicI64::new(current),
             eta: AtomicI64::new(-1),
-            started_timestamp: now_millis(),
+            started_timestamp: now_millis_for_progress(),
             display_in_progress_column_enabled: AtomicBool::new(true),
             color: Mutex::new(color),
             icon: Mutex::new(None),
@@ -275,7 +275,7 @@ pub trait PluginProgress: Send + Sync {
     fn update_values(&self, current: i64, total: i64) {
         self.base().set_current(current);
         self.base().set_total(total);
-        let runtime = now_millis() - self.base().get_started();
+        let runtime = now_millis_for_progress() - self.base().get_started();
         if runtime > 0 {
             let speed = current as f64 / runtime as f64;
             if speed > 0.0 {
@@ -342,7 +342,7 @@ impl DownloadPluginProgress {
     }
 
     pub fn get_duration(&self) -> i64 {
-        now_millis() - self.start_time_stamp
+        now_millis_for_progress() - self.start_time_stamp
     }
 
     pub fn get_speed(&self) -> i64 {
@@ -509,11 +509,13 @@ impl PluginProgress for HashCheckPluginProgress {
         let last_current = self.last_current.load(Ordering::SeqCst);
         if last_current == -1 || last_current > current {
             self.last_current.store(current, Ordering::SeqCst);
-            self.start_time_stamp.store(now_millis(), Ordering::SeqCst);
+            self.start_time_stamp
+                .store(now_millis_for_progress(), Ordering::SeqCst);
             self.set_eta(-1);
             return;
         }
-        let current_time_difference = now_millis() - self.start_time_stamp.load(Ordering::SeqCst);
+        let current_time_difference =
+            now_millis_for_progress() - self.start_time_stamp.load(Ordering::SeqCst);
         if current_time_difference <= 0 {
             return;
         }
@@ -712,7 +714,7 @@ mod tests {
             current: AtomicI64::new(400),
             total: AtomicI64::new(1000),
             speed: AtomicI64::new(100),
-            started: now_millis() - 50,
+            started: now_millis_for_progress() - 50,
         });
         let progress = DownloadPluginProgress::new(status.clone(), Some(1));
         assert_eq!(progress.get_id(), PluginTaskID::Download);

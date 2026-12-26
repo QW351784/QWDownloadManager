@@ -149,6 +149,62 @@ pub fn best_encoding_url_decode(url_coded: &str) -> String {
         .unwrap_or_else(|| url_coded.to_string())
 }
 
+/// 对应 `Plugin.buildHostsPatternPart(String[] domains)`：
+/// 返回 `(?:\Qdomain1\E|\Qdomain2\E)`；Rust 侧用 `regex::escape` 产生等价字面量匹配。
+pub fn build_hosts_pattern_part(domains: &[String]) -> String {
+    let mut pattern = String::from("(?:");
+    for (index, domain) in domains.iter().enumerate() {
+        if index > 0 {
+            pattern.push('|');
+        }
+        pattern.push_str(&regex::escape(domain));
+    }
+    pattern.push(')');
+    pattern
+}
+
+/// 对应 `Plugin.getMappedHost(List<String[]> pluginDomains, String host)`：
+/// 忽略大小写命中任一域名后返回该组首个域名（插件主域名），否则 null。
+pub fn get_mapped_host(plugin_domains: &[Vec<String>], host: &str) -> Option<String> {
+    for domains in plugin_domains {
+        if domains
+            .iter()
+            .any(|domain| equals_ignore_case(domain, host))
+        {
+            return domains.first().cloned();
+        }
+    }
+    None
+}
+
+/// 对应 `Plugin.buildAnnotationNames(List<String[]> pluginDomains)`：取每组首个域名。
+pub fn build_annotation_names(plugin_domains: &[Vec<String>]) -> Vec<String> {
+    plugin_domains
+        .iter()
+        .filter_map(|domains| domains.first().cloned())
+        .collect()
+}
+
+/// 对应 `Plugin.buildSupportedNames(List<String[]> pluginDomains)`：
+/// 以 `host` 大小写不敏感匹配组首域名并返回该组全部域名；未命中对应上游 `WTFException`，返回 None。
+pub fn build_supported_names(plugin_domains: &[Vec<String>], host: &str) -> Option<Vec<String>> {
+    plugin_domains
+        .iter()
+        .find(|domains| {
+            domains
+                .first()
+                .is_some_and(|first| equals_ignore_case(first, host))
+        })
+        .cloned()
+}
+
+/// 对应 `Plugin.getExtensionFromMimeTypeStatic(String contentType)`：
+/// 使用 `CompiledFiletypeFilter.getByMimeType(contentType)` 的首个条目的扩展名。
+pub fn get_extension_from_mime_type_static(content_type: Option<&str>) -> Option<String> {
+    let content_type = content_type?;
+    super::filetype::FiletypeExtension::extension_from_mime_type(content_type)
+}
+
 /// 对应 `Plugin.extractFileNameFromURL(String filename)`。
 pub fn extract_file_name_from_url(filename: Option<&str>) -> Option<String> {
     let mut ret = filename?;
@@ -965,5 +1021,38 @@ mod tests {
             get_extension_from_connection(Some(""), Some(""), Some("/p/noext")),
             None
         );
+    }
+    #[test]
+    fn plugin_static_domain_helpers_and_mime_extension_match_upstream() {
+        let domains = vec![vec![
+            "example.com".to_string(),
+            "www.example.com".to_string(),
+        ]];
+        assert_eq!(
+            build_hosts_pattern_part(&domains[0]),
+            r"(?:example\.com|www\.example\.com)"
+        );
+        assert_eq!(build_hosts_pattern_part(&[]), "(?:)");
+        assert_eq!(
+            get_mapped_host(&domains, "WWW.Example.com"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(get_mapped_host(&domains, "other.com"), None);
+        assert_eq!(build_annotation_names(&domains), vec!["example.com"]);
+        assert_eq!(
+            build_supported_names(&domains, "EXAMPLE.COM"),
+            Some(domains[0].clone())
+        );
+        assert_eq!(build_supported_names(&domains, "other.com"), None);
+        assert_eq!(
+            get_extension_from_mime_type_static(Some("video/mp4")),
+            Some("mp4".to_string())
+        );
+        assert_eq!(
+            get_extension_from_mime_type_static(Some("application/x-7z-compressed")),
+            Some("7z".to_string())
+        );
+        assert_eq!(get_extension_from_mime_type_static(Some("x/unknown")), None);
+        assert_eq!(get_extension_from_mime_type_static(None), None);
     }
 }
