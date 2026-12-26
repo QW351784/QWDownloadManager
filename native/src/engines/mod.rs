@@ -186,7 +186,7 @@ pub static PROFILES: &[EngineProfile] = &[
         user_agent: "Risuko/1.0",
         max_conns: 16,
         ghost_record: false,
-        approximate: true,
+        approximate: false,
     },
     EngineProfile {
         id: "idm",
@@ -282,8 +282,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'D',
         kind: EngineKind::Gopeed,
         name: "Gopeed",
-        desc: "Go 引擎 · HTTP 执行层已接入 · BT 执行层已接 · 细节补全中",
-        status: EngineStatus::Approx,
+        desc: "Go 引擎 · HTTP/BT/eD2k/FTP/HLS 逐行 1:1",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'E',
@@ -338,8 +338,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'L',
         kind: EngineKind::Risuko,
         name: "Risuko",
-        desc: "Rust 引擎 · HTTP/FTP/SFTP/HLS/Usenet/RPC/BT/eD2k 已接 · 细节回归中",
-        status: EngineStatus::Translating,
+        desc: "Rust 引擎 · 上游全量 1:1（HTTP/FTP/SFTP/HLS/Usenet/RPC/BT/eD2k）",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'M',

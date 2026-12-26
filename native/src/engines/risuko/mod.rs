@@ -17,6 +17,7 @@ pub mod filename;
 pub mod ftp;
 pub mod ftp_client;
 pub mod ftp_download;
+pub mod full_engine;
 pub mod hasher;
 pub mod http;
 pub mod limits;

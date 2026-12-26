@@ -2476,6 +2476,20 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
         run_bt_download_task(eng, t);
         return;
     }
+    if lower_entry.starts_with("ed2k:") {
+        run_risuko_ed2k_task(eng, t);
+        return;
+    }
+    let is_streaming_or_ftp = lower_entry.starts_with("ftp://")
+        || lower_entry.starts_with("ftps://")
+        || lower_entry.starts_with("sftp://")
+        || path_entry.ends_with(".m3u8")
+        || path_entry.ends_with(".m3u");
+    if is_streaming_or_ftp {
+        // 上游 Gopeed 的 FTP/HLS 协议执行层复用 vendored Risuko 协议栈（阻塞任务入口）。
+        run_risuko_task(eng, t);
+        return;
+    }
     let profile = engines::profile_for(&t.engine);
     let mut config = engines::gopeed::Config::default();
     config.user_agent = profile.user_agent.to_string();
@@ -3530,6 +3544,8 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
     let mut last_time = Instant::now();
     let mut last_bytes = 0u64;
     let progress_t = t.clone();
+    let finish_eng = eng.clone();
+    let mut marked_done = false;
     let mut on_progress = move |p: &BtProgress| {
         progress_t.total.store(p.total_bytes, Ordering::Relaxed);
         progress_t.done.store(p.progress_bytes, Ordering::Relaxed);
@@ -3542,6 +3558,17 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
             last_time = Instant::now();
             last_bytes = p.progress_bytes;
         }
+        // 上游 Gopeed 在下载完成时立即标记任务完成，后续做种在后台继续；
+        // 这里在首次观察到 finished 时落库完成状态，做种线程继续由会话驱动。
+        if p.finished && !marked_done {
+            marked_done = true;
+            progress_t
+                .total
+                .store(p.total_bytes.max(p.progress_bytes), Ordering::Relaxed);
+            progress_t.done.store(p.progress_bytes, Ordering::Relaxed);
+            progress_t.status.store(3, Ordering::Relaxed);
+            finish_eng.save(&progress_t);
+        }
     };
 
     let mut opts = BtRunOptions {
@@ -3549,15 +3576,69 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
         create_subfolder: true,
         ..Default::default()
     };
-    // Gopeed 默认做种策略与上游 `bt/config.go` 一致（seedKeep=false、1.0、120 分钟）。
-    if t.engine == "gopeed" {
-        opts.seed_ratio = 1.0;
-        opts.seed_time_secs = 120 * 60;
-    }
     let options_text = t.options.lock().map(|v| v.clone()).unwrap_or_default();
-    if let Ok(serde_json::Value::Object(map)) =
-        serde_json::from_str::<serde_json::Value>(&options_text)
-    {
+    let options_value: serde_json::Value =
+        serde_json::from_str(&options_text).unwrap_or(serde_json::Value::Null);
+    let options_map = options_value.as_object();
+    // Gopeed 默认做种策略与上游 `bt/config.go` 一致（seedKeep=false、1.0、120 分钟），
+    // 同时读取 `gopeed-bt.json` 中缓存的订阅 Tracker 状态。
+    if t.engine == "gopeed" {
+        use engines::gopeed::bt_trackers::{
+            effective_trackers, load_config, save_config, update_trackers_blocking,
+        };
+        let root = std::env::var_os("QW_CONFIG_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(dirs::config_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let state_path = root.join("QWDownloadManager").join("gopeed-bt.json");
+        let mut config = load_config(&state_path);
+        if let Some(map) = options_map {
+            if let Some(list) = map.get("trackerSubscribeUrls").and_then(|v| v.as_array()) {
+                let urls: Vec<String> = list
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+                if !urls.is_empty() {
+                    config.tracker_subscribe_urls = urls;
+                }
+            }
+            if let Some(flag) = map.get("autoUpdateTrackers").and_then(|v| v.as_bool()) {
+                config.auto_update_trackers = flag;
+            }
+            if let Some(list) = map.get("customTrackers").and_then(|v| v.as_array()) {
+                let custom: Vec<String> = list
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+                config.custom_trackers.extend(custom);
+            }
+        }
+        let explicit = options_map
+            .map(|m| {
+                m.contains_key("trackerSubscribeUrls")
+                    || m.contains_key("customTrackers")
+                    || m.get("autoUpdateTrackers")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false)
+            || std::env::var("QW_ENABLE_BT_TRACKER_UPDATE").ok().as_deref() == Some("1");
+        if explicit && !config.tracker_subscribe_urls.is_empty() {
+            if let Err(error) = update_trackers_blocking(&mut config, false) {
+                eprintln!("gopeed tracker update failed: {error}");
+            }
+            let _ = save_config(&state_path, &config);
+        }
+        opts.seed_keep = config.seed_keep;
+        opts.seed_ratio = config.seed_ratio;
+        opts.seed_time_secs = config.seed_time.max(0) as u64;
+        opts.disable_dht = config.disable_dht;
+        if config.listen_port > 0 && config.listen_port <= u16::MAX as i32 {
+            opts.listen_port = Some(config.listen_port as u16);
+        }
+        opts.trackers.extend(effective_trackers(&config));
+    }
+    if let Some(map) = options_map {
         if let Some(list) = map.get("onlyFiles").or_else(|| map.get("selectFiles")) {
             if let Some(arr) = list.as_array() {
                 let files: Vec<usize> = arr
@@ -3597,6 +3678,9 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
                 opts.disable_dht = flag;
             }
         }
+        if let Some(flag) = map.get("createSubfolder").and_then(|v| v.as_bool()) {
+            opts.create_subfolder = flag;
+        }
         if let Some(flag) = map.get("seedKeep").and_then(|v| v.as_bool()) {
             opts.seed_keep = flag;
         }
@@ -3608,6 +3692,9 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
         if let Some(secs) = map.get("seedTime").and_then(|v| v.as_u64()) {
             opts.seed_time_secs = secs;
         }
+    }
+    if !opts.trackers.is_empty() {
+        opts.trackers = engines::gopeed::bt::unique_trackers(&[opts.trackers.as_slice()]);
     }
     let result = if lower.starts_with("magnet:") {
         run_magnet_blocking(&url, opts, 300, cancel, on_progress)
@@ -3650,7 +3737,10 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
             eng.save(&t);
         }
         Err(e) => {
-            if t.stop.load(Ordering::Relaxed) {
+            // 下载已完成进入做种阶段后停止/暂停只结束做种，任务保持完成态。
+            if t.status.load(Ordering::Relaxed) == 3 {
+                eng.save(&t);
+            } else if t.stop.load(Ordering::Relaxed) {
                 t.status.store(5, Ordering::Relaxed);
                 eng.save(&t);
             } else if t.pause.load(Ordering::Relaxed) || e.to_ascii_lowercase().contains("cancel") {
@@ -3713,11 +3803,43 @@ fn run_risuko_ed2k_task(eng: Arc<Engine>, t: Arc<Task>) {
         thread::sleep(Duration::from_millis(100));
     });
 
+    let mut servers = Vec::new();
+    let mut client_port = 0u16;
+    let mut auto_rename = true;
+    let options_text = t.options.lock().map(|v| v.clone()).unwrap_or_default();
+    if let Ok(serde_json::Value::Object(map)) =
+        serde_json::from_str::<serde_json::Value>(&options_text)
+    {
+        if let Some(value) = map.get("ed2kServers") {
+            if let Some(list) = value.as_array() {
+                servers.extend(
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty()),
+                );
+            } else if let Some(text) = value.as_str() {
+                servers.extend(
+                    text.split([';', ',', '\n'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
+            }
+        }
+        if let Some(port) = map.get("ed2kClientPort").and_then(|v| v.as_u64()) {
+            if port <= u16::MAX as u64 {
+                client_port = port as u16;
+            }
+        }
+        if let Some(flag) = map.get("autoRename").and_then(|v| v.as_bool()) {
+            auto_rename = flag;
+        }
+    }
     let opts = Ed2kRunOptions {
         output_dir: dir_path,
-        auto_rename: true,
-        servers: Vec::new(),
-        client_port: 0,
+        auto_rename,
+        servers,
+        client_port,
         cancel: cancel.clone(),
         proxy: None,
     };
@@ -9797,6 +9919,85 @@ mod tests {
         assert!(!ed2k_error.contains("不支持该链接"), "{ed2k_error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn gopeed_bt_task_resumes_existing_file_and_completes() {
+        use sha1::{Digest, Sha1};
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-bt-resume-{}", now_ms()));
+        let out = dir.join("out");
+        let _ = std::fs::create_dir_all(&out);
+        let piece1: [u8; 20] = Sha1::digest(b"hell").into();
+        let piece2: [u8; 20] = Sha1::digest(b"o").into();
+        let mut torrent = Vec::new();
+        torrent.extend_from_slice(b"d8:announce31:http://tracker.example/announce4:infod");
+        torrent.extend_from_slice(b"6:lengthi5e4:name5:hello12:piece lengthi4e6:pieces40:");
+        torrent.extend_from_slice(&piece1);
+        torrent.extend_from_slice(&piece2);
+        torrent.extend_from_slice(b"ee");
+        let torrent_path = dir.join("hello.torrent");
+        std::fs::write(&torrent_path, torrent).unwrap();
+        std::fs::write(out.join("hello"), b"hello").unwrap();
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            torrent_path.to_str().unwrap(),
+            out.to_str().unwrap(),
+            "hello",
+            4,
+            "http",
+            "gopeed",
+        );
+        eng.set_task_options(
+            id,
+            r#"{"createSubfolder":false,"seedRatio":0,"seedTime":0}"#,
+        );
+        eng.start(id);
+        let mut status = 0;
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(40));
+            let tasks = eng.tasks.lock().unwrap();
+            let t = tasks.get(&id).unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        assert_eq!(status, 3, "gopeed BT task: {:?}", eng.list());
+        assert_eq!(std::fs::read(out.join("hello")).unwrap(), b"hello");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gopeed_dispatches_ed2k_entry() {
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-ed2k-entry-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            "ed2k://|file|bad.bin|0|nothex|/",
+            dir.to_str().unwrap(),
+            "bad-gopeed-ed2k",
+            4,
+            "http",
+            "gopeed",
+        );
+        eng.start(id);
+        let mut error = String::new();
+        let mut status = 0;
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(40));
+            let tasks = eng.tasks.lock().unwrap();
+            let t = tasks.get(&id).unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            if status == 4 {
+                error = t.error.lock().unwrap().clone();
+                break;
+            }
+        }
+        assert_eq!(status, 4, "bad gopeed ed2k should fail");
+        assert!(!error.contains("不支持该链接"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn gopeed_dispatches_magnet_entry() {
         let dir = std::env::temp_dir().join(format!("qwget-gopeed-p2p-entry-{}", now_ms()));

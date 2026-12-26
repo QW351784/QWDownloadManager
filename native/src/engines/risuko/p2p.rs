@@ -646,6 +646,53 @@ mod tests {
         });
     }
 
+    fn sample_valid_torrent() -> Vec<u8> {
+        use sha1::{Digest, Sha1};
+        let piece1: [u8; 20] = Sha1::digest(b"hell").into();
+        let piece2: [u8; 20] = Sha1::digest(b"o").into();
+        let mut pieces = Vec::new();
+        pieces.extend_from_slice(&piece1);
+        pieces.extend_from_slice(&piece2);
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"d8:announce31:http://tracker.example/announce4:infod");
+        raw.extend_from_slice(b"6:lengthi5e4:name5:hello12:piece lengthi4e6:pieces40:");
+        raw.extend_from_slice(&pieces);
+        raw.extend_from_slice(b"ee");
+        raw
+    }
+
+    #[test]
+    fn bt_resumes_existing_data_and_finishes_without_peers() {
+        let dir = std::env::temp_dir().join(format!(
+            "risuko-p2p-resume-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hello"), b"hello").unwrap();
+        let result = run_torrent_blocking(
+            sample_valid_torrent(),
+            BtRunOptions {
+                output_dir: dir.clone(),
+                create_subfolder: false,
+                disable_dht: true,
+                disable_lsd: true,
+                ..Default::default()
+            },
+            CancelToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(result.stats.finished);
+        assert_eq!(result.stats.total_bytes, 5);
+        assert_eq!(result.stats.progress_bytes, 5);
+        assert_eq!(std::fs::read(dir.join("hello")).unwrap(), b"hello");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn seeding_stop_matches_gopeed_seed_keep_ratio_and_time() {
         let d = Duration::from_secs;

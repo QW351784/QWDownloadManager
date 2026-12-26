@@ -3,7 +3,8 @@
 //! 上游：`internal/protocol/bt/{config.go,trackers.go,fetcher.go}` 与
 //! `pkg/base/piece_map.go`（GPL-3.0）。当前批次先落配置归一化、Tracker
 //! 订阅解析、`.torrent` 元信息 / magnet 解析、文件布局与 PieceMap；
-//! 网络下载执行层（anacrolix/torrent 等价）仍待后续批次接入。
+//! 网络下载执行层由共享 vendored `risuko-bt` 会话执行（见 `run_bt_download_task`），
+//! 订阅 Tracker 抓取/状态更新见 `bt_trackers.rs`。
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -1103,5 +1104,37 @@ mod tests {
         assert!(!map.get(1).unwrap());
         assert!(map.delete(2).is_err());
         assert!(map.get(2).is_err());
+    }
+    #[test]
+    fn gopeed_parsers_match_vendored_risuko_bt_reference() {
+        let mut pieces = Vec::new();
+        pieces.extend_from_slice(&[0x11u8; 20]);
+        pieces.extend_from_slice(&[0x22u8; 20]);
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"d8:announce31:http://tracker.example/announce4:infod");
+        raw.extend_from_slice(b"6:lengthi5e4:name5:hello12:piece lengthi4e6:pieces40:");
+        raw.extend_from_slice(&pieces);
+        raw.extend_from_slice(b"ee");
+
+        let gopeed = parse_torrent(&raw).unwrap();
+        let reference = risuko_bt::parse_torrent(&raw).unwrap();
+        assert_eq!(gopeed.info_hash_hex(), reference.info_hash.to_hex());
+        assert_eq!(gopeed.name, reference.info.name);
+        assert_eq!(gopeed.piece_length as u32, reference.info.piece_length);
+        assert_eq!(gopeed.piece_count() as u32, reference.info.piece_count());
+        assert_eq!(gopeed.total_length, reference.info.total_length());
+        assert_eq!(gopeed.trackers, vec!["http://tracker.example/announce"]);
+
+        let uri = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=hello&tr=http%3A%2F%2Ftracker.example%2Fa";
+        let magnet = parse_magnet(uri).unwrap();
+        let reference = risuko_bt::Magnet::parse(uri).unwrap();
+        assert_eq!(magnet.info_hash_hex(), reference.info_hash().to_hex());
+        assert_eq!(magnet.display_name, reference.display_name);
+        assert_eq!(magnet.trackers, reference.trackers);
+
+        let base32 = "magnet:?xt=urn:btih:AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH";
+        let magnet = parse_magnet(base32).unwrap();
+        let reference = risuko_bt::Magnet::parse(base32).unwrap();
+        assert_eq!(magnet.info_hash_hex(), reference.info_hash().to_hex());
     }
 }

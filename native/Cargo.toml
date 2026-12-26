@@ -68,6 +68,7 @@ risuko-util = { path = "vendor/risuko-util" }
 risuko-http = { path = "vendor/risuko-http" }
 risuko-bt = { path = "vendor/risuko-bt" }
 risuko-ed2k = { path = "vendor/risuko-ed2k" }
+risuko-engine = { path = "vendor/risuko-engine" }
 
 [dev-dependencies]
 tempfile = "3"
