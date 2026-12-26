@@ -39,6 +39,7 @@ pub mod hash;
 pub mod headers;
 pub mod history_entry;
 pub mod jd_crypt;
+pub mod link_check;
 pub mod link_crawler_rule;
 pub mod link_info;
 pub mod link_variant;
@@ -143,6 +144,12 @@ pub use history_entry::{
     collect_account_info, collect_gateway_info, HistoryAccountType, HistoryEntry,
     HistoryGatewaySelector, HistoryResultKind, HistoryResultUpdate,
     DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES,
+};
+pub use link_check::{
+    apply_basic_link_check, apply_basic_link_check_size, apply_check_downloadable_request_size,
+    apply_filename_sources, filename_from_source, handle_connection_errors,
+    set_filename_from_source, throw_connection_exceptions, throw_final_connection_exception,
+    ConnectionInfo, FilenameSource, FilenameSourceContext,
 };
 pub use link_info::{get_extension, LinkInfo, LinkInfoExtension};
 pub use link_variant::{GenericVariants, LinkVariant, LinkVariantError};

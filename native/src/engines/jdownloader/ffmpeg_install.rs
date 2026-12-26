@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use super::skip_reason::SkipReason;
+
 /// 对应 `FFMpegInstallThread.BINARY`：`name().toLowerCase(Locale.ENGLISH)` 用作可执行文件名。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FfmpegInstallBinary {
@@ -299,6 +301,49 @@ where
     }
 }
 
+/// 对应 `PluginForHost.checkFFmpeg(DownloadLink, String)` / `checkFFProbe(...)` 的纯判定部分。
+///
+/// 上游流程：
+/// 1. 已可用且兼容 -> 通过；已可用但不兼容 -> 直接 `SkipReason.*_MISSING`；
+/// 2. 不可用：无 UpdateHandler -> `*_MISSING`（并记录 `Please set ...: BinaryPath in advanced options`）；
+/// 3. 有 UpdateHandler 时触发安装并重设路径，重设后仍不可用：
+///    请求安装列表包含对应扩展包 ID -> `UPDATE_RESTART_REQUIRED`，否则 `*_MISSING`。
+///    注意上游在“安装后”分支只检查 `isAvailable` 不复查兼容性，这里保留该行为。
+///
+/// 调用方负责真正执行安装与设置新路径；本函数参数表示安装后的可用性。
+pub fn evaluate_ffmpeg_check(
+    binary: FfmpegInstallBinary,
+    available_before: bool,
+    compatible_before: bool,
+    handler_present: bool,
+    available_after_install: bool,
+    requested_install_contains_extension: bool,
+) -> Result<(), SkipReason> {
+    let missing = match binary {
+        FfmpegInstallBinary::Ffmpeg => SkipReason::FfmpegMissing,
+        FfmpegInstallBinary::Ffprobe => SkipReason::FfprobeMissing,
+    };
+    if available_before {
+        return if compatible_before {
+            Ok(())
+        } else {
+            Err(missing)
+        };
+    }
+    if !handler_present {
+        // 上游记录 warning：Please set FFmpeg/FFProbe: BinaryPath in advanced options。
+        return Err(missing);
+    }
+    if available_after_install {
+        return Ok(());
+    }
+    if requested_install_contains_extension {
+        Err(SkipReason::UpdateRestartRequired)
+    } else {
+        Err(missing)
+    }
+}
+
 /// 对应 `isFile(File)` 的 macOS 变体：`exists() && !isDirectory()`。
 pub fn is_file_like_upstream(path: Option<&Path>, is_mac: bool) -> bool {
     let Some(path) = path else {
@@ -317,6 +362,61 @@ mod tests {
 
     fn no_files(_: &str) -> bool {
         false
+    }
+
+    #[test]
+    fn ffmpeg_check_paths_match_plugin_for_host_flow() {
+        // 已可用且兼容直接通过。
+        assert_eq!(
+            evaluate_ffmpeg_check(FfmpegInstallBinary::Ffmpeg, true, true, false, false, false),
+            Ok(())
+        );
+        // 已可用但不兼容：FFMPEG_MISSING，不触发安装。
+        assert_eq!(
+            evaluate_ffmpeg_check(FfmpegInstallBinary::Ffmpeg, true, false, true, true, false),
+            Err(SkipReason::FfmpegMissing)
+        );
+        // 不可用且没有 UpdateHandler。
+        assert_eq!(
+            evaluate_ffmpeg_check(
+                FfmpegInstallBinary::Ffprobe,
+                false,
+                false,
+                false,
+                true,
+                true
+            ),
+            Err(SkipReason::FfprobeMissing)
+        );
+        // 安装后仍不可用但扩展包在 pending installs 中 -> 需要重启更新。
+        assert_eq!(
+            evaluate_ffmpeg_check(FfmpegInstallBinary::Ffmpeg, false, false, true, false, true),
+            Err(SkipReason::UpdateRestartRequired)
+        );
+        // 安装后仍不可用且无 pending install -> 缺失。
+        assert_eq!(
+            evaluate_ffmpeg_check(
+                FfmpegInstallBinary::Ffprobe,
+                false,
+                false,
+                true,
+                false,
+                false
+            ),
+            Err(SkipReason::FfprobeMissing)
+        );
+        // 安装后可用即通过，上游此分支不复查兼容性。
+        assert_eq!(
+            evaluate_ffmpeg_check(
+                FfmpegInstallBinary::Ffprobe,
+                false,
+                false,
+                true,
+                true,
+                false
+            ),
+            Ok(())
+        );
     }
 
     #[test]
