@@ -232,8 +232,58 @@ impl LinkStatus {
         (self.status & status) != 0
     }
 
+    pub fn get_value(&self) -> i64 {
+        self.value
+    }
+
+    pub fn set_error_message(&mut self, message: Option<&str>) {
+        self.error_message = message.map(str::to_string);
+    }
+
     pub fn set_status(&mut self, status: i32) {
         self.status = status;
+    }
+
+    /// 对应 `LinkStatus.setStatusText(String)`：旧值非 null 且相等时直接返回，否则写入。
+    pub fn set_status_text(&mut self, label: Option<&str>) {
+        if let Some(old) = &self.status_text {
+            if Some(old.as_str()) == label {
+                return;
+            }
+        }
+        self.status_text = label.map(str::to_string);
+    }
+
+    pub fn get_status_text(&self) -> Option<&str> {
+        self.status_text.as_deref()
+    }
+
+    pub fn get_error_message(&self) -> Option<&str> {
+        self.error_message.as_deref()
+    }
+
+    pub fn set_retry_count(&mut self, retry_count: i32) {
+        self.retry_count = retry_count;
+    }
+
+    pub fn get_retry_count(&self) -> i32 {
+        self.retry_count
+    }
+
+    pub fn get_status(&self) -> i32 {
+        self.status
+    }
+
+    /// 对应 `LinkStatus.toString()`：32 位左补零二进制状态行 + statusText/errorMessage 行。
+    pub fn to_upstream_string(&self) -> String {
+        let mut out = format!("{:032b} < Statuscode\r\n", self.status);
+        if let Some(status_text) = &self.status_text {
+            out.push_str(&format!("StatusText: {status_text}\r\n"));
+        }
+        if let Some(error_message) = &self.error_message {
+            out.push_str(&format!("ErrorMessage: {error_message}\r\n"));
+        }
+        out
     }
 
     pub fn is_finished(&self) -> bool {
@@ -731,9 +781,25 @@ impl DownloadLink {
         true
     }
 
-    /// 对应 `DownloadLink.isResumeable()` 的属性分支（插件/下载控制器分支尚未移植）。
+    /// 对应 `DownloadLink.isResumeable()` 的属性分支（无 controller/default 插件时的基础语义）。
     pub fn is_resumeable(&self) -> bool {
         self.get_boolean_property("PROPERTY_RESUMEABLE", false)
+    }
+
+    /// 对应 `DownloadLink.isResumeable()` 完整分支：controller 非空时优先用 candidate 插件与账号，
+    /// 否则用 default 插件（account 传 null）；插件均缺失返回 false。
+    pub fn is_resumeable_with(
+        &self,
+        controller: Option<(&dyn HostPlugin, Option<&AccountView>)>,
+        default_plugin: Option<&dyn HostPlugin>,
+    ) -> bool {
+        if let Some((plugin, account)) = controller {
+            return plugin.is_resumeable(self, account);
+        }
+        if let Some(plugin) = default_plugin {
+            return plugin.is_resumeable(self, None);
+        }
+        false
     }
 
     /// 对应 `DownloadLink.setResumeable(boolean)`：相同值直接返回，否则写入布尔属性。
@@ -1832,40 +1898,54 @@ impl DownloadLink {
     /// 对应 `DownloadLink.getName(boolean ignoreUnsafe, boolean ignoreForcedFilename)`：
     /// 优先级 tmpAsynchRename(未建模) > forcedFileName > finalFileName > rawName > URL 文件名
     /// > `unknownFileName`。forced 分支上游不做 `replaceCustomExtension`，其余分支会替换。
-    pub fn get_name_with(&self, ignore_unsafe: bool, ignore_forced_filename: bool) -> String {
+    /// 对应 `DownloadLink.getName(ignoreUnsafe, ignoreForcedFilename)` 的精确可空语义：
+    /// 忽略 forced/final 后若 `ignoreUnsafe` 为 true，上游返回 null（不是 `unknownFileName`）。
+    pub fn get_name_opt_with(
+        &self,
+        ignore_unsafe: bool,
+        ignore_forced_filename: bool,
+    ) -> Option<String> {
         if !ignore_forced_filename {
             if let Some(forced) = self.get_forced_file_name() {
                 if !forced.is_empty() {
-                    return forced.to_string();
+                    return Some(forced.to_string());
                 }
             }
         }
         if let Some(final_name) = self.get_final_file_name() {
             if !final_name.is_empty() {
-                return self
-                    .replace_custom_extension(Some(final_name))
-                    .unwrap_or_default();
+                return Some(
+                    self.replace_custom_extension(Some(final_name))
+                        .unwrap_or_default(),
+                );
             }
         }
         if ignore_unsafe {
-            return UNKNOWN_FILE_NAME.to_string();
+            return None;
         }
         if let Some(raw) = self.get_raw_name() {
             if !raw.is_empty() {
-                return self.replace_custom_extension(Some(raw)).unwrap_or_default();
+                return Some(self.replace_custom_extension(Some(raw)).unwrap_or_default());
             }
         }
         let url = self.get_content_url_or_pattern_matcher();
         if !url.is_empty() {
             if let Some(url_name) = super::plugin::extract_file_name_from_url(Some(&url)) {
                 if !url_name.is_empty() {
-                    return self
-                        .replace_custom_extension(Some(&url_name))
-                        .unwrap_or_default();
+                    return Some(
+                        self.replace_custom_extension(Some(&url_name))
+                            .unwrap_or_default(),
+                    );
                 }
             }
         }
-        UNKNOWN_FILE_NAME.to_string()
+        Some(UNKNOWN_FILE_NAME.to_string())
+    }
+
+    /// 兼容既有字符串返回：`getName` 的 null 分支回退 `unknownFileName`。
+    pub fn get_name_with(&self, ignore_unsafe: bool, ignore_forced_filename: bool) -> String {
+        self.get_name_opt_with(ignore_unsafe, ignore_forced_filename)
+            .unwrap_or_else(|| UNKNOWN_FILE_NAME.to_string())
     }
 
     /// 对应 `DownloadLink.getName()`：`getName(false, false)`。
@@ -1904,7 +1984,7 @@ impl DownloadLink {
                 );
             }
         }
-        let mut file_name = self.get_name_with(ignore_unsafe, false);
+        let mut file_name = self.get_name_opt_with(ignore_unsafe, false)?;
         if !ignore_custom {
             if let Some(append) = self.get_internal_tmp_filename_append() {
                 file_name.push_str(append);
@@ -1916,6 +1996,21 @@ impl DownloadLink {
                 .to_string_lossy()
                 .into_owned(),
         )
+    }
+
+    /// 对应 `DownloadLink.getFileOutputForPlugin`：controller 存在时委托
+    /// `SingleDownloadSession::get_file_output`，否则回退到普通 `getFileOutput(directory,...)`。
+    pub fn get_file_output_for_plugin(
+        &self,
+        session: Option<&super::single_download_controller::SingleDownloadSession>,
+        fallback_directory: &str,
+        ignore_unsafe: bool,
+        ignore_custom: bool,
+    ) -> Option<String> {
+        match session {
+            Some(session) => session.get_file_output(self, ignore_unsafe, ignore_custom),
+            None => self.get_file_output(fallback_directory, ignore_unsafe, ignore_custom),
+        }
     }
 
     /// 对应 `DownloadLink.getNameSetbyPlugin()`：优先 finalFileName，否则原名。
@@ -1973,9 +2068,23 @@ impl DownloadLink {
         self.remove_property_checked(PROPERTY_FINALFILENAME)
     }
 
-    /// 对应 `DownloadLink.getForcedFileName()` 的属性分支（线程本地会话文件名分支尚未移植）。
+    /// 对应 `DownloadLink.getForcedFileName()` 的属性分支。
     pub fn get_forced_file_name(&self) -> Option<&str> {
         str_property(self, PROPERTY_FORCEDFILENAME)
+    }
+
+    /// 对应 `DownloadLink.getForcedFileName()` 的线程分支：当前线程为 `SingleDownloadController`
+    /// 时直接返回会话下载文件名（可空），否则读 `PROPERTY_FORCEDFILENAME`。
+    pub fn get_forced_file_name_with_session<'a>(
+        &'a self,
+        is_single_download_controller: bool,
+        session_download_filename: Option<&'a str>,
+    ) -> Option<&'a str> {
+        if is_single_download_controller {
+            session_download_filename
+        } else {
+            self.get_forced_file_name()
+        }
     }
 
     /// 对应 `DownloadLink.setName(String)`：空串时回退 URL 文件名；非空经 `fixFilename`
@@ -5626,5 +5735,60 @@ mod tests {
         assert_eq!(service.calculate_additional_required_disk_space(&link), 0);
         assert_eq!(plugin.calculate_additional_required_disk_space(&link), 0);
         assert!(plugin.is_proxy_rotation_enabled_for_link_checker());
+    }
+    #[test]
+    fn link_status_accessors_and_string_match_upstream() {
+        let mut status = LinkStatus::new(0);
+        assert_eq!(status.get_status(), 0);
+        assert_eq!(status.get_value(), 0);
+        assert_eq!(status.get_retry_count(), 0);
+        assert_eq!(status.get_status_text(), None);
+        assert_eq!(status.get_error_message(), None);
+        assert_eq!(
+            status.to_upstream_string(),
+            "00000000000000000000000000000000 < Statuscode\r\n"
+        );
+        status.set_status(link_status::FINISHED | link_status::ERROR_RETRY);
+        status.set_status_text(Some("label"));
+        status.set_status_text(Some("label"));
+        status.set_error_message(Some("boom"));
+        status.set_retry_count(3);
+        assert_eq!(status.get_status(), 6);
+        assert_eq!(status.get_retry_count(), 3);
+        assert_eq!(status.get_status_text(), Some("label"));
+        assert_eq!(status.get_error_message(), Some("boom"));
+        assert_eq!(
+            status.to_upstream_string(),
+            "00000000000000000000000000000110 < Statuscode\r\nStatusText: label\r\nErrorMessage: boom\r\n"
+        );
+        status.set_status_text(None);
+        assert_eq!(status.get_status_text(), None);
+        status.set_error_message(None);
+        assert_eq!(status.get_error_message(), None);
+    }
+    #[test]
+    fn is_resumeable_with_and_session_forced_filename_match_upstream() {
+        let link = DownloadLink::new("file.bin", "https://example.test/file.bin", "example.test");
+        let plugin = dummy();
+        assert!(!link.is_resumeable_with(None, None));
+        assert!(!link.is_resumeable_with(None, Some(&plugin)));
+        assert!(!link.is_resumeable_with(Some((&plugin, None)), None));
+        let mut resumeable = link.clone();
+        resumeable.set_resumeable(true);
+        assert!(resumeable.is_resumeable_with(None, Some(&plugin)));
+        assert!(resumeable.is_resumeable_with(Some((&plugin, None)), None));
+
+        let mut forced = link.clone();
+        assert!(forced.set_forced_file_name(Some("forced:1.mp4")));
+        assert_eq!(forced.get_forced_file_name(), Some("forced;1.mp4"));
+        assert_eq!(
+            forced.get_forced_file_name_with_session(true, Some("session.mp4")),
+            Some("session.mp4")
+        );
+        assert_eq!(forced.get_forced_file_name_with_session(true, None), None);
+        assert_eq!(
+            forced.get_forced_file_name_with_session(false, Some("session.mp4")),
+            Some("forced;1.mp4")
+        );
     }
 }

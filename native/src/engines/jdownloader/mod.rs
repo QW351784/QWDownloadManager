@@ -25,6 +25,7 @@ pub mod download_executor;
 pub mod download_link_downloadable;
 pub mod extraction_status;
 pub mod ffmpeg;
+pub mod ffmpeg_install;
 pub mod ffmpeg_meta_data;
 pub mod ffmpeg_runner;
 pub mod ffmpeg_setup;
@@ -52,6 +53,7 @@ pub mod priority;
 pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
+pub mod single_download_controller;
 pub mod size_formatter;
 pub mod skip_reason;
 pub mod time_formatter;
@@ -113,6 +115,11 @@ pub use ffmpeg::{
     DEFAULT_DEMUX_GENERIC_COMMAND, DEFAULT_MUX_TO_MKV_COMMAND, DEFAULT_MUX_TO_MP4_COMMAND,
     DEFAULT_MUX_TO_WEBM_COMMAND, WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256,
 };
+pub use ffmpeg_install::{
+    get_ffmpeg_extension_name, is_file_like_upstream, resolve_bundled_binaries,
+    BundledFfmpegBinaries, FfmpegExtensionPackage, FfmpegInstallArch, FfmpegInstallBinary,
+    FfmpegInstallOs, FfmpegInstallPlatform,
+};
 pub use ffmpeg_meta_data::{FfmpegMetaData, FfmpegMetaDataEntry, FfmpegMetaDataKey};
 pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, SystemFfmpegRunner};
 pub use ffmpeg_setup::{
@@ -155,6 +162,7 @@ pub use plugin_progress::{
     SleepPluginProgress,
 };
 pub use priority::Priority;
+pub use single_download_controller::SingleDownloadSession;
 pub use size_formatter::{
     format_bytes, get_best_unit, get_bigger_unit, get_size, get_size_with_kibi,
     get_size_with_options, get_smaller_unit, SizeUnit,

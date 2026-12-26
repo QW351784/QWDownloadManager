@@ -242,7 +242,9 @@ pub fn get_last_modified_date(
 /// 对应 `DownloadLinkDownloadable.rename(File outputPartFile, File outputCompleteFile)`：
 /// 先重试 5 次 `renameTo`（每次间隔 1 秒）；全部失败后走复制回退（`IO.copyFile` 成功后删除
 /// 源 `.part`）。复制抛错时若目标存在且长度与源不同则删除目标（上游 FileCreationManager.delete）。
-fn rename_output_file(part_path: &Path, output_path: &Path) -> bool {
+/// 对应 `DownloadLinkDownloadable.rename(File outputPartFile, File outputCompleteFile)`：
+/// 先重试 5 次 rename（每次间隔 1 秒），全部失败后走复制回退并删除 part。
+pub fn rename_output_file(part_path: &Path, output_path: &Path) -> bool {
     rename_output_with(
         part_path,
         output_path,

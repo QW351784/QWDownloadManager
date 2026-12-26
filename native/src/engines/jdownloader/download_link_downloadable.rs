@@ -3,14 +3,16 @@
 //! 属性读取、磁盘空间预留大小计算（`createDiskSpaceReservation`）与
 //! `checkAndReserve` 结果到 `SkipReason` 的映射。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植（依赖下载控制器/Browser/文件锁/磁盘管理器）：
-//! `setLinkStatus`/`setLinkStatusText`/`getLinkStatus`、`checkIfWeCanWrite`、`lockFiles`/`unlockFiles`、
-//! `setConnectionHandler`/`removeConnectionHandler`、`isDebug`、`validateLastChallengeResponse`、
-//! `setHashResult` 的控制器转发、`rename` 磁盘空间管理器回调。`updateFinalFileName` 已以
-//! `FinalFileNameContext` 注入连接头/URL/扩展名/开关，纯逻辑 1:1 移植；`getHost` 提供
-//! 连接 URL host 优先的 `get_host_with_connection_url_host`。
+//! 未移植（依赖下载控制器/Browser/文件锁/磁盘管理器）：`checkIfWeCanWrite`、`lockFiles`/`unlockFiles`、
+//! `setConnectionHandler`/`removeConnectionHandler`、`isDebug`、`setHashResult` 的控制器转发、
+//! `rename` 的磁盘空间预留回退。`updateFinalFileName` 已以 `FinalFileNameContext` 注入连接头/
+//! URL/扩展名/开关，纯逻辑 1:1 移植；`getHost` 提供连接 URL host 优先分支；`setLinkStatus`/
+//! `setLinkStatusText`/`getLinkStatus` 以调用方持有的 `LinkStatus` 建模；`validateLastChallengeResponse`
+//! 与 `rename` 分别委托插件钩子和 `download_executor::rename_output_file`。
 
-use super::contract::{AvailableStatus, DownloadLink};
+use std::path::Path;
+
+use super::contract::{AvailableStatus, DownloadLink, HostPlugin, LinkStatus};
 use super::direct_http::PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE;
 use super::hash::HashResult;
 use super::headers::DispositionHeader;
@@ -223,6 +225,32 @@ impl<'a> DownloadLinkDownloadable<'a> {
     /// 对应 `isInterrupted()`：控制器未建模时恒为 false。
     pub fn is_interrupted(&self) -> bool {
         false
+    }
+
+    /// 对应 `setLinkStatus(int finished)` → 控制器 `LinkStatus.setStatus(finished)`。
+    pub fn set_link_status(&self, status: &mut LinkStatus, finished: i32) {
+        status.set_status(finished);
+    }
+
+    /// 对应 `setLinkStatusText(String label)` → 控制器 `LinkStatus.setStatusText(label)`。
+    pub fn set_link_status_text(&self, status: &mut LinkStatus, label: Option<&str>) {
+        status.set_status_text(label);
+    }
+
+    /// 对应 `getLinkStatus()` → 控制器 `LinkStatus.getStatus()`。
+    pub fn get_link_status(&self, status: &LinkStatus) -> i32 {
+        status.get_status()
+    }
+
+    /// 对应 `validateLastChallengeResponse()` → `getPlugin().validateLastChallengeResponse()`。
+    pub fn validate_last_challenge_response(&self, plugin: &mut dyn HostPlugin) {
+        plugin.validate_last_challenge_response();
+    }
+
+    /// 对应 `rename(File outputPartFile, File outputCompleteFile)`：复用下载收尾层
+    /// 5×1s rename 重试 + 复制回退；磁盘空间预留回退由 `download_executor` 收尾流程承担。
+    pub fn rename(&self, output_part_file: &Path, output_complete_file: &Path) -> bool {
+        super::download_executor::rename_output_file(output_part_file, output_complete_file)
     }
 
     /// 对应 `DownloadLinkDownloadable.updateFinalFileName()`：
@@ -470,5 +498,42 @@ mod tests {
             "cdn.example.test"
         );
         assert_eq!(dl.get_host_with_connection_url_host(None), "example.test");
+    }
+    #[test]
+    fn link_status_delegates_and_rename_match_upstream() {
+        let mut link = self::link();
+        let dl = DownloadLinkDownloadable::new(&mut link);
+        let mut status = LinkStatus::new(0);
+        assert_eq!(dl.get_link_status(&status), 0);
+        dl.set_link_status(&mut status, super::super::contract::link_status::FINISHED);
+        assert_eq!(
+            dl.get_link_status(&status),
+            super::super::contract::link_status::FINISHED
+        );
+        dl.set_link_status_text(&mut status, Some("running"));
+        assert_eq!(status.get_status_text(), Some("running"));
+        dl.set_link_status_text(&mut status, Some("running"));
+        dl.set_link_status_text(&mut status, None);
+        assert_eq!(status.get_status_text(), None);
+
+        // rename 复用 5×1s 重试 + 复制回退：正常重命名立即成功并移除 part。
+        let dir = std::env::temp_dir().join(format!(
+            "qw_jd_dl_rename_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("file.bin.part");
+        let output = dir.join("file.bin");
+        std::fs::write(&part, b"payload").unwrap();
+        let mut link = self::link();
+        let dl = DownloadLinkDownloadable::new(&mut link);
+        assert!(dl.rename(&part, &output));
+        assert_eq!(std::fs::read(&output).unwrap(), b"payload");
+        assert!(!part.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
