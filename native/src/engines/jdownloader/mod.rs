@@ -120,7 +120,8 @@ pub use ffprobe::{
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
 pub use history_entry::{
-    HistoryAccountType, HistoryEntry, HistoryResultKind, HistoryResultUpdate,
+    collect_account_info, collect_gateway_info, HistoryAccountType, HistoryEntry,
+    HistoryGatewaySelector, HistoryResultKind, HistoryResultUpdate,
     DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES,
 };
 pub use link_info::{get_extension, LinkInfo, LinkInfoExtension};

@@ -2,12 +2,15 @@
 //! 的纯状态部分：运行中初始状态、结果原因字段、`getResultStatus` 回退链与
 //! `updateResult` 的候选结果映射。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：Swing Icon / WeakReference candidate/session/account、`create(DownloadLinkCandidate)`
-//! 的账号与代理网关信息采集（等候选/会话/代理模型接入后补）；`link` 指针由调用方传入。
+//! 已补 `create` 的账号与代理网关信息采集纯逻辑（`collect_account_info` / `collect_gateway_info` /
+//! `create_from_parts`，英文状态文案取自上游 `GuiTranslation` 的 `@Default` 注解与 `_AWU` 翻译表）；
+//! 未移植：Swing Icon / WeakReference candidate/session/account 引用；`link` 指针由调用方传入。
 
+use super::account::{Account, AccountError};
 use super::contract::current_time_millis;
 use super::contract::DownloadLink;
 use super::final_link_state::FinalLinkState;
+use super::proxy::{HttpProxy, ProxyType};
 use super::skip_reason::SkipReason;
 use super::waiting_skip_reason::{
     ConditionalSkipReason, WaitingCause, WaitingRequestor, WaitingSkipReason,
@@ -121,6 +124,126 @@ pub struct HistoryEntry {
     result_final_status: Option<FinalLinkState>,
 }
 
+/// 对应 `HistoryEntry.create(DownloadLinkCandidate)` 读取的代理选择器分支。
+/// 复合选择器使用其 `toDetailsString()` 结果（调用方从 `ProxySelector::details_string` 取得）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryGatewaySelector<'a> {
+    NoProxy,
+    SingleDirect(&'a HttpProxy),
+    Details(String),
+}
+
+fn is_not_empty(value: Option<&str>) -> bool {
+    value.is_some_and(|text| !text.is_empty())
+}
+
+/// 对应 `HistoryEntry.collectInfo(Account, HistoryEntry)`：
+/// 按上游分支写入 `accountIconKey` / `accountStatus`（英文文案与 `GuiTranslation` 默认值一致）。
+pub fn collect_account_info(
+    account: Option<&mut Account>,
+    history: &mut HistoryEntry,
+    now_ms: i64,
+) {
+    let Some(account) = account else {
+        history.account_icon_key = Some("download".to_string());
+        history.account_status = Some("Free".to_string());
+        return;
+    };
+    if account.is_checking() {
+        history.account_icon_key = Some("refresh".to_string());
+        return;
+    }
+    let error = account.get_error();
+    let error_string = account.get_error_string().map(str::to_string);
+    if error.is_none() {
+        history.account_icon_key = Some("ok".to_string());
+        let mut ret = account
+            .get_account_info()
+            .and_then(|info| info.get_status())
+            .unwrap_or("")
+            .to_string();
+        if ret.is_empty() {
+            if account.is_temp_disabled_at(now_ms) {
+                if is_not_empty(error_string.as_deref()) {
+                    history.account_status = error_string;
+                    return;
+                }
+                ret = "Temporarily disabled".to_string();
+            } else {
+                ret = "Account is ok".to_string();
+            }
+        } else if account.is_temp_disabled_at(now_ms) {
+            if is_not_empty(error_string.as_deref()) {
+                history.account_icon_key = Some("wait".to_string());
+                history.account_status = error_string;
+                return;
+            }
+            ret = format!("Temporarily disabled: {ret}");
+        } else {
+            ret = format!("Account is ok: {ret}");
+        }
+        history.account_status = Some(ret);
+    } else if is_not_empty(error_string.as_deref()) {
+        history.account_status = error_string;
+    } else {
+        match error.expect("checked above") {
+            AccountError::Expired => {
+                history.account_icon_key = Some("expired".to_string());
+                history.account_status = Some("Account expired".to_string());
+            }
+            AccountError::Invalid => {
+                history.account_icon_key = Some("error".to_string());
+                history.account_status = Some("Invalid logins".to_string());
+            }
+            AccountError::PluginError => {
+                history.account_icon_key = Some("error".to_string());
+                history.account_status = Some("Plugin Error".to_string());
+            }
+            AccountError::TempDisabled => {
+                history.account_icon_key = Some("wait".to_string());
+                history.account_status = Some("Unknown Error".to_string());
+            }
+        }
+    }
+}
+
+/// 对应 `HistoryEntry.create` 的网关状态分支：优先使用下载控制器的当前代理，
+/// 否则按代理选择器类型（NoProxy / SingleDirectGateway / 复合选择器详情）填充。
+pub fn collect_gateway_info(
+    used_proxy: Option<&HttpProxy>,
+    selector: Option<HistoryGatewaySelector<'_>>,
+    history: &mut HistoryEntry,
+) {
+    if let Some(proxy) = used_proxy {
+        history.gateway_status = Some(proxy.to_status_string());
+        if matches!(
+            proxy.proxy_type,
+            ProxyType::Http
+                | ProxyType::Https
+                | ProxyType::Socks4
+                | ProxyType::Socks4a
+                | ProxyType::Socks5
+        ) {
+            history.gateway_icon_key = Some("proxy".to_string());
+        }
+    }
+    if history.gateway_status.as_deref().is_none_or(str::is_empty) {
+        match selector {
+            Some(HistoryGatewaySelector::NoProxy) => {
+                history.gateway_status = Some(HttpProxy::none().to_status_string());
+            }
+            Some(HistoryGatewaySelector::SingleDirect(proxy)) => {
+                history.gateway_status = Some(proxy.to_status_string());
+            }
+            Some(HistoryGatewaySelector::Details(details)) => {
+                history.gateway_icon_key = Some("proxy".to_string());
+                history.gateway_status = Some(details);
+            }
+            None => {}
+        }
+    }
+}
+
 impl HistoryEntry {
     /// 对应构造器：`createTime = System.currentTimeMillis()`、
     /// `resultStatus = _GUI.T.CandidateTooltipTableModel_initColumns_running_()`（"Running"）、
@@ -144,6 +267,22 @@ impl HistoryEntry {
             result_conditional_skip_reason: None,
             result_final_status: None,
         }
+    }
+
+    /// 对应 `HistoryEntry.create(DownloadLinkCandidate)` 的无候选版本：
+    /// 新运行条目 + 账号信息采集 + accountType + 代理网关采集。
+    pub fn create_from_parts(
+        account: Option<&mut Account>,
+        account_type: HistoryAccountType,
+        used_proxy: Option<&HttpProxy>,
+        selector: Option<HistoryGatewaySelector<'_>>,
+        now_ms: i64,
+    ) -> Self {
+        let mut entry = Self::new_running_at(now_ms);
+        collect_account_info(account, &mut entry, now_ms);
+        entry.account_type = account_type;
+        collect_gateway_info(used_proxy, selector, &mut entry);
+        entry
     }
 
     /// 对应 `getResultStatus()`：非空显式文本优先，其次 SkipReason、FinalLinkState、
@@ -492,5 +631,165 @@ mod tests {
         entry.update_result(None);
         assert_eq!(entry.get_result_status(None).as_deref(), Some("Running"));
         assert_eq!(entry.get_result_icon_key(), Some("play"));
+    }
+
+    fn account_with_status(status: Option<&str>) -> Account {
+        let mut info = crate::engines::jdownloader::account::AccountInfo::new();
+        info.set_status(status);
+        let mut account = Account::new("user", "pass");
+        account.set_account_info(Some(info));
+        account
+    }
+
+    #[test]
+    fn collect_account_info_matches_upstream_status_and_icon_branches() {
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(None, &mut entry, 1);
+        assert_eq!(entry.get_account_icon_key(), Some("download"));
+        assert_eq!(entry.get_account_status(), Some("Free"));
+
+        // isChecking 分支只设置 refresh 图标，不改状态文本。
+        let mut checking = Account::new("u", "p");
+        checking.set_checking(true);
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(Some(&mut checking), &mut entry, 1);
+        assert_eq!(entry.get_account_icon_key(), Some("refresh"));
+        assert_eq!(entry.get_account_status(), None);
+
+        // 账号正常、无状态文本。
+        let mut ok = Account::new("u", "p");
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(Some(&mut ok), &mut entry, 1);
+        assert_eq!(entry.get_account_icon_key(), Some("ok"));
+        assert_eq!(entry.get_account_status(), Some("Account is ok"));
+
+        // 账号正常、有状态文本。
+        let mut ok_status = account_with_status(Some("Premium"));
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(Some(&mut ok_status), &mut entry, 1);
+        assert_eq!(entry.get_account_icon_key(), Some("ok"));
+        assert_eq!(entry.get_account_status(), Some("Account is ok: Premium"));
+
+        // 临时禁用实际由 AccountError::TempDisabled 表示，走上游 error 分支。
+        let mut disabled = Account::new("u", "p");
+        disabled.set_temp_disabled(true, 100);
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(Some(&mut disabled), &mut entry, 200);
+        assert_eq!(entry.get_account_icon_key(), Some("wait"));
+        assert_eq!(entry.get_account_status(), Some("Unknown Error"));
+
+        let mut disabled_status = account_with_status(Some("Premium"));
+        disabled_status.set_temp_disabled(true, 100);
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(Some(&mut disabled_status), &mut entry, 200);
+        assert_eq!(entry.get_account_icon_key(), Some("wait"));
+        assert_eq!(entry.get_account_status(), Some("Unknown Error"));
+
+        // 有错误文本时优先展示错误文本，不写图标。
+        let mut disabled_with_status = account_with_status(Some("Premium"));
+        disabled_with_status.set_error(
+            Some(AccountError::TempDisabled),
+            300,
+            Some("try later"),
+            false,
+            100,
+        );
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(Some(&mut disabled_with_status), &mut entry, 200);
+        assert_eq!(entry.get_account_icon_key(), None);
+        assert_eq!(entry.get_account_status(), Some("try later"));
+    }
+
+    #[test]
+    fn collect_account_info_maps_error_types_and_custom_error_text() {
+        let cases = [
+            (AccountError::Expired, "expired", "Account expired"),
+            (AccountError::Invalid, "error", "Invalid logins"),
+            (AccountError::PluginError, "error", "Plugin Error"),
+            (AccountError::TempDisabled, "wait", "Unknown Error"),
+        ];
+        for (error, icon, status) in cases {
+            let mut account = Account::new("u", "p");
+            account.set_error(Some(error), 1000, None, false, 100);
+            let mut entry = HistoryEntry::new_running_at(1);
+            collect_account_info(Some(&mut account), &mut entry, 200);
+            assert_eq!(entry.get_account_icon_key(), Some(icon));
+            assert_eq!(entry.get_account_status(), Some(status));
+        }
+
+        let mut custom = Account::new("u", "p");
+        custom.set_error(Some(AccountError::Invalid), -1, Some("captcha"), false, 100);
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_account_info(Some(&mut custom), &mut entry, 200);
+        assert_eq!(entry.get_account_icon_key(), None);
+        assert_eq!(entry.get_account_status(), Some("captcha"));
+    }
+
+    #[test]
+    fn collect_gateway_info_prefers_used_proxy_then_selector_variants() {
+        let mut entry = HistoryEntry::new_running_at(1);
+        let http = HttpProxy::new(ProxyType::Http, "proxy.local", 8080);
+        collect_gateway_info(
+            Some(&http),
+            Some(HistoryGatewaySelector::Details("ignored".into())),
+            &mut entry,
+        );
+        assert_eq!(
+            entry.get_gateway_status(),
+            Some("proxy.local:8080 (Http Proxy)")
+        );
+        assert_eq!(entry.get_gateway_icon_key(), Some("proxy"));
+
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_gateway_info(Some(&HttpProxy::none()), None, &mut entry);
+        assert_eq!(entry.get_gateway_status(), Some("Direct"));
+        assert_eq!(entry.get_gateway_icon_key(), None);
+
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_gateway_info(None, Some(HistoryGatewaySelector::NoProxy), &mut entry);
+        assert_eq!(entry.get_gateway_status(), Some("Direct"));
+        assert_eq!(entry.get_gateway_icon_key(), None);
+
+        let direct = HttpProxy::new(ProxyType::Direct, "gw", 0).with_local("127.0.0.1");
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_gateway_info(
+            None,
+            Some(HistoryGatewaySelector::SingleDirect(&direct)),
+            &mut entry,
+        );
+        assert_eq!(entry.get_gateway_status(), Some("Direct 127.0.0.1"));
+        assert_eq!(entry.get_gateway_icon_key(), None);
+
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_gateway_info(
+            None,
+            Some(HistoryGatewaySelector::Details("Custom gateway".into())),
+            &mut entry,
+        );
+        assert_eq!(entry.get_gateway_status(), Some("Custom gateway"));
+        assert_eq!(entry.get_gateway_icon_key(), Some("proxy"));
+
+        let mut entry = HistoryEntry::new_running_at(1);
+        collect_gateway_info(None, None, &mut entry);
+        assert_eq!(entry.get_gateway_status(), None);
+        assert_eq!(entry.get_gateway_icon_key(), None);
+    }
+
+    #[test]
+    fn create_from_parts_combines_account_type_and_gateway() {
+        let mut account = account_with_status(Some("Premium"));
+        let entry = HistoryEntry::create_from_parts(
+            Some(&mut account),
+            HistoryAccountType::Original,
+            None,
+            Some(HistoryGatewaySelector::NoProxy),
+            1234,
+        );
+        assert_eq!(entry.get_create_time(), 1234);
+        assert_eq!(entry.get_account_type(), HistoryAccountType::Original);
+        assert_eq!(entry.get_account_icon_key(), Some("ok"));
+        assert_eq!(entry.get_account_status(), Some("Account is ok: Premium"));
+        assert_eq!(entry.get_gateway_status(), Some("Direct"));
+        assert_eq!(entry.get_result_status(None).as_deref(), Some("Running"));
     }
 }

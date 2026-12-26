@@ -124,6 +124,67 @@ impl HttpProxy {
         format!("{}://{}:{}", self.proxy_type.as_str(), self.host, self.port)
     }
 
+    /// 对应 `HTTPProxy._toString()`（历史记录/网关摘要使用的无凭据描述）。
+    pub fn to_status_string(&self) -> String {
+        let host_port = format!("{}:{}", self.host, self.port);
+        match self.proxy_type {
+            ProxyType::None => "Direct".to_string(),
+            ProxyType::Direct => format!("Direct {}", self.local.as_deref().unwrap_or("null")),
+            ProxyType::Http => {
+                let mut ret = format!("{host_port} (Http Proxy)");
+                if self.prefer_native_implementation {
+                    ret.push_str("(prefer native)");
+                }
+                ret
+            }
+            ProxyType::Https => {
+                let mut ret = format!("{host_port} (Https Proxy)");
+                if self.prefer_native_implementation {
+                    ret.push_str("(prefer native)");
+                }
+                ret
+            }
+            ProxyType::Socks5 => format!("{host_port} (Socks5 Proxy)"),
+            ProxyType::Socks4 => format!("{host_port} (Socks4 Proxy)"),
+            ProxyType::Socks4a | ProxyType::Pac => "UNKNOWN".to_string(),
+        }
+    }
+
+    /// 对应 `HTTPProxy.toString()`：包含脱敏凭据（空密码显示 `-`，非空显示 `*****`）。
+    pub fn to_display_string(&self) -> String {
+        let mut host = self.host.clone();
+        if let Some(user) = self.user.as_deref().filter(|value| !value.is_empty()) {
+            let masked = if self.password.as_deref().is_none_or(str::is_empty) {
+                "-"
+            } else {
+                "*****"
+            };
+            host = format!("{user}:{masked}@{}", self.host);
+        }
+        let host_port = format!("{host}:{}", self.port);
+        match self.proxy_type {
+            ProxyType::None => "Direct".to_string(),
+            ProxyType::Direct => format!("Direct {}", self.local.as_deref().unwrap_or("null")),
+            ProxyType::Http => {
+                let mut ret = format!("{host_port} (Http Proxy)");
+                if self.prefer_native_implementation {
+                    ret.push_str("(prefer native)");
+                }
+                ret
+            }
+            ProxyType::Https => {
+                let mut ret = format!("{host_port} (Https Proxy)");
+                if self.prefer_native_implementation {
+                    ret.push_str("(prefer native)");
+                }
+                ret
+            }
+            ProxyType::Socks5 => format!("{host_port} (Socks5 Proxy)"),
+            ProxyType::Socks4 => format!("{host_port} (Socks4 Proxy)"),
+            ProxyType::Socks4a | ProxyType::Pac => "UNKNOWN".to_string(),
+        }
+    }
+
     /// 解析 `local` 绑定地址；为空或 Direct/None 时返回 `None`。
     pub fn local_ip(&self) -> Result<Option<std::net::IpAddr>, String> {
         let Some(local) = self
@@ -1299,13 +1360,11 @@ impl ProxySelector for SingleBasicProxySelector {
 
     fn details_string(&self) -> String {
         let proxy = self.selected_proxy().proxy;
-        let user = self.username();
-        if let Some(user) = user {
-            if !user.is_empty() {
-                return format!("{user}@{}", proxy.display_uri());
-            }
+        let ret = proxy.to_display_string();
+        match self.username() {
+            Some(user) if !user.is_empty() => format!("{user}@{ret}"),
+            _ => ret,
         }
-        proxy.display_uri()
     }
 
     fn to_export_string(&self) -> Option<String> {
@@ -2079,7 +2138,10 @@ mod tests {
             HttpProxy::new(ProxyType::Http, "proxy.local", 8080).with_auth("alice", "secret");
         let s = SingleBasicProxySelector::new(proxy);
         assert_eq!(s.proxy_type(), ProxyType::Http);
-        assert_eq!(s.details_string(), "alice@http://proxy.local:8080");
+        assert_eq!(
+            s.details_string(),
+            "alice@alice:*****@proxy.local:8080 (Http Proxy)"
+        );
         assert_eq!(
             s.to_export_string().as_deref(),
             Some("http://alice:secret@proxy.local:8080")
@@ -2089,7 +2151,10 @@ mod tests {
         assert_eq!(s._get_username().as_deref(), Some("bob"));
         assert_eq!(s.password().as_deref(), Some("(Temp)pw"));
         assert_eq!(s._get_password().as_deref(), Some("pw"));
-        assert_eq!(s.details_string(), "(Temp)bob@http://proxy.local:8080");
+        assert_eq!(
+            s.details_string(),
+            "(Temp)bob@bob:*****@proxy.local:8080 (Http Proxy)"
+        );
         assert_eq!(
             s.to_export_string().as_deref(),
             Some("http://bob:pw@proxy.local:8080")
@@ -2739,6 +2804,57 @@ mod tests {
             auth.as_deref()
                 .is_some_and(|value| value.starts_with("Basic ")),
             "{auth:?}"
+        );
+    }
+
+    #[test]
+    fn http_proxy_status_and_display_strings_match_upstream() {
+        assert_eq!(HttpProxy::none().to_status_string(), "Direct");
+        assert_eq!(HttpProxy::none().to_display_string(), "Direct");
+        let direct = HttpProxy::new(ProxyType::Direct, "gw", 0).with_local("127.0.0.1");
+        assert_eq!(direct.to_status_string(), "Direct 127.0.0.1");
+        assert_eq!(
+            HttpProxy::new(ProxyType::Direct, "gw", 0).to_status_string(),
+            "Direct null"
+        );
+        let http =
+            HttpProxy::new(ProxyType::Http, "proxy.local", 8080).with_auth("alice", "secret");
+        assert_eq!(http.to_status_string(), "proxy.local:8080 (Http Proxy)");
+        assert_eq!(
+            http.to_display_string(),
+            "alice:*****@proxy.local:8080 (Http Proxy)"
+        );
+        let no_pass = HttpProxy::new(ProxyType::Https, "proxy.local", 8443).with_auth("alice", "");
+        assert_eq!(no_pass.to_status_string(), "proxy.local:8443 (Https Proxy)");
+        assert_eq!(
+            no_pass.to_display_string(),
+            "alice:-@proxy.local:8443 (Https Proxy)"
+        );
+        let mut native = HttpProxy::new(ProxyType::Http, "proxy.local", 3128);
+        native.prefer_native_implementation = true;
+        assert_eq!(
+            native.to_status_string(),
+            "proxy.local:3128 (Http Proxy)(prefer native)"
+        );
+        assert_eq!(
+            native.to_display_string(),
+            "proxy.local:3128 (Http Proxy)(prefer native)"
+        );
+        assert_eq!(
+            HttpProxy::new(ProxyType::Socks4, "s4.local", 1080).to_status_string(),
+            "s4.local:1080 (Socks4 Proxy)"
+        );
+        assert_eq!(
+            HttpProxy::new(ProxyType::Socks5, "s5.local", 1080).to_status_string(),
+            "s5.local:1080 (Socks5 Proxy)"
+        );
+        assert_eq!(
+            HttpProxy::new(ProxyType::Socks4a, "s4a.local", 1080).to_status_string(),
+            "UNKNOWN"
+        );
+        assert_eq!(
+            HttpProxy::new(ProxyType::Pac, "pac.local", 80).to_status_string(),
+            "UNKNOWN"
         );
     }
 }
