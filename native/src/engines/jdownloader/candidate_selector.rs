@@ -984,6 +984,38 @@ pub fn get_download_link_candidate_permission(
     Ok(DownloadLinkCandidatePermission::Ok)
 }
 
+/// 对应 `GeneralSettings.getFreeProxyBalanceMode()` 默认值 `DISABLED`。
+pub const DEFAULT_FREE_PROXY_BALANCE_MODE: ProxyBalanceMode = ProxyBalanceMode::Disabled;
+
+/// 对应 `DownloadLinkCandidateSelector.getProxies` 除 `ProxyController.getProxySelectors(...)`
+/// 外的代理列表重排分支：仅当候选没有账号时按 `freeProxyBalanceMode` 处理；`BALANCE` 与
+/// `RANDOM` 分别由调用方注入排序/洗牌动作（上游使用 `DownloadLinkCandidateLoadBalancer`
+/// 与 `Collections.shuffle`），`CYCLE` 复用 [`cycle_free_proxies`]。
+pub fn apply_free_proxy_balance_mode<T: Clone>(
+    mut proxies: Vec<T>,
+    candidate_has_account: bool,
+    mode: ProxyBalanceMode,
+    cycle_counter: &AtomicUsize,
+    balance: impl FnOnce(&mut Vec<T>),
+    shuffle: impl FnOnce(&mut Vec<T>),
+) -> Vec<T> {
+    if candidate_has_account {
+        return proxies;
+    }
+    match mode {
+        ProxyBalanceMode::Balance => {
+            balance(&mut proxies);
+            proxies
+        }
+        ProxyBalanceMode::Random => {
+            shuffle(&mut proxies);
+            proxies
+        }
+        ProxyBalanceMode::Cycle => cycle_free_proxies(&proxies, cycle_counter),
+        ProxyBalanceMode::Disabled => proxies,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1655,5 +1687,81 @@ mod tests {
             get_download_link_candidate_permission(&rule_cand, &s3).unwrap(),
             DownloadLinkCandidatePermission::ConcurrencyLimit
         );
+    }
+
+    #[test]
+    fn free_proxy_balance_mode_dispatches_only_for_accountless_candidates() {
+        let counter = AtomicUsize::new(0);
+        let mut balance_called = 0;
+        let mut shuffle_called = 0;
+        // 有账号：绕过所有模式，计数器不变。
+        let ordered = apply_free_proxy_balance_mode(
+            vec!["a", "b"],
+            true,
+            ProxyBalanceMode::Cycle,
+            &counter,
+            |items| {
+                balance_called += 1;
+                items.reverse();
+            },
+            |items| {
+                shuffle_called += 1;
+                items.reverse();
+            },
+        );
+        assert_eq!(ordered, vec!["a", "b"]);
+        assert_eq!(counter.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!((balance_called, shuffle_called), (0, 0));
+
+        // BALANCE / RANDOM 调用注入动作；DISABLED 原样。
+        let balanced = apply_free_proxy_balance_mode(
+            vec!["a", "b", "c"],
+            false,
+            ProxyBalanceMode::Balance,
+            &counter,
+            |items| {
+                balance_called += 1;
+                items.reverse();
+            },
+            |_| shuffle_called += 1,
+        );
+        assert_eq!(balanced, vec!["c", "b", "a"]);
+        assert_eq!(balance_called, 1);
+        let shuffled = apply_free_proxy_balance_mode(
+            vec!["a", "b", "c"],
+            false,
+            ProxyBalanceMode::Random,
+            &counter,
+            |_| balance_called += 1,
+            |items| {
+                shuffle_called += 1;
+                items.reverse();
+            },
+        );
+        assert_eq!(shuffled, vec!["c", "b", "a"]);
+        assert_eq!(shuffle_called, 1);
+        let disabled = apply_free_proxy_balance_mode(
+            vec!["a", "b"],
+            false,
+            ProxyBalanceMode::Disabled,
+            &counter,
+            |_| balance_called += 1,
+            |_| shuffle_called += 1,
+        );
+        assert_eq!(disabled, vec!["a", "b"]);
+        assert_eq!((balance_called, shuffle_called), (1, 1));
+        // CYCLE 走既有 quirk helper。
+        assert_eq!(
+            apply_free_proxy_balance_mode(
+                vec!["a", "b"],
+                false,
+                ProxyBalanceMode::Cycle,
+                &counter,
+                |_| {},
+                |_| {},
+            ),
+            vec!["a", "b", "a", "b"]
+        );
+        assert_eq!(DEFAULT_FREE_PROXY_BALANCE_MODE, ProxyBalanceMode::Disabled);
     }
 }

@@ -112,15 +112,16 @@ pub use candidate_result::{
     CandidateThrowable, CandidateThrowableKind, DownloadLinkCandidateResult, StackFrame,
 };
 pub use candidate_selector::{
-    compare_candidate_results_for_cleanup, cycle_free_proxies,
+    apply_free_proxy_balance_mode, compare_candidate_results_for_cleanup, cycle_free_proxies,
     get_blocking_download_link_candidate_result, get_cached_account_permission,
     get_download_link_candidate_permission, sort_candidate_results_for_cleanup, ActiveDownload,
     CachedAccountPermission, CandidatePermissionAccount, CandidatePermissionCandidate,
     CandidatePermissionController, CandidatePermissionSession, CandidateRoundResults,
     CandidateValidationOutcome, DownloadLinkCandidate, DownloadLinkCandidateHistory,
     DownloadLinkCandidateLoadBalancer, DownloadLinkCandidatePermission, ProxyBalanceMode,
-    DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS, DEFAULT_MAX_FORCED_DOWNLOADS,
-    DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS, DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS_PER_HOST,
+    DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS, DEFAULT_FREE_PROXY_BALANCE_MODE,
+    DEFAULT_MAX_FORCED_DOWNLOADS, DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS,
+    DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS_PER_HOST,
 };
 pub use clean_url::{browser_get_host, clean_url, is_supported_protocol};
 pub use domain_info::{domain_info_cache_id, hardcoded_domain_icon_key, DomainInfo};
