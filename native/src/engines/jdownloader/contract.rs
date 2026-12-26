@@ -401,6 +401,62 @@ impl DownloadLink {
         }
     }
 
+    /// 对应 `DownloadLink.reset(List<PluginForHost>)` 中已建模字段：清空临时名/最终名、
+    /// 重算大小（保留当前显示大小写回 downloadMax）、清分片进度/分片数/限速/已下载/完成时间/
+    /// 累计下载时间、可用状态回 UNCHECKED、重新启用，并依次调用插件 `resetLink`。
+    /// 注：skipReason/conditionalSkipReason/extractionStatus/linkInfo/finalLinkState 尚未建模。
+    pub fn reset(&mut self, reset_plugins: &mut [&mut dyn HostPlugin]) {
+        self.set_internal_tmp_filename_append(None);
+        self.set_internal_tmp_filename(None);
+        self.clear_final_file_name();
+        let size = self.get_download_size();
+        self.set_verified_file_size(-1);
+        if size >= 0 {
+            self.set_download_size(size);
+        }
+        self.set_chunks_progress(None);
+        self.set_chunks(0);
+        self.set_custom_speed_limit(0);
+        self.set_download_current(0);
+        self.set_finished_date(-1);
+        self.add_download_time(-1);
+        self.set_available_status(AvailableStatus::Unchecked);
+        self.set_enabled(true);
+        for plugin in reset_plugins.iter_mut() {
+            plugin.reset_download_link(self);
+        }
+    }
+
+    /// 对应 `DownloadLink.resume(List<PluginForHost>)`：可用状态回 UNCHECKED、重新启用，
+    /// 依次调用插件 `resumeDownloadlink`（skipReason 未建模）。
+    pub fn resume(&mut self, reset_plugins: &mut [&mut dyn HostPlugin]) {
+        self.set_available_status(AvailableStatus::Unchecked);
+        self.set_enabled(true);
+        for plugin in reset_plugins.iter_mut() {
+            plugin.resume_download_link(self);
+        }
+    }
+
+    /// 对应 `DownloadLink.setAvailable(boolean)`。
+    pub fn set_available(&mut self, available: bool) {
+        self.set_available_status(if available {
+            AvailableStatus::True
+        } else {
+            AvailableStatus::False
+        });
+    }
+
+    /// 对应 `DownloadLink.setAvailableStatus(AvailableStatus)`：内部同步 FinalLinkState 的
+    /// OFFLINE/null 语义尚未建模，仅更新可用性字段。
+    pub fn set_available_status(&mut self, available_status: AvailableStatus) {
+        self.available_status = available_status;
+    }
+
+    /// 对应 `DownloadLink.getAvailableStatus()`。
+    pub fn get_available_status(&self) -> AvailableStatus {
+        self.available_status
+    }
+
     /// 对应 `DownloadLink.getFinishedDate()`。
     pub fn get_finished_date(&self) -> i64 {
         self.get_long_property(PROPERTY_FINISHTIME, -1)
@@ -1240,6 +1296,9 @@ pub trait HostPlugin {
 
     fn reset_download_link(&mut self, link: &mut DownloadLink);
 
+    /// 对应 `PluginForHost.resumeDownloadlink(DownloadLink)`：默认无操作。
+    fn resume_download_link(&mut self, _link: &mut DownloadLink) {}
+
     fn handle_premium(
         &self,
         _link: &mut DownloadLink,
@@ -1822,6 +1881,9 @@ mod tests {
         }
 
         fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+
+        /// 对应 `PluginForHost.resumeDownloadlink(DownloadLink)`：默认无操作。
+        fn resume_download_link(&mut self, _link: &mut DownloadLink) {}
     }
 
     fn dummy() -> DummyPlugin {
@@ -2868,5 +2930,90 @@ mod tests {
         assert_eq!(link.get_download_size(), 700);
         assert_eq!(link.get_known_download_size(), -1);
         assert!(!link.is_size_set());
+    }
+
+    #[test]
+    fn reset_and_resume_clear_link_state_and_call_plugin_hooks() {
+        struct HookPlugin {
+            base: DummyPlugin,
+            reset_calls: usize,
+            resume_calls: usize,
+        }
+        impl HostPlugin for HookPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.base.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, link: &mut DownloadLink) {
+                self.reset_calls += 1;
+                link.set_comment(Some("reset by plugin"));
+            }
+            fn resume_download_link(&mut self, link: &mut DownloadLink) {
+                self.resume_calls += 1;
+                link.set_comment(Some("resumed by plugin"));
+            }
+        }
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        link.set_final_file_name("final.mp4");
+        link.set_internal_tmp_filename(Some("tmp.bin"));
+        link.set_internal_tmp_filename_append(Some(".append"));
+        link.set_verified_file_size(1234);
+        link.set_chunks_progress(Some(vec![1, 2]));
+        link.set_chunks(4);
+        link.set_custom_speed_limit(500);
+        link.set_download_current(600);
+        link.set_finished_date(9999);
+        link.add_download_time(88);
+        link.set_available_status(AvailableStatus::False);
+        link.set_enabled(false);
+        link.set_comment(Some("old"));
+        assert_eq!(link.get_download_size(), 1234);
+
+        let mut plugin = HookPlugin {
+            base: dummy(),
+            reset_calls: 0,
+            resume_calls: 0,
+        };
+        // reset 会先保存 getDownloadSize()（1234），清 verified 后再写回 downloadMax。
+        {
+            let mut plugins: Vec<&mut dyn HostPlugin> = vec![&mut plugin];
+            link.reset(&mut plugins);
+        }
+        assert_eq!(link.get_final_file_name(), None);
+        assert_eq!(link.get_internal_tmp_filename(), None);
+        assert_eq!(link.get_internal_tmp_filename_append(), None);
+        assert_eq!(link.get_verified_file_size(), -1);
+        assert_eq!(link.download_size, 1234);
+        assert_eq!(link.get_download_size(), 1234);
+        assert_eq!(link.get_chunks_progress(), None);
+        assert_eq!(link.get_chunks(), 0);
+        assert_eq!(link.get_custom_speed_limit(), 0);
+        assert_eq!(link.get_download_current_raw(), 0);
+        assert_eq!(link.get_finished_date(), -1);
+        assert_eq!(link.get_download_time(), 0);
+        assert_eq!(link.get_available_status(), AvailableStatus::Unchecked);
+        assert!(link.is_enabled());
+        assert_eq!(link.get_comment(), Some("reset by plugin"));
+        assert_eq!(plugin.reset_calls, 1);
+
+        link.set_available(false);
+        assert_eq!(link.get_available_status(), AvailableStatus::False);
+        link.set_enabled(false);
+        {
+            let mut plugins: Vec<&mut dyn HostPlugin> = vec![&mut plugin];
+            link.resume(&mut plugins);
+        }
+        assert_eq!(link.get_available_status(), AvailableStatus::Unchecked);
+        assert!(link.is_enabled());
+        assert_eq!(link.get_comment(), Some("resumed by plugin"));
+        assert_eq!(plugin.resume_calls, 1);
     }
 }
