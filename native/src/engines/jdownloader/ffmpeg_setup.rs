@@ -146,10 +146,21 @@ mod tests {
     fn empty_path_is_valid_and_maps_to_none() {
         assert_eq!(validate_binary_path(""), Ok(()));
         assert_eq!(set_binary_path(None, ""), Ok(None));
-        assert_eq!(
-            set_binary_path(None, "/usr/bin/ffmpeg"),
-            Ok(Some("/usr/bin/ffmpeg".to_string()))
-        );
+        let dir = temp_dir("valid");
+        let binary = dir.join(if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        });
+        fs::write(&binary, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let binary = binary.to_string_lossy().into_owned();
+        assert_eq!(set_binary_path(None, &binary), Ok(Some(binary)));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
