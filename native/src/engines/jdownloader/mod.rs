@@ -15,6 +15,7 @@ pub mod candidate_result;
 pub mod chunk;
 pub mod chunk_strategy;
 pub mod chunk_worker;
+pub mod clean_url;
 pub mod connection;
 pub mod connection_validation;
 pub mod connection_verifier;
@@ -105,6 +106,7 @@ pub use bytes_mapped_file::{
 pub use candidate_result::{
     CandidateThrowable, CandidateThrowableKind, DownloadLinkCandidateResult, StackFrame,
 };
+pub use clean_url::{browser_get_host, clean_url, is_supported_protocol};
 pub use extraction_status::ExtractionStatus;
 pub use ffmpeg::{
     check_ffmpeg_exit, classify_ffmpeg_failure, codec_to_container, fill_command,

@@ -1,17 +1,19 @@
 //! 逐行移植自 JDownloader 2 `src/jd/plugins/DownloadLinkStorable.java`：
 //! DownloadLink 持久化 DTO 字段读写（UID/名称/可用状态/最终状态/linkStatus 映射/大小/进度/
 //! URL/主机/分片进度/UrlProtection/启用/创建时间）、`PROTECTED_CONTAINER`/`PROTECTED_DECRYPTER`
-//! URL 与属性表的 `CRYPTED:` AES 加解密（`JDCrypt`），以及 `_getDownloadLink` 的返回入口。
+//! URL 与属性表的 `CRYPTED:` AES 加解密（`JDCrypt`），以及 `_getDownloadLink` 的
+//! `LinkCrawler.cleanURL` 清洗 container/referrer/origin/content URL 后返回入口。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 说明：`_getDownloadLink` 中经 `LinkCrawler.cleanURL` 清洗 container/referrer/origin/content URL
-//! 的步骤尚未移植（cleanURL 依赖 AppWork HTMLParser/Browser）；`getPropertiesString` 的 JSON
-//! 序列化使用 `account_data` 已移植的 `property_value_to_json`/`json_to_property_value` 语义。
+//! 说明：`getPropertiesString` 的 JSON 序列化使用 `account_data` 已移植的
+//! `property_value_to_json`/`json_to_property_value` 语义；`_finalizeDeserialization` 仅做
+//! 内存缓存失效/通知初始化，Rust 侧无对应瞬态字段。
 
 use std::collections::HashMap;
 
 use serde_json::Value;
 
 use super::account_data::{json_to_property_value, property_value_to_json};
+use super::clean_url::clean_url;
 use super::contract::{link_status, AvailableStatus, DownloadLink, PropertyValue};
 use super::final_link_state::FinalLinkState;
 use super::jd_crypt::{
@@ -34,8 +36,17 @@ impl DownloadLinkStorable {
         &self.link
     }
 
-    /// 对应 `_getDownloadLink()`：返回内部链接（URL 清洗分支未移植，见模块头注释）。
-    pub fn into_download_link(self) -> DownloadLink {
+    /// 对应 `_getDownloadLink()`：依次对 container/referrer/origin/content URL 执行
+    /// `LinkCrawler.cleanURL` 写回（null/被过滤值会删除对应属性），再返回内部链接。
+    pub fn into_download_link(mut self) -> DownloadLink {
+        let container = clean_url(self.link.get_container_url());
+        self.link.set_container_url_with(None, container.as_deref());
+        let referrer = clean_url(self.link.get_referrer_url());
+        self.link.set_referrer_url(referrer.unwrap_or_default());
+        let origin = clean_url(self.link.get_origin_url());
+        self.link.set_origin_url(origin.as_deref());
+        let content = clean_url(self.link.get_content_url());
+        self.link.set_content_url(content.as_deref());
         self.link
     }
 
@@ -459,5 +470,37 @@ mod tests {
         assert_eq!(restored.get_link().get_plugin_pattern_matcher(), "");
         restored.set_url(Some("https://plain.test/a"));
         assert_eq!(restored.get_url(), "https://plain.test/a");
+    }
+
+    #[test]
+    fn into_download_link_cleans_all_four_url_properties() {
+        let mut source = link();
+        source.set_container_url_with(None, Some("directhttp://http://cdn.example.com/box"));
+        source.set_referrer_url("m3u8://https://cdn.example.com/list.m3u8");
+        source.set_origin_url(Some("https://decrypted.example.com/ref"));
+        source.set_content_url(Some("https://cdn.example.com/content.mp4"));
+        let cleaned = DownloadLinkStorable::new(source).into_download_link();
+        assert_eq!(
+            cleaned.get_container_url(),
+            Some("http://cdn.example.com/box")
+        );
+        assert_eq!(
+            cleaned.get_referrer_url(),
+            Some("https://cdn.example.com/list.m3u8")
+        );
+        assert_eq!(cleaned.get_origin_url(), None);
+        assert_eq!(
+            cleaned.get_content_url(),
+            Some("https://cdn.example.com/content.mp4")
+        );
+        // unsupported/uncleanable URL 同样清空属性。
+        let mut link = link();
+        link.set_origin_url(Some("www.example.com/not-a-url"));
+        assert_eq!(
+            DownloadLinkStorable::new(link)
+                .into_download_link()
+                .get_origin_url(),
+            None
+        );
     }
 }
