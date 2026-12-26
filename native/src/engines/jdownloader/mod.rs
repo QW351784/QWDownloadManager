@@ -21,6 +21,7 @@ pub mod contract;
 pub mod direct_http;
 pub mod download;
 pub mod download_executor;
+pub mod download_link_downloadable;
 pub mod extraction_status;
 pub mod ffmpeg;
 pub mod ffmpeg_runner;
@@ -243,6 +244,10 @@ pub use download_executor::{
     get_last_modified_date, DownloadObserver, DownloadRequest, DownloadResponse,
     DownloadResponseHead, DownloadTransport, HandleFreeOutcome, NoopDownloadObserver,
     ReqwestDownloadTransport,
+};
+pub use download_link_downloadable::{
+    check_disk_space_reservation_result, disk_space_reservation_size, DiskSpaceReservationResult,
+    DownloadLinkDownloadable,
 };
 
 pub use chunk_strategy::{
