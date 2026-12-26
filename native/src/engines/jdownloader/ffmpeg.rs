@@ -245,6 +245,70 @@ pub fn classify_ffmpeg_failure(stdout: &str, stderr: &str) -> FfmpegException {
     }
 }
 
+/// 对应 `FFmpeg.isCompatible()` 中的 Windows 7 以下二进制 SHA-256 黑名单
+/// （原样保留上游两个小写十六进制摘要，比较时忽略大小写）。
+pub const WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256: [&str; 2] = [
+    "4d41c2db307db1e6639915aa480b363546ada1990d2fd143680a3673483f3a72",
+    "a26f910d561aa3a6a8e2ce70b5dba79e0639fb93eb77b3c2bf1c915901ecbe3e",
+];
+
+/// 计算文件 SHA-256（十六进制小写）；读取失败返回 `None`（上游 `Hash.getFileHash` 返回 null）。
+pub fn sha256_file_hex(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Some(out)
+}
+
+/// 对应 `FFmpeg.isCompatible()`：仅 Windows 且系统低于 Windows 7 时检查二进制 SHA-256，
+/// 命中黑名单返回 false；其余情况（含无法读取/计算摘要）返回 true。
+pub fn is_ffmpeg_hash_compatible(
+    is_windows: bool,
+    at_least_windows_7: bool,
+    sha256: Option<&str>,
+) -> bool {
+    if is_windows && !at_least_windows_7 {
+        if let Some(sha256) = sha256 {
+            if WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256
+                .iter()
+                .any(|blocked| sha256.eq_ignore_ascii_case(blocked))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// 文件路径版本：仅在需要时读取并计算 SHA-256 后沿用 `is_ffmpeg_hash_compatible`。
+pub fn is_ffmpeg_binary_compatible(
+    is_windows: bool,
+    at_least_windows_7: bool,
+    binary_path: Option<&Path>,
+) -> bool {
+    let sha256 = if is_windows && !at_least_windows_7 {
+        binary_path.and_then(sha256_file_hex)
+    } else {
+        None
+    };
+    is_ffmpeg_hash_compatible(is_windows, at_least_windows_7, sha256.as_deref())
+}
+
 /// 对应 `runCommand` 的退出码处理：0 返回 stdout，否则按 stderr 分类抛 `FFmpegException`。
 pub fn check_ffmpeg_exit(
     exit_code: i32,
@@ -701,5 +765,41 @@ mod tests {
         let err = move_file(&dest, &missing).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn ffmpeg_binary_compatibility_checks_windows_pre7_hash_blacklist() {
+        let blocked = WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256[0];
+        let other = WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256[1];
+        assert_eq!(WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256.len(), 2);
+        assert!(is_ffmpeg_binary_compatible(
+            true,
+            false,
+            Some(Path::new("/no/such/ffmpeg"))
+        ));
+        // 黑名单摘要比较忽略大小写，命中任一条即不兼容。
+        assert!(!is_ffmpeg_hash_compatible(true, false, Some(blocked)));
+        assert!(!is_ffmpeg_hash_compatible(
+            true,
+            false,
+            Some(&blocked.to_ascii_uppercase())
+        ));
+        assert!(!is_ffmpeg_hash_compatible(
+            true,
+            false,
+            Some(&other.to_ascii_uppercase())
+        ));
+        assert!(is_ffmpeg_hash_compatible(
+            true,
+            false,
+            Some("0000000000000000000000000000000000000000000000000000000000000000")
+        ));
+        assert!(is_ffmpeg_hash_compatible(true, true, Some(blocked)));
+        assert!(is_ffmpeg_hash_compatible(false, false, Some(blocked)));
+        assert!(is_ffmpeg_binary_compatible(false, false, None));
+        assert!(is_ffmpeg_binary_compatible(true, true, None));
+        assert!(is_ffmpeg_binary_compatible(true, false, None));
+        assert_eq!(blocked.len(), 64);
+        assert_eq!(other.len(), 64);
     }
 }

@@ -96,13 +96,14 @@ pub use extraction_status::ExtractionStatus;
 pub use ffmpeg::{
     check_ffmpeg_exit, classify_ffmpeg_failure, codec_to_container, fill_command,
     fill_command_with_platform, format_string_to_milliseconds, get_default_format_by_file_name,
-    is_localhost_command_line, move_file, parse_audio_streams, parse_ffmpeg_duration_ms,
-    parse_ffmpeg_progress_time_ms, requires_adtsto_asc, FfmpegCommands, FfmpegErrorKind,
-    FfmpegException, DEFAULT_DASH2_AAC_COMMAND, DEFAULT_DASH2_M4A_COMMAND,
-    DEFAULT_DASH2_OGG_AUDIO_COMMAND, DEFAULT_DASH2_OPUS_AUDIO_COMMAND, DEFAULT_DEMUX2_AAC_COMMAND,
-    DEFAULT_DEMUX2_M4A_COMMAND, DEFAULT_DEMUX2_MP3_COMMAND, DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND,
+    is_ffmpeg_binary_compatible, is_ffmpeg_hash_compatible, is_localhost_command_line, move_file,
+    parse_audio_streams, parse_ffmpeg_duration_ms, parse_ffmpeg_progress_time_ms,
+    requires_adtsto_asc, sha256_file_hex, FfmpegCommands, FfmpegErrorKind, FfmpegException,
+    DEFAULT_DASH2_AAC_COMMAND, DEFAULT_DASH2_M4A_COMMAND, DEFAULT_DASH2_OGG_AUDIO_COMMAND,
+    DEFAULT_DASH2_OPUS_AUDIO_COMMAND, DEFAULT_DEMUX2_AAC_COMMAND, DEFAULT_DEMUX2_M4A_COMMAND,
+    DEFAULT_DEMUX2_MP3_COMMAND, DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND,
     DEFAULT_DEMUX_GENERIC_COMMAND, DEFAULT_MUX_TO_MKV_COMMAND, DEFAULT_MUX_TO_MP4_COMMAND,
-    DEFAULT_MUX_TO_WEBM_COMMAND,
+    DEFAULT_MUX_TO_WEBM_COMMAND, WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256,
 };
 pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, SystemFfmpegRunner};
 pub use ffmpeg_setup::{
@@ -111,9 +112,10 @@ pub use ffmpeg_setup::{
     DEFAULT_BINARY_DIRS, DEFAULT_FFMPEG_BINARY_NAME, DEFAULT_FFPROBE_BINARY_NAME,
 };
 pub use ffprobe::{
-    ffprobe_command_line, parse_stream_info_json, Ffprobe, FfprobeFormat, FfprobeProxy,
-    FfprobeStream, FfprobeStreamInfo, FfprobeStreamTags, FfprobeTags, FFPROBE_ANALYZEDURATION_US,
-    FFPROBE_LOGLEVEL,
+    ffprobe_command_line, is_ffprobe_binary_compatible, is_ffprobe_hash_compatible,
+    parse_stream_info_json, Ffprobe, FfprobeFormat, FfprobeProxy, FfprobeStream, FfprobeStreamInfo,
+    FfprobeStreamTags, FfprobeTags, FFPROBE_ANALYZEDURATION_US, FFPROBE_LOGLEVEL,
+    WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256,
 };
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};

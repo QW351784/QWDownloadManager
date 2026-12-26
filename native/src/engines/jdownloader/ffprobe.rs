@@ -1,8 +1,9 @@
 //! 逐行移植自 JDownloader 2 `src/org/jdownloader/controlling/ffmpeg/FFprobe.java` 与
 //! `ffmpeg/json/{StreamInfo,Stream,Format,Tags,StreamTags}.java` 的纯命令构造、JSON 模型与解析部分。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：`AbstractFFmpegBinary` 管道/进程服务器（`HttpServer`、`initPipe`/`closePipe`）、
-//! `isCompatible` 的 Windows 7 哈希黑名单；进程执行经 `FfmpegCommandRunner` 注入（`Ffprobe`）。
+//! 未移植：`AbstractFFmpegBinary` 管道/进程服务器（`HttpServer`、`initPipe`/`closePipe`）；
+//! `isCompatible` 的 Windows 7 以下二进制 SHA-256 黑名单与 `is_available` 已接入，进程执行经
+//! `FfmpegCommandRunner` 注入（`Ffprobe`）。
 
 use std::path::Path;
 
@@ -14,6 +15,45 @@ use super::unique_alltime_id::UniqueAlltimeID;
 /// 对应 `FFprobe.getStreamInfo` 命令行固定参数（15 秒 analyze 时长、JSON 输出）。
 pub const FFPROBE_LOGLEVEL: &str = "48";
 pub const FFPROBE_ANALYZEDURATION_US: &str = "15000000";
+
+/// 对应 `FFprobe.isCompatible()` 的 Windows 7 以下二进制 SHA-256 黑名单。
+pub const WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256: [&str; 2] = [
+    "d88cc4d2cf122c98e26a3cce9bb0457e97e6445da02b2874b8a407c5fe95c4b8",
+    "d740da4d80d7add22c3538918ab35f62725df920fa9631035678330ec6b9b31a",
+];
+
+/// 对应 `FFprobe.isCompatible()` 的哈希判定部分（大小写不敏感，仅 Windows 低于 Win7 生效）。
+pub fn is_ffprobe_hash_compatible(
+    is_windows: bool,
+    at_least_windows_7: bool,
+    sha256: Option<&str>,
+) -> bool {
+    if is_windows && !at_least_windows_7 {
+        if let Some(sha256) = sha256 {
+            if WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256
+                .iter()
+                .any(|blocked| sha256.eq_ignore_ascii_case(blocked))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// 文件路径版本：仅在 Windows 低于 Win7 时读取并计算 SHA-256。
+pub fn is_ffprobe_binary_compatible(
+    is_windows: bool,
+    at_least_windows_7: bool,
+    binary_path: &Path,
+) -> bool {
+    let sha256 = if is_windows && !at_least_windows_7 {
+        super::ffmpeg::sha256_file_hex(binary_path)
+    } else {
+        None
+    };
+    is_ffprobe_hash_compatible(is_windows, at_least_windows_7, sha256.as_deref())
+}
 
 /// 对应 `HttpServer` 运行中时 `FFprobe` 将地址重写到本地代理 HTTP 服务。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,16 +406,22 @@ impl Ffprobe {
         Path::new(self.get_full_path()).is_file()
     }
 
+    /// 对应 `FFprobe.isCompatible()`：当前平台下（现代 Windows/Linux/macOS）不触发
+    /// 预 Win7 哈希黑名单，跨平台判定可用 `is_ffprobe_binary_compatible`。
+    pub fn is_compatible(&self) -> bool {
+        is_ffprobe_binary_compatible(cfg!(windows), true, Path::new(self.get_full_path()))
+    }
+
     /// 对应 `FFprobe.getStreamInfo(String)`：
     /// `server_address` 仅在 `HttpServer` 运行中时传入，每次调用分配新的 `processID`。
-    /// `isCompatible()` 为 true（Windows 7 二进制哈希黑名单未建模）且 `isAvailable()` 才执行。
+    /// 需 `isAvailable()` 且 `isCompatible()` 才执行。
     pub fn get_stream_info<R: FfmpegCommandRunner>(
         &self,
         runner: &mut R,
         url: &str,
         server_address: Option<&str>,
     ) -> Option<FfprobeStreamInfo> {
-        if !self.is_available() {
+        if !self.is_available() || !self.is_compatible() {
             return None;
         }
         let proxy = server_address.map(|address| FfprobeProxy {
@@ -623,5 +669,37 @@ mod tests {
             None
         );
         assert!(runner.seen.is_empty());
+    }
+
+    #[test]
+    fn ffprobe_binary_compatibility_matches_windows_pre7_hash_blacklist() {
+        let blocked = WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256[0];
+        let other = WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256[1];
+        assert_eq!(blocked.len(), 64);
+        assert_eq!(other.len(), 64);
+        assert!(!is_ffprobe_hash_compatible(true, false, Some(blocked)));
+        assert!(!is_ffprobe_hash_compatible(
+            true,
+            false,
+            Some(&other.to_ascii_uppercase())
+        ));
+        assert!(is_ffprobe_hash_compatible(
+            true,
+            false,
+            Some("0000000000000000000000000000000000000000000000000000000000000000")
+        ));
+        assert!(is_ffprobe_hash_compatible(true, true, Some(blocked)));
+        assert!(is_ffprobe_hash_compatible(false, false, Some(blocked)));
+        assert!(is_ffprobe_hash_compatible(true, false, None));
+        assert!(is_ffprobe_binary_compatible(
+            true,
+            false,
+            Path::new("/no/such/ffprobe")
+        ));
+        assert!(is_ffprobe_binary_compatible(
+            true,
+            true,
+            Path::new("/no/such/ffprobe")
+        ));
     }
 }
