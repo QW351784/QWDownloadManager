@@ -2350,7 +2350,18 @@ pub fn enough_traffic_for_account(
     link: &DownloadLink,
     account: Option<&AccountView>,
 ) -> EnoughTrafficOutcome {
-    let Some(view) = account.and_then(|account| account.traffic_view.as_ref()) else {
+    enough_traffic_for_view(
+        link,
+        account.and_then(|account| account.traffic_view.as_ref()),
+    )
+}
+
+/// 对应 `PluginForHost.enoughTrafficFor` 使用 `getAccountTrafficView(account)` 后的核心判断。
+pub fn enough_traffic_for_view(
+    link: &DownloadLink,
+    view: Option<&AccountTrafficView>,
+) -> EnoughTrafficOutcome {
+    let Some(view) = view else {
         return EnoughTrafficOutcome::Enough;
     };
     if view.is_unlimited_traffic() || view.is_special_traffic() {
@@ -2534,12 +2545,22 @@ pub trait HostPlugin {
         true
     }
 
+    /// 对应 `PluginForHost.getAccountTrafficView(Account)`：默认返回 `AccountView.traffic_view`
+    /// （由 `AccountInfo` 构造）；插件可覆盖以提供自定义流量视图。
+    fn get_account_traffic_view(
+        &self,
+        account: Option<&AccountView>,
+    ) -> Option<AccountTrafficView> {
+        account.and_then(|account| account.traffic_view)
+    }
+
     /// 对应 `PluginForHost.enoughTrafficFor(DownloadLink, Account)` 默认实现：
-    /// 通过 `AccountView.traffic_view` 按上游规则检查流量，等待补满流量时按不足处理
-    /// （`WaitForTraffic` 语义可由 `enough_traffic_for_account` 直接取得）。
+    /// 通过 `get_account_traffic_view` 按上游规则检查流量；等待补满流量时按不足处理
+    /// （`WaitForTraffic` 语义可由 `enough_traffic_for_view` 取得）。
     fn enough_traffic_for(&self, link: &DownloadLink, account: Option<&AccountView>) -> bool {
+        let view = self.get_account_traffic_view(account);
         matches!(
-            enough_traffic_for_account(link, account),
+            enough_traffic_for_view(link, view.as_ref()),
             EnoughTrafficOutcome::Enough
         )
     }
@@ -5450,6 +5471,55 @@ mod tests {
         assert_eq!(
             enough_traffic_for_account(&big, Some(&view(500, 500, false, true, false))),
             EnoughTrafficOutcome::WaitForTraffic { required: 8_500 }
+        );
+    }
+    #[test]
+    fn enough_traffic_for_uses_plugin_account_traffic_view_override() {
+        struct TrafficPlugin {
+            descriptor: HostPluginDescriptor,
+            view: Option<AccountTrafficView>,
+        }
+        impl HostPlugin for TrafficPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn get_account_traffic_view(
+                &self,
+                _account: Option<&AccountView>,
+            ) -> Option<AccountTrafficView> {
+                self.view
+            }
+        }
+        let descriptor = dummy().descriptor;
+        let mut link = DownloadLink::new("f.bin", "https://dummy.example/f.bin", "dummy.example");
+        link.set_download_size(10_000);
+        let account = AccountView::new("dummy.example", "alice");
+        let special = TrafficPlugin {
+            descriptor: descriptor.clone(),
+            view: Some(AccountTrafficView::new(0, 0, false, false, true)),
+        };
+        assert!(special.enough_traffic_for(&link, Some(&account)));
+        let empty = TrafficPlugin {
+            descriptor,
+            view: Some(AccountTrafficView::new(0, 0, false, false, false)),
+        };
+        assert!(!empty.enough_traffic_for(&link, Some(&account)));
+        assert_eq!(
+            enough_traffic_for_view(
+                &link,
+                Some(&AccountTrafficView::new(0, 0, false, true, false))
+            ),
+            EnoughTrafficOutcome::WaitForTraffic { required: 10_000 }
         );
     }
 }
