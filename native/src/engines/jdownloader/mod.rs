@@ -256,7 +256,7 @@ pub use download_executor::{
 };
 pub use download_link_downloadable::{
     check_disk_space_reservation_result, disk_space_reservation_size, DiskSpaceReservationResult,
-    DownloadLinkDownloadable,
+    DownloadLinkDownloadable, FinalFileNameContext,
 };
 
 pub use chunk_strategy::{

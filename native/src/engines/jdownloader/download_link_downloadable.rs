@@ -6,12 +6,15 @@
 //! 未移植（依赖下载控制器/Browser/文件锁/磁盘管理器）：`getHost` 的连接 URL 分支、
 //! `setLinkStatus`/`setLinkStatusText`/`getLinkStatus`、`checkIfWeCanWrite`、`lockFiles`/`unlockFiles`、
 //! `setConnectionHandler`/`removeConnectionHandler`、`isDebug`、`validateLastChallengeResponse`、
-//! `setHashResult` 的控制器转发、`rename` 磁盘空间管理器回调、`updateFinalFileName` 响应头解析。
+//! `setHashResult` 的控制器转发、`rename` 磁盘空间管理器回调。`updateFinalFileName` 已以
+//! `FinalFileNameContext` 注入连接头/URL/扩展名/开关，纯逻辑 1:1 移植。
 
 use super::contract::{AvailableStatus, DownloadLink};
 use super::direct_http::PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE;
 use super::hash::HashResult;
+use super::headers::DispositionHeader;
 use super::link_view::DownloadLinkView;
+use super::plugin::{correct_or_apply_filename_extension, decode_uri_component_find_best_encoding};
 use super::skip_reason::SkipReason;
 
 /// 对应 `DownloadWatchDog.DISKSPACERESERVATIONRESULT`（`checkAndReserve` 使用的子集）。
@@ -48,6 +51,30 @@ pub fn disk_space_reservation_size(
     known_download_size - done_size.max(0)
 }
 
+/// `updateFinalFileName` 所需连接信息（对应上游 `URLConnectionAdapter` 与 `DownloadInterface` 开关）：
+/// - `disposition_header`：`parseDispositionHeader(connection)` 结果；
+/// - `allow_filename_from_url`：`DownloadInterface.allowFilenameFromURL`；
+/// - `fix_wrong_content_disposition_header`：`DownloadInterface.fixWrongContentDispositionHeader`；
+/// - `filename_from_url`：`Plugin.getFileNameFromURL(connection.getURL())`；
+/// - `connection_extension`：`getExtensionFromConnection(connection)`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FinalFileNameContext<'a> {
+    pub disposition_header: Option<&'a DispositionHeader>,
+    pub allow_filename_from_url: bool,
+    pub fix_wrong_content_disposition_header: bool,
+    pub filename_from_url: Option<&'a str>,
+    pub connection_extension: Option<&'a str>,
+}
+
+/// 对应 `DownloadLinkDownloadable.fixWrongEncoding(connection, fileName)`：
+/// `Plugin.decodeURIComponentFindBestEncoding(fileName).get(0)[1]`，无候选时返回原串。
+fn fix_wrong_encoding(file_name: &str) -> String {
+    decode_uri_component_find_best_encoding(Some(file_name), &[])
+        .and_then(|results| results.into_iter().next())
+        .map(|candidate| candidate.value)
+        .unwrap_or_else(|| file_name.to_string())
+}
+
 /// 对应 `jd.plugins.download.DownloadLinkDownloadable` 的只读/可写委托适配器。
 pub struct DownloadLinkDownloadable<'a> {
     link: &'a mut DownloadLink,
@@ -81,6 +108,15 @@ impl<'a> DownloadLinkDownloadable<'a> {
     /// 对应 `getHost()` 的链接 host 兜底分支（无连接 URL 覆盖）。
     pub fn get_host(&self) -> String {
         self.link.get_host().to_string()
+    }
+
+    /// 对应 `getHost()` 完整分支：下载接口存在连接且连接 URL 有 host 时返回连接 URL host，
+    /// 否则回退链接 host（`connection_url_host` 传 `Some(host)` 表示存在连接及其 URL host）。
+    pub fn get_host_with_connection_url_host(&self, connection_url_host: Option<&str>) -> String {
+        match connection_url_host {
+            Some(host) => host.to_string(),
+            None => self.get_host(),
+        }
     }
 
     /// 对应 `setDownloadTotalBytes(long)` → `DownloadLink.setDownloadSize(long)`。
@@ -187,6 +223,60 @@ impl<'a> DownloadLinkDownloadable<'a> {
     pub fn is_interrupted(&self) -> bool {
         false
     }
+
+    /// 对应 `DownloadLinkDownloadable.updateFinalFileName()`：
+    /// 1. Content-Disposition 有非空 filename：现有最终名为空时才设置（encoding 为 null 且
+    ///    `fixWrongContentDispositionHeader` 开启才尝试修编码），随后立即返回，永不改扩展名；
+    /// 2. 无 disposition filename 且现有最终名为空、允许 URL 文件名且 URL 文件名非空时设置最终名；
+    /// 3. `getName()` 非空时按 `correctOrApplyFileNameExtension(name, connectionExtension)` 纠错/
+    ///    补扩展名；与函数开始捕获的 existingFinalFilename 相同则不改，否则写回最终名。
+    pub fn update_final_file_name(&mut self, context: &FinalFileNameContext<'_>) {
+        let existing_final_filename = self.get_final_file_name().map(str::to_string);
+        if let Some(disposition) = context.disposition_header {
+            if let Some(file_name_from_disposition_header) = disposition
+                .filename
+                .as_deref()
+                .filter(|name| !name.is_empty())
+            {
+                if existing_final_filename.is_none() {
+                    let new_final_filename = if disposition.encoding.is_none()
+                        && context.fix_wrong_content_disposition_header
+                    {
+                        fix_wrong_encoding(file_name_from_disposition_header)
+                    } else {
+                        file_name_from_disposition_header.to_string()
+                    };
+                    self.set_final_file_name(new_final_filename);
+                }
+                return;
+            }
+        }
+        if existing_final_filename.is_none() && context.allow_filename_from_url {
+            if let Some(file_name_from_url) =
+                context.filename_from_url.filter(|name| !name.is_empty())
+            {
+                let new_final_filename = if context.fix_wrong_content_disposition_header {
+                    fix_wrong_encoding(file_name_from_url)
+                } else {
+                    file_name_from_url.to_string()
+                };
+                self.set_final_file_name(new_final_filename);
+            }
+        }
+        let name = self.get_name();
+        if !name.is_empty() {
+            let new_final_filename = correct_or_apply_filename_extension(
+                Some(&name),
+                None,
+                context.connection_extension,
+            )
+            .unwrap_or_else(|| name.clone());
+            if existing_final_filename.as_deref() == Some(new_final_filename.as_str()) {
+                return;
+            }
+            self.set_final_file_name(new_final_filename);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -276,5 +366,108 @@ mod tests {
             check_disk_space_reservation_result(DiskSpaceReservationResult::Unsupported),
             Ok(())
         );
+    }
+    #[test]
+    fn update_final_file_name_prefers_disposition_and_fixes_encoding_only_when_unset() {
+        let mut link = self::link();
+        let mut dl = DownloadLinkDownloadable::new(&mut link);
+
+        // disposition 的 encoding 为空且开关开启：尝试修编码（%20 -> 空格）。
+        let disposition = DispositionHeader {
+            filename: Some("a%20b.txt".to_string()),
+            encoding: None,
+        };
+        dl.update_final_file_name(&FinalFileNameContext {
+            disposition_header: Some(&disposition),
+            allow_filename_from_url: true,
+            fix_wrong_content_disposition_header: true,
+            filename_from_url: Some("url.bin"),
+            connection_extension: Some("mp4"),
+        });
+        assert_eq!(dl.get_final_file_name(), Some("a b.txt"));
+        assert_eq!(dl.get_name(), "a b.txt");
+
+        // 已有最终名时不改；disposition filename encoding 非空时即使开关开启也不修编码。
+        let mut link = self::link();
+        let mut dl = DownloadLinkDownloadable::new(&mut link);
+        let with_encoding = DispositionHeader {
+            filename: Some("a%20b.txt".to_string()),
+            encoding: Some("UTF-8".to_string()),
+        };
+        dl.update_final_file_name(&FinalFileNameContext {
+            disposition_header: Some(&with_encoding),
+            allow_filename_from_url: true,
+            fix_wrong_content_disposition_header: true,
+            filename_from_url: Some("url.bin"),
+            connection_extension: Some("mp4"),
+        });
+        assert_eq!(dl.get_final_file_name(), Some("a%20b.txt"));
+
+        dl.update_final_file_name(&FinalFileNameContext {
+            disposition_header: Some(&disposition),
+            allow_filename_from_url: true,
+            fix_wrong_content_disposition_header: true,
+            filename_from_url: Some("url.bin"),
+            connection_extension: Some("mp4"),
+        });
+        assert_eq!(dl.get_final_file_name(), Some("a%20b.txt"));
+    }
+
+    #[test]
+    fn update_final_file_name_uses_url_then_corrects_extension_from_name() {
+        let mut link = DownloadLink::new("clip", "https://example.test/path/clip", "example.test");
+        let mut dl = DownloadLinkDownloadable::new(&mut link);
+        dl.update_final_file_name(&FinalFileNameContext {
+            disposition_header: None,
+            allow_filename_from_url: true,
+            fix_wrong_content_disposition_header: false,
+            filename_from_url: Some("clip"),
+            connection_extension: Some("mp4"),
+        });
+        // URL 分支先写 clip；getName() 读取刚写入的最终名再按扩展名 mp4 补齐。
+        assert_eq!(dl.get_final_file_name(), Some("clip.mp4"));
+
+        // 允许 URL 文件名且名字为合法视频扩展名时，name 分支保持最终名不变。
+        let mut link = DownloadLink::new(
+            "clip.mp4",
+            "https://example.test/path/clip.mp4",
+            "example.test",
+        );
+        let mut dl = DownloadLinkDownloadable::new(&mut link);
+        dl.update_final_file_name(&FinalFileNameContext {
+            disposition_header: None,
+            allow_filename_from_url: true,
+            fix_wrong_content_disposition_header: true,
+            filename_from_url: Some("url%20clip"),
+            connection_extension: Some("mp4"),
+        });
+        assert_eq!(dl.get_final_file_name(), Some("url clip.mp4"));
+
+        // disposition 存在但 filename 为空：落入后续分支。
+        let mut link = DownloadLink::new("raw.bin", "https://example.test/raw.bin", "example.test");
+        let mut dl = DownloadLinkDownloadable::new(&mut link);
+        let empty = DispositionHeader {
+            filename: Some(String::new()),
+            encoding: Some("UTF-8".to_string()),
+        };
+        dl.update_final_file_name(&FinalFileNameContext {
+            disposition_header: Some(&empty),
+            allow_filename_from_url: false,
+            fix_wrong_content_disposition_header: false,
+            filename_from_url: Some("url.bin"),
+            connection_extension: None,
+        });
+        assert_eq!(dl.get_final_file_name(), Some("raw.bin"));
+    }
+    #[test]
+    fn get_host_prefers_connection_url_host() {
+        let mut link = link();
+        let dl = DownloadLinkDownloadable::new(&mut link);
+        assert_eq!(dl.get_host(), "example.test");
+        assert_eq!(
+            dl.get_host_with_connection_url_host(Some("cdn.example.test")),
+            "cdn.example.test"
+        );
+        assert_eq!(dl.get_host_with_connection_url_host(None), "example.test");
     }
 }
