@@ -193,6 +193,11 @@ impl Ffmpeg {
         &self.commands.binary_path
     }
 
+    /// 对应 `AbstractFFmpegBinary.getFullPath()` 的路径校验/规范化分支（保留原字符串 getter）。
+    pub fn resolve_full_path(&self, resource_dir: Option<&Path>) -> Option<String> {
+        super::ffmpeg_setup::resolve_binary_full_path(self.get_full_path(), resource_dir)
+    }
+
     /// 对应 `isAvailable()`：本地二进制路径存在且为文件。
     pub fn is_available(&self) -> bool {
         Path::new(self.get_full_path()).is_file()

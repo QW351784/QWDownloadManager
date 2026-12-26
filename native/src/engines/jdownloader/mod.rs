@@ -108,8 +108,9 @@ pub use ffmpeg::{
 pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, SystemFfmpegRunner};
 pub use ffmpeg_setup::{
     default_binary_path, default_binary_path_in, default_ffmpeg_binary_path,
-    default_ffprobe_binary_path, set_binary_path, validate_binary_path, FfmpegSetupConfig,
-    FfmpegSetupError, DEFAULT_BINARY_DIRS, DEFAULT_FFMPEG_BINARY_NAME, DEFAULT_FFPROBE_BINARY_NAME,
+    default_ffprobe_binary_path, resolve_binary_full_path, set_binary_path, validate_binary_path,
+    FfmpegSetupConfig, FfmpegSetupError, DEFAULT_BINARY_DIRS, DEFAULT_FFMPEG_BINARY_NAME,
+    DEFAULT_FFPROBE_BINARY_NAME,
 };
 pub use ffprobe::{
     ffprobe_command_line, is_ffprobe_binary_compatible, is_ffprobe_hash_compatible,

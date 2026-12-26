@@ -3,6 +3,8 @@
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 配置结构 `FfmpegSetupConfig` 对齐 `FFmpegSetup` 的 JsonConfig 键（camelCase、默认命令数组、
 //! 二进制路径 Validator、空/缺失字段回退默认值）；命令数组运行期使用由 `to_commands` 转出。
+//! 已补 `AbstractFFmpegBinary.getFullPath` 的路径校验/相对路径解析/Unix 可执行位修复与 canonicalize
+//! （`resolve_binary_full_path`，`Ffmpeg`/`Ffprobe` 提供 `resolve_full_path`）。
 //! 未移植：`FFmpegBinaryValueEditor` GUI 编辑器、JsonConfig 文件锁/热监听与事件广播。
 
 use std::collections::HashMap;
@@ -246,6 +248,38 @@ impl FfmpegSetupConfig {
     }
 }
 
+/// 对应 `AbstractFFmpegBinary.getFullPath()`：空路径/不存在/非文件返回 None；
+/// 相对路径先按 `resource_dir`（对应 `Application.getResource`）解析；Unix 无可执行位时
+/// 尽力补 owner 可执行位（对应 `File.setExecutable(true)`）；最后返回规范化绝对路径。
+pub fn resolve_binary_full_path(binary_path: &str, resource_dir: Option<&Path>) -> Option<String> {
+    if binary_path.is_empty() {
+        return None;
+    }
+    let mut file = std::path::PathBuf::from(binary_path);
+    if !file.is_absolute() {
+        if let Some(resource_dir) = resource_dir {
+            file = resource_dir.join(file);
+        }
+    }
+    if !file.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(&file) {
+            let mode = metadata.permissions().mode();
+            if mode & 0o100 == 0 {
+                let _ =
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode | 0o100));
+            }
+        }
+    }
+    std::fs::canonicalize(&file)
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,5 +461,43 @@ mod tests {
         assert!(json.contains("\"demuxAndConvert2Ogg\""));
         assert_eq!(FfmpegSetupConfig::from_json(&json).unwrap(), config);
         assert!(FfmpegSetupConfig::from_json("{bad").is_err());
+    }
+
+    #[test]
+    fn resolve_binary_full_path_handles_empty_missing_relative_and_permissions() {
+        assert_eq!(resolve_binary_full_path("", None), None);
+        let dir = temp_dir("resolve");
+        assert_eq!(
+            resolve_binary_full_path(dir.join("missing").to_str().unwrap(), None),
+            None
+        );
+        assert_eq!(resolve_binary_full_path(dir.to_str().unwrap(), None), None);
+
+        let binary = dir.join(if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        });
+        fs::write(&binary, b"bin").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let resolved = resolve_binary_full_path(binary.to_str().unwrap(), None).unwrap();
+        assert_eq!(
+            resolved,
+            fs::canonicalize(&binary).unwrap().to_string_lossy()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&binary).unwrap().permissions().mode();
+            assert_ne!(mode & 0o100, 0);
+        }
+        let relative =
+            resolve_binary_full_path(binary.file_name().unwrap().to_str().unwrap(), Some(&dir));
+        assert_eq!(relative, Some(resolved));
+        fs::remove_dir_all(dir).unwrap();
     }
 }
