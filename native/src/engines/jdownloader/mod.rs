@@ -36,12 +36,14 @@ pub mod natural_order;
 pub mod parsed_filename;
 pub mod plugin;
 pub mod plugin_finder;
+pub mod plugin_progress;
 pub mod priority;
 pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
 pub mod size_formatter;
 pub mod skip_reason;
+pub mod time_formatter;
 pub mod url_protection;
 pub mod waiting_skip_reason;
 
@@ -93,12 +95,20 @@ pub use multi_host_host::{MultiHostHost, MultihosterHostStatus, MAX_UNAVAILABLE_
 pub use natural_order::{compare_right, natural_order_compare, natural_order_sort};
 pub use parsed_filename::ParsedFilename;
 pub use plugin_finder::PluginFinder;
+pub use plugin_progress::{
+    DownloadPluginProgress, HashCheckPluginProgress, PluginDownloadStatus, PluginProgress,
+    PluginProgressBase, PluginProgressRef, PluginProgressRequestor, PluginTaskID,
+    SleepPluginProgress,
+};
 pub use priority::Priority;
 pub use size_formatter::{
     format_bytes, get_best_unit, get_bigger_unit, get_size, get_size_with_kibi,
     get_size_with_options, get_smaller_unit, SizeUnit,
 };
 pub use skip_reason::SkipReason;
+pub use time_formatter::{
+    format_milli_seconds, format_time_seconds, CLOCK, HIDE_MARKER, HIDE_SECONDS,
+};
 pub use url_protection::UrlProtection;
 pub use waiting_skip_reason::{
     ConditionalSkipReason, ValidatableConditionalSkipReason, WaitingCause, WaitingRequestor,

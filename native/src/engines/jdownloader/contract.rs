@@ -14,6 +14,7 @@ use super::hash::{HashInfo, HashResult, HashType};
 use super::history_entry::{HistoryEntry, DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES};
 use super::link_info::{LinkInfo, LinkInfoExtension};
 use super::link_variant::GenericVariants;
+use super::plugin_progress::{PluginProgress, PluginProgressRef};
 use super::priority::Priority;
 use super::skip_reason::SkipReason;
 use super::url_protection::UrlProtection;
@@ -407,6 +408,8 @@ pub struct DownloadLink {
     temp_variants: Option<Vec<GenericVariants>>,
     /// 对应 `DownloadLink.tempProperties` 中缓存的 `"VARIANT"`。
     temp_variant: Option<GenericVariants>,
+    /// 对应 `DownloadLink.pluginProgress`（懒创建；最多一个同身份条目且最新在前）。
+    plugin_progress: Vec<PluginProgressRef>,
 }
 
 /// `DownloadLink.setHashInfos(Object)` 的单个列表元素。
@@ -532,6 +535,7 @@ impl DownloadLink {
             part_of_an_archive: None,
             temp_variants: None,
             temp_variant: None,
+            plugin_progress: Vec::new(),
         }
     }
 
@@ -1366,6 +1370,65 @@ impl DownloadLink {
     pub fn set_chunks_progress(&mut self, value: Option<Vec<i64>>) {
         self.chunks_progress = value;
     }
+    /// 对应 `DownloadLink.addPluginProgress(PluginProgress)`：null 忽略；新对象插到最前；
+    /// 已存在且已在最前时不重复移动；存在但不在最前时先插到最前再移除旧位置（等价移到最前）。
+    pub fn add_plugin_progress(&mut self, progress: Option<PluginProgressRef>) {
+        let Some(progress) = progress else {
+            return;
+        };
+        let position = self
+            .plugin_progress
+            .iter()
+            .position(|item| item.ptr_eq(&progress));
+        match position {
+            None => self.plugin_progress.insert(0, progress),
+            Some(0) => {}
+            Some(_) => {
+                self.plugin_progress.insert(0, progress.clone());
+                let last = self
+                    .plugin_progress
+                    .iter()
+                    .rposition(|item| item.ptr_eq(&progress))
+                    .unwrap_or(0);
+                self.plugin_progress.remove(last);
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.removePluginProgress(PluginProgress)`：按身份移除首个匹配项；
+    /// 移除后为空时清空列表（上游置 null）；返回是否找到并移除。
+    pub fn remove_plugin_progress(&mut self, remove: Option<&PluginProgressRef>) -> bool {
+        let Some(remove) = remove else {
+            return false;
+        };
+        let Some(position) = self
+            .plugin_progress
+            .iter()
+            .position(|item| item.ptr_eq(remove))
+        else {
+            return false;
+        };
+        self.plugin_progress.remove(position);
+        true
+    }
+
+    /// 对应 `DownloadLink.getPluginProgress()`：返回列表首项（最新）。
+    pub fn get_plugin_progress(&self) -> Option<PluginProgressRef> {
+        self.plugin_progress.first().cloned()
+    }
+
+    /// 对应 `DownloadLink.hasPluginProgress(PluginProgress)`：按身份判断是否在列表中。
+    pub fn has_plugin_progress(&self, contains: &PluginProgressRef) -> bool {
+        self.plugin_progress
+            .iter()
+            .any(|item| item.ptr_eq(contains))
+    }
+
+    /// 测试/诊断用：返回当前插件进度列表（最新在前）。
+    pub fn plugin_progress_entries(&self) -> &[PluginProgressRef] {
+        &self.plugin_progress
+    }
+
     /// 对应 `DownloadLink.getHashInfo()`：优先读 `HASHINFO` 的 `HashInfo.importFromString`，
     /// 否则依次回退旧属性 `SHA1`、`SHA256`、`MD5`（首个非空属性即返回，非法摘要返回 None，
     /// 不再继续回退）。
@@ -4743,6 +4806,49 @@ mod tests {
         link.set_hash_infos(HashInfosInput::Text(md5_hex.to_string()));
         link.set_hash_infos(HashInfosInput::List(Vec::new()));
         assert_eq!(link.get_md5_hash().as_deref(), Some(md5_hex));
+    }
+
+    #[test]
+    fn plugin_progress_list_moves_latest_to_front_and_removes_by_identity() {
+        let mut link = DownloadLink::new("f.bin", "https://example.com/f.bin", "example.com");
+        assert!(link.get_plugin_progress().is_none());
+        assert!(link.plugin_progress_entries().is_empty());
+        link.add_plugin_progress(None);
+        assert!(link.plugin_progress_entries().is_empty());
+
+        let first = PluginProgressRef::from_progress(
+            super::super::plugin_progress::SleepPluginProgress::new(1000, Some("first")),
+        );
+        let second = PluginProgressRef::from_progress(
+            super::super::plugin_progress::SleepPluginProgress::new(1000, Some("second")),
+        );
+        link.add_plugin_progress(Some(first.clone()));
+        assert_eq!(
+            link.get_plugin_progress()
+                .unwrap()
+                .as_arc()
+                .get_message(super::super::plugin_progress::PluginProgressRequestor::Other),
+            Some("first".to_string())
+        );
+        link.add_plugin_progress(Some(second.clone()));
+        link.add_plugin_progress(Some(first.clone()));
+        assert_eq!(link.plugin_progress_entries().len(), 2);
+        assert!(link.plugin_progress_entries()[0].ptr_eq(&first));
+        assert!(link.plugin_progress_entries()[1].ptr_eq(&second));
+        // 已在最前时不重复添加，也不改变顺序。
+        link.add_plugin_progress(Some(first.clone()));
+        assert_eq!(link.plugin_progress_entries().len(), 2);
+        assert!(link.plugin_progress_entries()[0].ptr_eq(&first));
+
+        assert!(link.has_plugin_progress(&first));
+        assert!(link.has_plugin_progress(&second));
+        assert!(link.remove_plugin_progress(Some(&second)));
+        assert!(!link.has_plugin_progress(&second));
+        assert!(!link.remove_plugin_progress(Some(&second)));
+        assert!(link.remove_plugin_progress(Some(&first)));
+        assert!(link.get_plugin_progress().is_none());
+        assert!(link.plugin_progress_entries().is_empty());
+        assert!(!link.remove_plugin_progress(None));
     }
 
     #[test]
