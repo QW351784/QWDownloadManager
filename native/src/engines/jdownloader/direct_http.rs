@@ -1598,7 +1598,7 @@ mod tests {
         let mut link = DownloadLink::new("a", "http://www.example.com/a.zip", "www.example.com");
         assert_eq!(plugin.get_host(&link, None, true), "example.com");
         assert_eq!(plugin.get_host(&link, None, false), "example.com");
-        link.content_url = Some("https://sub.example.com/dir/a.zip".to_string());
+        link.set_content_url(Some("https://sub.example.com/dir/a.zip"));
         assert_eq!(plugin.get_host(&link, None, true), "sub.example.com");
         link.set_property(
             PROPERTY_CUSTOM_HOST,

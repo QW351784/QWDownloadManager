@@ -15,6 +15,10 @@ pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
 pub const PROPERTY_LINKDUPEID: &str = "LINKDUPEID";
 /// 对应 `PluginForHost.getLinkID/setLinkID` 迁移旧链接 ID 时读取的属性。
 pub const PROPERTY_ORG_LINK_ID: &str = "ORG_LINKID";
+/// 对应 `DownloadLink.URL_CONTAINER/URL_CONTENT/URL_CUSTOM`。
+pub const URL_CONTAINER: &str = "URL_CONTAINER";
+pub const URL_CONTENT: &str = "URL_CONTENT";
+pub const URL_CUSTOM: &str = "URL_CUSTOM";
 
 /// 对应 `@HostPlugin` 注解。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,7 +250,6 @@ pub struct DownloadLink {
     pub url: String,
     pub plugin_pattern_matcher: String,
     pub host: String,
-    pub content_url: Option<String>,
     pub referrer_url: Option<String>,
     pub final_file_name: Option<String>,
     /// 对应 `DownloadLink.defaultplugin`：插件注册表中规范插件 host（本项目以 host 标识原型实例）。
@@ -265,6 +268,29 @@ pub struct DownloadLink {
     pub properties: HashMap<String, PropertyValue>,
 }
 
+fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
+    match link.properties.get(key) {
+        Some(PropertyValue::Str(value)) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+/// 对应 `PluginForHost.setPluginContentURL/CustomURL/ContainerURL` 的共同分支：
+/// `StringUtils.equals(url, current)` 为真返回 false；空串/null 删除属性；否则写入属性。
+fn set_link_url_property(link: &mut DownloadLink, key: &str, url: Option<&str>) -> bool {
+    let current = link.get_string_property(key, None);
+    if url == current.as_deref() {
+        return false;
+    }
+    match url {
+        Some(value) if !value.is_empty() => {
+            link.set_property(key, PropertyValue::Str(value.to_string()));
+            true
+        }
+        _ => link.remove_property_checked(key),
+    }
+}
+
 impl DownloadLink {
     pub fn new(name: impl Into<String>, url: impl Into<String>, host: impl Into<String>) -> Self {
         let url = url.into();
@@ -273,7 +299,6 @@ impl DownloadLink {
             plugin_pattern_matcher: url.clone(),
             url,
             host: host.into(),
-            content_url: None,
             referrer_url: None,
             final_file_name: None,
             default_plugin_host: None,
@@ -367,8 +392,108 @@ impl DownloadLink {
         &self.plugin_pattern_matcher
     }
 
+    /// 对应 `PluginForHost.getPluginContentURL`：直接从 `URL_CONTENT` 属性读取。
     pub fn get_content_url(&self) -> Option<&str> {
-        self.content_url.as_deref()
+        str_property(self, URL_CONTENT)
+    }
+
+    /// 对应 `DownloadLink.getContentUrl()`：绑定默认插件时委托插件，否则读属性。
+    pub fn get_content_url_with(&self, plugin: Option<&dyn HostPlugin>) -> Option<String> {
+        match plugin {
+            Some(plugin) => plugin.get_plugin_content_url(self),
+            None => self.get_content_url().map(str::to_string),
+        }
+    }
+
+    /// 对应 `DownloadLink.setContentUrl(String)` 的无插件分支：值未变返回 false，
+    /// 空串/null 删除属性，非空写入 `URL_CONTENT`。
+    pub fn set_content_url(&mut self, url: Option<&str>) -> bool {
+        if url == self.get_content_url() {
+            return false;
+        }
+        match url {
+            Some(value) if !value.is_empty() => {
+                self.set_property(URL_CONTENT, PropertyValue::Str(value.to_string()));
+                true
+            }
+            _ => self.remove_property_checked(URL_CONTENT),
+        }
+    }
+
+    pub fn set_content_url_with(
+        &mut self,
+        plugin: Option<&dyn HostPlugin>,
+        url: Option<&str>,
+    ) -> bool {
+        match plugin {
+            Some(plugin) => plugin.set_plugin_content_url(self, url),
+            None => self.set_content_url(url),
+        }
+    }
+
+    /// 对应 `DownloadLink.getContentUrlOrPatternMatcher()`。
+    pub fn get_content_url_or_pattern_matcher(&self) -> String {
+        match self.get_content_url() {
+            Some(value) if !value.is_empty() => value.to_string(),
+            _ => self.plugin_pattern_matcher.clone(),
+        }
+    }
+
+    /// 对应 `PluginForHost.getPluginCustomURL` 的属性读取部分。
+    pub fn get_custom_url(&self) -> Option<&str> {
+        str_property(self, URL_CUSTOM)
+    }
+
+    /// 对应 `DownloadLink.getCustomUrl()`：live 插件优先，否则 default 插件，最后读属性。
+    pub fn get_custom_url_with(
+        &self,
+        live_plugin: Option<&dyn HostPlugin>,
+        default_plugin: Option<&dyn HostPlugin>,
+    ) -> Option<String> {
+        if let Some(plugin) = live_plugin {
+            return plugin.get_plugin_custom_url(self);
+        }
+        if let Some(plugin) = default_plugin {
+            return plugin.get_plugin_custom_url(self);
+        }
+        self.get_custom_url().map(str::to_string)
+    }
+
+    /// 对应 `DownloadLink.setCustomURL(String)`：使用默认插件分派。
+    pub fn set_custom_url_with(
+        &mut self,
+        default_plugin: Option<&dyn HostPlugin>,
+        url: Option<&str>,
+    ) -> bool {
+        match default_plugin {
+            Some(plugin) => plugin.set_plugin_custom_url(self, url),
+            None => set_link_url_property(self, URL_CUSTOM, url),
+        }
+    }
+
+    /// 对应 `DownloadLink.getContainerUrl()` 的属性读取部分。
+    pub fn get_container_url(&self) -> Option<&str> {
+        str_property(self, URL_CONTAINER)
+    }
+
+    /// 对应 `DownloadLink.getContainerUrl()`：绑定默认插件时委托插件。
+    pub fn get_container_url_with(&self, plugin: Option<&dyn HostPlugin>) -> Option<String> {
+        match plugin {
+            Some(plugin) => plugin.get_plugin_container_url(self),
+            None => self.get_container_url().map(str::to_string),
+        }
+    }
+
+    /// 对应 `DownloadLink.setContainerUrl(String)`。
+    pub fn set_container_url_with(
+        &mut self,
+        plugin: Option<&dyn HostPlugin>,
+        url: Option<&str>,
+    ) -> bool {
+        match plugin {
+            Some(plugin) => plugin.set_plugin_container_url(self, url),
+            None => set_link_url_property(self, URL_CONTAINER, url),
+        }
     }
 
     pub fn get_referrer_url(&self) -> Option<&str> {
@@ -475,6 +600,11 @@ impl DownloadLink {
 
     pub fn remove_property(&mut self, key: &str) {
         self.properties.remove(key);
+    }
+
+    /// 对应 `Link.removeProperty` 的返回值版本：供 `setPluginContentURL` 等判断是否变化。
+    pub fn remove_property_checked(&mut self, key: &str) -> bool {
+        self.properties.remove(key).is_some()
     }
 
     pub fn get_property(&self, key: &str) -> Option<&PropertyValue> {
@@ -740,6 +870,36 @@ pub trait HostPlugin {
             }
             _ => link.remove_property(PROPERTY_LINKDUPEID),
         }
+    }
+
+    /// 对应 `PluginForHost.getPluginContentURL(DownloadLink)`。
+    fn get_plugin_content_url(&self, link: &DownloadLink) -> Option<String> {
+        link.get_string_property(URL_CONTENT, None)
+    }
+
+    /// 对应 `PluginForHost.setPluginContentURL(String, DownloadLink)`。
+    fn set_plugin_content_url(&self, link: &mut DownloadLink, url: Option<&str>) -> bool {
+        set_link_url_property(link, URL_CONTENT, url)
+    }
+
+    /// 对应 `PluginForHost.getPluginCustomURL(DownloadLink)`。
+    fn get_plugin_custom_url(&self, link: &DownloadLink) -> Option<String> {
+        link.get_string_property(URL_CUSTOM, None)
+    }
+
+    /// 对应 `PluginForHost.setPluginCustomURL(String, DownloadLink)`。
+    fn set_plugin_custom_url(&self, link: &mut DownloadLink, url: Option<&str>) -> bool {
+        set_link_url_property(link, URL_CUSTOM, url)
+    }
+
+    /// 对应 `PluginForHost.getPluginContainerURL(DownloadLink)`。
+    fn get_plugin_container_url(&self, link: &DownloadLink) -> Option<String> {
+        link.get_string_property(URL_CONTAINER, None)
+    }
+
+    /// 对应 `PluginForHost.setPluginContainerURL(String, DownloadLink)`。
+    fn set_plugin_container_url(&self, link: &mut DownloadLink, url: Option<&str>) -> bool {
+        set_link_url_property(link, URL_CONTAINER, url)
     }
 
     /// 对应 `PluginForHost.correctDownloadLink(DownloadLink)`：需要修正链接的插件覆盖，默认无操作。
@@ -1248,5 +1408,184 @@ mod tests {
         assert_eq!(default_plugin.get_link_id(&link), "dupe");
         default_plugin.set_link_id(&mut link, None);
         assert_eq!(default_plugin.get_link_id(&link), "https://dummy.example/a");
+    }
+
+    #[test]
+    fn plugin_and_link_url_properties_follow_upstream_change_semantics() {
+        let plugin = dummy();
+        let mut link = DownloadLink::new("a", "https://dummy.example/a", "dummy");
+        assert_eq!(link.get_content_url(), None);
+        assert_eq!(
+            link.get_content_url_or_pattern_matcher(),
+            "https://dummy.example/a"
+        );
+
+        assert!(link.set_content_url(Some("https://cdn.example/content")));
+        assert_eq!(link.get_content_url(), Some("https://cdn.example/content"));
+        assert_eq!(
+            link.get_string_property(URL_CONTENT, None).as_deref(),
+            Some("https://cdn.example/content")
+        );
+        assert!(!link.set_content_url(Some("https://cdn.example/content")));
+        assert_eq!(
+            link.get_content_url_or_pattern_matcher(),
+            "https://cdn.example/content"
+        );
+        // 空串与 null 等价：删除属性。
+        assert!(link.set_content_url(Some("")));
+        assert_eq!(link.get_content_url(), None);
+        assert!(!link.set_content_url(None));
+
+        // 直接写空串属性后，ContentUrlOrPatternMatcher 按 isNotEmpty 回退。
+        link.set_property(URL_CONTENT, PropertyValue::Str(String::new()));
+        assert_eq!(link.get_content_url(), Some(""));
+        assert_eq!(
+            link.get_content_url_or_pattern_matcher(),
+            "https://dummy.example/a"
+        );
+        // buildContainerDownloadURL 只判 null，空串原样返回。
+        assert_eq!(plugin.build_container_download_url(&link, &plugin), "");
+
+        // URL_CUSTOM / URL_CONTAINER 默认无插件分支。
+        assert!(link.set_custom_url_with(None, Some("https://custom.example/")));
+        assert_eq!(link.get_custom_url(), Some("https://custom.example/"));
+        assert_eq!(
+            link.get_custom_url_with(None, None).as_deref(),
+            Some("https://custom.example/")
+        );
+        assert!(!link.set_custom_url_with(None, Some("https://custom.example/")));
+        assert!(link.set_custom_url_with(None, None));
+        assert_eq!(link.get_custom_url(), None);
+
+        assert!(link.set_container_url_with(None, Some("https://crawler.example/page")));
+        assert_eq!(
+            link.get_container_url(),
+            Some("https://crawler.example/page")
+        );
+        assert_eq!(
+            link.get_container_url_with(None).as_deref(),
+            Some("https://crawler.example/page")
+        );
+        assert!(link.set_container_url_with(None, Some("")));
+        assert_eq!(link.get_container_url(), None);
+        assert!(!link.set_container_url_with(None, None));
+    }
+
+    #[test]
+    fn plugin_url_accessors_dispatch_to_bound_plugins() {
+        struct UrlPlugin(DummyPlugin);
+        impl HostPlugin for UrlPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.0.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn get_plugin_content_url(&self, link: &DownloadLink) -> Option<String> {
+                Some(format!("content:{}", link.get_plugin_pattern_matcher()))
+            }
+            fn set_plugin_content_url(&self, link: &mut DownloadLink, url: Option<&str>) -> bool {
+                let value = url.unwrap_or("NONE");
+                link.set_property("PLUGIN_CONTENT", PropertyValue::Str(value.to_string()));
+                true
+            }
+            fn get_plugin_custom_url(&self, link: &DownloadLink) -> Option<String> {
+                Some(format!(
+                    "custom:{}",
+                    link.get_string_property("TAG", None).unwrap_or_default()
+                ))
+            }
+            fn set_plugin_custom_url(&self, link: &mut DownloadLink, url: Option<&str>) -> bool {
+                link.set_property(
+                    "PLUGIN_CUSTOM",
+                    PropertyValue::Str(url.unwrap_or("NONE").to_string()),
+                );
+                true
+            }
+            fn get_plugin_container_url(&self, link: &DownloadLink) -> Option<String> {
+                Some(format!(
+                    "container:{}",
+                    link.get_string_property("TAG", None).unwrap_or_default()
+                ))
+            }
+            fn set_plugin_container_url(&self, link: &mut DownloadLink, url: Option<&str>) -> bool {
+                link.set_property(
+                    "PLUGIN_CONTAINER",
+                    PropertyValue::Str(url.unwrap_or("NONE").to_string()),
+                );
+                true
+            }
+        }
+        let plugin = UrlPlugin(dummy());
+        let mut link = DownloadLink::new("a", "https://dummy.example/a", "dummy");
+        link.set_property("TAG", PropertyValue::Str("t1".to_string()));
+
+        assert_eq!(
+            link.get_content_url_with(Some(&plugin)).as_deref(),
+            Some("content:https://dummy.example/a")
+        );
+        assert!(link.set_content_url_with(Some(&plugin), None));
+        assert_eq!(
+            link.get_string_property("PLUGIN_CONTENT", None).as_deref(),
+            Some("NONE")
+        );
+        assert_eq!(link.get_content_url(), None);
+
+        assert_eq!(
+            link.get_custom_url_with(Some(&plugin), Some(&plugin))
+                .as_deref(),
+            Some("custom:t1")
+        );
+        assert_eq!(
+            link.get_custom_url_with(None, Some(&plugin)).as_deref(),
+            Some("custom:t1")
+        );
+        assert_eq!(link.get_custom_url_with(None, None), None);
+        assert!(link.set_custom_url_with(Some(&plugin), Some("https://x")));
+        assert_eq!(
+            link.get_string_property("PLUGIN_CUSTOM", None).as_deref(),
+            Some("https://x")
+        );
+
+        assert_eq!(
+            link.get_container_url_with(Some(&plugin)).as_deref(),
+            Some("container:t1")
+        );
+        assert!(link.set_container_url_with(Some(&plugin), None));
+        assert_eq!(
+            link.get_string_property("PLUGIN_CONTAINER", None)
+                .as_deref(),
+            Some("NONE")
+        );
+
+        // 默认 trait 实现直接读写 URL_* 属性。
+        let base = dummy();
+        let mut raw = DownloadLink::new("b", "https://dummy.example/b", "dummy");
+        assert_eq!(base.get_plugin_content_url(&raw), None);
+        assert!(base.set_plugin_content_url(&mut raw, Some("https://c")));
+        assert_eq!(
+            base.get_plugin_content_url(&raw).as_deref(),
+            Some("https://c")
+        );
+        assert!(!base.set_plugin_content_url(&mut raw, Some("https://c")));
+        assert!(base.set_plugin_content_url(&mut raw, Some("")));
+        assert_eq!(base.get_plugin_content_url(&raw), None);
+        assert!(base.set_plugin_custom_url(&mut raw, Some("https://u")));
+        assert_eq!(
+            base.get_plugin_custom_url(&raw).as_deref(),
+            Some("https://u")
+        );
+        assert!(base.set_plugin_container_url(&mut raw, Some("https://k")));
+        assert_eq!(
+            base.get_plugin_container_url(&raw).as_deref(),
+            Some("https://k")
+        );
     }
 }
