@@ -17,6 +17,7 @@ use super::link_variant::GenericVariants;
 use super::plugin_progress::{PluginProgress, PluginProgressRef};
 use super::priority::Priority;
 use super::skip_reason::SkipReason;
+use super::unique_alltime_id::UniqueAlltimeID;
 use super::url_protection::UrlProtection;
 use super::waiting_skip_reason::WaitingSkipReason;
 
@@ -410,6 +411,8 @@ pub struct DownloadLink {
     temp_variant: Option<GenericVariants>,
     /// 对应 `DownloadLink.pluginProgress`（懒创建；最多一个同身份条目且最新在前）。
     plugin_progress: Vec<PluginProgressRef>,
+    /// 对应 `DownloadLink.uniqueID`：首次 `getUniqueID()` 时懒创建并保持不变。
+    unique_id: std::sync::OnceLock<UniqueAlltimeID>,
 }
 
 /// `DownloadLink.setHashInfos(Object)` 的单个列表元素。
@@ -536,7 +539,19 @@ impl DownloadLink {
             temp_variants: None,
             temp_variant: None,
             plugin_progress: Vec::new(),
+            unique_id: std::sync::OnceLock::new(),
         }
+    }
+
+    /// 对应 `DownloadLink.getUniqueID()`：首次调用时创建并缓存进程内唯一 ID。
+    pub fn get_unique_id(&self) -> UniqueAlltimeID {
+        *self.unique_id.get_or_init(UniqueAlltimeID::new)
+    }
+
+    /// 对应 `DownloadLink.toString()`：未建模父节点 ID，按无 previousParentNode 分支返回
+    /// `<name>@<host>`。
+    pub fn to_upstream_string(&self) -> String {
+        format!("{}@{}", self.get_name(), self.host)
     }
 
     /// 对应 `DownloadLink.reset(List<PluginForHost>)` 中已建模字段：清空临时名/最终名、
@@ -5156,5 +5171,14 @@ mod tests {
         link.set_plugin_pattern_matcher_unsafe(None);
         assert_eq!(link.get_url_download(), "");
         assert_eq!(link.get_set_link_id().as_deref(), Some("stable-id"));
+    }
+    #[test]
+    fn download_link_unique_id_is_lazy_and_sticky() {
+        let link = DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
+        let first = link.get_unique_id();
+        let second = link.get_unique_id();
+        assert_eq!(first, second);
+        assert!(first.get_id() > 0);
+        assert_eq!(link.to_upstream_string(), "file.bin@example.com");
     }
 }
