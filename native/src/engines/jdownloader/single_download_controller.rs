@@ -85,7 +85,10 @@ mod tests {
 
     #[test]
     fn session_filename_and_file_output_match_upstream() {
-        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        let link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        let expected =
+            |dir: &str, name: &str| Path::new(dir).join(name).to_string_lossy().into_owned();
+        let mut link = link;
         let mut session = SingleDownloadSession::new();
         session.set_session_download_directory(Some("/session"));
         assert_eq!(session.get_session_download_directory(), Some("/session"));
@@ -97,12 +100,12 @@ mod tests {
         assert!(link.set_internal_tmp_filename(Some("custom.tmp")));
         assert_eq!(
             session.get_file_output(&link, false, false),
-            Some("/session/custom.tmp".to_string())
+            Some(expected("/session", "custom.tmp"))
         );
         assert!(link.set_internal_tmp_filename_append(Some(".part")));
         assert_eq!(
             session.get_file_output(&link, false, true),
-            Some("/session/clip.mp4".to_string())
+            Some(expected("/session", "clip.mp4"))
         );
         assert_eq!(session.get_file_output(&link, true, false), None);
 
@@ -110,18 +113,18 @@ mod tests {
         link.set_final_file_name("final.mp4");
         assert_eq!(
             session.get_file_output(&link, true, true),
-            Some("/session/final.mp4".to_string())
+            Some(expected("/session", "final.mp4"))
         );
         assert_eq!(
             session.get_file_output(&link, true, false),
-            Some("/session/custom.tmp.part".to_string())
+            Some(expected("/session", "custom.tmp.part"))
         );
 
         // 会话文件名非空时完全优先，且 rejectUnsafe 仍使用会话名。
         assert!(session.set_session_download_filename(Some("session.mp4")));
         assert_eq!(
             session.get_file_output(&link, true, true),
-            Some("/session/session.mp4".to_string())
+            Some(expected("/session", "session.mp4"))
         );
         assert!(!session.set_session_download_filename(Some("session.mp4")));
         assert_eq!(session.get_session_download_filename(), Some("session.mp4"));
