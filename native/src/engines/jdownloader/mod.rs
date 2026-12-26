@@ -23,6 +23,7 @@ pub mod connection_verifier;
 pub mod contract;
 pub mod direct_http;
 pub mod domain_info;
+pub mod domain_rules;
 pub mod download;
 pub mod download_executor;
 pub mod download_link_downloadable;
@@ -113,13 +114,17 @@ pub use candidate_result::{
 pub use candidate_selector::{
     compare_candidate_results_for_cleanup, cycle_free_proxies,
     get_blocking_download_link_candidate_result, get_cached_account_permission,
-    sort_candidate_results_for_cleanup, ActiveDownload, CachedAccountPermission,
-    DownloadLinkCandidate, DownloadLinkCandidateHistory, DownloadLinkCandidateLoadBalancer,
-    DownloadLinkCandidatePermission, ProxyBalanceMode,
-    DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS,
+    get_download_link_candidate_permission, sort_candidate_results_for_cleanup, ActiveDownload,
+    CachedAccountPermission, CandidatePermissionAccount, CandidatePermissionCandidate,
+    CandidatePermissionController, CandidatePermissionSession, CandidateRoundResults,
+    CandidateValidationOutcome, DownloadLinkCandidate, DownloadLinkCandidateHistory,
+    DownloadLinkCandidateLoadBalancer, DownloadLinkCandidatePermission, ProxyBalanceMode,
+    DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS, DEFAULT_MAX_FORCED_DOWNLOADS,
+    DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS, DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS_PER_HOST,
 };
 pub use clean_url::{browser_get_host, clean_url, is_supported_protocol};
 pub use domain_info::{domain_info_cache_id, hardcoded_domain_icon_key, DomainInfo};
+pub use domain_rules::{CompiledDomainRule, DomainRule, DomainRuleController, DomainRuleSet};
 pub use extraction_status::ExtractionStatus;
 pub use ffmpeg::{
     check_ffmpeg_exit, classify_ffmpeg_failure, codec_to_container, fill_command,

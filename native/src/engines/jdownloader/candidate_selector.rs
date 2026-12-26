@@ -16,6 +16,7 @@ use super::account::AccountError;
 use super::account_cache::{AccountCacheType, CachedAccount};
 use super::candidate_result::DownloadLinkCandidateResult;
 use super::domain_info::DomainInfo;
+use super::domain_rules::{DomainRuleController, DomainRuleSet};
 use super::history_entry::HistoryResultKind;
 
 /// 对应 `GeneralSettings.getDownloadTempUnavailableRetryWaittime()` 默认值 `30 * 60 * 1000`。
@@ -738,6 +739,251 @@ pub fn cycle_free_proxies<T: Clone>(proxies: &[T], cycle_counter: &AtomicUsize) 
     cycle
 }
 
+/// 对应 `GeneralSettings.getMaxSimultaneDownloads()` 默认值 `3`。
+pub const DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS: i32 = 3;
+/// 对应 `GeneralSettings.getMaxForcedDownloads()` 默认值 `5`。
+pub const DEFAULT_MAX_FORCED_DOWNLOADS: i32 = 5;
+/// 对应 `GeneralSettings.getMaxSimultaneDownloadsPerHost()` 默认值 `1`。
+pub const DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS_PER_HOST: i32 = 1;
+
+/// `getDownloadLinkCandidatePermission` 的账号快照（`Account` 引用以 `account_id` 身份表达）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidatePermissionAccount {
+    pub hoster: Option<String>,
+    pub user: Option<String>,
+    pub account_id: u64,
+    pub concurrent_use_possible: bool,
+}
+
+impl CandidatePermissionAccount {
+    pub fn new(
+        hoster: Option<&str>,
+        user: Option<&str>,
+        account_id: u64,
+        concurrent_use_possible: bool,
+    ) -> Self {
+        Self {
+            hoster: hoster.map(str::to_string),
+            user: user.map(str::to_string),
+            account_id,
+            concurrent_use_possible,
+        }
+    }
+}
+
+/// 被检查候选的输入快照：对应 `candidate.getLink()`/`getCachedAccount()`/`getProxySelector()` 与
+/// 插件 `getMaxSimultanDownload` 预先计算的结果（插件实现各异，由调用方查询后填入）。
+#[derive(Clone, Debug)]
+pub struct CandidatePermissionCandidate {
+    pub forced: bool,
+    pub link_host: String,
+    /// `candidate.getLink().getDomainInfo().getTld()`。
+    pub link_domain_tld: String,
+    pub link_name: String,
+    /// `candidate.getCachedAccount().getHost()`（多主机时为账号 host）。
+    pub cached_account_host: String,
+    pub cached_account: Option<CandidatePermissionAccount>,
+    pub proxy_selector_key: Option<String>,
+    /// `candidate.getCachedAccount().getPlugin().getHost()`。
+    pub plugin_host: String,
+    /// `candidate.getCachedAccount().getPlugin().getLazyP().getClassName()`（仅 WTF 报错文案）。
+    pub plugin_class_name: String,
+    /// `cachedAccount.getPlugin().getMaxSimultanDownload(null, account, proxy)`。
+    pub max_plugin_concurrent_account: i32,
+    /// `cachedAccount.getPlugin().getMaxSimultanDownload(link, account, proxy)`。
+    pub max_plugin_concurrent_host: i32,
+}
+
+/// 下载会话中一个 `SingleDownloadController` 的最小规则快照。
+#[derive(Clone, Debug)]
+pub struct CandidatePermissionController {
+    pub download_account: Option<CandidatePermissionAccount>,
+    pub download_proxy_selector_key: Option<String>,
+    pub download_link_candidate_forced: bool,
+    /// `downloadCandidate.getCachedAccount().getHost()`（规则匹配 pluginDomain）。
+    pub download_link_candidate_cached_account_host: String,
+    /// `downloadCandidate.getCachedAccount().getPlugin().getHost()`（判断同插件）。
+    pub download_link_candidate_plugin_host: String,
+    /// `downloadCandidate.getCachedAccount().getAccount().getUser()`（规则匹配 account）。
+    pub download_link_candidate_cached_account_user: Option<String>,
+    pub download_link_host: String,
+    pub download_link_domain_tld: String,
+    pub download_link_name: String,
+    /// 预计算：candidate 插件 `isSameAccount(downloadAccount, downloadProxy, candidateAccount, candidateProxy)`。
+    pub same_account_with_candidate: bool,
+}
+
+/// `getDownloadLinkCandidatePermission` 的会话/全局设置输入。
+#[derive(Clone, Debug)]
+pub struct CandidatePermissionSession {
+    pub max_simultaneous_downloads: i32,
+    pub max_forced_downloads: i32,
+    pub max_concurrent_downloads_per_host: i32,
+    pub controllers: Vec<CandidatePermissionController>,
+    /// `DownloadWatchDog.getInstance().checkForAdditionalDownloadSlots(session)` 的预计算值。
+    pub additional_download_slots: bool,
+    pub domain_rule_controller: DomainRuleController,
+}
+
+impl CandidatePermissionSession {
+    pub fn new(controllers: Vec<CandidatePermissionController>) -> Self {
+        Self {
+            max_simultaneous_downloads: DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS,
+            max_forced_downloads: DEFAULT_MAX_FORCED_DOWNLOADS,
+            max_concurrent_downloads_per_host: DEFAULT_MAX_SIMULTANEOUS_DOWNLOADS_PER_HOST,
+            controllers,
+            additional_download_slots: false,
+            domain_rule_controller: DomainRuleController::default(),
+        }
+    }
+}
+
+/// 对应 `DownloadLinkCandidateSelector.getDownloadLinkCandidatePermission(DownloadLinkCandidate)`。
+/// `Err` 对应上游插件 `getMaxSimultanDownload(null, ...)` 返回 0 时抛出的 `WTFException`。
+pub fn get_download_link_candidate_permission(
+    candidate: &CandidatePermissionCandidate,
+    session: &CandidatePermissionSession,
+) -> Result<DownloadLinkCandidatePermission, String> {
+    let max_downloads = session.max_simultaneous_downloads.max(1);
+    let create_rule_set = || {
+        session.domain_rule_controller.create_rule_set(
+            candidate
+                .cached_account
+                .as_ref()
+                .and_then(|account| account.user.as_deref()),
+            Some(candidate.link_domain_tld.as_str()),
+            Some(candidate.cached_account_host.as_str()),
+            Some(candidate.link_name.as_str()),
+        )
+    };
+    let mut domain_rule_set: Option<DomainRuleSet> = None;
+    if !candidate.forced && session.controllers.len() >= max_downloads as usize {
+        let rule_set = create_rule_set();
+        if rule_set.is_empty() && !session.additional_download_slots {
+            return Ok(DownloadLinkCandidatePermission::ConcurrencyLimit);
+        }
+        domain_rule_set = Some(rule_set);
+    }
+
+    let candidate_account = candidate.cached_account.as_ref();
+    let mut max_plugin_concurrent_account = candidate.max_plugin_concurrent_account;
+    if max_plugin_concurrent_account == 0 {
+        let plugin = candidate.plugin_class_name.as_str();
+        return Err(match candidate_account {
+            None => format!("{plugin}.getMaxSimultanDownload(null,null) returned 0!"),
+            Some(account) => format!(
+                "{plugin}.getMaxSimultanDownload(null,{}) returned 0!",
+                account.user.as_deref().unwrap_or("null")
+            ),
+        });
+    }
+    let mut max_plugin_concurrent_host = candidate.max_plugin_concurrent_host;
+    if max_plugin_concurrent_host <= 0 {
+        return Ok(DownloadLinkCandidatePermission::ConcurrencyLimit);
+    }
+    let mut max_concurrent_host = session.max_concurrent_downloads_per_host;
+    let candidate_plugin = candidate.plugin_host.as_str();
+    let mut forced_downloads = 0usize;
+
+    for download in &session.controllers {
+        if let Some(download_account) = &download.download_account {
+            if let Some(candidate_account) = candidate_account {
+                let same_account_host = download_account.hoster == candidate_account.hoster;
+                if same_account_host
+                    && download_account.account_id != candidate_account.account_id
+                    && !candidate_account.concurrent_use_possible
+                {
+                    return Ok(DownloadLinkCandidatePermission::ConcurrencyForbidden);
+                }
+            } else {
+                let same_account_host = download_account
+                    .hoster
+                    .as_deref()
+                    .is_some_and(|hoster| hoster == candidate_plugin);
+                if same_account_host && !download_account.concurrent_use_possible {
+                    return Ok(DownloadLinkCandidatePermission::ConcurrencyForbidden);
+                }
+            }
+        } else if let Some(candidate_account) = candidate_account {
+            let same_account_host = candidate_account
+                .hoster
+                .as_deref()
+                .is_some_and(|hoster| hoster == download.download_link_host);
+            if same_account_host && !candidate_account.concurrent_use_possible {
+                return Ok(DownloadLinkCandidatePermission::ConcurrencyForbidden);
+            }
+        }
+        if download.download_link_candidate_forced {
+            forced_downloads += 1;
+        }
+        if download.download_link_domain_tld == candidate.link_domain_tld {
+            // 对应 `downloadLink.getDomainInfo().compareTo(candidateLink.getDomainInfo()) == 0`。
+            max_concurrent_host -= 1;
+        }
+        if download.download_link_candidate_plugin_host == candidate_plugin {
+            if download.same_account_with_candidate {
+                max_plugin_concurrent_account -= 1;
+                if max_plugin_concurrent_account <= 0 {
+                    return Ok(DownloadLinkCandidatePermission::ConcurrencyLimit);
+                }
+                if candidate.link_host == download.download_link_host {
+                    max_plugin_concurrent_host -= 1;
+                    if max_plugin_concurrent_host <= 0 {
+                        return Ok(DownloadLinkCandidatePermission::ConcurrencyLimit);
+                    }
+                }
+            }
+        }
+        let download_domain = download.download_link_domain_tld.as_str();
+        let plugin_domain = download
+            .download_link_candidate_cached_account_host
+            .as_str();
+        let file_name = download.download_link_name.as_str();
+        let account_user = download
+            .download_link_candidate_cached_account_user
+            .as_deref();
+        let rule_set = domain_rule_set.get_or_insert_with(create_rule_set);
+        for index in 0..rule_set.len() {
+            let matches = rule_set.rules()[index].matches(
+                account_user,
+                Some(download_domain),
+                Some(plugin_domain),
+                Some(file_name),
+            );
+            if matches {
+                rule_set.increment_counter(index);
+            }
+        }
+    }
+
+    if candidate.forced && forced_downloads < session.max_forced_downloads.max(0) as usize {
+        return Ok(DownloadLinkCandidatePermission::OkForced);
+    }
+    if max_concurrent_host <= 0 || session.controllers.len() >= max_downloads as usize {
+        let rule_set = domain_rule_set.get_or_insert_with(create_rule_set);
+        for index in 0..rule_set.len() {
+            let rule = &rule_set.rules()[index];
+            if rule.is_allow_to_exceed_the_global_limit()
+                && rule_set.counter(index) < rule.get_max_simultan_downloads().max(0) as usize
+            {
+                return Ok(DownloadLinkCandidatePermission::Ok);
+            }
+        }
+        if session.additional_download_slots {
+            return Ok(DownloadLinkCandidatePermission::OkSpeedExtension);
+        }
+        return Ok(DownloadLinkCandidatePermission::ConcurrencyLimit);
+    }
+    let rule_set = domain_rule_set.get_or_insert_with(create_rule_set);
+    for index in 0..rule_set.len() {
+        let rule = &rule_set.rules()[index];
+        if rule_set.counter(index) >= rule.get_max_simultan_downloads().max(0) as usize {
+            return Ok(DownloadLinkCandidatePermission::ConcurrencyLimit);
+        }
+    }
+    Ok(DownloadLinkCandidatePermission::Ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1207,5 +1453,207 @@ mod tests {
             .finalize_download_link_candidates_results()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn candidate_permission_concurrency_account_domain_rules_and_forced_match_upstream() {
+        use crate::engines::jdownloader::domain_rules::DomainRule;
+
+        fn account(
+            id: u64,
+            hoster: &str,
+            user: &str,
+            concurrent: bool,
+        ) -> CandidatePermissionAccount {
+            CandidatePermissionAccount::new(Some(hoster), Some(user), id, concurrent)
+        }
+        fn candidate(forced: bool) -> CandidatePermissionCandidate {
+            CandidatePermissionCandidate {
+                forced,
+                link_host: "file.example".into(),
+                link_domain_tld: "file.example".into(),
+                link_name: "clip.mp4".into(),
+                cached_account_host: "hoster.example".into(),
+                cached_account: None,
+                proxy_selector_key: Some("direct".into()),
+                plugin_host: "HosterPlugin".into(),
+                plugin_class_name: "jd.plugins.hoster.Hoster".into(),
+                max_plugin_concurrent_account: 2,
+                max_plugin_concurrent_host: 2,
+            }
+        }
+        fn controller() -> CandidatePermissionController {
+            CandidatePermissionController {
+                download_account: None,
+                download_proxy_selector_key: Some("direct".into()),
+                download_link_candidate_forced: false,
+                download_link_candidate_cached_account_host: "OtherPlugin".into(),
+                download_link_candidate_plugin_host: "OtherPlugin".into(),
+                download_link_candidate_cached_account_user: Some("u".into()),
+                download_link_host: "other.example".into(),
+                download_link_domain_tld: "other.example".into(),
+                download_link_name: "other.mp4".into(),
+                same_account_with_candidate: false,
+            }
+        }
+
+        // 非 forced + 控制器数达到全局上限 + 无匹配规则 + 无额外槽位 -> CONCURRENCY_LIMIT。
+        let cand = candidate(false);
+        let mut session = CandidatePermissionSession::new(vec![controller()]);
+        session.max_simultaneous_downloads = 1;
+        assert_eq!(
+            get_download_link_candidate_permission(&cand, &session).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyLimit
+        );
+        // 允许额外槽位后继续：不同 host/domain 最终 OK_SPEED_EXTENSION。
+        session.additional_download_slots = true;
+        assert_eq!(
+            get_download_link_candidate_permission(&cand, &session).unwrap(),
+            DownloadLinkCandidatePermission::OkSpeedExtension
+        );
+
+        // maxPluginConcurrentAccount == 0 -> WTFException 文案。
+        let mut zero = candidate(true);
+        zero.max_plugin_concurrent_account = 0;
+        assert_eq!(
+            get_download_link_candidate_permission(&zero, &session),
+            Err("jd.plugins.hoster.Hoster.getMaxSimultanDownload(null,null) returned 0!".into())
+        );
+        zero.cached_account = Some(account(1, "hoster.example", "alice", true));
+        assert_eq!(
+            get_download_link_candidate_permission(&zero, &session),
+            Err("jd.plugins.hoster.Hoster.getMaxSimultanDownload(null,alice) returned 0!".into())
+        );
+        // maxPluginConcurrentHost <= 0 直接 CONCURRENCY_LIMIT。
+        let mut host_zero = candidate(false);
+        host_zero.max_plugin_concurrent_host = 0;
+        assert_eq!(
+            get_download_link_candidate_permission(&host_zero, &session).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyLimit
+        );
+
+        // 并发禁止三路：已有下载账号 + 候选账号；已有下载账号 + 无候选账号；无下载账号 + 候选账号。
+        let mut cand_with_account = candidate(false);
+        cand_with_account.cached_account = Some(account(1, "hoster.example", "alice", false));
+        let mut ctrl = controller();
+        ctrl.download_account = Some(account(2, "hoster.example", "bob", true));
+        let mut s = CandidatePermissionSession::new(vec![ctrl]);
+        s.max_simultaneous_downloads = 5;
+        assert_eq!(
+            get_download_link_candidate_permission(&cand_with_account, &s).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyForbidden
+        );
+
+        let no_cand_account = candidate(false);
+        let mut ctrl = controller();
+        ctrl.download_account = Some(account(2, "HosterPlugin", "bob", false));
+        let s = CandidatePermissionSession::new(vec![ctrl]);
+        assert_eq!(
+            get_download_link_candidate_permission(&no_cand_account, &s).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyForbidden
+        );
+
+        let mut cand_no_download = candidate(false);
+        cand_no_download.cached_account = Some(account(1, "other.example", "alice", false));
+        let ctrl = controller();
+        let s = CandidatePermissionSession::new(vec![ctrl]);
+        assert_eq!(
+            get_download_link_candidate_permission(&cand_no_download, &s).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyForbidden
+        );
+
+        // 同插件 sameAccount 扣减：账户并发 1 -> CONCURRENCY_LIMIT；账户并发 2、同链接 host 并发 1 -> 限额。
+        let mut same = controller();
+        same.download_link_candidate_cached_account_host = "HosterPlugin".into();
+        same.download_link_candidate_plugin_host = "HosterPlugin".into();
+        same.same_account_with_candidate = true;
+        same.download_link_host = "file.example".into();
+        let mut cand = candidate(false);
+        cand.cached_account = Some(account(1, "hoster.example", "alice", true));
+        cand.max_plugin_concurrent_account = 1;
+        cand.max_plugin_concurrent_host = 3;
+        let s = CandidatePermissionSession::new(vec![same.clone()]);
+        assert_eq!(
+            get_download_link_candidate_permission(&cand, &s).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyLimit
+        );
+        cand.max_plugin_concurrent_account = 2;
+        cand.max_plugin_concurrent_host = 1;
+        let s = CandidatePermissionSession::new(vec![same]);
+        assert_eq!(
+            get_download_link_candidate_permission(&cand, &s).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyLimit
+        );
+
+        // 同域扣减 host 并发：controller 与 candidate 同 tld -> maxConcurrentHost 1-1=0 -> 限额。
+        let mut same_domain = controller();
+        same_domain.download_link_domain_tld = "file.example".into();
+        let mut cand = candidate(false);
+        cand.max_plugin_concurrent_account = 5;
+        cand.max_plugin_concurrent_host = 5;
+        let s = CandidatePermissionSession::new(vec![same_domain]);
+        assert_eq!(
+            get_download_link_candidate_permission(&cand, &s).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyLimit
+        );
+
+        // forced：forcedDownloads < maxForcedDownloads 时 OK_FORCED。
+        let mut forced = candidate(true);
+        forced.max_plugin_concurrent_account = 5;
+        forced.max_plugin_concurrent_host = 5;
+        let mut s = CandidatePermissionSession::new(vec![controller()]);
+        s.max_forced_downloads = 1;
+        assert_eq!(
+            get_download_link_candidate_permission(&forced, &s).unwrap(),
+            DownloadLinkCandidatePermission::OkForced
+        );
+        // 若控制器已有 forced 达上限，则继续常规判定（不同 host/domain -> OK）。
+        let mut forced_ctrl = controller();
+        forced_ctrl.download_link_candidate_forced = true;
+        let mut s = CandidatePermissionSession::new(vec![forced_ctrl]);
+        s.max_forced_downloads = 1;
+        assert_eq!(
+            get_download_link_candidate_permission(&forced, &s).unwrap(),
+            DownloadLinkCandidatePermission::Ok
+        );
+
+        // 域规则：匹配成功计数累加；allowExceed 在超限分支返回 OK；不允许且计数达上限返回限额。
+        let mut rule = DomainRule::new();
+        rule.set_enabled(true);
+        rule.set_max_simultan_downloads(2);
+        rule.set_allow_to_exceed_the_global_limit(true);
+        rule.set_domain_pattern(Some("(?:other|different)\\.example"));
+        // 规则需同时匹配候选侧（getDomainRuleSet 过滤）与控制器侧（计数），
+        // 两边的 pluginDomain/filename/account 来源不同，这里用通配覆盖两侧取值。
+        rule.set_plugin_pattern(Some(".*"));
+        rule.set_filename_pattern(Some(".*"));
+        rule.set_account_pattern(Some(".*"));
+        let mut s = CandidatePermissionSession::new(vec![controller()]);
+        s.domain_rule_controller = DomainRuleController::from_rules(std::slice::from_ref(&rule));
+        // 规则集按候选链接域名过滤（getDomainRuleSet），这里让候选域名与规则匹配。
+        let mut rule_cand = candidate(false);
+        rule_cand.link_domain_tld = "other.example".into();
+        assert_eq!(
+            get_download_link_candidate_permission(&rule_cand, &s).unwrap(),
+            DownloadLinkCandidatePermission::Ok
+        );
+        // 非 allowExceed max=2 且计数 1 < 2 -> 常规分支 Ok；max=1 时计数 1 >= 1 -> 限额。
+        // 控制器域名用 different.example（仍命中规则），避免同域 host 并发先扣到 0。
+        let mut ctrl2 = controller();
+        ctrl2.download_link_domain_tld = "different.example".into();
+        rule.set_allow_to_exceed_the_global_limit(false);
+        let mut s2 = CandidatePermissionSession::new(vec![ctrl2.clone()]);
+        s2.domain_rule_controller = DomainRuleController::from_rules(std::slice::from_ref(&rule));
+        assert_eq!(
+            get_download_link_candidate_permission(&rule_cand, &s2).unwrap(),
+            DownloadLinkCandidatePermission::Ok
+        );
+        rule.set_max_simultan_downloads(1);
+        let mut s3 = CandidatePermissionSession::new(vec![ctrl2]);
+        s3.domain_rule_controller = DomainRuleController::from_rules(&[rule]);
+        assert_eq!(
+            get_download_link_candidate_permission(&rule_cand, &s3).unwrap(),
+            DownloadLinkCandidatePermission::ConcurrencyLimit
+        );
     }
 }
