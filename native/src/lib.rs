@@ -2458,6 +2458,24 @@ fn gopeed_request_for_task(t: &Task) -> engines::gopeed::base::Request {
 }
 
 fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
+    let lower_entry = t.url.trim().to_ascii_lowercase();
+    let path_entry = lower_entry.split(['?', '#']).next().unwrap_or(&lower_entry);
+    let is_magnet = lower_entry.starts_with("magnet:");
+    let is_torrent_url = ((lower_entry.starts_with("http://")
+        || lower_entry.starts_with("https://")
+        || lower_entry.starts_with("file://"))
+        && path_entry.ends_with(".torrent"))
+        || (!lower_entry.contains("://") && path_entry.ends_with(".torrent"));
+    if is_magnet || is_torrent_url {
+        if is_magnet {
+            if let Err(error) = engines::gopeed::bt::parse_magnet(&t.url) {
+                fail_task(&eng, &t, error);
+                return;
+            }
+        }
+        run_bt_download_task(eng, t);
+        return;
+    }
     let profile = engines::profile_for(&t.engine);
     let mut config = engines::gopeed::Config::default();
     config.user_agent = profile.user_agent.to_string();
@@ -3475,9 +3493,226 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
 /// Risuko 执行层接入：调用 1:1 移植的 `run_http_download_multi` 跑完整 HTTP 任务。
 /// 暂停/停止通过取消令牌打断（保留 `.part`/`.resume`/`.chunk-meta` 供恢复），
 /// 进度、速度、总长由引擎内部原子量镜像回任务。
+
+/// Risuko BT 任务入口：magnet 走 DHT/Tracker 元数据解析 + 会话下载，
+/// `.torrent` URL/本地文件走种子解析 + 会话下载（1:1 移植自上游 `engine/torrent.rs`）。
+fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
+    use engines::risuko::mirror::CancelToken;
+    use engines::risuko::p2p::{
+        run_magnet_blocking, run_torrent_blocking, BtProgress, BtRunOptions,
+    };
+
+    let dir_path = std::path::PathBuf::from(&t.dir);
+    if let Err(e) = std::fs::create_dir_all(&dir_path) {
+        fail_task(&eng, &t, format!("创建下载目录失败: {e}"));
+        return;
+    }
+    let url = t.url.trim().to_string();
+    let lower = url.to_ascii_lowercase();
+
+    t.status.store(1, Ordering::Relaxed);
+    let cancel = CancelToken::new();
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let monitor_cancel = cancel.clone();
+    let monitor_t = t.clone();
+    let monitor_done = done_flag.clone();
+    let monitor = thread::spawn(move || loop {
+        if monitor_done.load(Ordering::Relaxed) {
+            return;
+        }
+        if monitor_t.stop.load(Ordering::Relaxed) || monitor_t.pause.load(Ordering::Relaxed) {
+            monitor_cancel.cancel();
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    });
+
+    let mut last_time = Instant::now();
+    let mut last_bytes = 0u64;
+    let progress_t = t.clone();
+    let mut on_progress = move |p: &BtProgress| {
+        progress_t.total.store(p.total_bytes, Ordering::Relaxed);
+        progress_t.done.store(p.progress_bytes, Ordering::Relaxed);
+        let elapsed = last_time.elapsed().as_secs_f64();
+        if elapsed >= 0.2 {
+            let delta = p.progress_bytes.saturating_sub(last_bytes);
+            progress_t
+                .speed
+                .store((delta as f64 / elapsed) as u64, Ordering::Relaxed);
+            last_time = Instant::now();
+            last_bytes = p.progress_bytes;
+        }
+    };
+
+    let opts = BtRunOptions {
+        output_dir: dir_path,
+        create_subfolder: true,
+        ..Default::default()
+    };
+    let result = if lower.starts_with("magnet:") {
+        run_magnet_blocking(&url, opts, 300, cancel, on_progress)
+    } else {
+        let bytes: Result<Vec<u8>, String> = if lower.starts_with("file://") {
+            std::fs::read(&url["file://".len()..]).map_err(|e| e.to_string())
+        } else if lower.starts_with("http://") || lower.starts_with("https://") {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .user_agent(engines::profile_for(&t.engine).user_agent)
+                .build()
+                .and_then(|client| client.get(&url).send())
+                .and_then(|resp| resp.error_for_status())
+                .and_then(|resp| resp.bytes())
+                .map(|b| b.to_vec())
+                .map_err(|e| e.to_string())
+        } else {
+            std::fs::read(&url).map_err(|e| e.to_string())
+        };
+        match bytes {
+            Ok(bytes) => run_torrent_blocking(bytes, opts, cancel, on_progress),
+            Err(e) => Err(format!("读取种子失败: {e}")),
+        }
+    };
+
+    done_flag.store(true, Ordering::Relaxed);
+    let _ = monitor.join();
+    t.speed.store(0, Ordering::Relaxed);
+    match result {
+        Ok(run) => {
+            t.total.store(
+                run.stats.total_bytes.max(run.stats.progress_bytes),
+                Ordering::Relaxed,
+            );
+            t.done.store(run.stats.progress_bytes, Ordering::Relaxed);
+            if let Ok(mut name) = t.resolved_name.lock() {
+                *name = Some(run.name);
+            }
+            t.status.store(3, Ordering::Relaxed);
+            eng.save(&t);
+        }
+        Err(e) => {
+            if t.stop.load(Ordering::Relaxed) {
+                t.status.store(5, Ordering::Relaxed);
+                eng.save(&t);
+            } else if t.pause.load(Ordering::Relaxed) || e.to_ascii_lowercase().contains("cancel") {
+                t.status.store(2, Ordering::Relaxed);
+                eng.save(&t);
+            } else {
+                fail_task(&eng, &t, e);
+            }
+        }
+    }
+}
+
+/// Risuko eD2k 任务入口（上游 `risuko-ed2k` 阻塞桥接）。
+fn run_risuko_ed2k_task(eng: Arc<Engine>, t: Arc<Task>) {
+    use engines::risuko::mirror::CancelToken;
+    use engines::risuko::p2p::{run_ed2k_blocking_with_progress, Ed2kProgress, Ed2kRunOptions};
+
+    let dir_path = std::path::PathBuf::from(&t.dir);
+    if let Err(e) = std::fs::create_dir_all(&dir_path) {
+        fail_task(&eng, &t, format!("创建下载目录失败: {e}"));
+        return;
+    }
+    t.status.store(1, Ordering::Relaxed);
+    let cancel = CancelToken::new();
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let monitor_cancel = cancel.clone();
+    let monitor_t = t.clone();
+    let monitor_done = done_flag.clone();
+    let monitor = thread::spawn(move || loop {
+        if monitor_done.load(Ordering::Relaxed) {
+            return;
+        }
+        if monitor_t.stop.load(Ordering::Relaxed) || monitor_t.pause.load(Ordering::Relaxed) {
+            monitor_cancel.cancel();
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    });
+
+    let progress = Arc::new(Ed2kProgress::default());
+    let mirror_progress = progress.clone();
+    let mirror_t = t.clone();
+    let mirror_done = done_flag.clone();
+    let mirror = thread::spawn(move || loop {
+        mirror_t.total.store(
+            mirror_progress.total.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        mirror_t.done.store(
+            mirror_progress.completed.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        mirror_t.speed.store(
+            mirror_progress.speed.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        if mirror_done.load(Ordering::Relaxed) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    });
+
+    let opts = Ed2kRunOptions {
+        output_dir: dir_path,
+        auto_rename: true,
+        servers: Vec::new(),
+        client_port: 0,
+        cancel: cancel.clone(),
+        proxy: None,
+    };
+    let result = run_ed2k_blocking_with_progress(&t.url, opts, Some(progress));
+
+    done_flag.store(true, Ordering::Relaxed);
+    let _ = monitor.join();
+    let _ = mirror.join();
+    t.speed.store(0, Ordering::Relaxed);
+    match result {
+        Ok(path) => {
+            if let Ok(mut name) = t.resolved_name.lock() {
+                *name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            }
+            let done = t.total.load(Ordering::Relaxed);
+            t.done.store(done, Ordering::Relaxed);
+            t.status.store(3, Ordering::Relaxed);
+            eng.save(&t);
+        }
+        Err(e) => {
+            if t.stop.load(Ordering::Relaxed) {
+                t.status.store(5, Ordering::Relaxed);
+                eng.save(&t);
+            } else if t.pause.load(Ordering::Relaxed) || e.to_ascii_lowercase().contains("cancel") {
+                t.status.store(2, Ordering::Relaxed);
+                eng.save(&t);
+            } else {
+                fail_task(&eng, &t, e);
+            }
+        }
+    }
+}
+
 fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::risuko::http::run_http_download_multi;
     use engines::risuko::limits::RateLimiter;
+    let lower_entry = t.url.trim().to_ascii_lowercase();
+    if lower_entry.starts_with("magnet:") {
+        run_bt_download_task(eng, t);
+        return;
+    }
+    if lower_entry.starts_with("ed2k:") {
+        run_risuko_ed2k_task(eng, t);
+        return;
+    }
+    let path_entry = lower_entry.split(['?', '#']).next().unwrap_or(&lower_entry);
+    if lower_entry.starts_with("http://")
+        || lower_entry.starts_with("https://")
+        || lower_entry.starts_with("file://")
+    {
+        if path_entry.ends_with(".torrent") {
+            run_bt_download_task(eng, t);
+            return;
+        }
+    }
     use engines::risuko::mirror::{CancelToken, Mutex as RisukoMutex};
 
     let profile = engines::profile_for(&t.engine);
@@ -9447,5 +9682,90 @@ mod tests {
             xdm_stream_ffmpeg_path(&on),
             Some("/opt/ffmpeg/bin/ffmpeg".to_string())
         );
+    }
+    #[test]
+    fn risuko_dispatches_magnet_and_ed2k_entries() {
+        let dir = std::env::temp_dir().join(format!("qwget-risuko-p2p-entry-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+
+        let magnet_id = eng.add(
+            "magnet:?xt=urn:bad",
+            dir.to_str().unwrap(),
+            "bad-magnet",
+            4,
+            "http",
+            "risuko",
+        );
+        let ed2k_id = eng.add(
+            "ed2k://|file|bad.bin|0|nothex|/",
+            dir.to_str().unwrap(),
+            "bad-ed2k",
+            4,
+            "http",
+            "risuko",
+        );
+        eng.start(magnet_id);
+        eng.start(ed2k_id);
+        let mut results = std::collections::HashMap::new();
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(40));
+            let tasks = eng.tasks.lock().unwrap();
+            for id in [magnet_id, ed2k_id] {
+                let t = tasks.get(&id).unwrap();
+                let status = t.status.load(Ordering::Relaxed);
+                if status == 4 || status == 3 {
+                    results
+                        .entry(id)
+                        .or_insert((status, t.error.lock().unwrap().clone()));
+                }
+            }
+            if results.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(results.len(), 2, "risuko P2P entries did not settle");
+        let (magnet_status, magnet_error) = results.get(&magnet_id).unwrap();
+        assert_eq!(
+            *magnet_status, 4,
+            "bad magnet should fail, error={magnet_error}"
+        );
+        assert!(!magnet_error.contains("不支持该链接"), "{magnet_error}");
+        let (ed2k_status, ed2k_error) = results.get(&ed2k_id).unwrap();
+        assert_eq!(*ed2k_status, 4, "bad ed2k should fail, error={ed2k_error}");
+        assert!(!ed2k_error.contains("不支持该链接"), "{ed2k_error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn gopeed_dispatches_magnet_entry() {
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-p2p-entry-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            "magnet:?xt=bad",
+            dir.to_str().unwrap(),
+            "bad-gopeed-magnet",
+            4,
+            "http",
+            "gopeed",
+        );
+        eng.start(id);
+        let mut error = String::new();
+        let mut status = 0;
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(40));
+            let tasks = eng.tasks.lock().unwrap();
+            let t = tasks.get(&id).unwrap();
+            status = t.status.load(Ordering::Relaxed);
+            if status == 4 {
+                error = t.error.lock().unwrap().clone();
+                break;
+            }
+        }
+        assert_eq!(status, 4, "bad gopeed magnet should fail");
+        assert!(!error.contains("不支持该链接"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

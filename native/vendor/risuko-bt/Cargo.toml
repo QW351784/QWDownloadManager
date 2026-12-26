@@ -1,0 +1,44 @@
+[package]
+name = "risuko-bt"
+version = "2.0.4"
+description = "BitTorrent engine used by Risuko"
+authors = ["YueMiyuki"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "risuko_bt"
+
+[dependencies]
+tokio = { version = "1", features = ["sync", "time", "rt", "net", "macros", "io-util", "fs"] }
+thiserror = "2"
+percent-encoding = "2"
+bytes = "1"
+futures-util = "0.3"
+hex = "0.4"
+sha1 = "0.11"
+sha2 = "0.11"
+rand = "0.10"
+tracing = "0.1"
+risuko-http = { path = "../risuko-http" }
+risuko-util = { path = "../risuko-util" }
+socket2 = "0.6"
+url = "2"
+httparse = "1"
+dunce = "1"
+num-bigint = "0.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }

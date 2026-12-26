@@ -62,6 +62,12 @@ rust-par2 = "=0.2.0"
 whirlpool = "0.11.0"
 crc32fast = "1.5.6"
 crc32c = "0.6.9"
+bytes = "1"
+# Risuko P2P 引擎（MIT，原样 vendored 保留上游版权）
+risuko-util = { path = "vendor/risuko-util" }
+risuko-http = { path = "vendor/risuko-http" }
+risuko-bt = { path = "vendor/risuko-bt" }
+risuko-ed2k = { path = "vendor/risuko-ed2k" }
 
 [dev-dependencies]
 tempfile = "3"

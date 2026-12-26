@@ -27,6 +27,7 @@ pub mod metalink;
 pub mod mirror;
 pub mod netrc;
 pub mod options;
+pub mod p2p;
 pub(crate) mod part_claim;
 pub mod proxy;
 pub mod resume_meta;

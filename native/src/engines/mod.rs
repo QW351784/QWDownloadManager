@@ -282,7 +282,7 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'D',
         kind: EngineKind::Gopeed,
         name: "Gopeed",
-        desc: "Go 引擎 · HTTP 执行层已接入 · 续传/Stats 待移植",
+        desc: "Go 引擎 · HTTP 执行层已接入 · BT 执行层已接 · 细节补全中",
         status: EngineStatus::Approx,
     },
     EngineDef {
@@ -338,7 +338,7 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'L',
         kind: EngineKind::Risuko,
         name: "Risuko",
-        desc: "Rust 引擎 · 任务模型/状态位图 RPC 1:1 · 调度层待接",
+        desc: "Rust 引擎 · HTTP/FTP/SFTP/HLS/Usenet/RPC/BT/eD2k 已接 · 细节回归中",
         status: EngineStatus::Translating,
     },
     EngineDef {
