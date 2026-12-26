@@ -265,8 +265,9 @@ pub use connection_validation::{
     validate_file_bytes_map_view, Validation, ValidationResult,
 };
 pub use connection_verifier::{
-    verification_host, ConnectionVerificationInfo, DownloadConnectionVerifier,
-    DownloadConnectionVerifierResolver, SharedConnectionVerifierResolver,
+    verification_host, xfilesharing_verify_downloadable_content, ConnectionVerificationInfo,
+    DownloadConnectionVerifier, DownloadConnectionVerifierResolver,
+    SharedConnectionVerifierResolver, XFileSharingProBasicVerifier,
 };
 
 pub use probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind, IP_PATTERN};
