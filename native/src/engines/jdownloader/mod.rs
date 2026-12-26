@@ -23,6 +23,7 @@ pub mod connection_verifier;
 pub mod contract;
 pub mod deep_inspector;
 pub mod direct_http;
+pub mod disk_space_manager;
 pub mod domain_info;
 pub mod domain_rules;
 pub mod download;
@@ -242,6 +243,11 @@ pub use deep_inspector::{
     is_html_content, is_other_text_content, is_plain_text_content, is_text_content,
     last_path_segment, looks_like_dash_url, looks_like_downloadable_content, looks_like_mpeg_url,
     DeepInspectConnectionInfo,
+};
+pub use disk_space_manager::{
+    DiskSpaceChecker, DiskSpaceFileSystem, DiskSpaceHardwareType, DiskSpaceManager,
+    DiskSpaceRequestor, DiskSpaceReservation, StdDiskSpaceFileSystem,
+    DEFAULT_FORCED_FREE_SPACE_ON_DISK_MIB, DEFAULT_FREE_SPACE_CHECK_ENABLED,
 };
 pub use download::{DownloadFailureAction, DownloadPlan, DownloadResponseAction};
 
