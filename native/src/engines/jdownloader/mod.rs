@@ -25,6 +25,7 @@ pub mod final_link_state;
 pub mod formatter;
 pub mod hash;
 pub mod headers;
+pub mod history_entry;
 pub mod link_crawler_rule;
 pub mod link_variant;
 pub mod linkname_cleaner;
@@ -76,6 +77,10 @@ pub use authentication::{AuthenticationController, AuthenticationInfo, Authentic
 pub use extraction_status::ExtractionStatus;
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
+pub use history_entry::{
+    HistoryAccountType, HistoryEntry, HistoryResultKind, HistoryResultUpdate,
+    DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES,
+};
 pub use link_variant::{GenericVariants, LinkVariant};
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,

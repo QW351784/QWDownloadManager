@@ -2,7 +2,9 @@
 //! 枚举声明顺序、`isFinished`（保留上游把 `FAILED_WHIRLPOOL` 归入 finished 的写法）、
 //! `isFailed`/`isFailedHash` 与 `CheckFinished`/`CheckFailed` 静态判定。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：`getExplanation`（本地化文案与链接自定义消息）、`getIcon`（Swing Icon）。
+//! 未移植：`getIcon`（Swing Icon）；`getExplanation` 仅含英文默认文案与 FAILED_FATAL 链接自定义消息。
+
+use super::contract::DownloadLink;
 
 /// 对应 `org.jdownloader.plugins.FinalLinkState`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,6 +131,58 @@ impl FinalLinkState {
         )
     }
 
+    /// 对应 `getIconKey()`（IconKey 字符串）。
+    pub fn get_icon_key(self) -> &'static str {
+        match self {
+            Self::Finished => "true",
+            Self::FinishedMirror => "true-orange",
+            Self::FinishedCrc32
+            | Self::FinishedMd5
+            | Self::FinishedSha1
+            | Self::FinishedSha224
+            | Self::FinishedSha256
+            | Self::FinishedSha384
+            | Self::FinishedSha512
+            | Self::FinishedWhirlpool => "ok",
+            _ => "false",
+        }
+    }
+
+    /// 对应 `getExplanation(Object requestor, DownloadLink link)`：
+    /// 英文默认文案；FAILED_FATAL 优先读取链接 `CUSTOM_MESSAGE`。
+    pub fn get_explanation(self, link: Option<&DownloadLink>) -> String {
+        if self == Self::FailedFatal {
+            if let Some(message) = link.and_then(DownloadLink::get_custom_message) {
+                return message.to_string();
+            }
+        }
+        match self {
+            Self::Finished => "Finished".to_string(),
+            Self::FinishedMirror => "Finished(Mirror)".to_string(),
+            Self::FinishedCrc32 => "[CRC32] CRC OK".to_string(),
+            Self::FinishedMd5 => "[MD5] CRC OK".to_string(),
+            Self::FinishedSha1 => "[SHA1] CRC OK".to_string(),
+            Self::FinishedSha224 => "[SHA224] CRC OK".to_string(),
+            Self::FinishedSha256 => "[SHA256] CRC OK".to_string(),
+            Self::FinishedSha384 => "[SHA384] CRC OK".to_string(),
+            Self::FinishedSha512 => "[SHA512] CRC OK".to_string(),
+            Self::FinishedWhirlpool => "[WHIRLPOOL] CRC OK".to_string(),
+            Self::Failed => "Download failed".to_string(),
+            Self::FailedCrc32 => "[CRC32] CRC FAILED".to_string(),
+            Self::FailedMd5 => "[MD5] CRC FAILED".to_string(),
+            Self::FailedSha1 => "[SHA1] CRC FAILED".to_string(),
+            Self::FailedSha224 => "[SHA224] CRC FAILED".to_string(),
+            Self::FailedSha256 => "[SHA256] CRC FAILED".to_string(),
+            Self::FailedSha384 => "[SHA384] CRC FAILED".to_string(),
+            Self::FailedSha512 => "[SHA512] CRC FAILED".to_string(),
+            Self::FailedWhirlpool => "[WHIRLPOOL] CRC FAILED".to_string(),
+            Self::FailedExists => "File exists".to_string(),
+            Self::Offline => "File not found".to_string(),
+            Self::FailedFatal => "Fatal Error".to_string(),
+            Self::PluginDefect => "Plugin outdated".to_string(),
+        }
+    }
+
     /// 对应 `FinalLinkState.CheckFinished(FinalLinkState)`。
     pub fn check_finished(state: Option<FinalLinkState>) -> bool {
         state.is_some_and(Self::is_finished)
@@ -174,5 +228,51 @@ mod tests {
             Some(FinalLinkState::FailedSha512)
         );
         assert_eq!(FinalLinkState::PluginDefect.as_str(), "PLUGIN_DEFECT");
+    }
+
+    #[test]
+    fn final_link_state_explanations_and_icons_match_upstream_english() {
+        assert_eq!(FinalLinkState::Finished.get_explanation(None), "Finished");
+        assert_eq!(
+            FinalLinkState::FinishedMirror.get_explanation(None),
+            "Finished(Mirror)"
+        );
+        assert_eq!(
+            FinalLinkState::FinishedSha256.get_explanation(None),
+            "[SHA256] CRC OK"
+        );
+        assert_eq!(
+            FinalLinkState::FailedWhirlpool.get_explanation(None),
+            "[WHIRLPOOL] CRC FAILED"
+        );
+        assert_eq!(
+            FinalLinkState::Offline.get_explanation(None),
+            "File not found"
+        );
+        assert_eq!(
+            FinalLinkState::PluginDefect.get_explanation(None),
+            "Plugin outdated"
+        );
+        assert_eq!(FinalLinkState::FinishedSha256.get_icon_key(), "ok");
+        assert_eq!(FinalLinkState::FinishedMirror.get_icon_key(), "true-orange");
+        assert_eq!(FinalLinkState::Failed.get_icon_key(), "false");
+
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(
+            FinalLinkState::FailedFatal.get_explanation(Some(&link)),
+            "Fatal Error"
+        );
+        link.set_property(
+            crate::engines::jdownloader::contract::PROPERTY_CUSTOM_MESSAGE,
+            crate::engines::jdownloader::contract::PropertyValue::Str("disk exploded".into()),
+        );
+        assert_eq!(
+            FinalLinkState::FailedFatal.get_explanation(Some(&link)),
+            "disk exploded"
+        );
+        assert_eq!(
+            FinalLinkState::Failed.get_explanation(Some(&link)),
+            "Download failed"
+        );
     }
 }

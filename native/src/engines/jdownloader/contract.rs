@@ -11,6 +11,7 @@ use super::account::{Account, AccountError, AccountInfo};
 use super::extraction_status::ExtractionStatus;
 use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
+use super::history_entry::{HistoryEntry, DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES};
 use super::skip_reason::SkipReason;
 use super::url_protection::UrlProtection;
 use super::waiting_skip_reason::WaitingSkipReason;
@@ -379,6 +380,8 @@ pub struct DownloadLink {
     skip_reason: Option<SkipReason>,
     /// 对应 `DownloadLink.conditionalSkipReason`。
     conditional_skip_reason: Option<WaitingSkipReason>,
+    /// 对应 `DownloadLink.history`（默认懒创建，语义等价空列表）。
+    history: Vec<HistoryEntry>,
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -431,6 +434,7 @@ impl DownloadLink {
             final_link_state: None,
             skip_reason: None,
             conditional_skip_reason: None,
+            history: Vec::new(),
         }
     }
 
@@ -641,6 +645,43 @@ impl DownloadLink {
     /// 对应 `DownloadLink.isSkipped()`。
     pub fn is_skipped(&self) -> bool {
         self.skip_reason.is_some()
+    }
+
+    /// 对应 `DownloadLink.addHistoryEntry(HistoryEntry)`：null 或 maxEntries<=0 忽略；
+    /// 保留上游“先 while (size > maxEntries) 移除最旧，再 add”的顺序（默认上限 10，
+    /// 因此稳定态实际最多保留 11 项）。通知监听器未建模。
+    pub fn add_history_entry(&mut self, entry: Option<HistoryEntry>) {
+        self.add_history_entry_with_limit(entry, DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES);
+    }
+
+    /// 测试/配置入口：按给定 `maxEntries` 执行与上游相同的裁剪顺序。
+    pub fn add_history_entry_with_limit(&mut self, entry: Option<HistoryEntry>, max_entries: i32) {
+        let Some(entry) = entry else {
+            return;
+        };
+        if max_entries <= 0 {
+            return;
+        }
+        let max = max_entries as usize;
+        while self.history.len() > max {
+            self.history.remove(0);
+        }
+        self.history.push(entry);
+    }
+
+    /// 对应 `DownloadLink.getHistory()`：返回副本；无历史时为空列表。
+    pub fn get_history(&self) -> Vec<HistoryEntry> {
+        self.history.clone()
+    }
+
+    /// 对应 `DownloadLink.getLatestHistoryEntry()`。
+    pub fn get_latest_history_entry(&self) -> Option<HistoryEntry> {
+        self.history.last().cloned()
+    }
+
+    /// 对应 `DownloadLink.clearHistory()`（不重置字段，仅清空）。
+    pub fn clear_history(&mut self) {
+        self.history.clear();
     }
 
     /// 对应 `DownloadLink.getFinalLinkState()`。
@@ -3218,6 +3259,39 @@ mod tests {
         link.set_conditional_skip_reason(Some(reason));
         link.reset(&mut plugins);
         assert_eq!(link.get_conditional_skip_reason(), None);
+    }
+
+    #[test]
+    fn history_entries_keep_upstream_trim_order_and_latest_entry() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert!(link.get_history().is_empty());
+        assert_eq!(link.get_latest_history_entry(), None);
+        link.add_history_entry(None);
+        assert!(link.get_history().is_empty());
+
+        link.add_history_entry_with_limit(Some(HistoryEntry::new_running_at(1)), 0);
+        assert!(link.get_history().is_empty());
+
+        for ts in 0..12 {
+            link.add_history_entry_with_limit(Some(HistoryEntry::new_running_at(ts)), 10);
+        }
+        let history = link.get_history();
+        assert_eq!(history.len(), 11);
+        assert_eq!(history.first().unwrap().get_create_time(), 1);
+        assert_eq!(
+            link.get_latest_history_entry().unwrap().get_create_time(),
+            11
+        );
+        link.clear_history();
+        assert!(link.get_history().is_empty());
+
+        for ts in 0..12 {
+            link.add_history_entry(Some(HistoryEntry::new_running_at(ts)));
+        }
+        let history = link.get_history();
+        assert_eq!(history.len(), 11);
+        assert_eq!(history.first().unwrap().get_create_time(), 1);
+        assert_eq!(history.last().unwrap().get_create_time(), 11);
     }
 
     #[test]
