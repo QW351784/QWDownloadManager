@@ -21,6 +21,7 @@ pub mod direct_http;
 pub mod download;
 pub mod download_executor;
 pub mod extraction_status;
+pub mod ffmpeg;
 pub mod filetype;
 pub mod final_link_state;
 pub mod formatter;
@@ -83,6 +84,11 @@ pub use candidate_result::{
     CandidateThrowable, CandidateThrowableKind, DownloadLinkCandidateResult, StackFrame,
 };
 pub use extraction_status::ExtractionStatus;
+pub use ffmpeg::{
+    codec_to_container, fill_command, fill_command_with_platform, format_string_to_milliseconds,
+    get_default_format_by_file_name, is_localhost_command_line, parse_audio_streams,
+    requires_adtsto_asc, FfmpegErrorKind, FfmpegException,
+};
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
 pub use history_entry::{
@@ -100,8 +106,8 @@ pub use natural_order::{compare_right, natural_order_compare, natural_order_sort
 pub use parsed_filename::ParsedFilename;
 pub use plugin_finder::PluginFinder;
 pub use plugin_progress::{
-    DownloadPluginProgress, HashCheckPluginProgress, PluginDownloadStatus, PluginProgress,
-    PluginProgressBase, PluginProgressRef, PluginProgressRequestor, PluginTaskID,
+    DownloadPluginProgress, FfmpegProgress, HashCheckPluginProgress, PluginDownloadStatus,
+    PluginProgress, PluginProgressBase, PluginProgressRef, PluginProgressRequestor, PluginTaskID,
     SleepPluginProgress,
 };
 pub use priority::Priority;

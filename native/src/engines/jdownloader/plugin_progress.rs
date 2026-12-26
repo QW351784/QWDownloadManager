@@ -107,6 +107,8 @@ pub enum PluginProgressRequestor {
     DownloadControllerEventPublisher,
     /// `ChannelCollector`。
     ChannelCollector,
+    /// `ProgressColumn`。
+    ProgressColumn,
     /// 其它未建模请求方。
     Other,
 }
@@ -398,6 +400,48 @@ impl PluginProgress for DownloadPluginProgress {
 
     fn get_id(&self) -> PluginTaskID {
         PluginTaskID::Download
+    }
+}
+
+/// 对应 `org.jdownloader.controlling.ffmpeg.FFMpegProgress`：当前/总长固定 0/100、
+/// 图标 `logo/ffmpeg`；ETA 列与进度列不显示消息，其余请求方返回 `Merging...`。
+pub struct FfmpegProgress {
+    base: PluginProgressBase,
+}
+
+impl FfmpegProgress {
+    pub const DEFAULT_MESSAGE: &'static str = "Merging...";
+
+    pub fn new() -> Self {
+        let base = PluginProgressBase::new(0, 100, None);
+        base.set_icon_key(Some("logo/ffmpeg"));
+        Self { base }
+    }
+}
+
+impl Default for FfmpegProgress {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PluginProgress for FfmpegProgress {
+    fn base(&self) -> &PluginProgressBase {
+        &self.base
+    }
+
+    fn get_id(&self) -> PluginTaskID {
+        PluginTaskID::Ffmpeg
+    }
+
+    fn get_message(&self, requestor: PluginProgressRequestor) -> Option<String> {
+        if matches!(
+            requestor,
+            PluginProgressRequestor::EtaColumn | PluginProgressRequestor::ProgressColumn
+        ) {
+            return None;
+        }
+        Some(Self::DEFAULT_MESSAGE.to_string())
     }
 }
 
@@ -795,6 +839,40 @@ mod tests {
                 .get_message(PluginProgressRequestor::Other)
                 .as_deref(),
             Some("Captcha wait")
+        );
+    }
+
+    #[test]
+    fn ffmpeg_progress_matches_upstream() {
+        let progress = FfmpegProgress::new();
+        assert_eq!(progress.get_id(), PluginTaskID::Ffmpeg);
+        assert_eq!(progress.get_current(), 0);
+        assert_eq!(progress.get_total(), 100);
+        assert_eq!(progress.get_eta(), -1);
+        assert_eq!(progress.get_icon(PluginProgressRequestor::EtaColumn), None);
+        assert_eq!(
+            progress
+                .get_icon(PluginProgressRequestor::ProgressColumn)
+                .as_deref(),
+            Some("logo/ffmpeg")
+        );
+        assert_eq!(
+            progress.get_icon(PluginProgressRequestor::Other).as_deref(),
+            Some("logo/ffmpeg")
+        );
+        assert_eq!(
+            progress.get_message(PluginProgressRequestor::EtaColumn),
+            None
+        );
+        assert_eq!(
+            progress.get_message(PluginProgressRequestor::ProgressColumn),
+            None
+        );
+        assert_eq!(
+            progress
+                .get_message(PluginProgressRequestor::TaskColumn)
+                .as_deref(),
+            Some("Merging...")
         );
     }
 
