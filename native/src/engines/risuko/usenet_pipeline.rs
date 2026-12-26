@@ -1602,13 +1602,15 @@ mod tests {
         }
     }
     fn tempdir() -> TempDir {
+        static TEMPDIR_COUNTER: AtomicU64 = AtomicU64::new(1);
         let dir = std::env::temp_dir().join(format!(
-            "risuko-usenet-pipeline-test-{}-{}",
+            "risuko-usenet-pipeline-test-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            TEMPDIR_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
