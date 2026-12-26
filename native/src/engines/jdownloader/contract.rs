@@ -7,10 +7,15 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::account::Account;
+use super::account::{Account, AccountError, AccountInfo};
 use super::hash::{HashInfo, HashResult, HashType};
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
+
+/// 对应 `PluginException.VALUE_ID_PREMIUM_*`。
+pub const VALUE_ID_PREMIUM_TEMP_DISABLE: i64 = 0;
+pub const VALUE_ID_PREMIUM_DISABLE: i64 = 1;
+pub const VALUE_ID_PREMIUM_ONLY: i64 = 2;
 
 /// 对应 `DownloadLink.PROPERTY_LINKDUPEID`。
 pub const PROPERTY_LINKDUPEID: &str = "LINKDUPEID";
@@ -208,11 +213,13 @@ impl LinkStatus {
     }
 }
 
-/// 对应 `jd.plugins.PluginException` 的核心字段（LinkStatus + 原因）。
+/// 对应 `jd.plugins.PluginException` 的核心字段（LinkStatus + value + 原因）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginException {
     pub link_status: LinkStatus,
     pub reason: Option<String>,
+    /// 对应 `PluginException.value`，默认 -1；`VALUE_ID_PREMIUM_TEMP_DISABLE == 0`。
+    pub value: i64,
 }
 
 impl PluginException {
@@ -220,6 +227,7 @@ impl PluginException {
         Self {
             link_status: LinkStatus::new(status),
             reason: None,
+            value: -1,
         }
     }
 
@@ -229,7 +237,28 @@ impl PluginException {
         Self {
             link_status,
             reason: None,
+            value: -1,
         }
+    }
+
+    /// 对应 `PluginException(int linkStatus, String errorMsg, long value)`。
+    pub fn with_value(status: i32, message: Option<&str>, value: i64) -> Self {
+        let mut link_status = LinkStatus::new(status);
+        link_status.error_message = message.map(str::to_string);
+        Self {
+            link_status,
+            reason: None,
+            value,
+        }
+    }
+
+    /// 对应 `PluginException.getLocalizedMessage()`：优先 link_status 消息，否则 reason。
+    pub fn message(&self) -> Option<&str> {
+        self.link_status
+            .error_message
+            .as_deref()
+            .filter(|message| !message.is_empty())
+            .or(self.reason.as_deref().filter(|reason| !reason.is_empty()))
     }
 }
 
@@ -245,6 +274,42 @@ impl std::fmt::Display for PluginException {
 }
 
 impl std::error::Error for PluginException {}
+
+/// 账号检查异常分类：承接 `PluginForHost.handleAccountException` 的纯状态分支。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountExceptionKind {
+    /// `NoGateWayException`。
+    NoGateway,
+    /// `PluginException`（含 `AccountUnavailableException` 的 timeout 可选值）。
+    Plugin {
+        status: i32,
+        message: Option<String>,
+        value: i64,
+        unavailable_timeout_ms: Option<i64>,
+    },
+    /// `NullPointerException`：上游会转换为 `ERROR_PLUGIN_DEFECT`。
+    NullPointer,
+    /// `OfflineException`：外部 IP 检测失败。
+    Offline,
+    /// `BrowserException` 携带 `UnknownHostException`。
+    DnsIssues,
+    /// 其它异常；`message` 对应 throwable/BrowserException superMessage。
+    Other { message: Option<String> },
+}
+
+impl AccountExceptionKind {
+    pub fn from_plugin_exception(
+        exception: &PluginException,
+        unavailable_timeout_ms: Option<i64>,
+    ) -> Self {
+        Self::Plugin {
+            status: exception.link_status.status,
+            message: exception.message().map(str::to_string),
+            value: exception.value,
+            unavailable_timeout_ms,
+        }
+    }
+}
 
 /// 对应 `DownloadLink` 插件常用属性与属性表。
 #[derive(Clone, Debug, PartialEq)]
@@ -1288,6 +1353,109 @@ pub trait HostPlugin {
         Ok(())
     }
 
+    /// 对应验证码挑战状态钩子（PluginForHost/Plugin 的默认空实现）。
+    fn validate_last_challenge_response(&mut self) {}
+
+    fn invalidate_last_challenge_response(&mut self) {}
+
+    /// 对应 `PluginForHost.handleAccountException(Account, LogInterface, Throwable)` 的纯状态分支：
+    /// 保证账号存在 AccountInfo，按异常类型写入错误类型/超时/错误文本并返回 AccountInfo。
+    /// 日志与真实 IP/DNS 网络探测由调用方映射为 `AccountExceptionKind`。
+    fn handle_account_exception(
+        &mut self,
+        account: &mut Account,
+        exception: &AccountExceptionKind,
+        now_ms: i64,
+    ) -> AccountInfo {
+        if account.get_account_info().is_none() {
+            account.set_account_info(Some(AccountInfo::new()));
+        }
+        let info = account
+            .get_account_info()
+            .cloned()
+            .unwrap_or_else(AccountInfo::new);
+        let set_temp_disabled = |account: &mut Account, timeout_ms: i64, message: &str| {
+            account.set_error(
+                Some(AccountError::TempDisabled),
+                timeout_ms,
+                Some(message),
+                true,
+                now_ms,
+            );
+        };
+        let message_or = |message: &Option<String>, default: &str| -> String {
+            match message {
+                Some(message) if !message.is_empty() => message.clone(),
+                _ => default.to_string(),
+            }
+        };
+        match exception {
+            AccountExceptionKind::NoGateway => {
+                set_temp_disabled(account, 5 * 60 * 1000, "No gateway available");
+            }
+            AccountExceptionKind::NullPointer => {
+                set_temp_disabled(account, 60 * 60 * 1000, "Plugin defect");
+            }
+            AccountExceptionKind::Plugin {
+                status,
+                message,
+                value,
+                unavailable_timeout_ms,
+            } => {
+                if *status == link_status::ERROR_CAPTCHA {
+                    self.invalidate_last_challenge_response();
+                    let error_message = message_or(message, "Captcha required");
+                    set_temp_disabled(account, 60 * 60 * 1000, &error_message);
+                } else if *status == link_status::ERROR_PREMIUM {
+                    self.validate_last_challenge_response();
+                    if *value == VALUE_ID_PREMIUM_TEMP_DISABLE {
+                        let error_message = match message {
+                            Some(message) if !message.is_empty() => message.clone(),
+                            _ => {
+                                if !info.is_unlimited_traffic() && info.get_traffic_left() <= 0 {
+                                    "Traffic reached".to_string()
+                                } else {
+                                    "Account uncheckable".to_string()
+                                }
+                            }
+                        };
+                        let timeout = unavailable_timeout_ms.unwrap_or(60 * 60 * 1000);
+                        set_temp_disabled(account, timeout, &error_message);
+                    } else {
+                        let error_message = message_or(message, "Logins wrong");
+                        account.set_error(
+                            Some(AccountError::Invalid),
+                            -1,
+                            Some(&error_message),
+                            true,
+                            now_ms,
+                        );
+                    }
+                } else if *status == link_status::ERROR_PLUGIN_DEFECT {
+                    let error_message = message_or(message, "Plugin defect");
+                    set_temp_disabled(account, 60 * 60 * 1000, &error_message);
+                } else {
+                    let error_message = message_or(message, "Account uncheckable");
+                    set_temp_disabled(account, 60 * 60 * 1000, &error_message);
+                }
+            }
+            AccountExceptionKind::Offline => {
+                set_temp_disabled(account, 5 * 60 * 1000, "No Internet Connection");
+            }
+            AccountExceptionKind::DnsIssues => {
+                set_temp_disabled(account, 5 * 60 * 1000, "DNS issues");
+            }
+            AccountExceptionKind::Other { message } => {
+                let error_message = message_or(message, "Account uncheckable");
+                set_temp_disabled(account, 60 * 60 * 1000, &error_message);
+            }
+        }
+        account
+            .get_account_info()
+            .cloned()
+            .unwrap_or(AccountInfo::new())
+    }
+
     fn has_captcha(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
         false
     }
@@ -2052,5 +2220,167 @@ mod tests {
         assert!(!link.is_enabled());
         link.set_created(42);
         assert_eq!(link.get_created(), 42);
+    }
+
+    #[test]
+    fn handle_account_exception_maps_plugin_and_network_failures() {
+        struct ExceptionPlugin {
+            base: DummyPlugin,
+            validated: usize,
+            invalidated: usize,
+        }
+        impl HostPlugin for ExceptionPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.base.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn validate_last_challenge_response(&mut self) {
+                self.validated += 1;
+            }
+            fn invalidate_last_challenge_response(&mut self) {
+                self.invalidated += 1;
+            }
+        }
+        let make = || ExceptionPlugin {
+            base: dummy(),
+            validated: 0,
+            invalidated: 0,
+        };
+        let now = 1_000_000i64;
+
+        // NoGateWay：补建 AccountInfo，5 分钟临时禁用，不触碰挑战状态。
+        let mut plugin = make();
+        let mut account = Account::new("user", "pass");
+        let info =
+            plugin.handle_account_exception(&mut account, &AccountExceptionKind::NoGateway, now);
+        assert!(account.get_account_info().is_some());
+        // 新建 AccountInfo 的原始 trafficLeft=-1，getTrafficLeft 按 Math.max(0, x) 返回 0。
+        assert_eq!(info.get_traffic_left(), 0);
+        assert_eq!(account.get_error(), Some(AccountError::TempDisabled));
+        assert_eq!(account.get_error_string(), Some("No gateway available"));
+        assert_eq!(account.get_tmp_disabled_timeout(), now + 5 * 60 * 1000);
+        assert_eq!((plugin.validated, plugin.invalidated), (0, 0));
+
+        // CAPTCHA：invalidate 钩子 + 1 小时临时禁用，消息为空使用默认文案。
+        let mut account = Account::new("user", "pass");
+        let captcha = AccountExceptionKind::Plugin {
+            status: link_status::ERROR_CAPTCHA,
+            message: None,
+            value: -1,
+            unavailable_timeout_ms: None,
+        };
+        plugin.handle_account_exception(&mut account, &captcha, now);
+        assert_eq!(account.get_error(), Some(AccountError::TempDisabled));
+        assert_eq!(account.get_error_string(), Some("Captcha required"));
+        assert_eq!(account.get_tmp_disabled_timeout(), now + 60 * 60 * 1000);
+        assert_eq!((plugin.validated, plugin.invalidated), (0, 1));
+
+        // PREMIUM + VALUE_ID_PREMIUM_TEMP_DISABLE：按流量/无限流量选择默认文案。
+        let mut account = Account::new("user", "pass");
+        let mut ai = AccountInfo::new();
+        ai.set_traffic_left(0);
+        account.set_account_info(Some(ai));
+        let premium_temp = AccountExceptionKind::Plugin {
+            status: link_status::ERROR_PREMIUM,
+            message: None,
+            value: VALUE_ID_PREMIUM_TEMP_DISABLE,
+            unavailable_timeout_ms: Some(7_000),
+        };
+        plugin.handle_account_exception(&mut account, &premium_temp, now);
+        assert_eq!(account.get_error(), Some(AccountError::TempDisabled));
+        assert_eq!(account.get_error_string(), Some("Traffic reached"));
+        assert_eq!(account.get_tmp_disabled_timeout(), now + 7_000);
+        assert_eq!((plugin.validated, plugin.invalidated), (1, 1));
+
+        let mut account = Account::new("user", "pass");
+        let mut ai = AccountInfo::new();
+        ai.set_unlimited_traffic();
+        account.set_account_info(Some(ai));
+        plugin.handle_account_exception(&mut account, &premium_temp, now);
+        assert_eq!(account.get_error_string(), Some("Account uncheckable"));
+        // 无论是否无限流量，TEMP_DISABLE 的超时都取 unavailable_timeout_ms。
+        assert_eq!(account.get_tmp_disabled_timeout(), now + 7_000);
+        assert_eq!((plugin.validated, plugin.invalidated), (2, 1));
+
+        // PREMIUM 其它值：账号 Invalid，清掉临时禁用超时。
+        let mut account = Account::new("user", "pass");
+        let premium_invalid = AccountExceptionKind::Plugin {
+            status: link_status::ERROR_PREMIUM,
+            message: Some("wrong password".to_string()),
+            value: VALUE_ID_PREMIUM_DISABLE,
+            unavailable_timeout_ms: None,
+        };
+        plugin.handle_account_exception(&mut account, &premium_invalid, now);
+        assert_eq!(account.get_error(), Some(AccountError::Invalid));
+        assert_eq!(account.get_error_string(), Some("wrong password"));
+        assert_eq!(account.get_tmp_disabled_timeout(), -1);
+        assert_eq!((plugin.validated, plugin.invalidated), (3, 1));
+
+        // PLUGIN_DEFECT / 默认状态 / NullPointer。
+        for (status, expected_msg) in [
+            (link_status::ERROR_PLUGIN_DEFECT, "Plugin defect"),
+            (link_status::ERROR_RETRY, "Account uncheckable"),
+        ] {
+            let mut account = Account::new("user", "pass");
+            let kind = AccountExceptionKind::Plugin {
+                status,
+                message: None,
+                value: -1,
+                unavailable_timeout_ms: None,
+            };
+            plugin.handle_account_exception(&mut account, &kind, now);
+            assert_eq!(account.get_error(), Some(AccountError::TempDisabled));
+            assert_eq!(account.get_error_string(), Some(expected_msg));
+            assert_eq!(account.get_tmp_disabled_timeout(), now + 60 * 60 * 1000);
+        }
+        let mut account = Account::new("user", "pass");
+        plugin.handle_account_exception(&mut account, &AccountExceptionKind::NullPointer, now);
+        assert_eq!(account.get_error_string(), Some("Plugin defect"));
+
+        // 其它网络异常。
+        let mut account = Account::new("user", "pass");
+        plugin.handle_account_exception(&mut account, &AccountExceptionKind::Offline, now);
+        assert_eq!(account.get_error_string(), Some("No Internet Connection"));
+        assert_eq!(account.get_tmp_disabled_timeout(), now + 5 * 60 * 1000);
+        let mut account = Account::new("user", "pass");
+        plugin.handle_account_exception(&mut account, &AccountExceptionKind::DnsIssues, now);
+        assert_eq!(account.get_error_string(), Some("DNS issues"));
+        let mut account = Account::new("user", "pass");
+        plugin.handle_account_exception(
+            &mut account,
+            &AccountExceptionKind::Other {
+                message: Some("custom failure".to_string()),
+            },
+            now,
+        );
+        assert_eq!(account.get_error_string(), Some("custom failure"));
+        assert_eq!(account.get_tmp_disabled_timeout(), now + 60 * 60 * 1000);
+
+        // from_plugin_exception 映射 value/消息/timeout。
+        let mut exc = PluginException::with_value(
+            link_status::ERROR_PREMIUM,
+            Some("busy"),
+            VALUE_ID_PREMIUM_TEMP_DISABLE,
+        );
+        exc.reason = Some("ignored".to_string());
+        let kind = AccountExceptionKind::from_plugin_exception(&exc, Some(1234));
+        assert_eq!(
+            kind,
+            AccountExceptionKind::Plugin {
+                status: link_status::ERROR_PREMIUM,
+                message: Some("busy".to_string()),
+                value: VALUE_ID_PREMIUM_TEMP_DISABLE,
+                unavailable_timeout_ms: Some(1234),
+            }
+        );
     }
 }
