@@ -30,6 +30,11 @@ pub const URL_REFERRER: &str = "URL_REFERRER";
 pub const PROPERTY_COMMENT: &str = "COMMENT";
 pub const PROPERTY_CUSTOM_LOCALFILENAME: &str = "CUSTOM_LOCALFILENAME";
 pub const PROPERTY_CUSTOM_LOCALFILENAMEAPPEND: &str = "CUSTOM_LOCALFILENAMEAPPEND";
+pub const PROPERTY_FINALFILENAME: &str = "FINAL_FILENAME";
+pub const PROPERTY_FORCEDFILENAME: &str = "FORCED_FILENAME";
+pub const PROPERTY_CUSTOMEXTENSION: &str = "EXTENSION";
+pub const PROPERTY_PWLIST: &str = "PWLIST";
+pub const UNKNOWN_FILE_NAME: &str = "unknownFileName";
 const PROPERTY_FINISHTIME: &str = "FINISHTIME";
 const PROPERTY_DOWNLOADTIME: &str = "DOWNLOADTIME";
 const PROPERTY_CHUNKS: &str = "CHUNKS";
@@ -328,7 +333,6 @@ pub struct DownloadLink {
     pub url: String,
     pub plugin_pattern_matcher: String,
     pub host: String,
-    pub final_file_name: Option<String>,
     /// 对应 `DownloadLink.defaultplugin`：插件注册表中规范插件 host（本项目以 host 标识原型实例）。
     pub default_plugin_host: Option<String>,
     /// 对应 `DownloadLink.liveplugin`：当前下载会话临时绑定的插件 host。
@@ -380,7 +384,6 @@ impl DownloadLink {
             plugin_pattern_matcher: url.clone(),
             url,
             host: host.into(),
-            final_file_name: None,
             default_plugin_host: None,
             live_plugin_host: None,
             available_status: AvailableStatus::Unchecked,
@@ -863,12 +866,77 @@ impl DownloadLink {
         (info.hash_type() == hash_type).then(|| info.hash())
     }
 
+    /// 对应 `DownloadLink.getFinalFileName()`：读取 `FINAL_FILENAME` 属性。
     pub fn get_final_file_name(&self) -> Option<&str> {
-        self.final_file_name.as_deref()
+        str_property(self, PROPERTY_FINALFILENAME)
     }
 
+    /// 写入 `FINAL_FILENAME` 属性（上游 `setFinalFileName` 的清理/改名部分未完全接线）。
     pub fn set_final_file_name(&mut self, name: impl Into<String>) {
-        self.final_file_name = Some(name.into());
+        self.set_property(PROPERTY_FINALFILENAME, PropertyValue::Str(name.into()));
+    }
+
+    /// 对应 `DownloadLink.setFinalFileName(null)`：删除 `FINAL_FILENAME` 属性。
+    pub fn clear_final_file_name(&mut self) -> bool {
+        self.remove_property_checked(PROPERTY_FINALFILENAME)
+    }
+
+    /// 对应 `DownloadLink.getForcedFileName()` 的属性分支（线程本地会话文件名分支尚未移植）。
+    pub fn get_forced_file_name(&self) -> Option<&str> {
+        str_property(self, PROPERTY_FORCEDFILENAME)
+    }
+
+    /// 对应 `DownloadLink.getCustomExtension()` / `setCustomExtension(String)`。
+    pub fn get_custom_extension(&self) -> Option<&str> {
+        str_property(self, PROPERTY_CUSTOMEXTENSION)
+    }
+
+    pub fn set_custom_extension(&mut self, extension: Option<&str>) {
+        match extension {
+            Some(value) => {
+                self.set_property(
+                    PROPERTY_CUSTOMEXTENSION,
+                    PropertyValue::Str(value.to_string()),
+                );
+            }
+            None => {
+                self.remove_property(PROPERTY_CUSTOMEXTENSION);
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.replaceCustomExtension(String)`：有自定义扩展名时替换最后一个
+    /// `.` 之后的后缀，无 `.` 时追加 `.<ext>`。
+    pub fn replace_custom_extension(&self, name: Option<&str>) -> Option<String> {
+        let name = name?;
+        let Some(custom) = self.get_custom_extension() else {
+            return Some(name.to_string());
+        };
+        match name.rfind('.') {
+            None => Some(format!("{name}.{custom}")),
+            Some(index) => Some(format!("{}{}", &name[..=index], custom)),
+        }
+    }
+
+    /// 对应 `DownloadLink.getSourcePluginPasswordList()`：接受字符串列表或单个非空字符串。
+    pub fn get_source_plugin_password_list(&self) -> Option<Vec<String>> {
+        match self.properties.get(PROPERTY_PWLIST) {
+            Some(PropertyValue::StrList(values)) if !values.is_empty() => Some(values.clone()),
+            Some(PropertyValue::Str(value)) if !value.is_empty() => Some(vec![value.clone()]),
+            _ => None,
+        }
+    }
+
+    /// 对应 `DownloadLink.setSourcePluginPasswordList(List<String>)`：空列表删除属性。
+    pub fn set_source_plugin_password_list(&mut self, passwords: Option<&[String]>) {
+        match passwords {
+            Some(values) if !values.is_empty() => {
+                self.set_property(PROPERTY_PWLIST, PropertyValue::StrList(values.to_vec()));
+            }
+            _ => {
+                self.remove_property(PROPERTY_PWLIST);
+            }
+        }
     }
 
     pub fn set_property(&mut self, key: impl Into<String>, value: PropertyValue) {
@@ -2382,5 +2450,72 @@ mod tests {
                 unavailable_timeout_ms: Some(1234),
             }
         );
+    }
+
+    #[test]
+    fn custom_extension_and_custom_filename_properties_follow_upstream() {
+        let mut link = DownloadLink::new("unknownFileName", "https://example.com/a", "example.com");
+        assert_eq!(
+            link.replace_custom_extension(Some("video.bin")),
+            Some("video.bin".to_string())
+        );
+        assert_eq!(link.replace_custom_extension(None), None);
+
+        link.set_custom_extension(Some("mkv"));
+        assert_eq!(link.get_custom_extension(), Some("mkv"));
+        assert_eq!(
+            link.replace_custom_extension(Some("video.bin")),
+            Some("video.mkv".to_string())
+        );
+        assert_eq!(
+            link.replace_custom_extension(Some("video")),
+            Some("video.mkv".to_string())
+        );
+        assert_eq!(
+            link.replace_custom_extension(Some("a.b.c")),
+            Some("a.b.mkv".to_string())
+        );
+        assert_eq!(
+            link.replace_custom_extension(Some(".hidden")),
+            Some(".mkv".to_string())
+        );
+        link.set_custom_extension(None);
+        assert_eq!(link.get_custom_extension(), None);
+
+        assert_eq!(link.get_final_file_name(), None);
+        link.set_final_file_name("official.mp4");
+        assert_eq!(link.get_final_file_name(), Some("official.mp4"));
+        assert_eq!(
+            link.get_property(PROPERTY_FINALFILENAME),
+            Some(&PropertyValue::Str("official.mp4".to_string()))
+        );
+        assert!(link.clear_final_file_name());
+        assert_eq!(link.get_final_file_name(), None);
+        assert!(!link.clear_final_file_name());
+
+        assert_eq!(link.get_forced_file_name(), None);
+        link.set_property(
+            PROPERTY_FORCEDFILENAME,
+            PropertyValue::Str("forced.mp4".to_string()),
+        );
+        assert_eq!(link.get_forced_file_name(), Some("forced.mp4"));
+
+        link.set_property(
+            PROPERTY_PWLIST,
+            PropertyValue::Str("single-pass".to_string()),
+        );
+        assert_eq!(
+            link.get_source_plugin_password_list(),
+            Some(vec!["single-pass".to_string()])
+        );
+        link.set_property(PROPERTY_PWLIST, PropertyValue::Str(String::new()));
+        assert_eq!(link.get_source_plugin_password_list(), None);
+        link.set_property(PROPERTY_PWLIST, PropertyValue::StrList(vec![]));
+        assert_eq!(link.get_source_plugin_password_list(), None);
+        let passwords = vec!["one".to_string(), "two".to_string()];
+        link.set_source_plugin_password_list(Some(&passwords));
+        assert_eq!(link.get_source_plugin_password_list(), Some(passwords));
+        link.set_source_plugin_password_list(Some(&[]));
+        assert_eq!(link.get_source_plugin_password_list(), None);
     }
 }

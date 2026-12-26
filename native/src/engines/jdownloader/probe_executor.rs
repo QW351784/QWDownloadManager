@@ -864,7 +864,12 @@ impl DirectHttp {
                         head_file_size: link.get_verified_file_size(),
                         prefer_head_before: DirectHttp::is_prefer_head_request(Some(&options)),
                     };
-                    link.final_file_name = pre_set_final_name.clone();
+                    match &pre_set_final_name {
+                        Some(value) => link.set_final_file_name(value.clone()),
+                        None => {
+                            link.clear_final_file_name();
+                        }
+                    }
                     match &pre_set_fixname {
                         Some(value) => {
                             link.set_property(FIXNAME, PropertyValue::Str(value.clone()));
