@@ -10,6 +10,7 @@ pub mod account_scheduler;
 pub mod account_settings;
 pub mod authentication;
 pub mod bytes_map;
+pub mod bytes_mapped_file;
 pub mod candidate_result;
 pub mod chunk;
 pub mod chunk_strategy;
@@ -92,6 +93,10 @@ pub use account_settings::{
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
+pub use bytes_mapped_file::{
+    create_sparse_file, BytesMappedFile, BytesMappedFileCallback, BytesMappedFileError,
+    BytesMappedFileManager,
+};
 pub use candidate_result::{
     CandidateThrowable, CandidateThrowableKind, DownloadLinkCandidateResult, StackFrame,
 };
