@@ -599,6 +599,13 @@ impl DownloadLink {
     }
 
     /// 对应 `DownloadLink.getUniqueID()`：首次调用时创建并缓存进程内唯一 ID。
+    /// 对应 `DownloadLink.getUniqueID().setID(long)`（仅反序列化/迁移场景使用）：
+    /// 重置缓存并写入指定 ID；若此前已懒创建则覆盖。
+    pub fn set_unique_id_value(&mut self, id: i64) {
+        self.unique_id.take();
+        let _ = self.unique_id.set(UniqueAlltimeID::with_id(id));
+    }
+
     pub fn get_unique_id(&self) -> UniqueAlltimeID {
         *self.unique_id.get_or_init(UniqueAlltimeID::new)
     }

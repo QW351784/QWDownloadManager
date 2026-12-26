@@ -23,6 +23,7 @@ pub mod direct_http;
 pub mod download;
 pub mod download_executor;
 pub mod download_link_downloadable;
+pub mod download_link_storable;
 pub mod extraction_status;
 pub mod ffmpeg;
 pub mod ffmpeg_install;
@@ -37,6 +38,7 @@ pub mod formatter;
 pub mod hash;
 pub mod headers;
 pub mod history_entry;
+pub mod jd_crypt;
 pub mod link_crawler_rule;
 pub mod link_info;
 pub mod link_variant;
@@ -267,6 +269,7 @@ pub use download_link_downloadable::{
     check_disk_space_reservation_result, disk_space_reservation_size, DiskSpaceReservationResult,
     DownloadLinkDownloadable, FinalFileNameContext,
 };
+pub use download_link_storable::DownloadLinkStorable;
 
 pub use chunk_strategy::{
     ChunkStrategyError, FinishedChunk, MaxJumpContext, MaxJumpStrategy, NextChunk,
