@@ -80,6 +80,17 @@ impl LinkInfo {
     /// 扩展名先经 `Files.getExtension` 再经 `CompiledFiletypeFilter` 归类，未归类且
     /// 长度 1..=4 且全 ASCII 字母数字时 name 为小写扩展名，否则 name 为空串。
     pub fn get_link_info(file_name: Option<&str>) -> Option<Self> {
+        Self::get_link_info_with_hint(file_name, None)
+    }
+
+    /// 对应 `getLinkInfo(AbstractPackageChildrenNode)`：与字符串重载不同，会读取
+    /// `mimeHint`（扩展名过滤器名）作为 hint：compiled 为空时回退 hint 决定扩展名分组；
+    /// 两者同组时仍使用 compiled。`name()` 始终按文件名扩展名（已归类原样，未归类且
+    /// 长度 1..=4 全 ASCII 字母数字时用小写扩展名，否则空串）。
+    pub fn get_link_info_with_hint(
+        file_name: Option<&str>,
+        mime_hint: Option<&str>,
+    ) -> Option<Self> {
         let file_name = file_name.filter(|name| !name.is_empty())?;
         let file_extension = get_extension(Some(file_name));
         let mut num = -1i32;
@@ -100,6 +111,8 @@ impl LinkInfo {
         let compiled = file_extension
             .as_deref()
             .and_then(|ext| FiletypeExtension::filter_interface(Some(ext)));
+        let hint = mime_hint.and_then(|ext| FiletypeExtension::filter_interface(Some(ext)));
+        let source = compiled.or(hint);
         let name = match (&file_extension, compiled) {
             (Some(ext), Some(_)) => ext.clone(),
             (Some(ext), None)
@@ -113,10 +126,7 @@ impl LinkInfo {
         };
         Some(Self {
             part_num: num,
-            extension: Some(LinkInfoExtension {
-                name,
-                source: compiled,
-            }),
+            extension: Some(LinkInfoExtension { name, source }),
         })
     }
 
@@ -186,6 +196,29 @@ mod tests {
                     .get_extension()
                     .unwrap()
             ));
+    }
+
+    #[test]
+    fn mime_hint_supplies_extension_group_when_filename_is_unknown() {
+        // mp4 扩展名归类失败时，MIME_HINT 写入的 "MP4" 仍可提供视频组。
+        let with_hint = LinkInfo::get_link_info_with_hint(Some("blob.unknownpart"), Some("MP4"));
+        let ext = with_hint.unwrap().get_extension().unwrap().clone();
+        assert_eq!(ext.name(), "");
+        assert_eq!(ext.get_source().unwrap().group, FiletypeGroup::Video);
+
+        let without_hint = LinkInfo::get_link_info(Some("blob.unknownpart"));
+        assert_eq!(
+            without_hint.unwrap().get_extension().unwrap().get_source(),
+            None
+        );
+
+        // 文件名已有归档归类时，hint 即使不同组也不覆盖 compiled。
+        let rar_with_mp4_hint = LinkInfo::get_link_info_with_hint(Some("a.rar"), Some("MP4"));
+        assert!(rar_with_mp4_hint
+            .unwrap()
+            .get_extension()
+            .unwrap()
+            .is_archive_group());
     }
 
     #[test]

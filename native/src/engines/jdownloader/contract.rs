@@ -12,7 +12,7 @@ use super::extraction_status::ExtractionStatus;
 use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
 use super::history_entry::{HistoryEntry, DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES};
-use super::link_info::LinkInfo;
+use super::link_info::{LinkInfo, LinkInfoExtension};
 use super::link_variant::GenericVariants;
 use super::priority::Priority;
 use super::skip_reason::SkipReason;
@@ -32,6 +32,8 @@ pub const PROPERTY_LINKDUPEID: &str = "LINKDUPEID";
 pub const PROPERTY_ORG_LINK_ID: &str = "ORG_LINKID";
 /// 对应 `DownloadLink.PROPERTY_ARCHIVE_ID`。
 pub const PROPERTY_ARCHIVE_ID: &str = "ARCHIVE_ID";
+/// 对应 `DownloadLink.PROPERTY_MIME_HINT`。
+pub const PROPERTY_MIME_HINT: &str = "MIME_HINT";
 /// 对应 `DownloadLink.PROPERTY_PRIORITY`（上游键名为 `PRIORITY2`）。
 const PROPERTY_PRIORITY: &str = "PRIORITY2";
 /// 对应 `DownloadLink.setVariants/setVariant` 使用的属性键。
@@ -836,9 +838,31 @@ impl DownloadLink {
     pub fn get_link_info(&mut self) -> Option<&LinkInfo> {
         if self.link_info.is_none() {
             let name = self.get_name();
-            self.link_info = LinkInfo::get_link_info(Some(&name));
+            let mime_hint = self.get_mime_hint().map(str::to_string);
+            self.link_info = LinkInfo::get_link_info_with_hint(Some(&name), mime_hint.as_deref());
         }
         self.link_info.as_ref()
+    }
+
+    /// 对应 `DownloadLink.setMimeHint(ExtensionsFilterInterface)`：写入/删除 `MIME_HINT`
+    /// 属性（存 `extensionFilter.name()`）。
+    pub fn set_mime_hint(&mut self, extension_filter: Option<&LinkInfoExtension>) {
+        match extension_filter {
+            None => {
+                self.remove_property(PROPERTY_MIME_HINT);
+            }
+            Some(extension) => {
+                self.set_property(
+                    PROPERTY_MIME_HINT,
+                    PropertyValue::Str(extension.name().to_string()),
+                );
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.getMimeHint()`。
+    pub fn get_mime_hint(&self) -> Option<&str> {
+        str_property(self, PROPERTY_MIME_HINT)
     }
 
     /// 对应 `DownloadLink.isPartOfAnArchive()`（三态 Boolean）。
@@ -3635,6 +3659,46 @@ mod tests {
         assert_eq!(history.len(), 11);
         assert_eq!(history.first().unwrap().get_create_time(), 1);
         assert_eq!(history.last().unwrap().get_create_time(), 11);
+    }
+
+    #[test]
+    fn mime_hint_is_stored_and_used_by_link_info_cache() {
+        let mut link = DownloadLink::new(
+            "blob.unknownpart",
+            "https://example.com/blob",
+            "example.com",
+        );
+        // 先用无 hint 缓存空扩展名分组。
+        assert_eq!(
+            link.get_link_info()
+                .unwrap()
+                .get_extension()
+                .unwrap()
+                .name(),
+            ""
+        );
+        assert!(link.get_set_link_info().is_some());
+
+        link.set_property(PROPERTY_MIME_HINT, PropertyValue::Str("MP4".into()));
+        assert_eq!(link.get_mime_hint(), Some("MP4"));
+        // 直接改属性不会清 linkInfo 缓存（上游缓存同样只随缓存失效时机清）。
+        link.set_name("blob.unknownpart2");
+        assert!(link.get_set_link_info().is_none());
+        let info = link.get_link_info().unwrap().clone();
+        assert_eq!(
+            info.get_extension().unwrap().get_source().unwrap().group,
+            super::super::filetype::FiletypeGroup::Video
+        );
+        // setMimeHint(null) 删除属性。
+        link.set_mime_hint(None);
+        assert_eq!(link.get_mime_hint(), None);
+        let ext = super::super::link_info::LinkInfo::get_link_info(Some("fake.mp4"))
+            .unwrap()
+            .get_extension()
+            .unwrap()
+            .clone();
+        link.set_mime_hint(Some(&ext));
+        assert_eq!(link.get_mime_hint(), Some("mp4"));
     }
 
     #[test]
