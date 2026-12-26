@@ -6,6 +6,7 @@
 //! Start 顺序流、Range 分段、慢启动扩连与单流降级已接入。
 
 pub mod base;
+pub mod bt;
 pub mod checksum;
 pub mod fetcher;
 pub mod helper;
