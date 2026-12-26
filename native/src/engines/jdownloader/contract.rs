@@ -441,6 +441,23 @@ fn parse_generic_variants(value: &str) -> Option<Vec<GenericVariants>> {
     Some(result)
 }
 
+/// 对应 `DownloadLink.getDefaultDoNotChangeExistingKeys()`（顺序与上游一致）。
+pub const DEFAULT_DO_NOT_CHANGE_EXISTING_KEYS: &[&str] = &[
+    PROPERTY_COMMENT,
+    PROPERTY_MIRRORID,
+    PROPERTY_PASS,
+    PROPERTY_PRIORITY,
+    PROPERTY_LINKDUPEID,
+    PROPERTY_SPEEDLIMIT,
+    PROPERTY_ARCHIVE_ID,
+    URL_ORIGIN,
+    URL_REFERRER,
+    URL_CONTAINER,
+    URL_CONTENT,
+    URL_CUSTOM,
+    PROPERTY_JOB_ID,
+];
+
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
     match link.properties.get(key) {
         Some(PropertyValue::Str(value)) => Some(value.as_str()),
@@ -1911,6 +1928,44 @@ impl DownloadLink {
             Some(PropertyValue::Int(value)) => *value,
             _ => default,
         }
+    }
+
+    /// 对应 `DownloadLink.setProperties(Map)`：默认使用
+    /// `DEFAULT_DO_NOT_CHANGE_EXISTING_KEYS` 保留已有保护键，其余做整表替换。
+    pub fn set_properties(&mut self, properties: HashMap<String, PropertyValue>) {
+        self.set_properties_with_do_not_change(properties, None);
+    }
+
+    /// 对应 `DownloadLink.setProperties(Map, String... doNotChangeExistingKeys)`：
+    /// `None` 等同 Java null（使用默认保护键）；`Some(&[])` 等同空数组（不保护，整表替换）。
+    /// 保护键在旧表中存在且非空时保留其旧值，输入中同键不覆盖；保护键一个都没有时
+    /// 直接整表替换；最终可保留集合为空也直接整表替换（等价清空）。
+    pub fn set_properties_with_do_not_change(
+        &mut self,
+        properties: HashMap<String, PropertyValue>,
+        do_not_change: Option<&[&str]>,
+    ) {
+        let keys = do_not_change.unwrap_or(DEFAULT_DO_NOT_CHANGE_EXISTING_KEYS);
+        if keys.is_empty() || self.properties.is_empty() {
+            self.properties = properties;
+            return;
+        }
+        let mut new_properties: HashMap<String, PropertyValue> = HashMap::new();
+        for key in keys {
+            if let Some(value) = self.properties.get(*key) {
+                new_properties.insert((*key).to_string(), value.clone());
+            }
+        }
+        if new_properties.is_empty() {
+            self.properties = properties;
+            return;
+        }
+        for (key, value) in properties {
+            if !new_properties.contains_key(&key) {
+                new_properties.insert(key, value);
+            }
+        }
+        self.properties = new_properties;
     }
 
     pub fn get_boolean_property(&self, key: &str, default: bool) -> bool {
@@ -3964,6 +4019,70 @@ mod tests {
         assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4");
         link.set_variants(&[]);
         assert!(!with_converts.has_variant_to_choose_from(&mut link));
+    }
+
+    #[test]
+    fn set_properties_preserves_default_protected_keys_unless_overridden() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        link.set_property(PROPERTY_COMMENT, PropertyValue::Str("keep me".into()));
+        link.set_property(PROPERTY_PASS, PropertyValue::Str("secret".into()));
+        link.set_property(PROPERTY_JOB_ID, PropertyValue::Int(7));
+        link.set_property("OLD", PropertyValue::Str("drop".into()));
+
+        let mut incoming = HashMap::new();
+        incoming.insert(
+            PROPERTY_COMMENT.to_string(),
+            PropertyValue::Str("replace".into()),
+        );
+        incoming.insert("NEW".to_string(), PropertyValue::Str("fresh".into()));
+        link.set_properties(incoming);
+        // 保护键 COMMENT/PASS/JOB_ID 保留旧值；未保护 OLD 被整表替换移除；NEW 写入。
+        assert_eq!(
+            link.get_string_property(PROPERTY_COMMENT, None).as_deref(),
+            Some("keep me")
+        );
+        assert_eq!(
+            link.get_string_property(PROPERTY_PASS, None).as_deref(),
+            Some("secret")
+        );
+        assert_eq!(link.get_job_id(), 7);
+        assert_eq!(link.get_property("OLD"), None);
+        assert_eq!(
+            link.get_string_property("NEW", None).as_deref(),
+            Some("fresh")
+        );
+
+        // 显式空保护列表：不保护任何键，整表替换。
+        let mut incoming = HashMap::new();
+        incoming.insert("NEW2".to_string(), PropertyValue::Str("only".into()));
+        link.set_properties_with_do_not_change(incoming, Some(&[]));
+        assert_eq!(link.get_string_property(PROPERTY_COMMENT, None), None);
+        assert_eq!(
+            link.get_string_property("NEW2", None).as_deref(),
+            Some("only")
+        );
+        assert_eq!(link.get_property("NEW"), None);
+
+        // 旧表为空直接替换。
+        let mut empty = DownloadLink::new("x.mp4", "https://example.com/x.mp4", "example.com");
+        let mut incoming = HashMap::new();
+        incoming.insert("A".to_string(), PropertyValue::Bool(true));
+        empty.set_properties(incoming);
+        assert_eq!(empty.get_boolean_property("A", false), true);
+
+        // 显式只保护 JOB_ID，PASS 不再保留。
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        link.set_property(PROPERTY_JOB_ID, PropertyValue::Int(9));
+        link.set_property(PROPERTY_PASS, PropertyValue::Str("old".into()));
+        let mut incoming = HashMap::new();
+        incoming.insert(PROPERTY_PASS.to_string(), PropertyValue::Str("new".into()));
+        link.set_properties_with_do_not_change(incoming, Some(&[PROPERTY_JOB_ID]));
+        assert_eq!(link.get_job_id(), 9);
+        assert_eq!(
+            link.get_string_property(PROPERTY_PASS, None).as_deref(),
+            Some("new")
+        );
+        assert_eq!(DEFAULT_DO_NOT_CHANGE_EXISTING_KEYS.len(), 13);
     }
 
     #[test]
