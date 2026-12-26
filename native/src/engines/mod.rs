@@ -289,8 +289,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'E',
         kind: EngineKind::Ab,
         name: "AB Download Manager",
-        desc: "Kotlin 引擎 · HTTP 分片执行 1:1 · 暂停/恢复/限速 · Flutter 入口待接",
-        status: EngineStatus::Translating,
+        desc: "Kotlin 引擎 · HTTP/队列/事件/持久化逐行 1:1",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'F',
@@ -303,9 +303,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'G',
         kind: EngineKind::Xdm,
         name: "XDM",
-        desc:
-            "Kotlin 引擎 · HTTP 分片执行 1:1 · 尾块抢占/暂停恢复/限速/断点状态 · Flutter 入口待接",
-        status: EngineStatus::Translating,
+        desc: "Kotlin 引擎 · HTTP/HLS/DASH/转封装/StreamSelect/画质选择逐行 1:1",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'H',

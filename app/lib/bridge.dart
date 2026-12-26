@@ -174,6 +174,28 @@ class QueueInfo {
       );
 }
 
+class QueueEventInfo {
+  final String type;
+  final int queueId;
+  final bool wasActive;
+
+  const QueueEventInfo({
+    required this.type,
+    required this.queueId,
+    required this.wasActive,
+  });
+
+  bool get startTimeReached => type == 'onQueueStartTimeReached';
+  bool get endTimeReached => type == 'queueEndTimeReached';
+  bool get becameEmpty => type == 'onQueueBecomesEmpty';
+
+  factory QueueEventInfo.fromJson(Map<String, dynamic> j) => QueueEventInfo(
+        type: j['type'] as String? ?? '',
+        queueId: (j['queueId'] as num?)?.toInt() ?? 0,
+        wasActive: j['wasActive'] == true,
+      );
+}
+
 class QwBridge {
   QwBridge._();
   static final QwBridge instance = QwBridge._();
@@ -244,6 +266,7 @@ class QwBridge {
   _IdPtrD? _biliTaskOptionsGet;
   _IdStrD? _biliTaskOptionsSet;
   _StrD? _queueList;
+  _StrD? _queueTakeEvents;
   _Str1D? _queueAdd;
   _IdPtrD? _queueDelete;
   _IdPtrD? _queueStart;
@@ -319,6 +342,7 @@ class QwBridge {
     _biliTaskOptionsGet = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_ghost_bili_task_options_get');
     _biliTaskOptionsSet = lib.lookupFunction<_IdStrC, _IdStrD>('qw_ghost_bili_task_options_set');
     _queueList = lib.lookupFunction<_StrC, _StrD>('qw_queue_list');
+    _queueTakeEvents = lib.lookupFunction<_StrC, _StrD>('qw_queue_take_events');
     _queueAdd = lib.lookupFunction<_Str1C, _Str1D>('qw_queue_add');
     _queueDelete = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_delete');
     _queueStart = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_queue_start');
@@ -836,6 +860,23 @@ class QwBridge {
       return _json(_queueAdd!(n));
     } finally {
       malloc.free(n);
+    }
+  }
+
+  /// 取走待投递的队列事件（上游 `QueueEvent`：定时开始/停止、队列变空）。
+  List<QueueEventInfo> queueTakeEvents() {
+    if (!open() || _queueTakeEvents == null) return [];
+    try {
+      final res = _json(_queueTakeEvents!());
+      if (res['success'] != true) return [];
+      final raw = res['events'];
+      if (raw is! List) return [];
+      return raw
+          .whereType<Map>()
+          .map((e) => QueueEventInfo.fromJson(e.cast<String, dynamic>()))
+          .toList();
+    } catch (_) {
+      return [];
     }
   }
 

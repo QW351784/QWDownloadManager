@@ -5646,6 +5646,7 @@ class _MainShellState extends State<MainShell> with WindowListener {
   final PageController _page = PageController();
   int _index = 0;
   Timer? _clip;
+  Timer? _queueEvents;
   String _lastClip = '';
 
   @override
@@ -5663,6 +5664,8 @@ class _MainShellState extends State<MainShell> with WindowListener {
     }
     _clip =
         Timer.periodic(const Duration(seconds: 2), (_) => _watchClipboard());
+    _queueEvents = Timer.periodic(
+        const Duration(milliseconds: 700), (_) => _watchQueueEvents());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !Platform.isWindows) return;
       QwBridge.instance.roundWindow(34);
@@ -5779,6 +5782,33 @@ class _MainShellState extends State<MainShell> with WindowListener {
       await windowManager.destroy();
     } catch (_) {}
     exit(0);
+  }
+
+  void _watchQueueEvents() {
+    if (!mounted) return;
+    final events = QwBridge.instance.queueTakeEvents();
+    if (events.isEmpty) return;
+    final names = {
+      for (final q in QwBridge.instance.queueList()) q.id: q.name,
+    };
+    final messages = <String>[];
+    for (final event in events) {
+      final name = names[event.queueId] ?? '队列 ${event.queueId}';
+      if (event.startTimeReached) {
+        messages.add(event.wasActive
+            ? '队列「$name」到达定时开始时间（已处于激活状态）'
+            : '队列「$name」到达定时开始时间，已自动启动');
+      } else if (event.endTimeReached) {
+        messages.add(event.wasActive
+            ? '队列「$name」到达定时结束时间，已自动停止'
+            : '队列「$name」到达定时结束时间（未激活）');
+      } else if (event.becameEmpty) {
+        messages.add('队列「$name」已变空');
+      }
+    }
+    if (messages.isEmpty) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(messages.join('\n'))));
   }
 
   void _watchClipboard() {
@@ -5910,6 +5940,7 @@ class _MainShellState extends State<MainShell> with WindowListener {
       } catch (_) {}
     }
     _clip?.cancel();
+    _queueEvents?.cancel();
     _page.dispose();
     super.dispose();
   }

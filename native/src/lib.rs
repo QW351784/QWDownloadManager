@@ -89,6 +89,8 @@ pub struct Engine {
     pub ghost_speed_meter: Arc<engines::ghost::SpeedMeter>,
     /// AB 队列子系统（QueueManager + 文件队列存储），由后台 ticker 推进定时/防抖。
     pub queues: Mutex<engines::ab::QueueManager>,
+    /// 上游 `QueueEvent` 的待投递队列；Flutter 每 700ms 取走并提示。
+    pub ab_queue_events: Mutex<Vec<engines::ab::QueueEvent>>,
     /// 上游 `ManualDownloadQueue`：限制全局同时下载数（队列控制启动的任务不走这里）。
     pub manual_queue: Mutex<engines::ab::ManualDownloadQueue>,
     /// 上游 `TaskService._checksums` 对应运行态。
@@ -267,6 +269,7 @@ impl Engine {
             limit_kbps: AtomicU64::new(0),
             ghost_speed_meter: Arc::new(engines::ghost::SpeedMeter::new()),
             queues: Mutex::new(queue_manager),
+            ab_queue_events: Mutex::new(Vec::new()),
             manual_queue: Mutex::new(engines::ab::ManualDownloadQueue::new()),
             checksum_jobs: Mutex::new(HashMap::new()),
             checksum_progress: Mutex::new(HashMap::new()),
@@ -1071,6 +1074,32 @@ fn queue_runtime_json(queue: &engines::ab::QueueRuntime) -> Value {
     })
 }
 
+/// 上游 `QueueEvent` 的 JSON 形态：`type` + `queueId`，到点事件带 `wasActive`。
+fn queue_event_json(event: &engines::ab::QueueEvent) -> Value {
+    match event {
+        engines::ab::QueueEvent::QueueEndTimeReached {
+            queue_id,
+            was_active,
+        } => json!({
+            "type": "queueEndTimeReached",
+            "queueId": queue_id,
+            "wasActive": was_active,
+        }),
+        engines::ab::QueueEvent::OnQueueBecomesEmpty { queue_id } => json!({
+            "type": "onQueueBecomesEmpty",
+            "queueId": queue_id,
+        }),
+        engines::ab::QueueEvent::OnQueueStartTimeReached {
+            queue_id,
+            was_active,
+        } => json!({
+            "type": "onQueueStartTimeReached",
+            "queueId": queue_id,
+            "wasActive": was_active,
+        }),
+    }
+}
+
 /// 队列状态机 → QW 任务层的控制桥。`start_job` 直接起任务，`stop_job` 发暂停信号，
 /// 都只碰任务原子状态，不重新进入 `Engine.queues` 锁。
 struct EngineQueueControl {
@@ -1171,13 +1200,22 @@ impl Engine {
     /// 推进队列定时器与防抖 shake；由后台 ticker 每 100ms 调用。
     pub fn tick_ab_queues(self: &Arc<Self>) {
         let now = engines::ab::current_local_time_snapshot();
+        let mut events = Vec::new();
         {
             let mut control = EngineQueueControl {
                 engine: self.clone(),
             };
             let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
             self.reconcile_ab_queues_locked(&mut queues, now.now_ms);
-            let _ = queues.tick_all(now, &mut control);
+            if let Ok(results) = queues.tick_all(now, &mut control) {
+                events.extend(results.into_iter().flat_map(|(_, tick)| tick.events));
+            }
+        }
+        if !events.is_empty() {
+            self.ab_queue_events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(events);
         }
         let mut control = EngineQueueControl {
             engine: self.clone(),
@@ -1207,6 +1245,16 @@ impl Engine {
                 _ => {}
             }
         }
+    }
+
+    /// 取走待投递的 AB 队列事件（对应上游 `QueueEvent` 流监听；FFI 轮询消费）。
+    pub fn take_queue_events(&self) -> Vec<engines::ab::QueueEvent> {
+        std::mem::take(
+            &mut *self
+                .ab_queue_events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// 设置全局同时下载数（对应上游设置 `maxConcurrentDownloads`，0 或负数表示不限）。
@@ -4721,6 +4769,15 @@ pub extern "C" fn qw_queue_list() -> *mut c_char {
         return queue_json_result(Err("未初始化".to_string()));
     };
     queue_json_result(Ok(json!({"queues": e.queues_json()})))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_queue_take_events() -> *mut c_char {
+    let Some(e) = engine() else {
+        return queue_json_result(Err("未初始化".to_string()));
+    };
+    let events: Vec<Value> = e.take_queue_events().iter().map(queue_event_json).collect();
+    queue_json_result(Ok(json!({"events": events})))
 }
 
 #[no_mangle]
@@ -9060,6 +9117,49 @@ mod tests {
         let night = queues.iter().find(|q| q["id"] == 11).unwrap();
         assert_eq!(night["queueItems"], json!([ids[3], ids[4], ids[1]]));
         assert_eq!(night["name"], "Night");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ab_queue_tick_events_are_buffered_and_drained() {
+        let root = std::env::temp_dir().join(format!("qwget-queues-events-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let now = engines::ab::current_local_time_snapshot();
+        {
+            let mut queues = eng.queues.lock().unwrap();
+            queues.get_queue_mut(0).unwrap().next_start_ms = Some(now.now_ms);
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let events = loop {
+            eng.tick_ab_queues();
+            let events = eng.take_queue_events();
+            if !events.is_empty() {
+                break events;
+            }
+            if Instant::now() >= deadline {
+                break Vec::new();
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            events.contains(&engines::ab::QueueEvent::OnQueueStartTimeReached {
+                queue_id: 0,
+                was_active: false,
+            })
+        );
+        let payload: Vec<Value> = events.iter().map(queue_event_json).collect();
+        assert!(payload
+            .iter()
+            .any(|event| event["type"] == "onQueueStartTimeReached"
+                && event["queueId"] == 0
+                && event["wasActive"] == false));
+        assert!(eng.take_queue_events().is_empty());
+        assert_eq!(eng.queues_json()[0]["isActive"], true);
+        drop(eng);
+        thread::sleep(Duration::from_millis(150));
         let _ = std::fs::remove_dir_all(&root);
     }
 
