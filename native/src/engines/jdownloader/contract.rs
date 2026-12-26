@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::account::{Account, AccountError, AccountInfo};
+use super::extraction_status::ExtractionStatus;
 use super::hash::{HashInfo, HashResult, HashType};
+use super::url_protection::UrlProtection;
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
 
@@ -45,6 +47,8 @@ const PROPERTY_PASSWORD_PROTECTED: &str = "PASSWORD_PROTECTED";
 const PROPERTY_MIRRORID: &str = "MID";
 /// 对应 `DownloadLink.RELATIVE_DOWNLOAD_FOLDER_PATH`。
 pub const RELATIVE_DOWNLOAD_FOLDER_PATH: &str = "subfolderbyplugin";
+/// 对应 `DownloadLink.PROPERTY_EXTRACTION_STATUS`。
+pub const PROPERTY_EXTRACTION_STATUS: &str = "EXTRACTION_STATUS";
 
 /// 对应 `@HostPlugin` 注解。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,6 +360,10 @@ pub struct DownloadLink {
     enabled: bool,
     /// 对应 `DownloadLink.lastAvailableStatusChange`。
     last_available_status_change: i64,
+    /// 对应 `DownloadLink.urlProtection`（默认 UNSET）。
+    url_protection: UrlProtection,
+    /// 对应 `DownloadLink.extractionStatus` 瞬态缓存。
+    extraction_status: Option<ExtractionStatus>,
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -403,6 +411,8 @@ impl DownloadLink {
             created: current_time_millis(),
             enabled: true,
             last_available_status_change: -1,
+            url_protection: UrlProtection::Unset,
+            extraction_status: None,
         }
     }
 
@@ -480,6 +490,72 @@ impl DownloadLink {
     /// 对应 `DownloadLink.getLastAvailableStatusChange()`。
     pub fn get_last_available_status_change(&self) -> i64 {
         self.last_available_status_change
+    }
+
+    /// 对应 `DownloadLink.setUrlProtection(UrlProtection)`：null 归一为 UNSET，相同值返回 false。
+    pub fn set_url_protection(&mut self, protection: Option<UrlProtection>) -> bool {
+        let protection = protection.unwrap_or(UrlProtection::Unset);
+        if protection == self.get_url_protection() {
+            return false;
+        }
+        self.url_protection = protection;
+        true
+    }
+
+    /// 对应 `DownloadLink.getUrlProtection()`。
+    pub fn get_url_protection(&self) -> UrlProtection {
+        self.url_protection
+    }
+
+    /// 对应 `DownloadLink.getExtractionStatus()`：瞬态缓存非空时直接返回（NA 视为 None）；
+    /// 缓存为空时读 `EXTRACTION_STATUS` 属性，解析失败/RUNNING/NA 都缓存为 NA 并返回 None。
+    pub fn get_extraction_status(&mut self) -> Option<ExtractionStatus> {
+        if let Some(status) = self.extraction_status {
+            return if status == ExtractionStatus::Na {
+                None
+            } else {
+                Some(status)
+            };
+        }
+        let Some(value) = self.get_string_property(PROPERTY_EXTRACTION_STATUS, None) else {
+            self.extraction_status = Some(ExtractionStatus::Na);
+            return None;
+        };
+        let parsed = ExtractionStatus::from_name(&value);
+        match parsed {
+            Some(status)
+                if status != ExtractionStatus::Na && status != ExtractionStatus::Running =>
+            {
+                self.extraction_status = Some(status);
+                Some(status)
+            }
+            _ => {
+                self.extraction_status = Some(ExtractionStatus::Na);
+                None
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.setExtractionStatus(ExtractionStatus)`：相同值直接返回 false；
+    /// null/NA 清空属性并删除属性键，其余写入枚举名。返回状态是否变化。
+    pub fn set_extraction_status(&mut self, new_status: Option<ExtractionStatus>) -> bool {
+        let old = self.extraction_status;
+        if old == new_status {
+            return false;
+        }
+        self.extraction_status = new_status;
+        match new_status.filter(|status| *status != ExtractionStatus::Na) {
+            None => {
+                self.remove_property(PROPERTY_EXTRACTION_STATUS);
+            }
+            Some(status) => {
+                self.set_property(
+                    PROPERTY_EXTRACTION_STATUS,
+                    PropertyValue::Str(status.as_str().to_string()),
+                );
+            }
+        }
+        true
     }
 
     /// 对应 `DownloadLink.setRelativeDownloadFolderPath` / `getRelativeDownloadFolderPath`。
@@ -2956,6 +3032,72 @@ mod tests {
         link.set_plugin_pattern_matcher(None, None);
         assert_eq!(link.get_plugin_pattern_matcher(), "");
         assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
+    }
+
+    #[test]
+    fn url_protection_and_extraction_status_state_machine_matches_upstream() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(link.get_url_protection(), UrlProtection::Unset);
+        assert!(!link.set_url_protection(None));
+        assert!(link.set_url_protection(Some(UrlProtection::ProtectedContainer)));
+        assert_eq!(link.get_url_protection(), UrlProtection::ProtectedContainer);
+        assert!(!link.set_url_protection(Some(UrlProtection::ProtectedContainer)));
+        UrlProtection::ProtectedDecrypter.set_to_one(&mut link);
+        assert_eq!(link.get_url_protection(), UrlProtection::ProtectedDecrypter);
+        assert!(link.set_url_protection(None));
+        assert_eq!(link.get_url_protection(), UrlProtection::Unset);
+        assert!(!link.set_url_protection(None));
+
+        assert_eq!(link.get_extraction_status(), None);
+        // 缓存为 NA 后直接返回 None，不覆盖字段行为与上游一致。
+        link.set_property(
+            PROPERTY_EXTRACTION_STATUS,
+            PropertyValue::Str("IDLE".to_string()),
+        );
+        assert_eq!(link.get_extraction_status(), None);
+        let mut fresh =
+            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        fresh.set_property(
+            PROPERTY_EXTRACTION_STATUS,
+            PropertyValue::Str("ERROR_CRC".to_string()),
+        );
+        assert_eq!(
+            fresh.get_extraction_status(),
+            Some(ExtractionStatus::ErrorCrc)
+        );
+        let mut running =
+            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        running.set_property(
+            PROPERTY_EXTRACTION_STATUS,
+            PropertyValue::Str("RUNNING".to_string()),
+        );
+        assert_eq!(running.get_extraction_status(), None);
+        // getExtractionStatus 已把 RUNNING 缓存成 NA，因此再 set NA 视为相同值直接返回。
+        assert!(!running.set_extraction_status(Some(ExtractionStatus::Na)));
+        assert_eq!(
+            running.get_property(PROPERTY_EXTRACTION_STATUS),
+            Some(&PropertyValue::Str("RUNNING".to_string()))
+        );
+        assert!(running.set_extraction_status(Some(ExtractionStatus::Successful)));
+        assert_eq!(
+            running.get_property(PROPERTY_EXTRACTION_STATUS),
+            Some(&PropertyValue::Str("SUCCESSFUL".to_string()))
+        );
+        assert!(running.set_extraction_status(None));
+        assert_eq!(running.get_property(PROPERTY_EXTRACTION_STATUS), None);
+        assert!(!running.set_extraction_status(None));
+        // 未读取缓存时直接 set NA：删除已有属性。
+        let mut na = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        na.set_property(
+            PROPERTY_EXTRACTION_STATUS,
+            PropertyValue::Str("IDLE".to_string()),
+        );
+        assert!(na.set_extraction_status(Some(ExtractionStatus::Na)));
+        assert_eq!(na.get_property(PROPERTY_EXTRACTION_STATUS), None);
+        assert_eq!(
+            ExtractionStatus::from_name("ERRROR_FILE_NOT_FOUND"),
+            Some(ExtractionStatus::ErrRorFileNotFound)
+        );
     }
 
     #[test]

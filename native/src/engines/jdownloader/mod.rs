@@ -19,6 +19,7 @@ pub mod contract;
 pub mod direct_http;
 pub mod download;
 pub mod download_executor;
+pub mod extraction_status;
 pub mod filetype;
 pub mod hash;
 pub mod headers;
@@ -34,6 +35,7 @@ pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
 pub mod size_formatter;
+pub mod url_protection;
 
 pub use account::{
     get_list_of_cookie_storables, get_list_of_cookie_storables_without_anti_ddos,
@@ -66,6 +68,7 @@ pub use account_settings::{
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
+pub use extraction_status::ExtractionStatus;
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
     LinknamePatterns,
@@ -78,6 +81,7 @@ pub use size_formatter::{
     format_bytes, get_best_unit, get_bigger_unit, get_size, get_size_with_kibi,
     get_size_with_options, get_smaller_unit, SizeUnit,
 };
+pub use url_protection::UrlProtection;
 
 pub use contract::{
     current_time_millis, link_status, looks_like_valid_email_address, AccountExceptionKind,
