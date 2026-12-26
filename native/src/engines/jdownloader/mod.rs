@@ -51,7 +51,7 @@ pub use account_controller::{
     check_account_up_or_downgrade, java_url_encode, reset_account_info_for_update,
     update_account_info_precheck, AccountController, AccountControllerEvent,
     AccountControllerEventType, AccountPlugin, AccountPluginFactory, AccountUpOrDowngrade,
-    AccountUpdatePrecheck, LAST_KNOWN_ACCOUNT_TYPE_PROPERTY,
+    AccountUpdatePrecheck, HostPluginAccount, LAST_KNOWN_ACCOUNT_TYPE_PROPERTY,
     LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY, MINIMUM_EXTEND_TIME_MS,
 };
 pub use account_data::{json_to_property_value, property_value_to_json, AccountData};

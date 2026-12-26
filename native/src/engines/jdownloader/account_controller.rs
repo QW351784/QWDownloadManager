@@ -21,7 +21,7 @@ use super::account::{
 use super::account_checker::{is_account_checker_thread, AccountCheckJob, AccountChecker};
 use super::account_data::AccountData;
 use super::account_settings::AccountSettings;
-use super::contract::{HostPlugin, PropertyValue};
+use super::contract::{AccountExceptionKind, HostPlugin, PropertyValue};
 use super::plugin_finder::PluginFinder;
 
 pub const LAST_KNOWN_ACCOUNT_TYPE_PROPERTY: &str = "lastKnownAccountType";
@@ -197,6 +197,83 @@ pub trait AccountPlugin {
             now_ms,
         );
         account.get_account_info().cloned()
+    }
+
+    /// 兼容 `PluginForHost.handleAccountException` 的类型化异常入口；默认把异常映射成
+    /// 旧字符串入口，保留既有 `AccountPlugin` 实现行为，由 `HostPluginAccount` 覆盖。
+    fn handle_account_exception_with_kind(
+        &mut self,
+        account: &mut Account,
+        exception: &AccountExceptionKind,
+        now_ms: i64,
+    ) -> Option<AccountInfo> {
+        let message = match exception {
+            AccountExceptionKind::Plugin { message, .. }
+            | AccountExceptionKind::Other { message } => message.clone().unwrap_or_default(),
+            AccountExceptionKind::NoGateway => "No gateway available".to_string(),
+            AccountExceptionKind::NullPointer => "Plugin defect".to_string(),
+            AccountExceptionKind::Offline => "No Internet Connection".to_string(),
+            AccountExceptionKind::DnsIssues => "DNS issues".to_string(),
+        };
+        self.handle_account_exception(account, &message, now_ms)
+    }
+}
+
+/// 把 `PluginForHost` 风格的 `HostPlugin` 适配成 `AccountController::update_account_info`
+/// 需要的 `AccountPlugin`：账号检查逻辑、挑战状态钩子与 `handleAccountException` 全部委托
+/// 给宿主插件 trait，避免两套异常状态机分叉。
+pub struct HostPluginAccount<'a> {
+    plugin: &'a mut dyn HostPlugin,
+}
+
+impl<'a> HostPluginAccount<'a> {
+    pub fn new(plugin: &'a mut dyn HostPlugin) -> Self {
+        Self { plugin }
+    }
+}
+
+impl AccountPlugin for HostPluginAccount<'_> {
+    fn validate_logins(&mut self, account: &mut Account) -> Result<(), String> {
+        self.plugin.validate_logins(account)
+    }
+
+    fn fetch_account_info(&mut self, account: &mut Account) -> Result<Option<AccountInfo>, String> {
+        self.plugin.fetch_account_info(account)
+    }
+
+    fn validate_last_challenge_response(&mut self, _account: &mut Account) {
+        self.plugin.validate_last_challenge_response();
+    }
+
+    fn invalidate_last_challenge_response(&mut self, _account: &mut Account) {
+        self.plugin.invalidate_last_challenge_response();
+    }
+
+    fn handle_account_exception(
+        &mut self,
+        account: &mut Account,
+        message: &str,
+        now_ms: i64,
+    ) -> Option<AccountInfo> {
+        Some(self.plugin.handle_account_exception(
+            account,
+            &AccountExceptionKind::Other {
+                message: Some(message.to_string()),
+            },
+            now_ms,
+        ))
+    }
+
+    fn handle_account_exception_with_kind(
+        &mut self,
+        account: &mut Account,
+        exception: &AccountExceptionKind,
+        now_ms: i64,
+    ) -> Option<AccountInfo> {
+        Some(
+            self.plugin
+                .handle_account_exception(account, exception, now_ms),
+        )
     }
 }
 
@@ -911,6 +988,19 @@ impl AccountController {
         self.run_account_plugin_update(account_id, now_ms, plugin, error_before)
     }
 
+    /// 对应 `PluginForHost`/`HostPlugin` 直接作为账号检查插件调用：内部经
+    /// `HostPluginAccount` 适配到 `update_account_info` 状态机，异常处理走宿主插件实现。
+    pub fn update_account_info_with_host_plugin(
+        &mut self,
+        account_id: u64,
+        force_update: bool,
+        now_ms: i64,
+        plugin: &mut dyn HostPlugin,
+    ) -> Option<AccountInfo> {
+        let mut account_plugin = HostPluginAccount::new(plugin);
+        self.update_account_info(account_id, force_update, now_ms, &mut account_plugin)
+    }
+
     /// 对应完整上游 `updateAccountInfo` 中 `getLazyP().newInstance(cl)` 的插件实例化分支：
     /// 实例为 null 或实例化抛异常时写 `PLUGIN_ERROR`（异常分支写异常文本）、走 finally 收尾并返回 None。
     pub fn update_account_info_with_factory(
@@ -1040,7 +1130,13 @@ impl AccountController {
             Err(message) => {
                 // 上游 validateLogins/fetchAccountInfo 的 finally 仍写入 updateTime。
                 account.set_update_time(now_ms);
-                returned = Some(plugin.handle_account_exception(account, &message, now_ms));
+                returned = Some(plugin.handle_account_exception_with_kind(
+                    account,
+                    &AccountExceptionKind::Other {
+                        message: Some(message),
+                    },
+                    now_ms,
+                ));
             }
         }
         // 对应插件最内层 finally 的 invalidateLastChallengeResponse（clean/logger close 无状态）。
@@ -2685,5 +2781,100 @@ mod tests {
             controller.get_valid_accounts_for_plugin(&plugin, now).len(),
             1
         );
+    }
+
+    struct AdapterHostPlugin {
+        base: ControllerTestHostPlugin,
+        fail_message: Option<String>,
+        validated: usize,
+        invalidated: usize,
+    }
+
+    impl crate::engines::jdownloader::contract::HostPlugin for AdapterHostPlugin {
+        fn descriptor(&self) -> &crate::engines::jdownloader::contract::HostPluginDescriptor {
+            self.base.descriptor()
+        }
+
+        fn validate_logins(&self, _account: &Account) -> Result<(), String> {
+            match &self.fail_message {
+                Some(message) => Err(message.clone()),
+                None => Ok(()),
+            }
+        }
+
+        fn validate_last_challenge_response(&mut self) {
+            self.validated += 1;
+        }
+
+        fn invalidate_last_challenge_response(&mut self) {
+            self.invalidated += 1;
+        }
+
+        fn request_file_information(
+            &self,
+            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
+        ) -> Result<
+            crate::engines::jdownloader::contract::AvailableStatus,
+            crate::engines::jdownloader::contract::PluginException,
+        > {
+            Ok(crate::engines::jdownloader::contract::AvailableStatus::True)
+        }
+
+        fn handle_free(
+            &self,
+            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
+        ) -> Result<(), crate::engines::jdownloader::contract::PluginException> {
+            Ok(())
+        }
+
+        fn reset_download_link(
+            &mut self,
+            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
+        ) {
+        }
+    }
+
+    #[test]
+    fn host_plugin_adapter_runs_account_check_hooks_and_exception_mapping() {
+        let now = 3_000_000_000_000i64;
+        let mut controller = AccountController::new();
+        let id = controller.add_account(account_with_host("u", "p", "example.com"), true);
+
+        // 成功路径：默认 fetch_account_info 生成空 AccountInfo、标有效并调用挑战钩子。
+        let mut plugin = AdapterHostPlugin {
+            base: ControllerTestHostPlugin::new("example.com", &["example.com"]),
+            fail_message: None,
+            validated: 0,
+            invalidated: 0,
+        };
+        let info = controller
+            .update_account_info_with_host_plugin(id, true, now, &mut plugin)
+            .expect("account info");
+        assert_eq!(info.get_traffic_left(), 0);
+        assert_eq!(plugin.validated, 1);
+        assert_eq!(plugin.invalidated, 1);
+        {
+            let account = controller.get_account(id).unwrap();
+            assert!(account.is_valid());
+            assert_eq!(account.get_error(), None);
+            assert_eq!(account.last_update_time(), now);
+            assert!(!account.is_checking());
+        }
+
+        // 失败路径：走 HostPlugin.handle_account_exception(Other) → TempDisabled 1 小时。
+        let mut plugin = AdapterHostPlugin {
+            base: ControllerTestHostPlugin::new("example.com", &["example.com"]),
+            fail_message: Some("login failed".to_string()),
+            validated: 0,
+            invalidated: 0,
+        };
+        controller.update_account_info_with_host_plugin(id, true, now, &mut plugin);
+        let account = controller.get_account(id).unwrap();
+        assert_eq!(account.get_error(), Some(AccountError::TempDisabled));
+        assert_eq!(account.get_error_string(), Some("login failed"));
+        assert_eq!(account.get_tmp_disabled_timeout(), now + 60 * 60 * 1000);
+        assert_eq!(account.last_update_time(), now);
+        assert_eq!(plugin.invalidated, 1);
+        assert!(!account.is_checking());
     }
 }

@@ -1541,6 +1541,13 @@ pub trait HostPlugin {
         Ok(())
     }
 
+    /// 对应 `PluginForHost.fetchAccountInfo(Account)` 默认实现：空 AccountInfo 并把账号标为有效。
+    fn fetch_account_info(&mut self, account: &mut Account) -> Result<Option<AccountInfo>, String> {
+        let info = AccountInfo::new();
+        account.set_valid(true, current_time_millis());
+        Ok(Some(info))
+    }
+
     /// 对应验证码挑战状态钩子（PluginForHost/Plugin 的默认空实现）。
     fn validate_last_challenge_response(&mut self) {}
 
