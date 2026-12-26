@@ -1715,6 +1715,22 @@ impl DownloadLink {
         self.host = host.into().to_lowercase();
     }
 
+    /// 对应 `DownloadLink.getServiceHost(boolean)`：绑定默认插件时优先
+    /// `PluginForHost.getHost(this, null, includeSubdomain)`，插件返回 null（Rust 侧空串）时回退链接 host。
+    pub fn get_service_host(
+        &self,
+        plugin: Option<&dyn HostPlugin>,
+        include_subdomain: bool,
+    ) -> String {
+        if let Some(plugin) = plugin {
+            let ret = plugin.get_host(self, None, include_subdomain);
+            if !ret.is_empty() {
+                return ret;
+            }
+        }
+        self.get_host().to_string()
+    }
+
     pub fn get_default_plugin_host(&self) -> Option<&str> {
         self.default_plugin_host.as_deref()
     }
@@ -2790,6 +2806,23 @@ pub trait HostPlugin {
         link.get_plugin_pattern_matcher().to_string()
     }
 
+    /// 对应 `PluginForHost.buildAccountCheckDownloadLink(Account)`：
+    /// 名称 `Account (<user>)@<account.hoster>`、pattern/URL `https://<account.hoster>`、host 为插件 host。
+    fn build_account_check_download_link(&self, account: &AccountView) -> DownloadLink {
+        let user = account.username.as_str();
+        let hoster = account.hoster.as_str();
+        DownloadLink::new(
+            format!("Account ({user})@{hoster}"),
+            format!("https://{hoster}"),
+            self.host(),
+        )
+    }
+
+    /// 对应 `PluginForHost.calculateAdditionalRequiredDiskSpace(DownloadLink)`：默认 0。
+    fn calculate_additional_required_disk_space(&self, _link: &DownloadLink) -> i64 {
+        0
+    }
+
     /// 对应 `PluginForHost.buildContainerDownloadURL(DownloadLink, PluginForHost)`：
     /// contentUrl 优先，缺失时退回 pluginPatternMatcher。
     fn build_container_download_url(
@@ -3130,6 +3163,11 @@ pub trait HostPlugin {
 
     fn is_proxy_rotation_enabled(&self, premium_download: bool) -> bool {
         !premium_download
+    }
+
+    /// 对应 `PluginForHost.isProxyRotationEnabledForLinkChecker()`：默认开启。
+    fn is_proxy_rotation_enabled_for_link_checker(&self) -> bool {
+        true
     }
 
     fn supports_update_download_link(&self, link: Option<&DownloadLink>) -> bool {
@@ -5526,5 +5564,67 @@ mod tests {
             ),
             EnoughTrafficOutcome::WaitForTraffic { required: 10_000 }
         );
+    }
+    #[test]
+    fn account_check_link_and_service_host_helpers_match_upstream() {
+        let plugin = dummy();
+        let account = AccountView::new("Dummy.example", "alice").with_account_type("PREMIUM");
+        let link = plugin.build_account_check_download_link(&account);
+        assert_eq!(link.get_name(), "Account (alice)@Dummy.example");
+        assert_eq!(link.get_plugin_pattern_matcher(), "https://Dummy.example");
+        assert_eq!(link.get_host(), "Dummy");
+        assert!(link.is_enabled());
+
+        let empty_user = AccountView::new("dummy.example", "");
+        assert_eq!(
+            plugin
+                .build_account_check_download_link(&empty_user)
+                .get_name(),
+            "Account ()@dummy.example"
+        );
+
+        let mut link = DownloadLink::new("file.bin", "https://cdn.example/file.bin", "cdn.example");
+        assert_eq!(link.get_service_host(None, true), "cdn.example");
+        link.set_host("LinkHost.example");
+        assert_eq!(link.get_service_host(Some(&plugin), true), "Dummy");
+
+        struct ServiceHostPlugin(DummyPlugin);
+        impl HostPlugin for ServiceHostPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.0.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn get_host(
+                &self,
+                _link: &DownloadLink,
+                _account: Option<&AccountView>,
+                include_subdomain: bool,
+            ) -> String {
+                if include_subdomain {
+                    "media.example".to_string()
+                } else {
+                    String::new()
+                }
+            }
+            fn calculate_additional_required_disk_space(&self, link: &DownloadLink) -> i64 {
+                link.get_known_download_size().max(0)
+            }
+        }
+        let service = ServiceHostPlugin(dummy());
+        let link = DownloadLink::new("file.bin", "https://cdn.example/file.bin", "Example");
+        assert_eq!(link.get_service_host(Some(&service), true), "media.example");
+        assert_eq!(link.get_service_host(Some(&service), false), "Example");
+        assert_eq!(service.calculate_additional_required_disk_space(&link), 0);
+        assert_eq!(plugin.calculate_additional_required_disk_space(&link), 0);
+        assert!(plugin.is_proxy_rotation_enabled_for_link_checker());
     }
 }
