@@ -852,6 +852,64 @@ impl Account {
         None
     }
 
+    /// 对应 `Account.loadUserCookies()`：用户把 Cookie JSON 填在密码栏时解析为 Cookie 列表。
+    /// 支持浏览器扩展导出的数组对象（`key`/`name`、`value`、`domain`、`path`、`expires`/
+    /// `expirationDate`、`hostOnly`）；无法解析或空数组返回 `None`。
+    pub fn load_user_cookies(&self) -> Option<Vec<CookieStorable>> {
+        let raw = self.pass.as_deref()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let items = value.as_array()?;
+        let mut cookies = Vec::new();
+        for item in items {
+            let object = item.as_object()?;
+            let key = object
+                .get("key")
+                .or_else(|| object.get("name"))
+                .and_then(serde_json::Value::as_str)?;
+            let value = object.get("value").and_then(serde_json::Value::as_str)?;
+            if key.is_empty() {
+                continue;
+            }
+            let expires = object
+                .get("expires")
+                .or_else(|| object.get("expirationDate"))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|seconds| *seconds > 0.0)
+                .map(|seconds| (seconds * 1000.0) as i64);
+            let host_only = object
+                .get("hostOnly")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            cookies.push(CookieStorable {
+                key: key.to_string(),
+                value: value.to_string(),
+                domain: object
+                    .get("domain")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                path: object
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                expires,
+                host_only,
+            });
+        }
+        if cookies.is_empty() {
+            None
+        } else {
+            Some(cookies)
+        }
+    }
+
+    /// 对应 `Account.loadUserCookies() != null`：密码栏是否提供了可用 Cookie。
+    pub fn has_user_cookies(&self) -> bool {
+        self.load_user_cookies().is_some()
+    }
+
     pub fn get_tmp_disabled_timeout(&self) -> i64 {
         self.tmp_disabled_timeout.max(-1)
     }
@@ -2010,5 +2068,32 @@ mod tests {
         info.set_multi_host_support(Some(Vec::new()));
         assert!(info.get_multi_host_support2().is_none());
         assert!(info.get_multihost_supported_host("rapidgator").is_none());
+    }
+
+    #[test]
+    fn load_user_cookies_parses_browser_export_and_rejects_invalid() {
+        let mut account = Account::new(
+            "user",
+            r#"[{"name":"sid","value":"v1","domain":".example.com","path":"/","hostOnly":false,"expirationDate":4102444800.0},{"key":"k2","value":"v2"}]"#,
+        );
+        let cookies = account.load_user_cookies().unwrap();
+        assert_eq!(cookies.len(), 2);
+        assert_eq!(cookies[0].key, "sid");
+        assert_eq!(cookies[0].value, "v1");
+        assert_eq!(cookies[0].domain.as_deref(), Some(".example.com"));
+        assert_eq!(cookies[0].path.as_deref(), Some("/"));
+        assert_eq!(cookies[0].expires, Some(4_102_444_800_000));
+        assert!(cookies[1].key == "k2" && cookies[1].expires.is_none());
+        assert!(account.has_user_cookies());
+
+        account.set_pass(Some("plain-password"), false);
+        assert!(account.load_user_cookies().is_none());
+        assert!(!account.has_user_cookies());
+        account.set_pass(Some("[]"), false);
+        assert!(account.load_user_cookies().is_none());
+        account.set_pass(Some(r#"[{"value":"missing-key"}]"#), false);
+        assert!(account.load_user_cookies().is_none());
+        account.set_pass(None, false);
+        assert!(account.load_user_cookies().is_none());
     }
 }

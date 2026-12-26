@@ -73,9 +73,10 @@ pub use size_formatter::{
 };
 
 pub use contract::{
-    current_time_millis, link_status, AccountView, AvailableStatus, DownloadLink, Feature,
-    HostPlugin, HostPluginDescriptor, HostPluginRegistry, LinkStatus, PluginException,
-    PropertyValue, HOST_PLUGIN_INTERFACE_VERSION, PROPERTY_LINKDUPEID, PROPERTY_ORG_LINK_ID,
+    current_time_millis, link_status, looks_like_valid_email_address, AccountView, AvailableStatus,
+    DownloadLink, Feature, HostPlugin, HostPluginDescriptor, HostPluginRegistry, LinkStatus,
+    PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION, PROPERTY_LINKDUPEID,
+    PROPERTY_ORG_LINK_ID,
 };
 pub use direct_http::{
     current_nano_time, DigestAlgorithm, DigestChallenge, DirectHttp, PreprocessResult,

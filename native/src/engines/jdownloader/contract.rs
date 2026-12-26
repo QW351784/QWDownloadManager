@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::account::Account;
 use super::hash::{HashInfo, HashResult, HashType};
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
@@ -692,6 +693,19 @@ impl AccountView {
 }
 
 /// 对应 `PluginForHost` 的插件契约与默认实现；仅保留下载调度相关语义。
+fn valid_email_address_regex() -> &'static regex::Regex {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r"\A[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\z")
+            .expect("valid email validation regex")
+    })
+}
+
+/// 对应 `PluginForHost.looksLikeValidEmailAddress(String)` 的全串正则匹配。
+pub fn looks_like_valid_email_address(value: Option<&str>) -> bool {
+    value.is_some_and(|value| valid_email_address_regex().is_match(value))
+}
+
 pub trait HostPlugin {
     fn descriptor(&self) -> &HostPluginDescriptor;
 
@@ -1026,6 +1040,34 @@ pub trait HostPlugin {
 
     fn get_mirror_id(&self, _link: &DownloadLink) -> Option<String> {
         None
+    }
+
+    /// 对应 `PluginForHost.looksLikeValidAPIKey(String)`：API key 登录插件覆盖，默认 false。
+    fn looks_like_valid_api_key(&self, _value: Option<&str>) -> bool {
+        false
+    }
+
+    /// 对应 `PluginForHost.validateLogins(Account)`：仅离线预校验凭据格式/Cookie，不发请求。
+    fn validate_logins(&self, account: &Account) -> Result<(), String> {
+        if self.has_feature(Feature::UsernameIsEmail)
+            && !looks_like_valid_email_address(account.get_user())
+        {
+            return Err("输入不是有效的邮箱地址".to_string());
+        }
+        if self.has_feature(Feature::CookieLoginOnly) {
+            if !account.has_user_cookies() {
+                return Err("必须提供登录 Cookie".to_string());
+            }
+        } else if !self.has_feature(Feature::CookieLoginOptional) {
+            if account.has_user_cookies() {
+                return Err("该插件不支持 Cookie 登录".to_string());
+            }
+        } else if self.has_feature(Feature::ApiKeyLogin)
+            && !self.looks_like_valid_api_key(account.get_pass().as_deref())
+        {
+            return Err("API Key 无效".to_string());
+        }
+        Ok(())
     }
 
     fn has_captcha(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
@@ -1587,5 +1629,101 @@ mod tests {
             base.get_plugin_container_url(&raw).as_deref(),
             Some("https://k")
         );
+    }
+
+    #[test]
+    fn email_validator_matches_upstream_whole_string_pattern() {
+        for valid in [
+            "a@b.co",
+            "first.last+tag_1%x-y@sub-domain.example.com",
+            "A@B.CC",
+            // 上游正则允许域名段出现连续点。
+            "a@b..com",
+        ] {
+            assert!(looks_like_valid_email_address(Some(valid)), "{valid}");
+        }
+        for invalid in [
+            "",
+            "a@b.c",
+            "a@b",
+            "a b@example.com",
+            "a@b.com\n",
+            "@b.com",
+            "a@@b.com",
+        ] {
+            assert!(!looks_like_valid_email_address(Some(invalid)), "{invalid}");
+        }
+        assert!(!looks_like_valid_email_address(None));
+    }
+
+    #[test]
+    fn validate_logins_checks_email_cookie_and_api_key_features() {
+        struct FeaturePlugin {
+            base: DummyPlugin,
+            features: Vec<Feature>,
+            api_key_ok: bool,
+        }
+        impl HostPlugin for FeaturePlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.base.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn has_feature(&self, feature: Feature) -> bool {
+                self.features.contains(&feature)
+            }
+            fn looks_like_valid_api_key(&self, value: Option<&str>) -> bool {
+                self.api_key_ok && value == Some("KEY-123")
+            }
+        }
+        let make = |features: Vec<Feature>, api_key_ok: bool| FeaturePlugin {
+            base: dummy(),
+            features,
+            api_key_ok,
+        };
+
+        let account = Account::new("user", "pass");
+        assert!(make(vec![], true).validate_logins(&account).is_ok());
+
+        let email_only = make(vec![Feature::UsernameIsEmail], true);
+        assert!(email_only.validate_logins(&account).is_err());
+        let email_account = Account::new("user@example.com", "pass");
+        assert!(email_only.validate_logins(&email_account).is_ok());
+
+        let cookie_only = make(vec![Feature::CookieLoginOnly], true);
+        assert!(cookie_only.validate_logins(&account).is_err());
+        let cookie_account = Account::new(
+            "user",
+            r#"[{"name":"sid","value":"1","domain":".example.com","path":"/","hostOnly":false}]"#,
+        );
+        assert!(cookie_account.has_user_cookies());
+        assert!(cookie_only.validate_logins(&cookie_account).is_ok());
+
+        // 未声明 COOKIE_LOGIN_ONLY/OPTIONAL 时，带 Cookie 的密码被拒绝。
+        let plain = make(vec![], true);
+        assert!(plain.validate_logins(&cookie_account).is_err());
+
+        // COOKIE_LOGIN_OPTIONAL 之后才会进入 API_KEY_LOGIN 的 else-if 分支。
+        let api_plugin = make(
+            vec![Feature::CookieLoginOptional, Feature::ApiKeyLogin],
+            true,
+        );
+        let bad_key = Account::new("user", "bad");
+        assert!(api_plugin.validate_logins(&bad_key).is_err());
+        let good_key = Account::new("user", "KEY-123");
+        assert!(api_plugin.validate_logins(&good_key).is_ok());
+
+        // 顺序细节：COOKIE_LOGIN_OPTIONAL=false 且同时声明 API_KEY_LOGIN 时，
+        // 上游走 CookieUnsupported 分支，不会校验 API key。
+        let no_optional = make(vec![Feature::ApiKeyLogin], false);
+        assert!(no_optional.validate_logins(&good_key).is_ok());
     }
 }

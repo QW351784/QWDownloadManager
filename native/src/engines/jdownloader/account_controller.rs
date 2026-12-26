@@ -169,7 +169,12 @@ pub fn check_account_up_or_downgrade(
 pub trait AccountPlugin {
     fn validate_logins(&mut self, account: &mut Account) -> Result<(), String>;
 
-    fn fetch_account_info(&mut self, account: &mut Account) -> Result<Option<AccountInfo>, String>;
+    /// 对应 `PluginForHost.fetchAccountInfo(Account)` 默认实现：空 AccountInfo 并把账号标为有效。
+    fn fetch_account_info(&mut self, account: &mut Account) -> Result<Option<AccountInfo>, String> {
+        let info = AccountInfo::new();
+        account.set_valid(true, super::account::current_time_millis());
+        Ok(Some(info))
+    }
 
     /// 对应 `plugin.validateLastChallengeResponse()`：默认无操作。
     fn validate_last_challenge_response(&mut self, _account: &mut Account) {}
