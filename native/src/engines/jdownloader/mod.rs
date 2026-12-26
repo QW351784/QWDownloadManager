@@ -24,9 +24,11 @@ pub mod download_executor;
 pub mod download_link_downloadable;
 pub mod extraction_status;
 pub mod ffmpeg;
+pub mod ffmpeg_meta_data;
 pub mod ffmpeg_runner;
 pub mod ffmpeg_setup;
 pub mod ffprobe;
+pub mod file_bytes_cache;
 pub mod filetype;
 pub mod final_link_state;
 pub mod formatter;
@@ -106,6 +108,7 @@ pub use ffmpeg::{
     DEFAULT_DEMUX_GENERIC_COMMAND, DEFAULT_MUX_TO_MKV_COMMAND, DEFAULT_MUX_TO_MP4_COMMAND,
     DEFAULT_MUX_TO_WEBM_COMMAND, WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256,
 };
+pub use ffmpeg_meta_data::{FfmpegMetaData, FfmpegMetaDataEntry, FfmpegMetaDataKey};
 pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, SystemFfmpegRunner};
 pub use ffmpeg_setup::{
     default_binary_path, default_binary_path_in, default_ffmpeg_binary_path,
@@ -119,6 +122,7 @@ pub use ffprobe::{
     FfprobeStreamTags, FfprobeTags, FFPROBE_ANALYZEDURATION_US, FFPROBE_LOGLEVEL,
     WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256,
 };
+pub use file_bytes_cache::{FileBytesCache, FileBytesCacheFlusher};
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
 pub use history_entry::{
