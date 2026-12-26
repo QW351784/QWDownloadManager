@@ -1,5 +1,5 @@
 //! 逐行移植自 AppWork Utilities `org.appwork.utils.formatter.SizeFormatter` 中
-//! `Unit`/`getSmallerUnit`/`getBiggerUnit`/`getBestUnit`/`getSize` 部分。
+//! `Unit`/`getSmallerUnit`/`getBiggerUnit`/`getBestUnit`/`formatBytes`/`getSize` 部分。
 //! AppWork Utilities Copyright (c) 2009-2015 AppWork GmbH；非商业用途按 AGPL-3.0 使用，
 //! 本项目按 AGPL-3.0-or-later 兼容移植（保留上游版权与许可声明）。
 
@@ -181,6 +181,73 @@ pub fn get_size_with_options(string: &str, kibi: bool, allow_negative: bool) -> 
     }
 }
 
+/// 给整数部分插入千位分隔符（对应 NumberFormat 默认 grouping）。
+fn group_integer_digits(digits: &str) -> String {
+    let (sign, body) = if let Some(rest) = digits.strip_prefix('-') {
+        ("-", rest)
+    } else {
+        ("", digits)
+    };
+    let mut grouped = String::with_capacity(body.len() + body.len() / 3);
+    let first_group = match body.len() % 3 {
+        0 => 3,
+        rest => rest,
+    };
+    for (index, ch) in body.chars().enumerate() {
+        if index >= first_group && (index - first_group) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    format!("{sign}{grouped}")
+}
+
+/// 对应 `NumberFormat.getInstance().format(long)`。
+fn format_java_long(value: i64) -> String {
+    group_integer_digits(&value.to_string())
+}
+
+/// 对应 `NumberFormat.getInstance().format(double)` 默认 en 风格：最多 3 位小数，
+/// 去掉尾随 0 与小数点，整数部分按 3 位分组。
+fn format_java_double(value: f64) -> String {
+    let raw = format!("{value:.3}");
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    if let Some((integer, fraction)) = trimmed.split_once('.') {
+        format!("{}.{}", group_integer_digits(integer), fraction)
+    } else {
+        group_integer_digits(trimmed)
+    }
+}
+
+/// 对应 `SizeFormatter.formatBytes(long)`：默认 `NumberFormat` 与 `_AWU` 英文单位
+/// （TB/GB/MB/KB/B，按 1024 进制选择，单位文案沿用上游 "TB/GB/MB/KB"）。
+pub fn format_bytes(file_size: i64) -> String {
+    let abs = file_size.wrapping_abs();
+    if abs >= SizeUnit::TB.get_bytes_1024() {
+        format!(
+            "{} TB",
+            format_java_double(file_size as f64 / SizeUnit::TB.get_bytes_1024() as f64)
+        )
+    } else if abs >= SizeUnit::GB.get_bytes_1024() {
+        format!(
+            "{} GB",
+            format_java_double(file_size as f64 / SizeUnit::GB.get_bytes_1024() as f64)
+        )
+    } else if abs >= SizeUnit::MB.get_bytes_1024() {
+        format!(
+            "{} MB",
+            format_java_double(file_size as f64 / SizeUnit::MB.get_bytes_1024() as f64)
+        )
+    } else if abs >= SizeUnit::KB.get_bytes_1024() {
+        format!(
+            "{} KB",
+            format_java_double(file_size as f64 / SizeUnit::KB.get_bytes_1024() as f64)
+        )
+    } else {
+        format!("{} B", format_java_long(file_size))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +305,20 @@ mod tests {
         // 无数字返回 -1。
         assert_eq!(get_size("unknown"), -1);
         assert_eq!(get_size(""), -1);
+    }
+
+    #[test]
+    fn format_bytes_matches_java_number_format_and_binary_units() {
+        assert_eq!(format_bytes(-1), "-1 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1024), "1 KB");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(1_048_576), "1 MB");
+        assert_eq!(format_bytes(1_610_612_736), "1.5 GB");
+        assert_eq!(format_bytes(1_099_511_627_776), "1 TB");
+        assert_eq!(format_bytes(123_456_789), "117.738 MB");
+        assert_eq!(format_bytes(1234), "1.205 KB");
+        assert_eq!(format_bytes(-1024), "-1 KB");
+        assert_eq!(format_bytes(i64::MIN), "-9,223,372,036,854,775,808 B");
     }
 }

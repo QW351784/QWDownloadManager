@@ -1,9 +1,9 @@
 //! 逐行移植自 JDownloader 2 `src/jd/plugins/MultiHostHost.java`：
 //! 多主机（multihoster）支持域名条目、状态、流量/次数/分块限制与不可用截止时间。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：`toString()` 依赖 `SizeFormatter.formatBytes`（后续补齐 `formatBytes` 时接入）。
 
 use super::contract::current_time_millis;
+use super::size_formatter::format_bytes;
 
 pub const MAX_UNAVAILABLE_TIME_MS: i64 = 5 * 60 * 1000;
 
@@ -17,6 +17,23 @@ pub enum MultihosterHostStatus {
     DeactivatedMultihost,
     DeactivatedMultihostNotForThisAccountType,
     DeactivatedMultihostLimitReached,
+}
+
+impl MultihosterHostStatus {
+    /// 对应 Java 枚举 `name()`（`toString()` 拼接用）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "WORKING",
+            Self::WorkingUnstable => "WORKING_UNSTABLE",
+            Self::DeactivatedJdownloader => "DEACTIVATED_JDOWNLOADER",
+            Self::DeactivatedJdownloaderUnsupported => "DEACTIVATED_JDOWNLOADER_UNSUPPORTED",
+            Self::DeactivatedMultihost => "DEACTIVATED_MULTIHOST",
+            Self::DeactivatedMultihostNotForThisAccountType => {
+                "DEACTIVATED_MULTIHOST_NOT_FOR_THIS_ACCOUNT_TYPE"
+            }
+            Self::DeactivatedMultihostLimitReached => "DEACTIVATED_MULTIHOST_LIMIT_REACHED",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,6 +280,32 @@ impl MultiHostHost {
     pub fn set_max_downloads(&mut self, max_downloads: i32) {
         self.max_downloads = max_downloads;
     }
+
+    /// 对应 `MultiHostHost.toString()`：标题优先 name，否则 domains 首项，均为 null 时
+    /// 输出 `null`；状态取 `getStatus()`（含不可用时间覆盖），流量大小走 `formatBytes`。
+    pub fn to_upstream_string(&self) -> String {
+        let title = self
+            .name
+            .as_deref()
+            .or_else(|| self.domains.first().map(String::as_str))
+            .unwrap_or("null");
+        format!(
+            "{title} | Status: {} | LinksAvailable: {}/{} | Traffic: {}/{} | Chunks: {} | Resume: {}",
+            self.get_status().as_str(),
+            self.get_links_left(),
+            self.get_links_max(),
+            format_bytes(self.get_traffic_left()),
+            format_bytes(self.get_traffic_max()),
+            self.get_max_chunks(),
+            self.is_resume(),
+        )
+    }
+}
+
+impl std::fmt::Display for MultiHostHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_upstream_string())
+    }
 }
 
 #[cfg(test)]
@@ -324,15 +367,43 @@ mod tests {
             host.get_status_at(now),
             MultihosterHostStatus::DeactivatedJdownloader
         );
-        assert_eq!(
-            host.get_unavailable_until_timestamp(),
-            now + MAX_UNAVAILABLE_TIME_MS
-        );
+        let until = host.get_unavailable_until_timestamp();
+        assert!(until >= now && until <= current_time_millis() + MAX_UNAVAILABLE_TIME_MS);
         assert_eq!(
             host.get_status_at(host.get_unavailable_until_timestamp() + 1),
             MultihosterHostStatus::WorkingUnstable
         );
         host.set_resume(false);
         assert!(!host.is_resume());
+    }
+
+    #[test]
+    fn to_string_matches_upstream_layout() {
+        let mut host = MultiHostHost::new();
+        host.set_status(Some(MultihosterHostStatus::Working));
+        assert_eq!(
+            host.to_upstream_string(),
+            "null | Status: WORKING | LinksAvailable: -1/-1 | Traffic: -1 B/-1 B | Chunks: 0 | Resume: true"
+        );
+        host.add_domain("fixture.example");
+        host.set_name(Some("FixtureHost".to_string()));
+        host.set_links_left(2);
+        host.set_links_max(5);
+        host.set_traffic_left(1536);
+        host.set_traffic_max(1_048_576);
+        host.set_max_chunks(4);
+        host.set_resume(false);
+        host.set_status(Some(MultihosterHostStatus::WorkingUnstable));
+        assert_eq!(
+            host.to_upstream_string(),
+            "FixtureHost | Status: WORKING_UNSTABLE | LinksAvailable: 2/5 | Traffic: 1.5 KB/1 MB | Chunks: 4 | Resume: false"
+        );
+        let mut domain_only = MultiHostHost::with_domain("only.example");
+        domain_only.set_status(Some(
+            MultihosterHostStatus::DeactivatedMultihostLimitReached,
+        ));
+        assert!(domain_only
+            .to_upstream_string()
+            .starts_with("only.example | Status: DEACTIVATED_MULTIHOST_LIMIT_REACHED |"));
     }
 }

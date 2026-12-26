@@ -73,8 +73,8 @@ pub use multi_host_host::{MultiHostHost, MultihosterHostStatus, MAX_UNAVAILABLE_
 pub use natural_order::{compare_right, natural_order_compare, natural_order_sort};
 pub use plugin_finder::PluginFinder;
 pub use size_formatter::{
-    get_best_unit, get_bigger_unit, get_size, get_size_with_kibi, get_size_with_options,
-    get_smaller_unit, SizeUnit,
+    format_bytes, get_best_unit, get_bigger_unit, get_size, get_size_with_kibi,
+    get_size_with_options, get_smaller_unit, SizeUnit,
 };
 
 pub use contract::{
