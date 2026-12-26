@@ -104,7 +104,7 @@ pub use history_entry::{
     DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES,
 };
 pub use link_info::{get_extension, LinkInfo, LinkInfoExtension};
-pub use link_variant::{GenericVariants, LinkVariant};
+pub use link_variant::{GenericVariants, LinkVariant, LinkVariantError};
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
     LinknamePatterns,
