@@ -20,6 +20,18 @@ pub const PROPERTY_ORG_LINK_ID: &str = "ORG_LINKID";
 pub const URL_CONTAINER: &str = "URL_CONTAINER";
 pub const URL_CONTENT: &str = "URL_CONTENT";
 pub const URL_CUSTOM: &str = "URL_CUSTOM";
+pub const URL_ORIGIN: &str = "URL_ORIGIN";
+pub const URL_REFERRER: &str = "URL_REFERRER";
+pub const PROPERTY_COMMENT: &str = "COMMENT";
+pub const PROPERTY_CUSTOM_LOCALFILENAME: &str = "CUSTOM_LOCALFILENAME";
+pub const PROPERTY_CUSTOM_LOCALFILENAMEAPPEND: &str = "CUSTOM_LOCALFILENAMEAPPEND";
+const PROPERTY_FINISHTIME: &str = "FINISHTIME";
+const PROPERTY_DOWNLOADTIME: &str = "DOWNLOADTIME";
+const PROPERTY_CHUNKS: &str = "CHUNKS";
+const PROPERTY_SPEEDLIMIT: &str = "SPEEDLIMIT";
+const PROPERTY_PASS: &str = "pass";
+const PROPERTY_PASSWORD_PROTECTED: &str = "PASSWORD_PROTECTED";
+const PROPERTY_MIRRORID: &str = "MID";
 
 /// 对应 `@HostPlugin` 注解。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,7 +263,6 @@ pub struct DownloadLink {
     pub url: String,
     pub plugin_pattern_matcher: String,
     pub host: String,
-    pub referrer_url: Option<String>,
     pub final_file_name: Option<String>,
     /// 对应 `DownloadLink.defaultplugin`：插件注册表中规范插件 host（本项目以 host 标识原型实例）。
     pub default_plugin_host: Option<String>,
@@ -267,6 +278,10 @@ pub struct DownloadLink {
     pub hash_info: Option<HashInfo>,
     pub hash_result: Option<HashResult>,
     pub properties: HashMap<String, PropertyValue>,
+    /// 对应 `DownloadLink.created` 瞬态字段（不进入属性表）。
+    created: i64,
+    /// 对应 `DownloadLink.isEnabled` 瞬态字段。
+    enabled: bool,
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -300,7 +315,6 @@ impl DownloadLink {
             plugin_pattern_matcher: url.clone(),
             url,
             host: host.into(),
-            referrer_url: None,
             final_file_name: None,
             default_plugin_host: None,
             live_plugin_host: None,
@@ -314,7 +328,197 @@ impl DownloadLink {
             hash_info: None,
             hash_result: None,
             properties: HashMap::new(),
+            created: current_time_millis(),
+            enabled: true,
         }
+    }
+
+    /// 对应 `DownloadLink.getFinishedDate()`。
+    pub fn get_finished_date(&self) -> i64 {
+        self.get_long_property(PROPERTY_FINISHTIME, -1)
+    }
+
+    /// 对应 `DownloadLink.setFinishedDate(long)`：<=0 删除属性，否则写入。
+    pub fn set_finished_date(&mut self, finished_date: i64) -> bool {
+        if finished_date <= 0 {
+            self.remove_property_checked(PROPERTY_FINISHTIME)
+        } else {
+            self.set_property(PROPERTY_FINISHTIME, PropertyValue::Int(finished_date));
+            true
+        }
+    }
+
+    /// 对应 `DownloadLink.addDownloadTime(long)`：负数删除累计时间，否则累加。
+    pub fn add_download_time(&mut self, time: i64) -> bool {
+        if time < 0 {
+            self.remove_property_checked(PROPERTY_DOWNLOADTIME)
+        } else {
+            let total = time + self.get_download_time();
+            self.set_property(PROPERTY_DOWNLOADTIME, PropertyValue::Int(total));
+            true
+        }
+    }
+
+    /// 对应 `DownloadLink.getDownloadTime()`，默认 0。
+    pub fn get_download_time(&self) -> i64 {
+        self.get_long_property(PROPERTY_DOWNLOADTIME, 0)
+    }
+
+    /// 对应 `DownloadLink.getCreated()` / `setCreated(long)`。
+    pub fn get_created(&self) -> i64 {
+        self.created
+    }
+
+    pub fn set_created(&mut self, created: i64) {
+        self.created = created;
+    }
+
+    /// 对应 `DownloadLink.getChunks()` / `setChunks(int)`：0 删除属性，未变化不写。
+    pub fn get_chunks(&self) -> i32 {
+        self.get_integer_property(PROPERTY_CHUNKS, 0)
+    }
+
+    pub fn set_chunks(&mut self, chunks: i32) {
+        if chunks == self.get_chunks() {
+            return;
+        }
+        if chunks == 0 {
+            self.remove_property(PROPERTY_CHUNKS);
+        } else {
+            self.set_property(PROPERTY_CHUNKS, PropertyValue::Int(chunks as i64));
+        }
+    }
+
+    /// 对应 `DownloadLink.getCustomSpeedLimit()` / `setCustomSpeedLimit(int)`：
+    /// 0 删除属性，负数钳制为 1，未变化不写。
+    pub fn get_custom_speed_limit(&self) -> i32 {
+        self.get_integer_property(PROPERTY_SPEEDLIMIT, 0)
+    }
+
+    pub fn set_custom_speed_limit(&mut self, mut limit: i32) {
+        if limit == self.get_custom_speed_limit() {
+            return;
+        }
+        if limit == 0 {
+            self.remove_property(PROPERTY_SPEEDLIMIT);
+        } else {
+            if limit < 0 {
+                limit = 1;
+            }
+            self.set_property(PROPERTY_SPEEDLIMIT, PropertyValue::Int(limit as i64));
+        }
+    }
+
+    /// 对应 `DownloadLink.getOriginUrl()` / `setOriginUrl(String)`。
+    pub fn get_origin_url(&self) -> Option<&str> {
+        str_property(self, URL_ORIGIN)
+    }
+
+    pub fn set_origin_url(&mut self, url: Option<&str>) -> bool {
+        set_link_url_property(self, URL_ORIGIN, url)
+    }
+
+    /// 对应 `DownloadLink.getInternalTmpFilename()`。
+    pub fn get_internal_tmp_filename(&self) -> Option<&str> {
+        str_property(self, PROPERTY_CUSTOM_LOCALFILENAME).filter(|value| !value.is_empty())
+    }
+
+    /// 对应 `DownloadLink.getInternalTmpFilenameAppend()`。
+    pub fn get_internal_tmp_filename_append(&self) -> Option<&str> {
+        str_property(self, PROPERTY_CUSTOM_LOCALFILENAMEAPPEND).filter(|value| !value.is_empty())
+    }
+
+    /// 对应 `DownloadLink.setInternalTmpFilename(String)`；空串/null 删除属性。
+    /// 注：上游还会经 `LinknameCleaner.cleanFilename` 清理文件名，该方法尚未移植。
+    pub fn set_internal_tmp_filename(&mut self, file_name: Option<&str>) -> bool {
+        set_link_url_property(self, PROPERTY_CUSTOM_LOCALFILENAME, file_name)
+    }
+
+    /// 对应 `DownloadLink.setInternalTmpFilenameAppend(String)`；空串/null 删除属性。
+    pub fn set_internal_tmp_filename_append(&mut self, file_name: Option<&str>) -> bool {
+        set_link_url_property(self, PROPERTY_CUSTOM_LOCALFILENAMEAPPEND, file_name)
+    }
+
+    /// 对应 `DownloadLink.getComment()` / `setComment(String)`。
+    pub fn get_comment(&self) -> Option<&str> {
+        str_property(self, PROPERTY_COMMENT)
+    }
+
+    pub fn set_comment(&mut self, comment: Option<&str>) -> bool {
+        match comment {
+            None | Some("") => self.remove_property_checked(PROPERTY_COMMENT),
+            Some(value) => {
+                self.set_property(PROPERTY_COMMENT, PropertyValue::Str(value.to_string()));
+                true
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.getDownloadPassword()`。
+    pub fn get_download_password(&self) -> Option<&str> {
+        str_property(self, PROPERTY_PASS)
+    }
+
+    /// 对应 `DownloadLink.setDownloadPassword(String, Boolean)`：相同或双方为空时直接返回；
+    /// `isPasswordProtected` 非空时同步写入保护标记。
+    pub fn set_download_password(
+        &mut self,
+        pass: Option<&str>,
+        is_password_protected: Option<bool>,
+    ) {
+        let old_password = self.get_download_password().map(str::to_string);
+        let is_empty = |value: Option<&str>| value.is_none_or(|value| value.is_empty());
+        if pass == old_password.as_deref() || (is_empty(pass) && is_empty(old_password.as_deref()))
+        {
+            return;
+        }
+        match pass {
+            Some(value) if !value.is_empty() => {
+                self.set_property(PROPERTY_PASS, PropertyValue::Str(value.to_string()));
+            }
+            _ => {
+                self.remove_property(PROPERTY_PASS);
+            }
+        }
+        if let Some(protected) = is_password_protected {
+            self.set_password_protected(protected);
+        }
+    }
+
+    /// 对应 `DownloadLink.isPasswordProtected()` / `setPasswordProtected(boolean)`。
+    pub fn is_password_protected(&self) -> bool {
+        self.get_boolean_property(PROPERTY_PASSWORD_PROTECTED, false)
+    }
+
+    pub fn set_password_protected(&mut self, password_protected: bool) {
+        if password_protected {
+            self.set_property(PROPERTY_PASSWORD_PROTECTED, PropertyValue::Bool(true));
+        } else {
+            self.remove_property(PROPERTY_PASSWORD_PROTECTED);
+        }
+    }
+
+    /// 对应 `DownloadLink.getMirrorID()` / `setMirrorID(long)`：<=0 删除属性，默认 -1。
+    pub fn get_mirror_id(&self) -> i64 {
+        self.get_long_property(PROPERTY_MIRRORID, -1)
+    }
+
+    pub fn set_mirror_id(&mut self, mirror_id: i64) -> bool {
+        if mirror_id <= 0 {
+            self.remove_property_checked(PROPERTY_MIRRORID)
+        } else {
+            self.set_property(PROPERTY_MIRRORID, PropertyValue::Int(mirror_id));
+            true
+        }
+    }
+
+    /// 对应 `DownloadLink.isEnabled()` / `setEnabled(boolean)`。
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
     }
 
     pub fn get_download_size(&self) -> i64 {
@@ -497,12 +701,19 @@ impl DownloadLink {
         }
     }
 
+    /// 对应 `DownloadLink.getReferrerUrl()`：属性 `URL_REFERRER`。
     pub fn get_referrer_url(&self) -> Option<&str> {
-        self.referrer_url.as_deref()
+        str_property(self, URL_REFERRER)
     }
 
+    /// 对应 `DownloadLink.setReferrerUrl(String)`：空串删除属性，否则写入。
     pub fn set_referrer_url(&mut self, referer: impl Into<String>) {
-        self.referrer_url = Some(referer.into());
+        let referer = referer.into();
+        if referer.is_empty() {
+            self.remove_property(URL_REFERRER);
+        } else {
+            self.set_property(URL_REFERRER, PropertyValue::Str(referer));
+        }
     }
 
     pub fn get_host(&self) -> &str {
@@ -645,6 +856,13 @@ impl DownloadLink {
     pub fn set_pairs_property(&mut self, key: impl Into<String>, values: Vec<(String, String)>) {
         self.properties
             .insert(key.into(), PropertyValue::Pairs(values));
+    }
+
+    pub fn get_long_property(&self, key: &str, default: i64) -> i64 {
+        match self.properties.get(key) {
+            Some(PropertyValue::Int(value)) => *value,
+            _ => default,
+        }
     }
 
     pub fn get_boolean_property(&self, key: &str, default: bool) -> bool {
@@ -1725,5 +1943,114 @@ mod tests {
         // 上游走 CookieUnsupported 分支，不会校验 API key。
         let no_optional = make(vec![Feature::ApiKeyLogin], false);
         assert!(no_optional.validate_logins(&good_key).is_ok());
+    }
+
+    #[test]
+    fn download_link_property_fields_follow_upstream_semantics() {
+        let mut link = DownloadLink::new("a", "https://dummy.example/a", "dummy");
+        assert_eq!(link.get_finished_date(), -1);
+        assert!(!link.set_finished_date(0));
+        assert!(link.set_finished_date(1234));
+        assert_eq!(link.get_finished_date(), 1234);
+        assert!(link.set_finished_date(-5));
+        assert_eq!(link.get_finished_date(), -1);
+
+        assert_eq!(link.get_download_time(), 0);
+        assert!(link.add_download_time(100));
+        assert!(link.add_download_time(50));
+        assert_eq!(link.get_download_time(), 150);
+        assert!(link.add_download_time(-1));
+        assert_eq!(link.get_download_time(), 0);
+        assert!(!link.add_download_time(-1));
+
+        assert_eq!(link.get_chunks(), 0);
+        link.set_chunks(0);
+        assert!(link.get_property(PROPERTY_CHUNKS).is_none());
+        link.set_chunks(4);
+        assert_eq!(link.get_chunks(), 4);
+        link.set_chunks(4);
+        assert_eq!(link.get_integer_property(PROPERTY_CHUNKS, 0), 4);
+        link.set_chunks(0);
+        assert!(link.get_property(PROPERTY_CHUNKS).is_none());
+
+        assert_eq!(link.get_custom_speed_limit(), 0);
+        link.set_custom_speed_limit(0);
+        assert!(link.get_property(PROPERTY_SPEEDLIMIT).is_none());
+        link.set_custom_speed_limit(-10);
+        assert_eq!(link.get_custom_speed_limit(), 1);
+        link.set_custom_speed_limit(2048);
+        assert_eq!(link.get_custom_speed_limit(), 2048);
+        link.set_custom_speed_limit(0);
+        assert!(link.get_property(PROPERTY_SPEEDLIMIT).is_none());
+
+        assert_eq!(link.get_origin_url(), None);
+        assert!(link.set_origin_url(Some("https://origin.example/")));
+        assert_eq!(link.get_origin_url(), Some("https://origin.example/"));
+        assert!(!link.set_origin_url(Some("https://origin.example/")));
+        assert!(link.set_origin_url(Some("")));
+        assert_eq!(link.get_origin_url(), None);
+
+        link.set_referrer_url("https://ref.example/");
+        assert_eq!(link.get_referrer_url(), Some("https://ref.example/"));
+        assert_eq!(
+            link.get_string_property(URL_REFERRER, None).as_deref(),
+            Some("https://ref.example/")
+        );
+        link.set_referrer_url("");
+        assert_eq!(link.get_referrer_url(), None);
+
+        assert_eq!(link.get_internal_tmp_filename(), None);
+        assert_eq!(link.get_internal_tmp_filename_append(), None);
+        assert!(link.set_internal_tmp_filename_append(Some(".mp3.tmp")));
+        assert_eq!(link.get_internal_tmp_filename_append(), Some(".mp3.tmp"));
+        assert!(!link.set_internal_tmp_filename_append(Some(".mp3.tmp")));
+        assert!(link.set_internal_tmp_filename_append(Some("")));
+        assert_eq!(link.get_internal_tmp_filename_append(), None);
+        assert!(link.set_internal_tmp_filename(Some("full.tmp")));
+        assert_eq!(link.get_internal_tmp_filename(), Some("full.tmp"));
+        assert!(link.set_internal_tmp_filename(None));
+        assert_eq!(link.get_internal_tmp_filename(), None);
+
+        assert_eq!(link.get_comment(), None);
+        assert!(link.set_comment(Some("hello")));
+        assert_eq!(link.get_comment(), Some("hello"));
+        assert!(link.set_comment(Some("")));
+        assert_eq!(link.get_comment(), None);
+        assert!(!link.set_comment(None));
+
+        assert_eq!(link.get_download_password(), None);
+        assert!(!link.is_password_protected());
+        link.set_download_password(None, Some(false));
+        assert_eq!(link.get_download_password(), None);
+        link.set_download_password(Some("pw"), Some(true));
+        assert_eq!(link.get_download_password(), Some("pw"));
+        assert!(link.is_password_protected());
+        // 相同密码提前返回，不会改动保护标记。
+        link.set_download_password(Some("pw"), Some(false));
+        assert!(link.is_password_protected());
+        // 传入空串但旧密码非空：删除密码，不传 isPasswordProtected 时保留保护标记。
+        link.set_download_password(Some(""), None);
+        assert_eq!(link.get_download_password(), None);
+        assert!(link.is_password_protected());
+        // 双方都为空（null/空串）时提前返回，不改保护标记。
+        link.set_download_password(None, Some(false));
+        assert!(link.is_password_protected());
+        link.set_download_password(Some("pw2"), Some(false));
+        link.set_download_password(None, Some(false));
+        assert_eq!(link.get_download_password(), None);
+        assert!(!link.is_password_protected());
+
+        assert_eq!(link.get_mirror_id(), -1);
+        assert!(!link.set_mirror_id(0));
+        assert!(link.set_mirror_id(7));
+        assert_eq!(link.get_mirror_id(), 7);
+        assert!(link.set_mirror_id(-1));
+        assert_eq!(link.get_mirror_id(), -1);
+
+        assert!(link.is_enabled());
+        link.set_enabled(false);
+        assert!(!link.is_enabled());
+        link.set_created(42);
+        assert_eq!(link.get_created(), 42);
     }
 }
