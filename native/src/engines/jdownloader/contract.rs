@@ -1852,6 +1852,19 @@ impl DownloadLink {
         self.get_name_with(false, false)
     }
 
+    /// 对应 `DownloadLinkDownloadable.getFileOutputPart()`：
+    /// 非 final 文件输出后追加 `.part`。
+    pub fn get_file_output_part(&self, download_directory: &str) -> Option<String> {
+        self.get_file_output(download_directory, false, false)
+            .map(|path| format!("{path}.part"))
+    }
+
+    /// 对应 `DownloadLinkDownloadable.getFinalFileOutput()`：`getFileOutput(link, true)`
+    /// 即 `DownloadLink.getFileOutput(false, true)`（显示名，忽略内部临时名与追加名）。
+    pub fn get_final_file_output(&self, download_directory: &str) -> Option<String> {
+        self.get_file_output(download_directory, false, true)
+    }
+
     /// 对应 `DownloadLink.getFileOutput(downloadDirectory, ignoreUnsafe, ignoreCustom)`：
     /// 自定义临时名优先；否则命名后按需追加 `getInternalTmpFilenameAppend()`。
     pub fn get_file_output(
@@ -1965,6 +1978,13 @@ impl DownloadLink {
             self.link_info = None;
         }
         changed
+    }
+
+    /// 对应 `DownloadLink.setNameUnsafe(String)`：绕过 `fixFilename` 与 URL 文件名回退直接写
+    /// rawName，不清 linkInfo/不发通知；上游 `dedupeValueString` 仅复用相等的字符串实例，
+    /// 不改变值，Rust 的 `String` 无可观察差异。
+    pub fn set_name_unsafe(&mut self, name: Option<&str>) {
+        self.name = name.unwrap_or_default().to_string();
     }
 
     /// 对应 `DownloadLink.forceForcedFileName(String)`：与 `setForcedFileName` 不同，
@@ -5180,5 +5200,31 @@ mod tests {
         assert_eq!(first, second);
         assert!(first.get_id() > 0);
         assert_eq!(link.to_upstream_string(), "file.bin@example.com");
+    }
+    #[test]
+    fn set_name_unsafe_and_downloadable_file_output_helpers() {
+        let mut link = DownloadLink::new("raw.bin", "https://example.com/raw.bin", "example.com");
+        let mut dir = std::env::temp_dir();
+        dir.push("qw_jd_output_dir");
+        let dir = dir.to_string_lossy().into_owned();
+        let part = link.get_file_output_part(&dir).unwrap();
+        assert!(part.ends_with(".part"));
+        assert_eq!(
+            link.get_final_file_output(&dir).unwrap(),
+            link.get_file_output(&dir, false, true).unwrap()
+        );
+        link.set_name_unsafe(Some("unsafe:name?.bin"));
+        assert_eq!(link.get_raw_name(), Some("unsafe:name?.bin"));
+        assert_eq!(link.get_name(), "unsafe:name?.bin");
+        assert!(link.set_name("unsafe:name?.bin"));
+        assert_ne!(link.get_raw_name(), Some("unsafe:name?.bin"));
+        link.set_name_unsafe(None);
+        assert_eq!(link.get_raw_name(), Some(""));
+        link.set_internal_tmp_filename_append(Some(".tmp"));
+        assert!(link
+            .get_file_output_part(&dir)
+            .unwrap()
+            .ends_with(".tmp.part"));
+        assert!(!link.get_final_file_output(&dir).unwrap().ends_with(".tmp"));
     }
 }
