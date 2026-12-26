@@ -1,0 +1,738 @@
+//! 逐行移植自 JDownloader 2 `src/jd/controlling/downloadcontroller/`：
+//! `DownloadLinkCandidate.java`、`DownloadLinkCandidateHistory.java`、
+//! `DownloadLinkCandidateSelector.java` 的纯模型与纯判定部分。
+//! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
+//! 未移植：`DownloadSession`/`DomainRuleController`/`ProxyInfoHistory` 交互、真实
+//! `CachedAccount`/`AbstractProxySelectorImpl` 引用与 `WeakReference<DownloadLink>`（本模型用
+//! `link_id` 逻辑句柄与 cached account host 键表达）、GUI/日志。
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use super::account::AccountError;
+use super::account_cache::{AccountCacheType, CachedAccount};
+use super::candidate_result::DownloadLinkCandidateResult;
+use super::history_entry::HistoryResultKind;
+
+/// 对应 `GeneralSettings.getDownloadTempUnavailableRetryWaittime()` 默认值 `30 * 60 * 1000`。
+pub const DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS: i64 = 30 * 60 * 1000;
+
+/// 对应 `DownloadLinkCandidateSelector.DownloadLinkCandidatePermission`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DownloadLinkCandidatePermission {
+    Ok,
+    OkForced,
+    ConcurrencyLimit,
+    ConcurrencyForbidden,
+    OkSpeedExtension,
+}
+
+impl DownloadLinkCandidatePermission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::OkForced => "OK_FORCED",
+            Self::ConcurrencyLimit => "CONCURRENCY_LIMIT",
+            Self::ConcurrencyForbidden => "CONCURRENCY_FORBIDDEN",
+            Self::OkSpeedExtension => "OK_SPEED_EXTENSION",
+        }
+    }
+}
+
+/// 对应 `DownloadLinkCandidateSelector.CachedAccountPermission`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CachedAccountPermission {
+    Ok,
+    Disabled,
+    TempDisabled,
+    Impossible,
+}
+
+impl CachedAccountPermission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::Disabled => "DISABLED",
+            Self::TempDisabled => "TEMP_DISABLED",
+            Self::Impossible => "IMPOSSIBLE",
+        }
+    }
+}
+
+/// 对应 `DownloadLinkCandidateSelector.ProxyBalanceMode`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProxyBalanceMode {
+    Disabled,
+    Random,
+    Cycle,
+    Balance,
+}
+
+impl ProxyBalanceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "DISABLED",
+            Self::Random => "RANDOM",
+            Self::Cycle => "CYCLE",
+            Self::Balance => "BALANCE",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CandidateIdentity {
+    link_id: Option<i64>,
+    forced: bool,
+    cached_account_host: Option<String>,
+    proxy_selector: Option<String>,
+    customized_account: bool,
+}
+
+/// 对应 `jd.controlling.downloadcontroller.DownloadLinkCandidate`。
+/// Java 侧 `WeakReference<DownloadLink>`、`CachedAccount`、`AbstractProxySelectorImpl` 在本模型中分别
+/// 以逻辑 `link_id`、账号 host 键、代理选择器键保存；身份语义与 Java 默认 `Object.equals` 一致，
+/// 克隆共享身份（`Arc::ptr_eq`），不是值相等。
+#[derive(Clone)]
+pub struct DownloadLinkCandidate {
+    inner: Arc<CandidateIdentity>,
+}
+
+impl DownloadLinkCandidate {
+    /// 对应 `DownloadLinkCandidate(DownloadLink, boolean)`。
+    pub fn new(link_id: Option<i64>, forced: bool) -> Self {
+        Self::new_full(link_id, forced, None, None, false)
+    }
+
+    /// 对应 `DownloadLinkCandidate(DownloadLinkCandidate, CachedAccount, boolean)`。
+    pub fn with_cached_account(
+        candidate: &DownloadLinkCandidate,
+        cached_account_host: Option<&str>,
+        customized_account: bool,
+    ) -> Self {
+        Self::new_full(
+            candidate.get_link_id(),
+            candidate.is_forced(),
+            cached_account_host,
+            None,
+            customized_account,
+        )
+    }
+
+    /// 对应 `DownloadLinkCandidate(DownloadLinkCandidate, AbstractProxySelectorImpl)`。
+    pub fn with_proxy_selector(
+        candidate: &DownloadLinkCandidate,
+        proxy_selector: Option<&str>,
+    ) -> Self {
+        Self::new_full(
+            candidate.get_link_id(),
+            candidate.is_forced(),
+            candidate.get_cached_account_host(),
+            proxy_selector,
+            candidate.is_customized_account(),
+        )
+    }
+
+    /// 对应 `DownloadLinkCandidate(DownloadLink, boolean, CachedAccount, AbstractProxySelectorImpl, boolean)`。
+    pub fn new_full(
+        link_id: Option<i64>,
+        forced: bool,
+        cached_account_host: Option<&str>,
+        proxy_selector: Option<&str>,
+        customized_account: bool,
+    ) -> Self {
+        Self {
+            inner: Arc::new(CandidateIdentity {
+                link_id,
+                forced,
+                cached_account_host: cached_account_host.map(str::to_string),
+                proxy_selector: proxy_selector.map(str::to_string),
+                customized_account,
+            }),
+        }
+    }
+
+    /// 对应 `getLink()`（弱引用为 null 时返回 `None`）。
+    pub fn get_link_id(&self) -> Option<i64> {
+        self.inner.link_id
+    }
+
+    /// 对应 `getCachedAccount()` 的 host 键（未建模时为 `None`）。
+    pub fn get_cached_account_host(&self) -> Option<&str> {
+        self.inner.cached_account_host.as_deref()
+    }
+
+    /// 对应 `getProxySelector()` 的键。
+    pub fn get_proxy_selector(&self) -> Option<&str> {
+        self.inner.proxy_selector.as_deref()
+    }
+
+    /// 对应 `isForced()`。
+    pub fn is_forced(&self) -> bool {
+        self.inner.forced
+    }
+
+    /// 对应 `isCustomizedAccount()`。
+    pub fn is_customized_account(&self) -> bool {
+        self.inner.customized_account
+    }
+}
+
+impl PartialEq for DownloadLinkCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for DownloadLinkCandidate {}
+
+impl Hash for DownloadLinkCandidate {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (Arc::as_ptr(&self.inner) as usize).hash(state);
+    }
+}
+
+impl fmt::Debug for DownloadLinkCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DownloadLinkCandidate")
+            .field("link_id", &self.inner.link_id)
+            .field("forced", &self.inner.forced)
+            .field("cached_account_host", &self.inner.cached_account_host)
+            .field("proxy_selector", &self.inner.proxy_selector)
+            .field("customized_account", &self.inner.customized_account)
+            .finish()
+    }
+}
+
+impl fmt::Display for DownloadLinkCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "DownloadCandidate:{}|Host {:?}|Account:{}|Proxy:{}",
+            self.inner
+                .link_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "null".to_string()),
+            self.inner.cached_account_host,
+            self.inner.cached_account_host.as_deref().unwrap_or("null"),
+            self.inner.proxy_selector.as_deref().unwrap_or("null")
+        )
+    }
+}
+
+/// 对应 `DownloadLinkCandidateHistory`：按首次插入顺序保存候选与其最终结果（`LinkedHashMap`）。
+#[derive(Clone, Debug, Default)]
+pub struct DownloadLinkCandidateHistory {
+    history: Vec<(DownloadLinkCandidate, Option<DownloadLinkCandidateResult>)>,
+}
+
+impl DownloadLinkCandidateHistory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 对应 `attach(candidate)`：同身份候选已存在返回 false；否则登记 `null` 结果并返回 true。
+    /// 上游同步写入 `link.addHistoryEntry(HistoryEntry.create(candidate))`，依赖真实 Link 引用，
+    /// 本模型暂以调用方持有 link 后自行写入对应历史条目替代。
+    pub fn attach(&mut self, candidate: DownloadLinkCandidate) -> bool {
+        if self.history.iter().any(|(key, _)| key == &candidate) {
+            return false;
+        }
+        self.history.push((candidate, None));
+        true
+    }
+
+    /// 对应 `dettach(candidate, result)`：仅当候选已 attach 且当前结果为空时写入结果并返回 true。
+    /// 上游同步 `HistoryEntry.updateResult` 真实链接历史条目，本模型不含该引用。
+    pub fn dettach(
+        &mut self,
+        candidate: &DownloadLinkCandidate,
+        result: DownloadLinkCandidateResult,
+    ) -> bool {
+        for (key, value) in &mut self.history {
+            if key == candidate && value.is_none() {
+                *value = Some(result);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 对应 `getHistory()`。
+    pub fn get_history(&self) -> &[(DownloadLinkCandidate, Option<DownloadLinkCandidateResult>)] {
+        &self.history
+    }
+
+    /// 对应 `size()`。
+    pub fn size(&self) -> usize {
+        self.history.len()
+    }
+
+    /// 对应 `selectResults(selector)`：仅保留候选与结果均非空且 selector 为 null 或返回 true 的项，
+    /// 维持原插入顺序。
+    pub fn select_results(
+        &self,
+        selector: Option<&dyn Fn(&DownloadLinkCandidate, &DownloadLinkCandidateResult) -> bool>,
+    ) -> Vec<DownloadLinkCandidateResult> {
+        let mut out = Vec::new();
+        for (candidate, result) in &self.history {
+            let Some(result) = result else {
+                continue;
+            };
+            if selector.is_none_or(|select| select(candidate, result)) {
+                out.push(result.clone());
+            }
+        }
+        out
+    }
+
+    /// 对应 `selectResults(Collection<DownloadLinkCandidateHistory>, selector)`。
+    pub fn select_results_from_histories(
+        histories: &[DownloadLinkCandidateHistory],
+        selector: Option<&dyn Fn(&DownloadLinkCandidate, &DownloadLinkCandidateResult) -> bool>,
+    ) -> Vec<DownloadLinkCandidateResult> {
+        let mut out = Vec::new();
+        for history in histories {
+            out.extend(history.select_results(selector));
+        }
+        out
+    }
+
+    /// 对应 `getResults(CachedAccount)`：候选非空且 `cachedAccount.equals(candidate.getCachedAccount())`。
+    /// 本模型只保存 CachedAccount 的 host 键，因此按 host 键相等近似（账号类型/插件身份比较在
+    /// `AccountCache` 已有，待候选模型接入真实 CachedAccount 引用后替换）。
+    pub fn get_results(
+        &self,
+        cached_account_host: Option<&str>,
+    ) -> Vec<DownloadLinkCandidateResult> {
+        self.select_results(Some(&|candidate, _result| {
+            candidate.get_cached_account_host() == cached_account_host
+        }))
+    }
+
+    /// 对应 `getBlockingHistory(DownloadLinkCandidateSelector, DownloadLinkCandidate)`。
+    /// `blocking_selector` 对应 `selector.getBlockingDownloadLinkCandidateResult(candidate, results, this)`；
+    /// 该回调可像上游一样自行 `attach`/`dettach` 本 history 并返回新阻塞结果。
+    /// 上游对“本应已移除链接历史”的若干结果抛 `WTFException`，本模型无异常对象，按不阻塞继续处理。
+    pub fn get_blocking_history(
+        &mut self,
+        candidate: &DownloadLinkCandidate,
+        blocking_selector: Option<
+            &mut dyn FnMut(
+                &DownloadLinkCandidate,
+                &[DownloadLinkCandidateResult],
+                &mut DownloadLinkCandidateHistory,
+            ) -> Option<DownloadLinkCandidateResult>,
+        >,
+    ) -> Option<DownloadLinkCandidateResult> {
+        let results = self.get_results(candidate.get_cached_account_host());
+        for next in &results {
+            match next.get_result() {
+                HistoryResultKind::IpBlocked | HistoryResultKind::HosterUnavailable => {
+                    // 上游注释：evaluated in onDetach and handled by proxyInfoHistory。
+                }
+                HistoryResultKind::ConditionalSkipped
+                | HistoryResultKind::AccountInvalid
+                | HistoryResultKind::AccountError
+                | HistoryResultKind::AccountUnavailable => {
+                    // 上游注释：already handled in onDetach。
+                }
+                HistoryResultKind::Finished
+                | HistoryResultKind::FinishedExists
+                | HistoryResultKind::Skipped
+                | HistoryResultKind::Stopped
+                | HistoryResultKind::Failed
+                | HistoryResultKind::FailedExists
+                | HistoryResultKind::OfflineTrusted
+                | HistoryResultKind::ProxyUnavailable
+                | HistoryResultKind::ConnectionTempUnavailable => {
+                    // 上游此处 throw WTFException("This should not happen! ...")。
+                }
+                HistoryResultKind::FileUnavailable | HistoryResultKind::ConnectionIssues => {
+                    if next.get_remaining_time() <= 0 {
+                        continue;
+                    }
+                    return Some(next.clone());
+                }
+                HistoryResultKind::PluginDefect
+                | HistoryResultKind::AccountRequired
+                | HistoryResultKind::FatalError => return Some(next.clone()),
+                HistoryResultKind::Captcha
+                | HistoryResultKind::FailedIncomplete
+                | HistoryResultKind::Retry => {
+                    // 上游注释：these results(above) do NEVER block。
+                }
+                HistoryResultKind::CountryBlocked => {}
+            }
+        }
+        if let Some(selector) = blocking_selector {
+            return selector(candidate, &results, self);
+        }
+        None
+    }
+}
+
+/// 对应 `DownloadLinkCandidateSelector.getBlockingDownloadLinkCandidateResult(candidate, results, history)`
+/// 的前置计数段：结果数 >1 时，FILE_UNAVAILABLE/CONNECTION_ISSUES/HOSTER_UNAVAILABLE 清空计数；
+/// FAILED_INCOMPLETE/RETRY 计数，任一 >5 时生成 FILE_UNAVAILABLE、设等待时间（默认 30 分钟），
+/// 并按上游要求 `history.attach(candidate)` + `history.dettach(candidate, ret)` 后返回。
+/// 上游 `maxNumberOfDownloadLinkCandidates = -1` 的停用分支不移植。
+pub fn get_blocking_download_link_candidate_result(
+    candidate_results: &[DownloadLinkCandidateResult],
+    candidate: &DownloadLinkCandidate,
+    history: &mut DownloadLinkCandidateHistory,
+    retry_wait_time_ms: i64,
+) -> Option<DownloadLinkCandidateResult> {
+    if candidate_results.len() > 1 {
+        let mut counters: Vec<(HistoryResultKind, usize)> = Vec::new();
+        for candidate_result in candidate_results {
+            match candidate_result.get_result() {
+                HistoryResultKind::FileUnavailable
+                | HistoryResultKind::ConnectionIssues
+                | HistoryResultKind::HosterUnavailable => counters.clear(),
+                HistoryResultKind::FailedIncomplete | HistoryResultKind::Retry => {
+                    let result = candidate_result.get_result();
+                    if let Some((_, count)) = counters.iter_mut().find(|(key, _)| *key == result) {
+                        *count += 1;
+                    } else {
+                        counters.push((result, 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (_, count) in counters {
+            if count > 5 {
+                let mut ret = DownloadLinkCandidateResult::new(
+                    HistoryResultKind::FileUnavailable,
+                    None,
+                    candidate.get_cached_account_host(),
+                    false,
+                );
+                ret.set_wait_time(retry_wait_time_ms);
+                history.attach(candidate.clone());
+                history.dettach(candidate, ret.clone());
+                return Some(ret);
+            }
+        }
+    }
+    None
+}
+
+/// 对应 `DownloadLinkCandidateSelector.getCachedAccountPermission(CachedAccount)` 纯判定：
+/// 空账号条目 IMPOSSIBLE；会话禁用账号且候选类型非 NONE 则 DISABLED；账号禁用 DISABLED；
+/// 账号处于有效临时禁用 TEMP_DISABLED；否则 OK。`now_ms` 对应 `Account.isTempDisabled()` 当前时间。
+pub fn get_cached_account_permission(
+    use_accounts_enabled: bool,
+    cached_account: Option<&CachedAccount<'_>>,
+    now_ms: i64,
+) -> CachedAccountPermission {
+    let Some(cached_account) = cached_account else {
+        return CachedAccountPermission::Impossible;
+    };
+    if !use_accounts_enabled && cached_account.get_type() != AccountCacheType::None {
+        return CachedAccountPermission::Disabled;
+    }
+    if let Some(account) = cached_account.get_account() {
+        if !account.is_enabled() {
+            return CachedAccountPermission::Disabled;
+        }
+        if account.get_error() == Some(AccountError::TempDisabled) {
+            let timeout = account.get_tmp_disabled_timeout();
+            if timeout < 0 || now_ms >= timeout {
+                // 对应上游 isTempDisabled() 发现超时后清理超时并返回 false；纯查询不改写账号状态。
+                return CachedAccountPermission::Ok;
+            }
+            return CachedAccountPermission::TempDisabled;
+        }
+    }
+    CachedAccountPermission::Ok
+}
+
+/// 对应 `DownloadLinkCandidateSelector.RESULT_SORTER.compare`：最终重要结果
+/// （SKIPPED、ACCOUNT_REQUIRED、PLUGIN_DEFECT、FATAL_ERROR）按固定顺序排在前面；
+/// 其余按 `getRemainingTime()` 降序（未知 -1 自然靠后）。
+pub fn compare_candidate_results_for_cleanup(
+    first: &DownloadLinkCandidateResult,
+    second: &DownloadLinkCandidateResult,
+) -> Ordering {
+    const FINAL_RESULT_SORT_ORDER: [HistoryResultKind; 4] = [
+        HistoryResultKind::Skipped,
+        HistoryResultKind::AccountRequired,
+        HistoryResultKind::PluginDefect,
+        HistoryResultKind::FatalError,
+    ];
+    let index_of = |result: HistoryResultKind| {
+        FINAL_RESULT_SORT_ORDER
+            .iter()
+            .position(|kind| *kind == result)
+    };
+    match (index_of(first.get_result()), index_of(second.get_result())) {
+        (Some(left), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(left), Some(right)) => left.cmp(&right),
+        (None, None) => second.get_remaining_time().cmp(&first.get_remaining_time()),
+    }
+}
+
+/// 对应 `Collections.sort(results, RESULT_SORTER)`。
+pub fn sort_candidate_results_for_cleanup(results: &mut [DownloadLinkCandidateResult]) {
+    results.sort_by(compare_candidate_results_for_cleanup);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::jdownloader::account::Account;
+    use crate::engines::jdownloader::contract::current_time_millis;
+
+    fn result(kind: HistoryResultKind) -> DownloadLinkCandidateResult {
+        DownloadLinkCandidateResult::new(kind, None, Some("example.test"), false)
+    }
+
+    #[test]
+    fn candidate_history_attach_dettach_and_blocking_switch_match_upstream() {
+        let mut history = DownloadLinkCandidateHistory::new();
+        let candidate = DownloadLinkCandidate::new(Some(7), false);
+        let clone = candidate.clone();
+        assert!(candidate == clone);
+        assert!(candidate != DownloadLinkCandidate::new(Some(7), false));
+        assert!(candidate.get_link_id() == Some(7));
+        assert!(!candidate.is_forced());
+        assert!(!candidate.is_customized_account());
+        assert_eq!(
+            DownloadLinkCandidate::with_cached_account(&candidate, Some("host"), true)
+                .get_cached_account_host(),
+            Some("host")
+        );
+        assert_eq!(
+            DownloadLinkCandidate::with_proxy_selector(&candidate, Some("direct"))
+                .get_proxy_selector(),
+            Some("direct")
+        );
+
+        assert!(history.attach(candidate.clone()));
+        assert!(!history.attach(candidate.clone()));
+        assert_eq!(history.size(), 1);
+        assert!(history.get_results(Some("host")).is_empty());
+        let account_candidate =
+            DownloadLinkCandidate::new_full(Some(8), false, Some("host"), None, false);
+        assert!(history.attach(account_candidate.clone()));
+        assert_eq!(history.get_results(Some("host")).len(), 0);
+        assert!(history.dettach(
+            &account_candidate,
+            DownloadLinkCandidateResult::new(HistoryResultKind::Retry, None, Some("host"), false)
+        ));
+        assert!(!history.dettach(&account_candidate, result(HistoryResultKind::Retry)));
+        assert_eq!(history.get_results(Some("host")).len(), 1);
+        assert_eq!(history.select_results(None).len(), 1);
+        assert_eq!(history.select_results(Some(&|_, _| false)).len(), 0);
+        assert_eq!(
+            DownloadLinkCandidateHistory::select_results_from_histories(&[history.clone()], None)
+                .len(),
+            1
+        );
+
+        // 无剩余时间的 FILE_UNAVAILABLE 不阻塞；带未来剩余时间则阻塞。
+        let mut history2 = DownloadLinkCandidateHistory::new();
+        let c2 = DownloadLinkCandidate::new_full(Some(9), false, Some("acct"), None, false);
+        history2.attach(c2.clone());
+        history2.dettach(&c2, result(HistoryResultKind::FileUnavailable));
+        assert!(history2.get_blocking_history(&c2, None).is_none());
+
+        let mut blocked = DownloadLinkCandidateResult::new(
+            HistoryResultKind::ConnectionIssues,
+            None,
+            Some("acct"),
+            false,
+        );
+        blocked.set_finish_time(current_time_millis());
+        blocked.set_wait_time(600_000);
+        let c3 = DownloadLinkCandidate::new_full(Some(10), false, Some("acct2"), None, false);
+        let mut history3 = DownloadLinkCandidateHistory::new();
+        history3.attach(c3.clone());
+        history3.dettach(&c3, blocked.clone());
+        assert_eq!(
+            history3
+                .get_blocking_history(&c3, None)
+                .unwrap()
+                .get_result(),
+            HistoryResultKind::ConnectionIssues
+        );
+
+        let c4 = DownloadLinkCandidate::new_full(Some(11), false, Some("acct3"), None, false);
+        let mut history4 = DownloadLinkCandidateHistory::new();
+        history4.attach(c4.clone());
+        history4.dettach(&c4, result(HistoryResultKind::FatalError));
+        assert_eq!(
+            history4
+                .get_blocking_history(&c4, None)
+                .unwrap()
+                .get_result(),
+            HistoryResultKind::FatalError
+        );
+
+        // selector 回调可自行 attach/dettach 并返回结果。
+        let c5 = DownloadLinkCandidate::new_full(Some(12), false, Some("acct5"), None, false);
+        let mut history5 = DownloadLinkCandidateHistory::new();
+        let mut callback = |cand: &DownloadLinkCandidate,
+                            _results: &[DownloadLinkCandidateResult],
+                            hist: &mut DownloadLinkCandidateHistory| {
+            hist.attach(cand.clone());
+            let r = result(HistoryResultKind::FileUnavailable);
+            hist.dettach(cand, r.clone());
+            Some(r)
+        };
+        assert_eq!(
+            history5
+                .get_blocking_history(&c5, Some(&mut callback))
+                .unwrap()
+                .get_result(),
+            HistoryResultKind::FileUnavailable
+        );
+        assert_eq!(history5.size(), 1);
+    }
+
+    #[test]
+    fn blocking_counter_threshold_reset_and_history_side_effects_match_upstream() {
+        let candidate = DownloadLinkCandidate::new_full(Some(1), false, Some("host"), None, false);
+        let mut history = DownloadLinkCandidateHistory::new();
+        let five: Vec<_> = (0..5)
+            .map(|_| result(HistoryResultKind::FailedIncomplete))
+            .collect();
+        assert!(get_blocking_download_link_candidate_result(
+            &five,
+            &candidate,
+            &mut history,
+            DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS
+        )
+        .is_none());
+        assert_eq!(history.size(), 0);
+
+        let mut six: Vec<_> = (0..6)
+            .map(|_| result(HistoryResultKind::FailedIncomplete))
+            .collect();
+        six.push(result(HistoryResultKind::ConnectionIssues));
+        assert!(
+            get_blocking_download_link_candidate_result(&six, &candidate, &mut history, 1234)
+                .is_none()
+        );
+
+        let six_retry: Vec<_> = (0..6).map(|_| result(HistoryResultKind::Retry)).collect();
+        assert!(get_blocking_download_link_candidate_result(
+            &six_retry[..1],
+            &candidate,
+            &mut history,
+            1234
+        )
+        .is_none());
+        let blocked =
+            get_blocking_download_link_candidate_result(&six_retry, &candidate, &mut history, 1234)
+                .unwrap();
+        assert_eq!(blocked.get_result(), HistoryResultKind::FileUnavailable);
+        assert_eq!(blocked.get_wait_time(), 1234);
+        assert_eq!(blocked.get_last_plugin_host(), Some("host"));
+        assert_eq!(history.size(), 1);
+        assert!(history.get_history()[0].1.is_some());
+    }
+
+    #[test]
+    fn cached_account_permission_and_result_sorter_match_upstream() {
+        let mut account = Account::new("user", "pass");
+        let cached = CachedAccount::new("example.test", Some(&account), None);
+        assert_eq!(
+            get_cached_account_permission(true, None, 0),
+            CachedAccountPermission::Impossible
+        );
+        assert_eq!(
+            get_cached_account_permission(false, Some(&cached), 0),
+            CachedAccountPermission::Disabled
+        );
+        assert_eq!(
+            get_cached_account_permission(true, Some(&cached), 0),
+            CachedAccountPermission::Ok
+        );
+        drop(cached);
+        let none = CachedAccount::new("example.test", None, None);
+        assert_eq!(
+            get_cached_account_permission(false, Some(&none), 0),
+            CachedAccountPermission::Ok
+        );
+        let now = current_time_millis();
+        account.set_enabled(false, false);
+        let cached = CachedAccount::new("example.test", Some(&account), None);
+        assert_eq!(
+            get_cached_account_permission(true, Some(&cached), now),
+            CachedAccountPermission::Disabled
+        );
+        drop(cached);
+        account.set_enabled(true, false);
+        account.set_error(
+            Some(AccountError::TempDisabled),
+            60_000,
+            Some("wait"),
+            false,
+            now,
+        );
+        let cached = CachedAccount::new("example.test", Some(&account), None);
+        assert_eq!(
+            get_cached_account_permission(true, Some(&cached), now + 1_000),
+            CachedAccountPermission::TempDisabled
+        );
+        assert_eq!(
+            get_cached_account_permission(true, Some(&cached), now + 60_000),
+            CachedAccountPermission::Ok
+        );
+
+        let mut earlier = result(HistoryResultKind::ConnectionIssues);
+        earlier.set_finish_time(now);
+        earlier.set_wait_time(500);
+        let mut longer = result(HistoryResultKind::ConnectionIssues);
+        longer.set_finish_time(now);
+        longer.set_wait_time(5_000);
+        let skipped = result(HistoryResultKind::Skipped);
+        let fatal = result(HistoryResultKind::FatalError);
+        let mut list = vec![
+            result(HistoryResultKind::Retry),
+            longer.clone(),
+            earlier.clone(),
+            skipped,
+            fatal.clone(),
+        ];
+        sort_candidate_results_for_cleanup(&mut list);
+        assert_eq!(
+            list.iter().map(|r| r.get_result()).collect::<Vec<_>>(),
+            vec![
+                HistoryResultKind::Skipped,
+                HistoryResultKind::FatalError,
+                HistoryResultKind::ConnectionIssues,
+                HistoryResultKind::ConnectionIssues,
+                HistoryResultKind::Retry
+            ]
+        );
+        let mut final_list = vec![
+            result(HistoryResultKind::FatalError),
+            result(HistoryResultKind::PluginDefect),
+            result(HistoryResultKind::AccountRequired),
+            result(HistoryResultKind::Skipped),
+        ];
+        sort_candidate_results_for_cleanup(&mut final_list);
+        assert_eq!(
+            final_list
+                .iter()
+                .map(|r| r.get_result())
+                .collect::<Vec<_>>(),
+            vec![
+                HistoryResultKind::Skipped,
+                HistoryResultKind::AccountRequired,
+                HistoryResultKind::PluginDefect,
+                HistoryResultKind::FatalError
+            ]
+        );
+        assert_eq!(
+            compare_candidate_results_for_cleanup(&longer, &earlier),
+            Ordering::Less
+        );
+    }
+}

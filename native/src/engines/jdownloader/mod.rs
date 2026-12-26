@@ -12,6 +12,7 @@ pub mod authentication;
 pub mod bytes_map;
 pub mod bytes_mapped_file;
 pub mod candidate_result;
+pub mod candidate_selector;
 pub mod chunk;
 pub mod chunk_strategy;
 pub mod chunk_worker;
@@ -106,6 +107,12 @@ pub use bytes_mapped_file::{
 };
 pub use candidate_result::{
     CandidateThrowable, CandidateThrowableKind, DownloadLinkCandidateResult, StackFrame,
+};
+pub use candidate_selector::{
+    compare_candidate_results_for_cleanup, get_blocking_download_link_candidate_result,
+    get_cached_account_permission, sort_candidate_results_for_cleanup, CachedAccountPermission,
+    DownloadLinkCandidate, DownloadLinkCandidateHistory, DownloadLinkCandidatePermission,
+    ProxyBalanceMode, DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS,
 };
 pub use clean_url::{browser_get_host, clean_url, is_supported_protocol};
 pub use extraction_status::ExtractionStatus;
