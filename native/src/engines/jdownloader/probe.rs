@@ -93,8 +93,9 @@ impl DirectHttp {
     ) -> Option<HashInfo> {
         if complete_length >= 0 {
             link.set_download_size(complete_length);
+            let known_hash_info = link.get_hash_info();
             let selected =
-                Self::select_response_hash_info(connection_hash_info, link.get_hash_info());
+                Self::select_response_hash_info(connection_hash_info, known_hash_info.as_ref());
             if let Some(hash_info) = &selected {
                 link.set_hash_info(Some(hash_info.clone()));
             }
@@ -409,7 +410,7 @@ mod tests {
         assert_eq!(selected, Some(sha256));
         assert_eq!(
             dl.get_hash_info(),
-            Some(&HashInfo::new(&"a".repeat(64), HashType::Sha256, true, false).unwrap())
+            Some(HashInfo::new(&"a".repeat(64), HashType::Sha256, true, false).unwrap())
         );
         assert_eq!(dl.get_download_size(), 1024);
         assert_eq!(dl.get_verified_file_size(), 1024);

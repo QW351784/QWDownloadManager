@@ -385,9 +385,9 @@ pub fn auto_filename_correction(
         split_name.unwrap_or_else(|| split_file_name_fallback(original_filename));
     let filtered_name = plugin.filter_package_id(&file_stem);
     let original_replaces = plugin.filename_replace_map().to_vec();
-    let original_md5 = link_hash(download_link, HashType::Md5).map(str::to_string);
-    let original_sha1 = link_hash(download_link, HashType::Sha1).map(str::to_string);
-    let original_sha256 = link_hash(download_link, HashType::Sha256).map(str::to_string);
+    let original_md5 = link_hash(download_link, HashType::Md5);
+    let original_sha1 = link_hash(download_link, HashType::Sha1);
+    let original_sha256 = link_hash(download_link, HashType::Sha256);
 
     for next in links {
         if std::ptr::eq(download_link, next) {
@@ -440,7 +440,7 @@ pub fn auto_filename_correction(
                 return Some(combined);
             }
         }
-        let mirror = |left: &Option<String>, right: Option<&str>| matches!((left.as_deref(), right), (Some(a), Some(b)) if !a.is_empty() && equals_ignore_case(a, b));
+        let mirror = |left: &Option<String>, right: Option<String>| matches!((left.as_deref(), right.as_deref()), (Some(a), Some(b)) if !a.is_empty() && equals_ignore_case(a, b));
         if mirror(&original_md5, link_hash(next, HashType::Md5))
             || mirror(&original_sha1, link_hash(next, HashType::Sha1))
             || mirror(&original_sha256, link_hash(next, HashType::Sha256))
@@ -451,9 +451,9 @@ pub fn auto_filename_correction(
     None
 }
 
-fn link_hash(link: &DownloadLink, hash_type: HashType) -> Option<&str> {
-    let info: &HashInfo = link.get_hash_info()?;
-    (info.hash_type() == hash_type).then(|| info.hash())
+fn link_hash(link: &DownloadLink, hash_type: HashType) -> Option<String> {
+    let info = link.get_hash_info()?;
+    (info.hash_type() == hash_type).then(|| info.hash().to_string())
 }
 
 fn split_file_name_fallback(name: &str) -> (String, String) {

@@ -1058,7 +1058,9 @@ mod tests {
             link.get_hash_info().unwrap().hash(),
             "5d41402abc4b2a76b9719d911017c592"
         );
-        assert!(link.get_hash_info().unwrap().is_connection_hash());
+        // `HASHINFO` 只序列化 TYPE|trust|forced|hash，上游 `ConnectionHashInfo`
+        // 子类在写入属性再读回后同样退化为普通 HashInfo。
+        assert!(!link.get_hash_info().unwrap().is_connection_hash());
         assert_eq!(
             link.get_string_property(PROPERTY_REQUEST_TYPE, None)
                 .as_deref(),

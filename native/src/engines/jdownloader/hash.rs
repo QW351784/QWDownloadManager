@@ -52,7 +52,10 @@ pub fn set_trustworthy_hash_info(link: &mut DownloadLink, hash_info: Option<Hash
         return false;
     }
     let existing = link.get_hash_info();
-    if existing.is_none() || existing == Some(&hash_info) || hash_info.is_stronger_than(existing) {
+    if existing.is_none()
+        || existing.as_ref() == Some(&hash_info)
+        || hash_info.is_stronger_than(existing.as_ref())
+    {
         link.set_hash_info(Some(hash_info));
         return true;
     }
@@ -714,7 +717,7 @@ pub fn hash_check_allowed(link_check_enabled: bool, global_check_enabled: bool) 
 ///    文件名且摘要位于行首/空白边界，可信），多候选按强弱与可信度择优。
 pub fn resolve_hash_info(link: &DownloadLink, output_dir: Option<&Path>) -> Option<HashInfo> {
     if let Some(hash_info) = link.get_hash_info() {
-        return Some(hash_info.clone());
+        return Some(hash_info);
     }
     let name = link.get_final_file_name().unwrap_or(&link.name).to_string();
     let mut candidates: Vec<HashInfo> = Vec::new();
@@ -830,7 +833,7 @@ pub fn get_download_hash_result(
     }
     // 对应 DownloadInterface.getHashResult：进入全局并发哈希检查队列，默认最多 1 个。
     let _permit = global_hash_check_limiter().acquire(max_concurrent_hash_checks());
-    let Some(hash_info) = link.get_hash_info().cloned() else {
+    let Some(hash_info) = link.get_hash_info() else {
         return Ok(None);
     };
     match hash_file_with_progress(path, hash_info.hash_type(), progress) {
@@ -1186,13 +1189,13 @@ mod tests {
         assert!(link.get_hash_info().is_none());
         let md5 = HashInfo::new(&"b".repeat(32), HashType::Md5, true, false).unwrap();
         assert!(set_trustworthy_hash_info(&mut link, Some(md5.clone())));
-        assert_eq!(link.get_hash_info(), Some(&md5));
+        assert_eq!(link.get_hash_info(), Some(md5.clone()));
         let sha256 = HashInfo::new(&"c".repeat(64), HashType::Sha256, true, false).unwrap();
         assert!(set_trustworthy_hash_info(&mut link, Some(sha256.clone())));
-        assert_eq!(link.get_hash_info(), Some(&sha256));
+        assert_eq!(link.get_hash_info(), Some(sha256.clone()));
         let weaker = HashInfo::new(&"d".repeat(32), HashType::Md5, true, false).unwrap();
         assert!(!set_trustworthy_hash_info(&mut link, Some(weaker)));
-        assert_eq!(link.get_hash_info(), Some(&sha256));
+        assert_eq!(link.get_hash_info(), Some(sha256.clone()));
         assert!(set_trustworthy_hash_info(&mut link, Some(sha256.clone())));
         assert!(!set_trustworthy_hash_info(&mut link, None));
     }

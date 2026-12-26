@@ -34,6 +34,12 @@ pub const PROPERTY_ORG_LINK_ID: &str = "ORG_LINKID";
 pub const PROPERTY_ARCHIVE_ID: &str = "ARCHIVE_ID";
 /// 对应 `DownloadLink.PROPERTY_MIME_HINT`。
 pub const PROPERTY_MIME_HINT: &str = "MIME_HINT";
+/// 对应 `DownloadLink.PROPERTY_HASHINFO`（`exportAsString()` 序列化结果）。
+pub const PROPERTY_HASHINFO: &str = "HASHINFO";
+/// 对应 `DownloadLink.PROPERTY_SHA1` / `PROPERTY_SHA256` / `PROPERTY_MD5` 旧版摘要属性。
+pub const PROPERTY_SHA1: &str = "SHA1";
+pub const PROPERTY_SHA256: &str = "SHA256";
+pub const PROPERTY_MD5: &str = "MD5";
 /// 对应 `DownloadLink.PROPERTY_PRIORITY`（上游键名为 `PRIORITY2`）。
 const PROPERTY_PRIORITY: &str = "PRIORITY2";
 /// 对应 `DownloadLink.setVariants/setVariant` 使用的属性键。
@@ -373,7 +379,6 @@ pub struct DownloadLink {
     pub download_current_raw: i64,
     pub last_modified_timestamp: i64,
     pub chunks_progress: Option<Vec<i64>>,
-    pub hash_info: Option<HashInfo>,
     pub hash_result: Option<HashResult>,
     pub properties: HashMap<String, PropertyValue>,
     /// 对应 `DownloadLink.created` 瞬态字段（不进入属性表）。
@@ -402,6 +407,21 @@ pub struct DownloadLink {
     temp_variants: Option<Vec<GenericVariants>>,
     /// 对应 `DownloadLink.tempProperties` 中缓存的 `"VARIANT"`。
     temp_variant: Option<GenericVariants>,
+}
+
+/// `DownloadLink.setHashInfos(Object)` 的单个列表元素。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HashInfoInput {
+    Hash(HashInfo),
+    Text(String),
+}
+
+/// `DownloadLink.setHashInfos(Object)` 的受支持入参类型。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HashInfosInput {
+    Hash(HashInfo),
+    Text(String),
+    List(Vec<HashInfoInput>),
 }
 
 /// `JSonStorage.serializeToJson(List<LinkVariant>)` 对枚举数组输出紧凑 JSON 字符串数组。
@@ -497,7 +517,6 @@ impl DownloadLink {
             download_current_raw: 0,
             last_modified_timestamp: -1,
             chunks_progress: None,
-            hash_info: None,
             hash_result: None,
             properties: HashMap::new(),
             created: current_time_millis(),
@@ -1347,12 +1366,116 @@ impl DownloadLink {
     pub fn set_chunks_progress(&mut self, value: Option<Vec<i64>>) {
         self.chunks_progress = value;
     }
-    pub fn get_hash_info(&self) -> Option<&HashInfo> {
-        self.hash_info.as_ref()
+    /// 对应 `DownloadLink.getHashInfo()`：优先读 `HASHINFO` 的 `HashInfo.importFromString`，
+    /// 否则依次回退旧属性 `SHA1`、`SHA256`、`MD5`（首个非空属性即返回，非法摘要返回 None，
+    /// 不再继续回退）。
+    pub fn get_hash_info(&self) -> Option<HashInfo> {
+        if let Some(hash_info) = self.get_string_property(PROPERTY_HASHINFO, None) {
+            return HashInfo::import_from_string(Some(&hash_info));
+        }
+        if let Some(sha1) = self.get_string_property(PROPERTY_SHA1, None) {
+            return HashInfo::new_instance_safe(&sha1, HashType::Sha1, true, false);
+        }
+        if let Some(sha256) = self.get_string_property(PROPERTY_SHA256, None) {
+            return HashInfo::new_instance_safe(&sha256, HashType::Sha256, true, false);
+        }
+        if let Some(md5) = self.get_string_property(PROPERTY_MD5, None) {
+            return HashInfo::new_instance_safe(&md5, HashType::Md5, true, false);
+        }
+        None
     }
 
-    pub fn set_hash_info(&mut self, value: Option<HashInfo>) {
-        self.hash_info = value;
+    /// 对应 `DownloadLink.setHashInfo(HashInfo)`：非 forced 新值遇到已有 forced 摘要时忽略；
+    /// null 或 `HashType::NONE` 删除 `HASHINFO`，否则写入 `exportAsString()`。
+    pub fn set_hash_info(&mut self, hash_info: Option<HashInfo>) {
+        let is_forced = hash_info.as_ref().is_some_and(HashInfo::is_forced);
+        if !is_forced {
+            if self
+                .get_hash_info()
+                .is_some_and(|existing| existing.is_forced())
+            {
+                return;
+            }
+        }
+        match hash_info {
+            None => {
+                self.remove_property(PROPERTY_HASHINFO);
+            }
+            Some(info) if info.is_none() => {
+                self.remove_property(PROPERTY_HASHINFO);
+            }
+            Some(info) => {
+                self.set_property(
+                    PROPERTY_HASHINFO,
+                    PropertyValue::Str(info.export_as_string()),
+                );
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.setMD5Hash(String)`：非法摘要按 `newInstanceSafe` 返回 null，
+    /// 交给 `setHashInfo(null)` 删除 `HASHINFO`（仍遵循 forced 保护）。
+    pub fn set_md5_hash(&mut self, md5: &str) {
+        self.set_hash_info(HashInfo::new_instance_safe(md5, HashType::Md5, true, false));
+    }
+
+    /// 对应 `DownloadLink.setSha1Hash(String)`。
+    pub fn set_sha1_hash(&mut self, sha1: &str) {
+        self.set_hash_info(HashInfo::new_instance_safe(
+            sha1,
+            HashType::Sha1,
+            true,
+            false,
+        ));
+    }
+
+    /// 对应 `DownloadLink.setSha256Hash(String)`。
+    pub fn set_sha256_hash(&mut self, sha256: &str) {
+        self.set_hash_info(HashInfo::new_instance_safe(
+            sha256,
+            HashType::Sha256,
+            true,
+            false,
+        ));
+    }
+
+    /// 对应 `DownloadLink.setHashInfos(Object)`：支持单个 HashInfo、字符串或列表；
+    /// 列表只处理第一项并以 break 结束；列表字符串项保留上游误用整个列表
+    /// `toString()`（形如 `[a, b]`）解析的原样 bug。Rust 枚举无法表达“其它任意对象”，
+    /// 因此上游的 `IllegalArgumentException` 分支在类型层被排除。
+    pub fn set_hash_infos(&mut self, hash_infos: HashInfosInput) {
+        match hash_infos {
+            HashInfosInput::Hash(hash_info) => self.set_hash_info(Some(hash_info)),
+            HashInfosInput::Text(text) => {
+                let parsed = HashInfo::parse(&text, None, true, true);
+                self.set_hash_info(parsed);
+            }
+            HashInfosInput::List(items) => {
+                let Some(first) = items.first() else {
+                    return;
+                };
+                match first {
+                    HashInfoInput::Hash(hash_info) => {
+                        self.set_hash_info(Some(hash_info.clone()));
+                    }
+                    HashInfoInput::Text(_) => {
+                        let list_string = format!(
+                            "[{}]",
+                            items
+                                .iter()
+                                .map(|item| match item {
+                                    HashInfoInput::Hash(info) => info.to_string(),
+                                    HashInfoInput::Text(text) => text.clone(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        let parsed = HashInfo::parse(&list_string, None, true, true);
+                        self.set_hash_info(parsed);
+                    }
+                }
+            }
+        }
     }
 
     pub fn get_hash_result(&self) -> Option<&HashResult> {
@@ -1677,23 +1800,23 @@ impl DownloadLink {
     }
 
     /// 对应 `DownloadLink.getMD5Hash()`：仅当 hashInfo 类型正好是 MD5 时返回。
-    pub fn get_md5_hash(&self) -> Option<&str> {
+    pub fn get_md5_hash(&self) -> Option<String> {
         self.get_hash_for_type(HashType::Md5)
     }
 
     /// 对应 `DownloadLink.getSha1Hash()`。
-    pub fn get_sha1_hash(&self) -> Option<&str> {
+    pub fn get_sha1_hash(&self) -> Option<String> {
         self.get_hash_for_type(HashType::Sha1)
     }
 
     /// 对应 `DownloadLink.getSha256Hash()`。
-    pub fn get_sha256_hash(&self) -> Option<&str> {
+    pub fn get_sha256_hash(&self) -> Option<String> {
         self.get_hash_for_type(HashType::Sha256)
     }
 
-    fn get_hash_for_type(&self, hash_type: HashType) -> Option<&str> {
+    fn get_hash_for_type(&self, hash_type: HashType) -> Option<String> {
         let info = self.get_hash_info()?;
-        (info.hash_type() == hash_type).then(|| info.hash())
+        (info.hash_type() == hash_type).then(|| info.hash().to_string())
     }
 
     /// 对应 `DownloadLink.getFinalFileName()`：读取 `FINAL_FILENAME` 属性。
@@ -4494,6 +4617,132 @@ mod tests {
         assert_eq!(link.get_download_size(), 700);
         assert_eq!(link.get_known_download_size(), -1);
         assert!(!link.is_size_set());
+    }
+
+    #[test]
+    fn hash_info_reads_hashinfo_property_and_legacy_fallbacks() {
+        let mut link = DownloadLink::new("f.bin", "https://example.com/f.bin", "example.com");
+        assert_eq!(link.get_hash_info(), None);
+        // 旧属性顺序：SHA1 > SHA256 > MD5，首个存在即返回。
+        let md5_hex = "5d41402abc4b2a76b9719d911017c592";
+        let sha1_hex = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d";
+        let sha256_hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        link.set_property(PROPERTY_MD5, PropertyValue::Str(md5_hex.to_string()));
+        assert_eq!(link.get_hash_info().unwrap().hash_type(), HashType::Md5);
+        link.set_property(PROPERTY_SHA256, PropertyValue::Str(sha256_hex.to_string()));
+        assert_eq!(link.get_hash_info().unwrap().hash_type(), HashType::Sha256);
+        link.set_property(PROPERTY_SHA1, PropertyValue::Str(sha1_hex.to_string()));
+        assert_eq!(link.get_hash_info().unwrap().hash_type(), HashType::Sha1);
+        // HASHINFO 优先于全部旧属性；内容非法时直接返回 None，不回退旧属性。
+        link.set_property(PROPERTY_HASHINFO, PropertyValue::Str("broken".to_string()));
+        assert_eq!(link.get_hash_info(), None);
+        let export = format!("MD5|1|0|{md5_hex}");
+        link.set_property(PROPERTY_HASHINFO, PropertyValue::Str(export.clone()));
+        let info = link.get_hash_info().unwrap();
+        assert_eq!(info.hash_type(), HashType::Md5);
+        assert_eq!(info.hash(), md5_hex);
+        assert!(info.is_trustworthy());
+        assert!(!info.is_forced());
+        assert_eq!(link.get_md5_hash().as_deref(), Some(md5_hex));
+        assert_eq!(link.get_sha1_hash(), None);
+        assert_eq!(link.get_sha256_hash(), None);
+    }
+
+    #[test]
+    fn set_hash_info_writes_hashinfo_and_respects_forced_digest() {
+        let mut link = DownloadLink::new("f.bin", "https://example.com/f.bin", "example.com");
+        let md5_hex = "5d41402abc4b2a76b9719d911017c592";
+        let sha1_hex = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d";
+        let sha256_hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+        link.set_md5_hash(md5_hex);
+        assert_eq!(
+            link.get_property(PROPERTY_HASHINFO),
+            Some(&PropertyValue::Str(format!("MD5|1|0|{md5_hex}")))
+        );
+        // 非法摘要按 newInstanceSafe 返回 null，删除 HASHINFO。
+        link.set_md5_hash("not-a-digest");
+        assert_eq!(link.get_property(PROPERTY_HASHINFO), None);
+        assert_eq!(link.get_hash_info(), None);
+
+        link.set_sha1_hash(sha1_hex);
+        assert_eq!(link.get_sha1_hash().as_deref(), Some(sha1_hex));
+        link.set_sha256_hash(sha256_hex);
+        assert_eq!(link.get_sha256_hash().as_deref(), Some(sha256_hex));
+
+        // forced 摘要保护：非 forced 新值（含 null）全部忽略。
+        let forced = HashInfo::new(md5_hex, HashType::Md5, true, true).unwrap();
+        link.set_hash_info(Some(forced.clone()));
+        link.set_hash_info(Some(
+            HashInfo::new(sha256_hex, HashType::Sha256, true, false).unwrap(),
+        ));
+        link.set_hash_info(None);
+        link.set_md5_hash("bad");
+        assert_eq!(link.get_hash_info(), Some(forced));
+        // forced 新值可覆盖 forced 旧值；forced 的 NONE 摘要走删除分支。
+        link.set_hash_info(Some(
+            HashInfo::new(sha256_hex, HashType::Sha256, true, true).unwrap(),
+        ));
+        assert_eq!(link.get_sha256_hash().as_deref(), Some(sha256_hex));
+        link.set_hash_info(Some(HashInfo::new("", HashType::None, true, true).unwrap()));
+        assert_eq!(link.get_property(PROPERTY_HASHINFO), None);
+    }
+
+    #[test]
+    fn set_hash_infos_handles_single_text_and_first_list_item() {
+        let mut link = DownloadLink::new("f.bin", "https://example.com/f.bin", "example.com");
+        let md5_hex = "5d41402abc4b2a76b9719d911017c592";
+        let sha256_hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+        let md5 = HashInfo::new(md5_hex, HashType::Md5, true, false).unwrap();
+        link.set_hash_infos(HashInfosInput::Hash(md5.clone()));
+        assert_eq!(link.get_hash_info(), Some(md5.clone()));
+
+        // 文本入参 parse(hash, true, true)：无类型前缀按长度推断，forced=true。
+        link.set_hash_infos(HashInfosInput::Text(sha256_hex.to_string()));
+        let parsed = link.get_hash_info().unwrap();
+        assert_eq!(parsed.hash_type(), HashType::Sha256);
+        assert_eq!(parsed.hash(), sha256_hex);
+        assert!(parsed.is_trustworthy());
+        assert!(parsed.is_forced());
+        assert_eq!(
+            link.get_string_property(PROPERTY_HASHINFO, None),
+            Some(format!("SHA256|1|1|{sha256_hex}"))
+        );
+
+        // 带类型前缀的文本。
+        link.set_hash_infos(HashInfosInput::Text(format!("MD5:{md5_hex}")));
+        assert_eq!(link.get_md5_hash().as_deref(), Some(md5_hex));
+
+        // 列表只看第一项，后续项不生效。
+        let sha256 = HashInfo::new(sha256_hex, HashType::Sha256, true, true).unwrap();
+        link.set_hash_infos(HashInfosInput::List(vec![
+            HashInfoInput::Hash(sha256),
+            HashInfoInput::Hash(md5.clone()),
+        ]));
+        assert_eq!(link.get_sha256_hash().as_deref(), Some(sha256_hex));
+
+        // 列表文本项保留上游误用整个 List.toString() 的 bug：`[hex]` 解析为 None。
+        // 文本入参写入的是 forced 摘要，setHashInfo(null) 被 forced 保护忽略。
+        link.set_hash_infos(HashInfosInput::Text(md5_hex.to_string()));
+        link.set_hash_infos(HashInfosInput::List(vec![HashInfoInput::Text(
+            md5_hex.to_string(),
+        )]));
+        assert_eq!(link.get_md5_hash().as_deref(), Some(md5_hex));
+        // 换成非 forced 摘要后，同一列表文本项解析失败会走删除 HASHINFO 分支。
+        link.remove_property(PROPERTY_HASHINFO);
+        link.set_hash_info(Some(
+            HashInfo::new(md5_hex, HashType::Md5, true, false).unwrap(),
+        ));
+        link.set_hash_infos(HashInfosInput::List(vec![HashInfoInput::Text(
+            md5_hex.to_string(),
+        )]));
+        assert_eq!(link.get_property(PROPERTY_HASHINFO), None);
+
+        // 空列表不进入循环，保留原值。
+        link.set_hash_infos(HashInfosInput::Text(md5_hex.to_string()));
+        link.set_hash_infos(HashInfosInput::List(Vec::new()));
+        assert_eq!(link.get_md5_hash().as_deref(), Some(md5_hex));
     }
 
     #[test]
