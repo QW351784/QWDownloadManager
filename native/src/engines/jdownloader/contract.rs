@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::account::{Account, AccountError, AccountInfo};
 use super::extraction_status::ExtractionStatus;
+use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
 use super::url_protection::UrlProtection;
 
@@ -49,6 +50,8 @@ const PROPERTY_MIRRORID: &str = "MID";
 pub const RELATIVE_DOWNLOAD_FOLDER_PATH: &str = "subfolderbyplugin";
 /// 对应 `DownloadLink.PROPERTY_EXTRACTION_STATUS`。
 pub const PROPERTY_EXTRACTION_STATUS: &str = "EXTRACTION_STATUS";
+/// 对应 `DownloadLink.PROPERTY_CUSTOM_MESSAGE`。
+pub const PROPERTY_CUSTOM_MESSAGE: &str = "CUSTOM_MESSAGE";
 /// 对应 `DownloadLink.PROPERTY_JOB_ID`。
 pub const PROPERTY_JOB_ID: &str = "JOB_ID";
 const PROPERTY_VARIANT_SUPPORT: &str = "VARIANT_SUPPORT";
@@ -368,6 +371,8 @@ pub struct DownloadLink {
     url_protection: UrlProtection,
     /// 对应 `DownloadLink.extractionStatus` 瞬态缓存。
     extraction_status: Option<ExtractionStatus>,
+    /// 对应 `DownloadLink.finalLinkState`。
+    final_link_state: Option<FinalLinkState>,
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -417,6 +422,7 @@ impl DownloadLink {
             last_available_status_change: -1,
             url_protection: UrlProtection::Unset,
             extraction_status: None,
+            final_link_state: None,
         }
     }
 
@@ -428,6 +434,7 @@ impl DownloadLink {
         self.set_internal_tmp_filename_append(None);
         self.set_internal_tmp_filename(None);
         self.clear_final_file_name();
+        self.set_final_link_state(None);
         let size = self.get_download_size();
         self.set_verified_file_size(-1);
         if size >= 0 {
@@ -466,14 +473,31 @@ impl DownloadLink {
     }
 
     /// 对应 `DownloadLink.setAvailableStatus(AvailableStatus)`：UNCHECKED 清空
-    /// lastAvailableStatusChange，其余写入当前时间；FinalLinkState 的 OFFLINE/null 联动尚未建模。
+    /// lastAvailableStatusChange，其余写入当前时间；FALSE 在 finalLinkState 为空时置 OFFLINE，
+    /// TRUE 在 finalLinkState 为 OFFLINE 时清空。
     pub fn set_available_status(&mut self, available_status: AvailableStatus) {
         self.last_available_status_change = if available_status == AvailableStatus::Unchecked {
             -1
         } else {
             current_time_millis()
         };
+        if self.available_status == available_status {
+            return;
+        }
         self.available_status = available_status;
+        match available_status {
+            AvailableStatus::False => {
+                if self.final_link_state.is_none() {
+                    self.set_final_link_state(Some(FinalLinkState::Offline));
+                }
+            }
+            AvailableStatus::True => {
+                if self.final_link_state == Some(FinalLinkState::Offline) {
+                    self.set_final_link_state(None);
+                }
+            }
+            AvailableStatus::Unchecked | AvailableStatus::Uncheckable => {}
+        }
     }
 
     /// 对应 `DownloadLink.getAvailableStatus()`。
@@ -560,6 +584,66 @@ impl DownloadLink {
             }
         }
         true
+    }
+
+    /// 对应 `DownloadLink.isResumeable()` 的属性分支（插件/下载控制器分支尚未移植）。
+    pub fn is_resumeable(&self) -> bool {
+        self.get_boolean_property("PROPERTY_RESUMEABLE", false)
+    }
+
+    /// 对应 `DownloadLink.setResumeable(boolean)`：相同值直接返回，否则写入布尔属性。
+    pub fn set_resumeable(&mut self, resumeable: bool) -> bool {
+        if resumeable == self.is_resumeable() {
+            return false;
+        }
+        self.set_property("PROPERTY_RESUMEABLE", PropertyValue::Bool(resumeable));
+        true
+    }
+
+    /// 对应 `DownloadLink.getFinalLinkState()`。
+    pub fn get_final_link_state(&self) -> Option<FinalLinkState> {
+        self.final_link_state
+    }
+
+    /// 对应 `DownloadLink.setFinalLinkState(FinalLinkState)`：状态变化时按已完成/未完成
+    /// 清断点与完成时间、OFFLINE 联动可用性、非 FAILED_FATAL 清自定义消息，返回旧状态。
+    /// 未建模：HashRetryEnabled 触发 DownloadWatchDog.reset 与通知监听器。
+    pub fn set_final_link_state(
+        &mut self,
+        final_link_state: Option<FinalLinkState>,
+    ) -> Option<FinalLinkState> {
+        let old = self.final_link_state;
+        self.final_link_state = final_link_state;
+        if old == final_link_state {
+            return old;
+        }
+        if FinalLinkState::check_finished(final_link_state) {
+            self.set_resumeable(false);
+            self.set_chunks_progress(None);
+        }
+        if final_link_state.is_none() || !FinalLinkState::check_finished(final_link_state) {
+            self.set_finished_date(-1);
+        }
+        if final_link_state == Some(FinalLinkState::Offline) {
+            self.set_available(false);
+        }
+        if final_link_state != Some(FinalLinkState::FailedFatal) {
+            self.remove_property(PROPERTY_CUSTOM_MESSAGE);
+        }
+        old
+    }
+
+    /// 对应 `DownloadLink.setFinalLinkStateUnsafe(FinalLinkState)`：仅清分片进度并写字段。
+    pub fn set_final_link_state_unsafe(&mut self, final_link_state: Option<FinalLinkState>) {
+        if FinalLinkState::check_finished(final_link_state) {
+            self.set_chunks_progress(None);
+        }
+        self.final_link_state = final_link_state;
+    }
+
+    /// 对应 `DownloadLink.getCustomMessage(SkipReason/FinalLinkState)`：读取 `CUSTOM_MESSAGE` 属性。
+    pub fn get_custom_message(&self) -> Option<&str> {
+        str_property(self, PROPERTY_CUSTOM_MESSAGE)
     }
 
     /// 对应 `DownloadLink.getJobID()`：读取 `JOB_ID` 属性，缺省 -1。
@@ -3072,6 +3156,76 @@ mod tests {
         link.set_plugin_pattern_matcher(None, None);
         assert_eq!(link.get_plugin_pattern_matcher(), "");
         assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
+    }
+
+    #[test]
+    fn final_link_state_controls_finished_flags_and_availability() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(link.get_final_link_state(), None);
+        link.set_property(
+            PROPERTY_CUSTOM_MESSAGE,
+            PropertyValue::Str("custom failure".to_string()),
+        );
+        link.set_download_size(1000);
+        link.set_download_current(400);
+        link.set_chunks_progress(Some(vec![1, 2]));
+        link.set_resumeable(true);
+        link.set_finished_date(1234);
+        let old = link.set_final_link_state(Some(FinalLinkState::Finished));
+        assert_eq!(old, None);
+        assert!(!link.is_resumeable());
+        assert_eq!(link.get_chunks_progress(), None);
+        // 已完成不改 finishedDate。
+        assert_eq!(link.get_finished_date(), 1234);
+        assert_eq!(link.get_custom_message(), None);
+
+        // 相同状态直接返回旧值，不重复清状态。
+        link.set_finished_date(888);
+        assert_eq!(
+            link.set_final_link_state(Some(FinalLinkState::Finished)),
+            Some(FinalLinkState::Finished)
+        );
+        assert_eq!(link.get_finished_date(), 888);
+
+        // 未完成状态会清 finishedDate；FAILED_FATAL 保留自定义消息。
+        link.set_property(
+            PROPERTY_CUSTOM_MESSAGE,
+            PropertyValue::Str("fatal detail".to_string()),
+        );
+        link.set_final_link_state(Some(FinalLinkState::FailedFatal));
+        assert_eq!(link.get_finished_date(), -1);
+        assert_eq!(link.get_custom_message(), Some("fatal detail"));
+        link.set_final_link_state(Some(FinalLinkState::Failed));
+        assert_eq!(link.get_custom_message(), None);
+
+        // True 只清除 OFFLINE，不覆盖其它 final 状态。
+        link.set_available_status(AvailableStatus::True);
+        assert_eq!(link.get_final_link_state(), Some(FinalLinkState::Failed));
+        link.set_final_link_state(None);
+        // OFFLINE 联动 availableStatus=False；True 时再把 OFFLINE 清回 null。
+        link.set_final_link_state(Some(FinalLinkState::Offline));
+        assert_eq!(link.get_available_status(), AvailableStatus::False);
+        link.set_available(true);
+        assert_eq!(link.get_available_status(), AvailableStatus::True);
+        assert_eq!(link.get_final_link_state(), None);
+
+        // setAvailableStatus(FALSE) 在 final 为空时自动写 OFFLINE。
+        link.set_available(false);
+        assert_eq!(link.get_final_link_state(), Some(FinalLinkState::Offline));
+        // 已存在非空 final 时 FALSE 不覆盖。
+        link.set_final_link_state(Some(FinalLinkState::Offline));
+        link.set_available_status(AvailableStatus::Unchecked);
+        link.set_final_link_state(Some(FinalLinkState::Failed));
+        link.set_available(false);
+        assert_eq!(link.get_final_link_state(), Some(FinalLinkState::Failed));
+
+        link.set_chunks_progress(Some(vec![3]));
+        link.set_final_link_state_unsafe(Some(FinalLinkState::FailedWhirlpool));
+        assert_eq!(link.get_chunks_progress(), None);
+        assert_eq!(
+            link.get_final_link_state(),
+            Some(FinalLinkState::FailedWhirlpool)
+        );
     }
 
     #[test]

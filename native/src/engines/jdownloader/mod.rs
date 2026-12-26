@@ -21,6 +21,7 @@ pub mod download;
 pub mod download_executor;
 pub mod extraction_status;
 pub mod filetype;
+pub mod final_link_state;
 pub mod hash;
 pub mod headers;
 pub mod link_crawler_rule;
@@ -70,6 +71,7 @@ pub use account_settings::{
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 pub use extraction_status::ExtractionStatus;
+pub use final_link_state::FinalLinkState;
 pub use link_variant::{GenericVariants, LinkVariant};
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
