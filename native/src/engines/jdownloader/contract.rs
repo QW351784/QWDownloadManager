@@ -2856,32 +2856,38 @@ mod tests {
         assert_eq!(bare.get_name_with(true, false), UNKNOWN_FILE_NAME);
 
         // getFileOutput：自定义临时名优先，append 仅影响常规名，ignoreCustom 同时跳过二者。
+        let expected = |name: &str| {
+            std::path::Path::new("/downloads")
+                .join(name)
+                .to_string_lossy()
+                .to_string()
+        };
         let mut out = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
         assert_eq!(
             out.get_file_output("/downloads", false, false),
-            Some("/downloads/clip.mp4".to_string())
+            Some(expected("clip.mp4"))
         );
         out.set_internal_tmp_filename_append(Some(".part"));
         assert_eq!(
             out.get_file_output("/downloads", false, false),
-            Some("/downloads/clip.mp4.part".to_string())
+            Some(expected("clip.mp4.part"))
         );
         assert_eq!(
             out.get_file_output("/downloads", false, true),
-            Some("/downloads/clip.mp4".to_string())
+            Some(expected("clip.mp4"))
         );
         out.set_internal_tmp_filename(Some("custom.tmp"));
         assert_eq!(
             out.get_file_output("/downloads", false, false),
-            Some("/downloads/custom.tmp".to_string())
+            Some(expected("custom.tmp"))
         );
         assert_eq!(
             out.get_file_output("/downloads", false, true),
-            Some("/downloads/clip.mp4".to_string())
+            Some(expected("clip.mp4"))
         );
         assert_eq!(
             out.get_file_output("/downloads", true, false),
-            Some("/downloads/custom.tmp".to_string())
+            Some(expected("custom.tmp"))
         );
     }
 
