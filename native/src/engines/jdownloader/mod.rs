@@ -193,14 +193,15 @@ pub use waiting_skip_reason::{
 
 pub use contract::{
     current_time_millis, enough_traffic_for_account, enough_traffic_for_view, link_status,
-    looks_like_valid_email_address, AccountExceptionKind, AccountTrafficView, AccountView,
-    AvailableStatus, DownloadLink, EnoughTrafficOutcome, Feature, HashInfoInput, HashInfosInput,
-    HostPlugin, HostPluginDescriptor, HostPluginRegistry, LinkStatus, PluginException,
-    PropertyValue, ENOUGH_TRAFFIC_MINIMUM_BYTES, HOST_PLUGIN_INTERFACE_VERSION,
-    PROPERTY_CUSTOMEXTENSION, PROPERTY_FINALFILENAME, PROPERTY_FORCEDFILENAME, PROPERTY_HASHINFO,
-    PROPERTY_LINKDUPEID, PROPERTY_MD5, PROPERTY_ORG_LINK_ID, PROPERTY_PWLIST, PROPERTY_SHA1,
-    PROPERTY_SHA256, PROPERTY_VERIFIEDFILESIZE, UNKNOWN_FILE_NAME, VALUE_ID_PREMIUM_DISABLE,
-    VALUE_ID_PREMIUM_ONLY, VALUE_ID_PREMIUM_TEMP_DISABLE,
+    looks_like_valid_email_address, AccountExceptionKind, AccountTrafficView,
+    AccountUnavailableException, AccountView, AvailableStatus, DownloadLink, EnoughTrafficOutcome,
+    Feature, HashInfoInput, HashInfosInput, HostPlugin, HostPluginDescriptor, HostPluginRegistry,
+    LinkStatus, PluginException, PropertyValue, ENOUGH_TRAFFIC_MINIMUM_BYTES,
+    HOST_PLUGIN_INTERFACE_VERSION, PROPERTY_CUSTOMEXTENSION, PROPERTY_FINALFILENAME,
+    PROPERTY_FORCEDFILENAME, PROPERTY_HASHINFO, PROPERTY_LINKDUPEID, PROPERTY_MD5,
+    PROPERTY_ORG_LINK_ID, PROPERTY_PWLIST, PROPERTY_SHA1, PROPERTY_SHA256,
+    PROPERTY_VERIFIEDFILESIZE, UNKNOWN_FILE_NAME, VALUE_ID_PREMIUM_DISABLE, VALUE_ID_PREMIUM_ONLY,
+    VALUE_ID_PREMIUM_TEMP_DISABLE,
 };
 pub use direct_http::{
     current_nano_time, DigestAlgorithm, DigestChallenge, DirectHttp, PreprocessResult,

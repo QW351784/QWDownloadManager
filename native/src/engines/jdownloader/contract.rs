@@ -367,6 +367,46 @@ impl std::fmt::Display for PluginException {
 
 impl std::error::Error for PluginException {}
 
+/// 对应 `jd.plugins.AccountUnavailableException`：`PluginException(ERROR_PREMIUM,
+/// VALUE_ID_PREMIUM_TEMP_DISABLE)` + 账号临时不可用超时毫秒。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountUnavailableException {
+    pub plugin_exception: PluginException,
+    pub timeout: i64,
+}
+
+impl AccountUnavailableException {
+    /// 对应 `AccountUnavailableException(long timeout)`。
+    pub fn new(timeout: i64) -> Self {
+        Self::with_message(None, timeout)
+    }
+
+    /// 对应 `AccountUnavailableException(String message, long timeout)`。
+    pub fn with_message(message: Option<&str>, timeout: i64) -> Self {
+        Self {
+            plugin_exception: PluginException::with_value(
+                link_status::ERROR_PREMIUM,
+                message,
+                VALUE_ID_PREMIUM_TEMP_DISABLE,
+            ),
+            timeout,
+        }
+    }
+
+    /// 对应 `getTimeout()`。
+    pub fn get_timeout(&self) -> i64 {
+        self.timeout
+    }
+}
+
+impl std::fmt::Display for AccountUnavailableException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.plugin_exception)
+    }
+}
+
+impl std::error::Error for AccountUnavailableException {}
+
 /// 账号检查异常分类：承接 `PluginForHost.handleAccountException` 的纯状态分支。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountExceptionKind {
@@ -3012,6 +3052,38 @@ pub trait HostPlugin {
             Some(host) if host.eq_ignore_ascii_case(&self.host()) => Some(self.host()),
             _ => None,
         }
+    }
+
+    /// 对应 `PluginForHost.update(DownloadLink, Account, long bytesTransfered)`：
+    /// 账号为空/传输 0/无 AccountInfo/无限流量直接返回；否则从 `trafficLeft` 扣除并钳制 0，
+    /// 扣至 0 且非特殊流量时抛 `AccountUnavailableException("No traffic left", 5 分钟)`。
+    fn update(
+        &self,
+        _download_link: &DownloadLink,
+        account: Option<&mut Account>,
+        bytes_transferred: i64,
+    ) -> Result<(), AccountUnavailableException> {
+        let Some(account) = account else {
+            return Ok(());
+        };
+        if bytes_transferred == 0 {
+            return Ok(());
+        }
+        let Some(info) = account.account_info_mut() else {
+            return Ok(());
+        };
+        if info.is_unlimited_traffic() {
+            return Ok(());
+        }
+        let left = 0.max(info.get_traffic_left() - bytes_transferred);
+        info.set_traffic_left(left);
+        if left == 0 && !info.is_special_traffic() {
+            return Err(AccountUnavailableException::with_message(
+                Some("No traffic left"),
+                5 * 60 * 1000,
+            ));
+        }
+        Ok(())
     }
 
     fn update_account_password(&self, password: &str) -> String {
@@ -5797,5 +5869,52 @@ mod tests {
             forced.get_forced_file_name_with_session(false, Some("session.mp4")),
             Some("forced;1.mp4")
         );
+    }
+
+    #[test]
+    fn plugin_update_deducts_account_traffic_and_raises_unavailable() {
+        let plugin = dummy();
+        let link = DownloadLink::new("file.bin", "https://example.test/file.bin", "example.test");
+
+        // 无账号 / 0 字节 / 无 AccountInfo 都不改变状态。
+        assert!(plugin.update(&link, None, 100).is_ok());
+        let mut account = Account::new("user", "pass");
+        assert!(plugin.update(&link, Some(&mut account), 100).is_ok());
+        assert!(account.get_account_info().is_none());
+        account.set_account_info(Some(AccountInfo::new()));
+        assert!(plugin.update(&link, Some(&mut account), 0).is_ok());
+        assert_eq!(account.get_account_info().unwrap().get_traffic_left(), 0);
+
+        // 正常扣除并保留余量。
+        let mut info = AccountInfo::new();
+        info.set_traffic_left(1000);
+        account.set_account_info(Some(info));
+        assert!(plugin.update(&link, Some(&mut account), 400).is_ok());
+        assert_eq!(account.get_account_info().unwrap().get_traffic_left(), 600);
+
+        // 扣到 0：非特殊流量抛 AccountUnavailableException(ERROR_PREMIUM, 5min)。
+        let err = plugin.update(&link, Some(&mut account), 999).unwrap_err();
+        assert_eq!(account.get_account_info().unwrap().get_traffic_left(), 0);
+        assert_eq!(err.timeout, 5 * 60 * 1000);
+        assert_eq!(
+            err.plugin_exception.link_status.status,
+            link_status::ERROR_PREMIUM
+        );
+        assert_eq!(err.plugin_exception.value, VALUE_ID_PREMIUM_TEMP_DISABLE);
+        assert_eq!(err.plugin_exception.message(), Some("No traffic left"));
+
+        // 特殊流量 / 无限流量不抛异常。
+        let mut special = AccountInfo::new();
+        special.set_traffic_left(100);
+        special.set_special_traffic(true);
+        account.set_account_info(Some(special));
+        assert!(plugin.update(&link, Some(&mut account), 500).is_ok());
+        assert_eq!(account.get_account_info().unwrap().get_traffic_left(), 0);
+
+        let mut unlimited = AccountInfo::new();
+        unlimited.set_unlimited_traffic();
+        account.set_account_info(Some(unlimited));
+        assert!(plugin.update(&link, Some(&mut account), 500).is_ok());
+        assert!(account.get_account_info().unwrap().is_unlimited_traffic());
     }
 }
