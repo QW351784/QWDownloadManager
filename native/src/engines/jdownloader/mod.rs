@@ -24,6 +24,8 @@ pub mod download_executor;
 pub mod extraction_status;
 pub mod ffmpeg;
 pub mod ffmpeg_runner;
+pub mod ffmpeg_setup;
+pub mod ffprobe;
 pub mod filetype;
 pub mod final_link_state;
 pub mod formatter;
@@ -102,6 +104,16 @@ pub use ffmpeg::{
     DEFAULT_MUX_TO_WEBM_COMMAND,
 };
 pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, SystemFfmpegRunner};
+pub use ffmpeg_setup::{
+    default_binary_path, default_binary_path_in, default_ffmpeg_binary_path,
+    default_ffprobe_binary_path, set_binary_path, validate_binary_path, FfmpegSetupError,
+    DEFAULT_BINARY_DIRS, DEFAULT_FFMPEG_BINARY_NAME, DEFAULT_FFPROBE_BINARY_NAME,
+};
+pub use ffprobe::{
+    ffprobe_command_line, parse_stream_info_json, FfprobeFormat, FfprobeProxy, FfprobeStream,
+    FfprobeStreamInfo, FfprobeStreamTags, FfprobeTags, FFPROBE_ANALYZEDURATION_US,
+    FFPROBE_LOGLEVEL,
+};
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
 pub use history_entry::{
