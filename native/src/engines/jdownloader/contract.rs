@@ -2156,6 +2156,79 @@ pub trait HostPlugin {
         }
     }
 
+    /// 对应 `PluginForHost.getConvertToList(DownloadLink)`：默认 null。
+    fn get_convert_to_list(&self, _link: &DownloadLink) -> Option<Vec<String>> {
+        None
+    }
+
+    /// 对应 `PluginForHost.getGenericVariants(DownloadLink)`：
+    /// 插件提供 converts 时返回 `[ORIGINAL, 合法变体...]`（合法项数 >1 才返回，否则 null，
+    /// 且不会落到视频扩展名兜底）；无 converts 时视频扩展名返回单个 DEMUX_GENERIC_AUDIO。
+    fn get_generic_variants(&self, download_link: &DownloadLink) -> Option<Vec<GenericVariants>> {
+        let converts = self.get_convert_to_list(download_link);
+        if let Some(converts) = converts.filter(|list| !list.is_empty()) {
+            let mut variants = vec![GenericVariants::Original];
+            for convert in converts {
+                if let Some(variant) = GenericVariants::from_name(&convert) {
+                    variants.push(variant);
+                }
+            }
+            if variants.len() > 1 {
+                return Some(variants);
+            }
+        } else {
+            let name = download_link.get_name();
+            let exten = super::link_info::get_extension(Some(&name));
+            if let Some(exten) = exten {
+                let is_video =
+                    super::filetype::group_extensions(super::filetype::FiletypeGroup::Video)
+                        .iter()
+                        .any(|extension| extension.pattern_regex().is_match(&exten));
+                if is_video {
+                    return Some(vec![GenericVariants::DemuxGenericAudio]);
+                }
+            }
+        }
+        None
+    }
+
+    /// 对应 `PluginForHost.getVariantsByLink(DownloadLink)`（`GenericVariants` 类型）。
+    fn get_variants_by_link(
+        &self,
+        download_link: &mut DownloadLink,
+    ) -> Option<Vec<GenericVariants>> {
+        download_link.get_variants()
+    }
+
+    /// 对应 `PluginForHost.getActiveVariantByLink(DownloadLink)`。
+    fn get_active_variant_by_link(
+        &self,
+        download_link: &mut DownloadLink,
+    ) -> Option<GenericVariants> {
+        download_link.get_variant()
+    }
+
+    /// 对应 `PluginForHost.hasVariantToChooseFrom(DownloadLink)`：
+    /// variants 非 null 且 size > 0。
+    fn has_variant_to_choose_from(&self, download_link: &mut DownloadLink) -> bool {
+        self.get_variants_by_link(download_link)
+            .is_some_and(|variants| !variants.is_empty())
+    }
+
+    /// 对应 `PluginForHost.setActiveVariantByLink(DownloadLink, LinkVariant)`：
+    /// 写选中变体与 `VARIANT_SUPPORT`，GenericVariants 同步自定义扩展名（ORIGINAL 清空）。
+    /// 上游经 `downloadLink.setVariant` 委托默认插件写 linkID，这里以当前插件作为默认插件委托。
+    fn set_active_variant_by_link(&self, download_link: &mut DownloadLink, variant: GenericVariants)
+    where
+        Self: Sized,
+    {
+        download_link.set_variant(variant, Some(self));
+        match variant {
+            GenericVariants::Original => download_link.set_custom_extension(None),
+            _ => download_link.set_custom_extension(variant.get_extension()),
+        }
+    }
+
     /// 对应 `PluginForHost.getPluginContentURL(DownloadLink)`。
     fn get_plugin_content_url(&self, link: &DownloadLink) -> Option<String> {
         link.get_string_property(URL_CONTENT, None)
@@ -3738,6 +3811,95 @@ mod tests {
         link.reset(&mut plugins);
         assert!(link.get_set_link_info().is_none());
         assert_eq!(link.get_extraction_status(), None);
+    }
+
+    #[test]
+    fn plugin_generic_variants_and_active_variant_selection() {
+        use super::super::link_variant::GenericVariants;
+        struct VariantPlugin {
+            descriptor: HostPluginDescriptor,
+            converts: Option<Vec<String>>,
+        }
+        impl HostPlugin for VariantPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn get_convert_to_list(&self, _link: &DownloadLink) -> Option<Vec<String>> {
+                self.converts.clone()
+            }
+        }
+        let descriptor = HostPluginDescriptor {
+            names: vec!["example.com".into()],
+            urls: vec![r"https?://example\.com/.*".into()],
+            interface_version: HOST_PLUGIN_INTERFACE_VERSION,
+            revision: "1".into(),
+        };
+
+        // 无 converts：视频扩展名（大写也可）返回 DEMUX_GENERIC_AUDIO。
+        let plain = VariantPlugin {
+            descriptor: descriptor.clone(),
+            converts: None,
+        };
+        let mut link = DownloadLink::new("clip.MP4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(
+            plain.get_generic_variants(&link),
+            Some(vec![GenericVariants::DemuxGenericAudio])
+        );
+        let text = DownloadLink::new("note.txt", "https://example.com/note.txt", "example.com");
+        assert_eq!(plain.get_generic_variants(&text), None);
+
+        // converts 含非法值：只剩 ORIGINAL，不返回也不走视频兜底。
+        let invalid = VariantPlugin {
+            descriptor: descriptor.clone(),
+            converts: Some(vec!["BOGUS".into()]),
+        };
+        assert_eq!(invalid.get_generic_variants(&link), None);
+
+        let with_converts = VariantPlugin {
+            descriptor,
+            converts: Some(vec!["DEMUX_MP3".into(), "BAD".into(), "DEMUX_M4A".into()]),
+        };
+        assert_eq!(
+            with_converts.get_generic_variants(&link),
+            Some(vec![
+                GenericVariants::Original,
+                GenericVariants::DemuxMp3,
+                GenericVariants::DemuxM4a
+            ])
+        );
+
+        let variants = [
+            GenericVariants::Original,
+            GenericVariants::DemuxMp3,
+            GenericVariants::DemuxM4a,
+        ];
+        link.set_variants(&variants);
+        assert!(with_converts.has_variant_to_choose_from(&mut link));
+        with_converts.set_active_variant_by_link(&mut link, GenericVariants::DemuxMp3);
+        assert_eq!(
+            with_converts.get_active_variant_by_link(&mut link),
+            Some(GenericVariants::DemuxMp3)
+        );
+        assert_eq!(link.get_custom_extension(), Some("mp3"));
+        assert_eq!(
+            link.get_link_id_with(None),
+            "https://example.com/clip.mp4_DEMUX_MP3"
+        );
+        with_converts.set_active_variant_by_link(&mut link, GenericVariants::Original);
+        assert_eq!(link.get_custom_extension(), None);
+        assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4");
+        link.set_variants(&[]);
+        assert!(!with_converts.has_variant_to_choose_from(&mut link));
     }
 
     #[test]

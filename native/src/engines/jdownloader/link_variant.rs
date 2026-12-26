@@ -42,6 +42,18 @@ impl GenericVariants {
         }
     }
 
+    /// 对应 `GenericVariants.valueOf(String)`：未知值返回 None（上游 catch 后跳过）。
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ORIGINAL" => Some(Self::Original),
+            "DEMUX_MP3" => Some(Self::DemuxMp3),
+            "DEMUX_AAC" => Some(Self::DemuxAac),
+            "DEMUX_M4A" => Some(Self::DemuxM4a),
+            "DEMUX_GENERIC_AUDIO" => Some(Self::DemuxGenericAudio),
+            _ => None,
+        }
+    }
+
     /// 对应 `getExtension()`（保留上游 `acc` 拼写）。
     pub fn get_extension(self) -> Option<&'static str> {
         match self {
