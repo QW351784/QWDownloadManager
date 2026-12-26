@@ -5,8 +5,8 @@
 //! `ChannelStream` 经字节桥接入本地同步 `RawSftpSession`；上游 `FuturesUnordered`
 //! 的 64 路预读改为顺序读队列（本地 SFTP 会话串行处理请求），仍保留短读缺口补读、
 //! 有序落盘、限速、EMA、`.resume` 续传、取消清理与重试语义。
-//! 差异：`all-proxy` 的 HTTP 代理桥尚未移植，检测到代理时记录提示并直连（与本地
-//! FTP 适配一致）。
+//! 代理：`all-proxy`/`no-proxy` 已接入，SSH 握手由上游同款 `ProxyConnector::connect_tcp`
+//! 经 HTTP CONNECT / SOCKS5 隧道后交给 `russh::client::connect_stream`（与直连共用后续认证/SFTP 逻辑）。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -28,6 +28,7 @@ use super::ftp_download::{
 };
 use super::limits::{RateLimiter, SpeedEma, Throttle};
 use super::mirror::{CancelToken, Mutex as RisukoMutex};
+use super::proxy::ProxyConnector;
 use super::resume_meta::{self, ResumeMeta};
 use super::sftp_wire::{Limits, OpenFlags, RawSftpSession, SftpError, StatusCode, LIMITS_EXT};
 use super::ssh_auth::authenticate;
@@ -321,6 +322,7 @@ fn run_ssh_thread(
     user: String,
     password: Option<String>,
     key: Option<PrivateKey>,
+    proxy: Option<ProxyConnector>,
     ready_tx: mpsc::SyncSender<Result<BridgeParts, String>>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -343,8 +345,20 @@ fn run_ssh_thread(
             ..Default::default()
         });
         let addr = host_port(&host, port);
-        let mut session = match client::connect(config, &addr, TofuHandler::new(addr.clone())).await
-        {
+        let connect_result = if let Some(proxy) = proxy {
+            match proxy.connect_tcp(&host, port).await {
+                Ok(stream) => {
+                    client::connect_stream(config, stream, TofuHandler::new(addr.clone())).await
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("SFTP proxy connect failed: {e}")));
+                    return;
+                }
+            }
+        } else {
+            client::connect(config, &addr, TofuHandler::new(addr.clone())).await
+        };
+        let mut session = match connect_result {
             Ok(session) => session,
             Err(e) => {
                 let _ = ready_tx.send(Err(format!("SSH connect failed: {e}")));
@@ -454,6 +468,7 @@ fn connect_sftp_session(
     user: &str,
     password: Option<&str>,
     key: Option<PrivateKey>,
+    proxy: Option<ProxyConnector>,
 ) -> Result<(SshConnectionGuard, RawSftpSession), String> {
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let host_owned = host.to_string();
@@ -461,7 +476,17 @@ fn connect_sftp_session(
     let password_owned = password.map(str::to_string);
     let thread = std::thread::Builder::new()
         .name("risuko-sftp-ssh".into())
-        .spawn(move || run_ssh_thread(host_owned, port, user_owned, password_owned, key, ready_tx))
+        .spawn(move || {
+            run_ssh_thread(
+                host_owned,
+                port,
+                user_owned,
+                password_owned,
+                key,
+                proxy,
+                ready_tx,
+            )
+        })
         .map_err(|e| format!("SSH connect failed: thread spawn: {e}"))?;
 
     let parts = match ready_rx.recv_timeout(CONNECT_TIMEOUT) {
@@ -540,10 +565,7 @@ pub fn run_sftp_download(
         ),
     };
 
-    let _proxy = super::util::http_proxy_from_options(options)?;
-    if _proxy.is_some() {
-        eprintln!("SFTP proxy bridge is not ported yet; connecting directly");
-    }
+    let proxy = super::util::http_proxy_from_options(options)?;
 
     let throttle = Throttle::new(global_limiter, task_limiter);
     let job = SftpJob {
@@ -554,6 +576,7 @@ pub fn run_sftp_download(
         password: password.as_deref(),
         private_key_source: private_key_source.as_deref(),
         key_passphrase: key_passphrase.as_deref(),
+        proxy,
         total: &total,
         completed: &completed,
         speed: &speed,
@@ -588,6 +611,7 @@ struct SftpJob<'a> {
     password: Option<&'a str>,
     private_key_source: Option<&'a str>,
     key_passphrase: Option<&'a str>,
+    proxy: Option<ProxyConnector>,
     total: &'a Arc<AtomicU64>,
     completed: &'a Arc<AtomicU64>,
     speed: &'a Arc<AtomicU64>,
@@ -624,14 +648,24 @@ fn sftp_attempt(job: &SftpJob<'_>) -> Result<(), String> {
         None => None,
     };
 
-    let (_ssh, sftp) = connect_sftp_session(&parsed.host, parsed.port, user, password, key)
-        .map_err(|e| {
-            if e.starts_with("SSH connect failed") || e.starts_with("SSH authentication failed") {
-                e
-            } else {
-                format!("SSH connect failed: {e}")
-            }
-        })?;
+    let (_ssh, sftp) = connect_sftp_session(
+        &parsed.host,
+        parsed.port,
+        user,
+        password,
+        key,
+        job.proxy.clone(),
+    )
+    .map_err(|e| {
+        if e.starts_with("SSH connect failed")
+            || e.starts_with("SSH authentication failed")
+            || e.starts_with("SFTP proxy connect failed")
+        {
+            e
+        } else {
+            format!("SSH connect failed: {e}")
+        }
+    })?;
     match read_timeout {
         Some(timeout) => sftp.set_timeout(timeout.as_secs().max(1)),
         None => sftp.set_timeout(0),

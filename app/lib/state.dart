@@ -87,8 +87,8 @@ class Ui {
         caps: ['aria2', '队列', '计划'], approx: true),
     EngineDef('K', 'dlman', 'DLMan', 'Rust · Tauri · 近似 HTTP',
         caps: ['HTTP', 'BT', 'Rust'], approx: true),
-    EngineDef('L', 'risuko', 'Risuko', 'Rust · BT/eD2k/FTP · 近似 HTTP',
-        caps: ['BT', 'eD2k', 'FTP'], approx: true),
+    EngineDef('L', 'risuko', 'Risuko', 'Rust · HTTP/FTP/SFTP/HLS/Usenet/RPC 调度已接 · BT/eD2k 待补',
+        caps: ['HTTP', 'FTP', 'SFTP', 'HLS', 'RPC'], approx: true),
     EngineDef('M', 'idm', 'IDM 兼容层', '闭源 · .ef2/浏览器接管 · 兼容近似',
         caps: ['.ef2', '浏览器接管', '队列', '分类'], approx: true, compat: true),
   ];

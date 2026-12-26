@@ -1,13 +1,16 @@
 //! 1:1 移植自 Risuko `crates/risuko-engine/src/engine/ftp/ftp_download.rs`（MIT，Copyright 2018-present Dr_rOot / 2026-present YueMiyuki）。
 //! 阻塞版适配：tokio 文件/流 → std::fs/Read/Write + BufWriter；tokio::time::timeout 由 FtpClient 内部控制超时承担；
-//! CancellationToken → 本地 `mirror::CancelToken`；Throttle/RateLimiter → 本地 `limits`；HTTP 代理桥接（tokio tunnel）未搬，
-//! 代理选项目前直连（已在 RUST_PORT.md 记录）；saved_login 未搬，账号密码取 URL / 选项。
+//! CancellationToken → 本地 `mirror::CancelToken`；Throttle/RateLimiter → 本地 `limits`；
+//! HTTP/SOCKS5 代理桥按上游 `proxy_bridge` 结构移植为阻塞版本地回环桥接线程：
+//! 控制连接与每个 PASV/EPSV 数据连接都先连本地桥，再带一次性 token 由桥内线程拨号代理隧道；
+//! 上游 FTPS 隐式 990 不支持代理、显式 AUTH TLS 走代理桥的规则保持不变；saved_login 已接入。
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -18,11 +21,15 @@ use super::http;
 use super::limits::{RateLimiter, SpeedEma, Throttle};
 use super::mirror::{CancelToken, Mutex as RisukoMutex};
 use super::part_claim::{claim_or_rename, PartClaim};
+use super::proxy::ProxyConnector;
 use super::resume_meta::{self, ResumeMeta};
 
 const PART_SUFFIX: &str = ".part";
 const BUF_SIZE: usize = 64 * 1024;
 const WRITE_BUF_SIZE: usize = 256 * 1024;
+const PROXY_BRIDGE_TOKEN_LEN: usize = 16;
+const PROXY_BRIDGE_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+const PROXY_BRIDGE_TOKEN_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn copy_ftp_stream_to_file<R: Read, W: Write>(
     data_stream: &mut R,
@@ -141,6 +148,8 @@ pub fn run_ftp_ftps_download(
     };
 
     let throttle = Throttle::new(global_limiter, task_limiter);
+    let http_proxy = super::util::http_proxy_from_options(options)?;
+    let control_proxy = proxy_for_target(http_proxy, &parsed.host, parsed.port);
 
     let job = FtpJob {
         parsed,
@@ -148,6 +157,7 @@ pub fn run_ftp_ftps_download(
         part_path: &output.part_path,
         user: &user,
         password: &password,
+        control_proxy,
         total: &total,
         completed: &completed,
         speed: &speed,
@@ -186,6 +196,7 @@ struct FtpJob<'a> {
     part_path: &'a Path,
     user: &'a str,
     password: &'a str,
+    control_proxy: Option<ProxyConnector>,
     total: &'a Arc<AtomicU64>,
     completed: &'a Arc<AtomicU64>,
     speed: &'a Arc<AtomicU64>,
@@ -207,6 +218,7 @@ fn ftp_attempt(job: &FtpJob<'_>) -> Result<(), String> {
     let (user, password) = (job.user, job.password);
     let addr = host_port(&parsed.host, parsed.port);
     let file_size = total.load(Ordering::Relaxed);
+    let control_proxy = job.control_proxy.clone();
     let ipv6 = parsed.host.contains(':');
 
     let mut ftp = if parsed.protocol == FtpProtocol::Ftps {
@@ -220,12 +232,24 @@ fn ftp_attempt(job: &FtpJob<'_>) -> Result<(), String> {
                 parsed.host
             );
         }
+        if parsed.port == 990 && control_proxy.is_some() {
+            return Err("FTPS implicit proxying is unsupported".to_string());
+        }
         let mut ftp = if parsed.port == 990 {
             FtpClient::connect_secure_implicit(&addr, &parsed.host, !verify_cert)
                 .map_err(|e| format!("FTPS implicit connect failed: {e}"))?
         } else {
-            let control = std::net::TcpStream::connect(&addr)
-                .map_err(|e| format!("FTPS explicit connect failed: {e}"))?;
+            let control = match control_proxy.clone() {
+                Some(proxy) => {
+                    let bridge = proxy_bridge(proxy, parsed.host.clone(), parsed.port)
+                        .map_err(|e| format!("FTPS proxy bridge failed: {e}"))?;
+                    bridge
+                        .connect()
+                        .map_err(|e| format!("FTPS proxy connect failed: {e}"))?
+                }
+                None => TcpStream::connect(&addr)
+                    .map_err(|e| format!("FTPS explicit connect failed: {e}"))?,
+            };
             let plain = FtpClient::connect_with_stream(control)
                 .map_err(|e| format!("FTPS explicit connect failed: {e}"))?;
             plain
@@ -236,14 +260,30 @@ fn ftp_attempt(job: &FtpJob<'_>) -> Result<(), String> {
         if ipv6 {
             ftp.set_mode(Mode::ExtendedPassive);
         }
+        if let Some(proxy) = control_proxy.clone() {
+            ftp.set_passive_stream_builder(passive_proxy_builder(proxy, parsed.host.clone()));
+        }
         ftp.login(user, password)
             .map_err(|e| format!("FTP login failed: {e}"))?;
         ftp
     } else {
-        let mut ftp = FtpClient::connect(&addr).map_err(|e| format!("FTP connect failed: {e}"))?;
+        let mut ftp = if let Some(proxy) = control_proxy.clone() {
+            let bridge = proxy_bridge(proxy, parsed.host.clone(), parsed.port)
+                .map_err(|e| format!("FTP proxy bridge failed: {e}"))?;
+            let control = bridge
+                .connect()
+                .map_err(|e| format!("FTP connect failed: {e}"))?;
+            FtpClient::connect_with_stream(control)
+                .map_err(|e| format!("FTP connect failed: {e}"))?
+        } else {
+            FtpClient::connect(&addr).map_err(|e| format!("FTP connect failed: {e}"))?
+        };
         ftp.set_passive_nat_workaround(true);
         if ipv6 {
             ftp.set_mode(Mode::ExtendedPassive);
+        }
+        if let Some(proxy) = control_proxy {
+            ftp.set_passive_stream_builder(passive_proxy_builder(proxy, parsed.host.clone()));
         }
         ftp.login(user, password)
             .map_err(|e| format!("FTP login failed: {e}"))?;
@@ -466,6 +506,126 @@ pub(crate) fn output_filename(path: &str, out: &str) -> String {
         out.to_string()
     };
     super::filename::safe_filename(&raw, "download")
+}
+
+fn proxy_for_target(
+    proxy: Option<ProxyConnector>,
+    host: &str,
+    port: u16,
+) -> Option<ProxyConnector> {
+    proxy.filter(|connector| {
+        !connector
+            .no_proxy()
+            .is_some_and(|bypass| bypass.matches_host_port(host, Some(port)))
+    })
+}
+
+fn passive_proxy_builder(
+    proxy: ProxyConnector,
+    host: String,
+) -> impl Fn(SocketAddr) -> Result<TcpStream, FtpError> + Send + Sync + 'static {
+    move |remote| {
+        let bridge = proxy_bridge(proxy.clone(), host.clone(), remote.port())
+            .map_err(FtpError::ConnectionError)?;
+        bridge.connect().map_err(FtpError::ConnectionError)
+    }
+}
+
+pub(super) struct ProxyBridge {
+    endpoint: SocketAddr,
+    token: [u8; PROXY_BRIDGE_TOKEN_LEN],
+    ready: mpsc::Receiver<io::Result<()>>,
+}
+
+impl ProxyBridge {
+    fn wait_ready(self) -> io::Result<()> {
+        self.ready
+            .recv_timeout(PROXY_BRIDGE_ACCEPT_TIMEOUT)
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "FTP proxy bridge did not become ready",
+                )
+            })?
+    }
+
+    fn connect(self) -> io::Result<TcpStream> {
+        let mut stream = TcpStream::connect_timeout(&self.endpoint, PROXY_BRIDGE_ACCEPT_TIMEOUT)?;
+        stream.write_all(&self.token)?;
+        stream.flush()?;
+        self.wait_ready()?;
+        Ok(stream)
+    }
+}
+
+fn bridge_copy_bidirectional(mut local: TcpStream, mut tunnel: super::proxy::BlockingTunnelStream) {
+    let Ok(mut local_write) = local.try_clone() else {
+        return;
+    };
+    let Ok(mut tunnel_write) = tunnel.try_clone() else {
+        return;
+    };
+    let upstream_to_local = std::thread::spawn(move || {
+        let _ = io::copy(&mut tunnel, &mut local_write);
+        let _ = local_write.shutdown(Shutdown::Write);
+    });
+    let _ = io::copy(&mut local, &mut tunnel_write);
+    let _ = tunnel_write.shutdown(Shutdown::Write);
+    let _ = upstream_to_local.join();
+}
+
+pub(super) fn proxy_bridge(
+    proxy: ProxyConnector,
+    host: String,
+    port: u16,
+) -> io::Result<ProxyBridge> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = listener.local_addr()?;
+    let token = *uuid::Uuid::new_v4().as_bytes();
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let _ = std::thread::Builder::new()
+        .name("risuko-ftp-proxy-bridge".to_string())
+        .spawn(move || {
+            let deadline = Instant::now() + PROXY_BRIDGE_ACCEPT_TIMEOUT;
+            let mut local = loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let _ = ready_tx.send(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "FTP proxy bridge accept timed out",
+                    )));
+                    return;
+                }
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = stream.set_read_timeout(Some(PROXY_BRIDGE_TOKEN_READ_TIMEOUT));
+                let mut presented = [0u8; PROXY_BRIDGE_TOKEN_LEN];
+                if stream.read_exact(&mut presented).is_ok() && presented == token {
+                    break stream;
+                }
+            };
+            let _ = local.set_read_timeout(None);
+            match proxy.connect_tcp_blocking(&host, port) {
+                Ok(tunnel) => {
+                    if ready_tx.send(Ok(())).is_ok() {
+                        bridge_copy_bidirectional(local, tunnel);
+                    }
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                }
+            }
+        });
+    Ok(ProxyBridge {
+        endpoint,
+        token,
+        ready: ready_rx,
+    })
 }
 
 fn option_u64(options: &Map<String, Value>, key: &str) -> Option<u64> {
@@ -905,6 +1065,182 @@ mod tests {
         assert_eq!(total.load(Ordering::Relaxed), payload.len() as u64);
         server.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_over_http_connect_proxy_control_and_data_e2e() {
+        use std::io::{BufRead, Read, Write as IoWrite};
+        use std::net::TcpListener;
+        let payload: &'static [u8] = b"hello ftp over http connect proxy";
+        let ftp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ftp_addr = ftp_listener.local_addr().unwrap();
+        let ftp_server = std::thread::spawn(move || {
+            let (mut stream, _) = ftp_listener.accept().unwrap();
+            stream.write_all(b"220 ready\r\n").unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut data_listener: Option<TcpListener> = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let upper = line.trim().to_ascii_uppercase();
+                if upper.starts_with("USER ") {
+                    stream.write_all(b"331 password\r\n").unwrap();
+                } else if upper.starts_with("PASS ") {
+                    stream.write_all(b"230 logged in\r\n").unwrap();
+                } else if upper.starts_with("TYPE ") {
+                    stream.write_all(b"200 binary\r\n").unwrap();
+                } else if upper.starts_with("SIZE ") {
+                    stream
+                        .write_all(format!("213 {}\r\n", payload.len()).as_bytes())
+                        .unwrap();
+                } else if upper.starts_with("MDTM ") {
+                    stream.write_all(b"213 20240102030405\r\n").unwrap();
+                } else if upper.starts_with("EPSV") {
+                    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = l.local_addr().unwrap().port();
+                    data_listener = Some(l);
+                    stream
+                        .write_all(
+                            format!("229 Entering Extended Passive Mode (|||{port}|)\r\n")
+                                .as_bytes(),
+                        )
+                        .unwrap();
+                } else if upper.starts_with("PASV") {
+                    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = l.local_addr().unwrap().port();
+                    data_listener = Some(l);
+                    stream
+                        .write_all(
+                            format!(
+                                "227 Entering Passive Mode (127,0,0,1,{},{})\r\n",
+                                port / 256,
+                                port % 256
+                            )
+                            .as_bytes(),
+                        )
+                        .unwrap();
+                } else if upper.starts_with("RETR ") {
+                    stream.write_all(b"150 opening data\r\n").unwrap();
+                    if let Some(l) = data_listener.take() {
+                        let (mut data, _) = l.accept().unwrap();
+                        data.write_all(payload).unwrap();
+                    }
+                    stream.write_all(b"226 transfer complete\r\n").unwrap();
+                } else if upper.starts_with("REST ") {
+                    stream.write_all(b"350 restart ok\r\n").unwrap();
+                } else if upper.starts_with("QUIT") {
+                    stream.write_all(b"221 bye\r\n").unwrap();
+                    break;
+                } else {
+                    stream.write_all(b"500 unknown\r\n").unwrap();
+                }
+            }
+        });
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut client, _) = proxy_listener.accept().unwrap();
+                std::thread::spawn(move || {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        client.read_exact(&mut byte).unwrap();
+                        head.push(byte[0]);
+                    }
+                    let text = String::from_utf8_lossy(&head);
+                    let line = text.lines().next().unwrap_or("");
+                    let authority = line.split_whitespace().nth(1).unwrap();
+                    let mut upstream = std::net::TcpStream::connect(authority).unwrap();
+                    client
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .unwrap();
+                    let mut client_reader = client.try_clone().unwrap();
+                    let mut upstream_writer = upstream.try_clone().unwrap();
+                    let upload = std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut client_reader, &mut upstream_writer);
+                        let _ = upstream_writer.shutdown(std::net::Shutdown::Both);
+                    });
+                    let _ = std::io::copy(&mut upstream, &mut client);
+                    let _ = client.shutdown(std::net::Shutdown::Both);
+                    let _ = upload.join();
+                });
+            }
+        });
+        let dir = temp_dir("proxy-e2e");
+        let uri = format!("ftp://127.0.0.1:{}/pub/file.bin", ftp_addr.port());
+        let parsed = crate::engines::risuko::ftp::parse_ftp_uri(&uri).unwrap();
+        let mut options = Map::new();
+        options.insert(
+            "all-proxy".to_string(),
+            Value::String(format!("http://{proxy_addr}")),
+        );
+        let out = run_ftp_ftps_download(
+            &parsed,
+            dir.to_str().unwrap(),
+            "",
+            &options,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU32::new(0)),
+            CancelToken::new(),
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RisukoMutex::new(None)),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&out).unwrap(), payload);
+        proxy.join().unwrap();
+        ftp_server.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ftps_implicit_990_rejects_proxy_before_connecting() {
+        let dir = temp_dir("ftps-implicit-proxy");
+        let uri = "ftps://127.0.0.1:990/pub/file.bin";
+        let parsed = crate::engines::risuko::ftp::parse_ftp_uri(uri).unwrap();
+        let mut options = Map::new();
+        options.insert(
+            "all-proxy".to_string(),
+            Value::String("http://127.0.0.1:9".to_string()),
+        );
+        let err = run_ftp_ftps_download(
+            &parsed,
+            dir.to_str().unwrap(),
+            "",
+            &options,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU32::new(0)),
+            CancelToken::new(),
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RateLimiter::unlimited()),
+            Arc::new(RisukoMutex::new(None)),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("FTPS implicit proxying is unsupported"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proxy_for_target_respects_no_proxy_list() {
+        let proxy = crate::engines::risuko::proxy::Proxy::all_with_bypass(
+            "http://127.0.0.1:8080",
+            "localhost,127.0.0.1",
+        )
+        .unwrap();
+        let connector = crate::engines::risuko::proxy::ProxyConnector::from_proxy(proxy);
+        assert!(proxy_for_target(Some(connector.clone()), "127.0.0.1", 21).is_none());
+        assert!(proxy_for_target(Some(connector), "example.org", 21).is_some());
+        assert!(proxy_for_target(None, "example.org", 21).is_none());
     }
 
     #[test]

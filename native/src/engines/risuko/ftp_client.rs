@@ -198,7 +198,10 @@ pub(crate) struct FtpClient {
     connect_timeout: Duration,
     io_timeout: Duration,
     socks: Option<SocksProxy>,
+    passive_builder: Option<PassiveStreamBuilder>,
 }
+
+type PassiveStreamBuilder = Arc<dyn Fn(SocketAddr) -> FtpResult<TcpStream> + Send + Sync>;
 
 pub(crate) struct DataStream {
     stream: Option<InnerStream>,
@@ -507,6 +510,14 @@ impl FtpClient {
         self.socks = proxy;
     }
 
+    /// 阻塞版 `passive_stream_builder`：FTP/FTPS 数据连接经调用方提供的桥接拨号。
+    pub(crate) fn set_passive_stream_builder<F>(&mut self, builder: F)
+    where
+        F: Fn(SocketAddr) -> FtpResult<TcpStream> + Send + Sync + 'static,
+    {
+        self.passive_builder = Some(Arc::new(builder));
+    }
+
     fn connect_with_stream_timeouts(
         tcp: TcpStream,
         connect_timeout: Duration,
@@ -521,6 +532,7 @@ impl FtpClient {
             connect_timeout,
             io_timeout,
             socks: None,
+            passive_builder: None,
         };
         client.expect_reply(&[220])?;
         Ok(client)
@@ -578,6 +590,7 @@ impl FtpClient {
             connect_timeout,
             io_timeout,
             socks: None,
+            passive_builder: None,
         };
         client.expect_reply(&[220])?;
         client.command("PBSZ 0", &[200])?;
@@ -744,14 +757,17 @@ impl FtpClient {
         }
         check_clean_line(line)?;
         let target = self.negotiate_passive()?;
-        let tcp = match &self.socks {
-            Some(proxy) => tcp_connect_via_socks(
-                &target.to_string(),
-                proxy,
-                self.connect_timeout,
-                self.io_timeout,
-            )?,
-            None => tcp_connect(&target.to_string(), self.connect_timeout, self.io_timeout)?,
+        let tcp = match &self.passive_builder {
+            Some(builder) => builder(target)?,
+            None => match &self.socks {
+                Some(proxy) => tcp_connect_via_socks(
+                    &target.to_string(),
+                    proxy,
+                    self.connect_timeout,
+                    self.io_timeout,
+                )?,
+                None => tcp_connect(&target.to_string(), self.connect_timeout, self.io_timeout)?,
+            },
         };
         let _ = tcp.set_read_timeout(Some(data_timeout));
         let _ = tcp.set_write_timeout(Some(data_timeout));

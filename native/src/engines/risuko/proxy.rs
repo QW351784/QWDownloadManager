@@ -991,6 +991,392 @@ impl ProxyConnector {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 阻塞版 `ProxyConnector::connect_tcp` 等价实现：供 FTP/FTPS/SFTP/Usenet 等阻塞客户端在
+// 本地桥接线程或直接隧道中使用。HTTP CONNECT 与 SOCKS5（含 user/pass、socks5h 远端解析、
+// socks5 本地解析）逻辑与上方 async 版逐段对应。
+// ---------------------------------------------------------------------------
+
+use std::io::{self as std_io, Read as StdRead, Write as StdWrite};
+use std::net::{SocketAddr, TcpStream as StdTcpStream, ToSocketAddrs};
+
+/// 阻塞版隧道流：直连时为裸 `StdTcpStream`，经 HTTP CONNECT 时保留响应头之后被预读的负载。
+pub(crate) struct BlockingTunnelStream {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: StdTcpStream,
+}
+
+impl BlockingTunnelStream {
+    pub(crate) fn direct(inner: StdTcpStream) -> Self {
+        Self {
+            prefix: Vec::new(),
+            pos: 0,
+            inner,
+        }
+    }
+
+    pub(crate) fn try_clone(&self) -> std_io::Result<Self> {
+        Ok(Self {
+            prefix: self.prefix.clone(),
+            pos: self.pos,
+            inner: self.inner.try_clone()?,
+        })
+    }
+
+    pub(crate) fn shutdown(&self, how: std::net::Shutdown) -> std_io::Result<()> {
+        self.inner.shutdown(how)
+    }
+
+    pub(crate) fn set_read_timeout(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> std_io::Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+
+    pub(crate) fn set_write_timeout(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> std_io::Result<()> {
+        self.inner.set_write_timeout(timeout)
+    }
+}
+
+impl StdRead for BlockingTunnelStream {
+    fn read(&mut self, buf: &mut [u8]) -> std_io::Result<usize> {
+        if self.pos < self.prefix.len() {
+            let n = (self.prefix.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.prefix[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl StdWrite for BlockingTunnelStream {
+    fn write(&mut self, buf: &[u8]) -> std_io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std_io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn blocking_connect_error(message: impl Into<String>) -> std_io::Error {
+    std_io::Error::new(std_io::ErrorKind::Other, message.into())
+}
+
+fn blocking_direct_tcp(
+    host: &str,
+    port: u16,
+    connect_timeout: std::time::Duration,
+    io_timeout: std::time::Duration,
+) -> std_io::Result<StdTcpStream> {
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| blocking_connect_error(format!("resolve {host}:{port}: {e}")))?
+        .collect();
+    let mut last_err = None;
+    for sock in addrs {
+        match StdTcpStream::connect_timeout(&sock, connect_timeout) {
+            Ok(stream) => {
+                let _ = stream.set_nodelay(true);
+                if !io_timeout.is_zero() {
+                    let _ = stream.set_read_timeout(Some(io_timeout));
+                    let _ = stream.set_write_timeout(Some(io_timeout));
+                }
+                return Ok(stream);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std_io::Error::new(
+            std_io::ErrorKind::AddrNotAvailable,
+            format!("{host}:{port} did not resolve to a usable address"),
+        )
+    }))
+}
+
+fn blocking_http_connect(
+    mut stream: StdTcpStream,
+    host: &str,
+    port: u16,
+    proxy: &Proxy,
+) -> std_io::Result<BlockingTunnelStream> {
+    let authority = format_socket_endpoint(host, port);
+    let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if let Some(auth) = proxy.http_basic_authorization() {
+        req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| blocking_connect_error(format!("CONNECT write: {e}")))?;
+    stream
+        .flush()
+        .map_err(|e| blocking_connect_error(format!("CONNECT flush: {e}")))?;
+
+    let mut buf = Vec::with_capacity(1024);
+    loop {
+        let mut chunk = [0u8; 1024];
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| blocking_connect_error(format!("CONNECT read: {e}")))?;
+        if n == 0 {
+            return Err(blocking_connect_error("proxy closed during CONNECT"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if find_header_end(&buf).is_some() {
+            break;
+        }
+        if buf.len() > 16 * 1024 {
+            return Err(blocking_connect_error("CONNECT response too large"));
+        }
+    }
+    let header_end = find_header_end(&buf)
+        .ok_or_else(|| blocking_connect_error("CONNECT response missing header terminator"))?;
+    let leftover = buf.split_off(header_end);
+    let head = String::from_utf8_lossy(&buf).to_string();
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status == 407 {
+        return Err(std_io::Error::new(
+            std_io::ErrorKind::PermissionDenied,
+            "proxy CONNECT requires authentication",
+        ));
+    }
+    if status != 200 {
+        return Err(blocking_connect_error(format!(
+            "proxy CONNECT rejected with status {status}"
+        )));
+    }
+    Ok(BlockingTunnelStream {
+        prefix: leftover,
+        pos: 0,
+        inner: stream,
+    })
+}
+
+fn blocking_socks5_connect(
+    mut stream: StdTcpStream,
+    host: &str,
+    port: u16,
+    proxy: &Proxy,
+    resolve_locally: bool,
+) -> std_io::Result<BlockingTunnelStream> {
+    let user = percent_decode_str(proxy.url().username());
+    let pass = percent_decode_str(proxy.url().password().unwrap_or(""));
+    let auth = (!user.is_empty()).then_some((user.as_str(), pass.as_str()));
+
+    let mut greeting = vec![0x05u8];
+    if auth.is_some() {
+        greeting.extend_from_slice(&[0x02, 0x00, 0x02]);
+    } else {
+        greeting.extend_from_slice(&[0x01, 0x00]);
+    }
+    stream
+        .write_all(&greeting)
+        .map_err(|e| blocking_connect_error(format!("SOCKS5 greeting write: {e}")))?;
+    let mut reply = [0u8; 2];
+    stream
+        .read_exact(&mut reply)
+        .map_err(|e| blocking_connect_error(format!("SOCKS5 greeting read: {e}")))?;
+    if reply[0] != 0x05 {
+        return Err(blocking_connect_error("SOCKS5 invalid version"));
+    }
+    match reply[1] {
+        0x00 => {}
+        0x02 => {
+            let (u, p) = auth.ok_or_else(|| {
+                std_io::Error::new(
+                    std_io::ErrorKind::PermissionDenied,
+                    "SOCKS5 server requires authentication",
+                )
+            })?;
+            if u.len() > 255 || p.len() > 255 {
+                return Err(blocking_connect_error("SOCKS5 credentials too long"));
+            }
+            let mut auth_req = vec![0x01u8, u.len() as u8];
+            auth_req.extend_from_slice(u.as_bytes());
+            auth_req.push(p.len() as u8);
+            auth_req.extend_from_slice(p.as_bytes());
+            stream
+                .write_all(&auth_req)
+                .map_err(|e| blocking_connect_error(format!("SOCKS5 auth write: {e}")))?;
+            let mut auth_reply = [0u8; 2];
+            stream
+                .read_exact(&mut auth_reply)
+                .map_err(|e| blocking_connect_error(format!("SOCKS5 auth read: {e}")))?;
+            if auth_reply[1] != 0x00 {
+                return Err(std_io::Error::new(
+                    std_io::ErrorKind::PermissionDenied,
+                    "SOCKS5 authentication failed",
+                ));
+            }
+        }
+        0xff => {
+            return Err(std_io::Error::new(
+                std_io::ErrorKind::PermissionDenied,
+                "SOCKS5 no acceptable authentication method",
+            ))
+        }
+        other => {
+            return Err(blocking_connect_error(format!(
+                "SOCKS5 unsupported method {other}"
+            )))
+        }
+    }
+
+    let mut req = vec![0x05u8, 0x01, 0x00];
+    let target_ip = if resolve_locally {
+        match host.parse::<IpAddr>() {
+            Ok(ip) => Some(ip),
+            Err(_) => (host, port)
+                .to_socket_addrs()
+                .ok()
+                .and_then(|mut it| it.next())
+                .map(|addr| addr.ip()),
+        }
+    } else {
+        None
+    };
+    if let Some(ip) = target_ip {
+        match ip {
+            IpAddr::V4(v4) => {
+                req.push(0x01);
+                req.extend_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                req.push(0x04);
+                req.extend_from_slice(&v6.octets());
+            }
+        }
+    } else if let Ok(ip) = host.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                req.push(0x01);
+                req.extend_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                req.push(0x04);
+                req.extend_from_slice(&v6.octets());
+            }
+        }
+    } else {
+        let bytes = host.as_bytes();
+        if bytes.len() > 255 {
+            return Err(blocking_connect_error("SOCKS5 target host too long"));
+        }
+        req.push(0x03);
+        req.push(bytes.len() as u8);
+        req.extend_from_slice(bytes);
+    }
+    req.extend_from_slice(&port.to_be_bytes());
+    stream
+        .write_all(&req)
+        .map_err(|e| blocking_connect_error(format!("SOCKS5 connect write: {e}")))?;
+
+    let mut head = [0u8; 4];
+    stream
+        .read_exact(&mut head)
+        .map_err(|e| blocking_connect_error(format!("SOCKS5 reply read: {e}")))?;
+    if head[0] != 0x05 {
+        return Err(blocking_connect_error("SOCKS5 invalid reply version"));
+    }
+    if head[1] != 0x00 {
+        return Err(blocking_connect_error(format!(
+            "SOCKS5 connect failed with code {}",
+            head[1]
+        )));
+    }
+    let addr_len = match head[3] {
+        0x01 => 4,
+        0x04 => 16,
+        0x03 => {
+            let mut len = [0u8; 1];
+            stream
+                .read_exact(&mut len)
+                .map_err(|e| blocking_connect_error(format!("SOCKS5 reply read: {e}")))?;
+            len[0] as usize
+        }
+        other => {
+            return Err(blocking_connect_error(format!(
+                "SOCKS5 invalid address type {other}"
+            )))
+        }
+    };
+    let mut rest = vec![0u8; addr_len + 2];
+    stream
+        .read_exact(&mut rest)
+        .map_err(|e| blocking_connect_error(format!("SOCKS5 reply read: {e}")))?;
+    Ok(BlockingTunnelStream::direct(stream))
+}
+
+impl ProxyConnector {
+    /// 阻塞版 `connect_tcp`：按 bypass 规则直连或经 HTTP CONNECT / SOCKS5 隧道拨号。
+    pub(crate) fn connect_tcp_blocking(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> std_io::Result<BlockingTunnelStream> {
+        self.connect_tcp_blocking_with_timeouts(
+            host,
+            port,
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(180),
+        )
+    }
+
+    pub(crate) fn connect_tcp_blocking_with_timeouts(
+        &self,
+        host: &str,
+        port: u16,
+        connect_timeout: std::time::Duration,
+        io_timeout: std::time::Duration,
+    ) -> std_io::Result<BlockingTunnelStream> {
+        let host = normalize_target_host(host);
+        let bypass = self
+            .proxy
+            .as_ref()
+            .and_then(|proxy| proxy.no_proxy.as_deref())
+            .is_some_and(|matcher| matcher.matches_host_port(host, Some(port)));
+        let Some(proxy) = self.proxy.as_ref().filter(|_| !bypass) else {
+            return Ok(BlockingTunnelStream::direct(blocking_direct_tcp(
+                host,
+                port,
+                connect_timeout,
+                io_timeout,
+            )?));
+        };
+        let phost = normalize_target_host(
+            proxy
+                .url()
+                .host_str()
+                .ok_or_else(|| blocking_connect_error("proxy missing host"))?,
+        );
+        match proxy.scheme() {
+            ProxyScheme::Http => {
+                let pport = proxy.url().port().unwrap_or(80);
+                let stream = blocking_direct_tcp(phost, pport, connect_timeout, io_timeout)?;
+                blocking_http_connect(stream, host, port, proxy)
+            }
+            ProxyScheme::Socks5 { resolve_locally } => {
+                let pport = proxy.url().port().unwrap_or(1080);
+                let stream = blocking_direct_tcp(phost, pport, connect_timeout, io_timeout)?;
+                blocking_socks5_connect(stream, host, port, proxy, *resolve_locally)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1072,5 +1458,116 @@ mod tests {
         );
         assert!(connector.bypasses(&Url::parse("http://localhost:80/").unwrap()));
         assert!(!connector.bypasses(&Url::parse("https://example.org/").unwrap()));
+    }
+    #[test]
+    fn blocking_http_connect_tunnel_preserves_leftover_bytes() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let text = String::from_utf8_lossy(&head);
+            assert!(text.contains("CONNECT example.com:443 HTTP/1.1"), "{text}");
+            assert!(
+                text.contains("Proxy-Authorization: Basic dXNlcjpwYXNz"),
+                "{text}"
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\nhello")
+                .unwrap();
+            let mut ping = [0u8; 4];
+            stream.read_exact(&mut ping).unwrap();
+            assert_eq!(&ping, b"ping");
+            stream.write_all(b"pong").unwrap();
+        });
+        let connector = ProxyConnector::from_proxy(
+            Proxy::all(format!("http://user:pass@{proxy_addr}")).unwrap(),
+        );
+        let mut tunnel = connector.connect_tcp_blocking("example.com", 443).unwrap();
+        let mut hello = [0u8; 5];
+        tunnel.read_exact(&mut hello).unwrap();
+        assert_eq!(&hello, b"hello");
+        tunnel.write_all(b"ping").unwrap();
+        let mut pong = [0u8; 4];
+        tunnel.read_exact(&mut pong).unwrap();
+        assert_eq!(&pong, b"pong");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn blocking_socks5_tunnel_remote_dns_round_trip() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut greeting = [0u8; 3];
+            stream.read_exact(&mut greeting).unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            stream.write_all(&[5, 0]).unwrap();
+            let mut head = [0u8; 4];
+            stream.read_exact(&mut head).unwrap();
+            assert_eq!(&head[..3], &[5, 1, 0]);
+            assert_eq!(head[3], 3);
+            let mut len = [0u8; 1];
+            stream.read_exact(&mut len).unwrap();
+            let mut host = vec![0u8; len[0] as usize];
+            stream.read_exact(&mut host).unwrap();
+            assert_eq!(host, b"example.org");
+            let mut port = [0u8; 2];
+            stream.read_exact(&mut port).unwrap();
+            assert_eq!(u16::from_be_bytes(port), 80);
+            stream
+                .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                .unwrap();
+            stream.write_all(b"tunnel").unwrap();
+            let mut ping = [0u8; 4];
+            stream.read_exact(&mut ping).unwrap();
+            stream.write_all(b"pong").unwrap();
+        });
+        let connector =
+            ProxyConnector::from_proxy(Proxy::all(format!("socks5h://{proxy_addr}")).unwrap());
+        let mut tunnel = connector.connect_tcp_blocking("example.org", 80).unwrap();
+        let mut hello = [0u8; 6];
+        tunnel.read_exact(&mut hello).unwrap();
+        assert_eq!(&hello, b"tunnel");
+        tunnel.write_all(b"ping").unwrap();
+        let mut pong = [0u8; 4];
+        tunnel.read_exact(&mut pong).unwrap();
+        assert_eq!(&pong, b"pong");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn blocking_http_connect_reports_407_as_permission_denied() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                .unwrap();
+        });
+        let connector =
+            ProxyConnector::from_proxy(Proxy::all(format!("http://{proxy_addr}")).unwrap());
+        let err = connector
+            .connect_tcp_blocking("example.com", 443)
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), std_io::ErrorKind::PermissionDenied);
+        server.join().unwrap();
     }
 }
