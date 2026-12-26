@@ -2216,6 +2216,78 @@ impl DownloadLink {
     }
 }
 
+/// 对应 `jd.plugins.AccountTrafficView`：由 `AccountInfo`（或自定义插件）提供的流量视图。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountTrafficView {
+    traffic_left: i64,
+    traffic_max: i64,
+    unlimited_traffic: bool,
+    traffic_refill: bool,
+    special_traffic: bool,
+}
+
+impl AccountTrafficView {
+    pub fn new(
+        traffic_left: i64,
+        traffic_max: i64,
+        unlimited_traffic: bool,
+        traffic_refill: bool,
+        special_traffic: bool,
+    ) -> Self {
+        Self {
+            traffic_left,
+            traffic_max,
+            unlimited_traffic,
+            traffic_refill,
+            special_traffic,
+        }
+    }
+
+    /// `PluginForHost.getAccountTrafficView(Account)` 默认返回 `account.getAccountInfo()`；
+    /// `AccountInfo` 实现 `AccountTrafficView` 的五个方法。
+    pub fn from_account_info(info: &AccountInfo) -> Self {
+        Self {
+            traffic_left: info.get_traffic_left(),
+            traffic_max: info.get_traffic_max(),
+            unlimited_traffic: info.is_unlimited_traffic(),
+            traffic_refill: info.is_traffic_refill(),
+            special_traffic: info.is_special_traffic(),
+        }
+    }
+
+    pub fn get_traffic_left(&self) -> i64 {
+        self.traffic_left
+    }
+
+    pub fn get_traffic_max(&self) -> i64 {
+        self.traffic_max
+    }
+
+    pub fn is_unlimited_traffic(&self) -> bool {
+        self.unlimited_traffic
+    }
+
+    pub fn is_traffic_refill(&self) -> bool {
+        self.traffic_refill
+    }
+
+    pub fn is_special_traffic(&self) -> bool {
+        self.special_traffic
+    }
+}
+
+/// `PluginForHost.enoughTrafficFor` 的结果：上游流量不足且允许补满时抛
+/// `ConditionalSkipReasonException(WaitForAccountTrafficSkipReason(account, required))`，
+/// Rust 以 `WaitForTraffic` 携带所需流量（字节），调用方据此设置等待跳过原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnoughTrafficOutcome {
+    Enough,
+    NotEnough,
+    WaitForTraffic { required: i64 },
+}
+
+pub const ENOUGH_TRAFFIC_MINIMUM_BYTES: i64 = 1024;
+
 /// 最小账号视图：对应 `Account.getMaxSimultanDownloads()` 与 premium 标记。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountView {
@@ -2226,6 +2298,9 @@ pub struct AccountView {
     pub max_simultan_downloads: i32,
     /// 对应 `Account.getType().name()`；空串表示未指定（`expectCaptcha` 缓存键的一部分）。
     pub account_type: String,
+    /// 对应 `PluginForHost.getAccountTrafficView(Account)` 默认返回的 `account.getAccountInfo()`；
+    /// `None` 等价上游 null（不限制流量）。
+    pub traffic_view: Option<AccountTrafficView>,
 }
 
 impl AccountView {
@@ -2236,6 +2311,7 @@ impl AccountView {
             premium: false,
             max_simultan_downloads: 0,
             account_type: String::new(),
+            traffic_view: None,
         }
     }
 
@@ -2246,6 +2322,7 @@ impl AccountView {
             premium: true,
             max_simultan_downloads: 0,
             account_type: String::new(),
+            traffic_view: None,
         }
     }
 
@@ -2254,6 +2331,59 @@ impl AccountView {
         self.account_type = account_type.into();
         self
     }
+
+    pub fn with_traffic_view(mut self, traffic_view: Option<AccountTrafficView>) -> Self {
+        self.traffic_view = traffic_view;
+        self
+    }
+}
+
+/// 对应 `PluginForHost.enoughTrafficFor(DownloadLink, Account)` 的默认实现
+/// （`AccountTrafficView` 版本）：
+/// - trafficView 为空/无账号 -> true；
+/// - unlimitedTraffic 或 specialTraffic -> true；
+/// - trafficLeft == 0：trafficRefill -> `WaitForTraffic`，否则 false；
+/// - 未知大小（downloadSize <= 0）-> true；
+/// - 剩余流量不足（trafficLeft - max(0, downloadSize - bytesLoaded) <= 0）：
+///   trafficRefill -> 计算 `max(1024, downloadLeft - trafficLeft)` 等待量，否则 false。
+pub fn enough_traffic_for_account(
+    link: &DownloadLink,
+    account: Option<&AccountView>,
+) -> EnoughTrafficOutcome {
+    let Some(view) = account.and_then(|account| account.traffic_view.as_ref()) else {
+        return EnoughTrafficOutcome::Enough;
+    };
+    if view.is_unlimited_traffic() || view.is_special_traffic() {
+        return EnoughTrafficOutcome::Enough;
+    }
+    let traffic_left = view.get_traffic_left();
+    let minimum = ENOUGH_TRAFFIC_MINIMUM_BYTES;
+    let download_size = link.get_download_size();
+    if traffic_left == 0 {
+        if view.is_traffic_refill() {
+            let download_left = if download_size >= 0 {
+                minimum.max(download_size - link.get_download_current())
+            } else {
+                minimum
+            };
+            return EnoughTrafficOutcome::WaitForTraffic {
+                required: download_left,
+            };
+        }
+        return EnoughTrafficOutcome::NotEnough;
+    }
+    if download_size <= 0 {
+        return EnoughTrafficOutcome::Enough;
+    }
+    let download_left = 0.max(download_size - link.get_download_current());
+    if traffic_left - download_left <= 0 {
+        if view.is_traffic_refill() {
+            let required = minimum.max(download_left - traffic_left);
+            return EnoughTrafficOutcome::WaitForTraffic { required };
+        }
+        return EnoughTrafficOutcome::NotEnough;
+    }
+    EnoughTrafficOutcome::Enough
 }
 
 /// 对应 `PluginForHost` 的插件契约与默认实现；仅保留下载调度相关语义。
@@ -2404,10 +2534,14 @@ pub trait HostPlugin {
         true
     }
 
-    /// 对应 `PluginForHost.enoughTrafficFor(DownloadLink, Account)`：默认不限制流量；
-    /// 具体账号流量视图（`AccountTrafficView`）未建模，由插件按需覆盖。
-    fn enough_traffic_for(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
-        true
+    /// 对应 `PluginForHost.enoughTrafficFor(DownloadLink, Account)` 默认实现：
+    /// 通过 `AccountView.traffic_view` 按上游规则检查流量，等待补满流量时按不足处理
+    /// （`WaitForTraffic` 语义可由 `enough_traffic_for_account` 直接取得）。
+    fn enough_traffic_for(&self, link: &DownloadLink, account: Option<&AccountView>) -> bool {
+        matches!(
+            enough_traffic_for_account(link, account),
+            EnoughTrafficOutcome::Enough
+        )
     }
 
     fn allow_handle(&self, _link: &DownloadLink, _other: &dyn HostPlugin) -> bool {
@@ -5226,5 +5360,96 @@ mod tests {
             .unwrap()
             .ends_with(".tmp.part"));
         assert!(!link.get_final_file_output(&dir).unwrap().ends_with(".tmp"));
+    }
+    #[test]
+    fn enough_traffic_for_account_matches_upstream_traffic_view_rules() {
+        let plugin = dummy();
+        let mut link = DownloadLink::new("a.bin", "https://dummy.example/a.bin", "dummy.example");
+        link.set_download_size(5_000);
+        link.set_download_current(1_000);
+        let no_view = AccountView::new("dummy.example", "alice");
+        assert_eq!(
+            enough_traffic_for_account(&link, None),
+            EnoughTrafficOutcome::Enough
+        );
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&no_view)),
+            EnoughTrafficOutcome::Enough
+        );
+        assert!(plugin.enough_traffic_for(&link, Some(&no_view)));
+
+        let view = |left, max, unlimited, refill, special| {
+            AccountView::new("dummy.example", "alice").with_traffic_view(Some(
+                AccountTrafficView::new(left, max, unlimited, refill, special),
+            ))
+        };
+        // 不限流量与特殊流量优先于 trafficLeft=0。
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(0, 0, true, false, false))),
+            EnoughTrafficOutcome::Enough
+        );
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(0, 0, false, false, true))),
+            EnoughTrafficOutcome::Enough
+        );
+        // trafficLeft == 0：不可补满 -> NotEnough；可补满 -> 至少 1024 或剩余待下量。
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(0, 0, false, false, false))),
+            EnoughTrafficOutcome::NotEnough
+        );
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(0, 0, false, true, false))),
+            EnoughTrafficOutcome::WaitForTraffic { required: 4_000 }
+        );
+        assert!(!plugin.enough_traffic_for(&link, Some(&view(0, 0, false, true, false))));
+        let mut unknown =
+            DownloadLink::new("u.bin", "https://dummy.example/u.bin", "dummy.example");
+        unknown.set_download_current(0);
+        assert_eq!(
+            enough_traffic_for_account(&unknown, Some(&view(0, 0, false, true, false))),
+            EnoughTrafficOutcome::WaitForTraffic {
+                required: ENOUGH_TRAFFIC_MINIMUM_BYTES
+            }
+        );
+        unknown.set_download_current(200);
+        assert_eq!(
+            enough_traffic_for_account(&unknown, Some(&view(0, 0, false, true, false))),
+            EnoughTrafficOutcome::WaitForTraffic {
+                required: ENOUGH_TRAFFIC_MINIMUM_BYTES
+            }
+        );
+
+        // trafficLeft > 0 且未知大小（estimated <= 0）直接放行。
+        let mut zero = DownloadLink::new("z.bin", "https://dummy.example/z.bin", "dummy.example");
+        zero.set_download_size(0);
+        assert_eq!(
+            enough_traffic_for_account(&zero, Some(&view(100, 100, false, false, false))),
+            EnoughTrafficOutcome::Enough
+        );
+        // 已知大小：剩余流量足够 / 刚好不足 / 可补满计算 required=max(1024, left - trafficLeft)。
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(5_000, 5_000, false, false, false))),
+            EnoughTrafficOutcome::Enough
+        );
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(4_000, 4_000, false, false, false))),
+            EnoughTrafficOutcome::NotEnough
+        );
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(4_000, 4_000, false, true, false))),
+            EnoughTrafficOutcome::WaitForTraffic { required: 1_024 }
+        );
+        assert_eq!(
+            enough_traffic_for_account(&link, Some(&view(4_000, 4_000, false, false, false))),
+            EnoughTrafficOutcome::NotEnough
+        );
+        let mut big =
+            DownloadLink::new("big.bin", "https://dummy.example/big.bin", "dummy.example");
+        big.set_download_size(10_000);
+        big.set_download_current(1_000);
+        assert_eq!(
+            enough_traffic_for_account(&big, Some(&view(500, 500, false, true, false))),
+            EnoughTrafficOutcome::WaitForTraffic { required: 8_500 }
+        );
     }
 }

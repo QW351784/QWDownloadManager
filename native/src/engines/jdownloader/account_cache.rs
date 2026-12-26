@@ -97,6 +97,9 @@ impl<'a> CachedAccount<'a> {
             premium: matches!(account_type, AccountType::Premium | AccountType::Lifetime),
             max_simultan_downloads: account.get_max_simultan_downloads(),
             account_type: account_type.as_str().to_string(),
+            traffic_view: account
+                .get_account_info()
+                .map(super::contract::AccountTrafficView::from_account_info),
         })
     }
 
@@ -493,6 +496,7 @@ mod tests {
             premium: true,
             max_simultan_downloads: 0,
             account_type: "PREMIUM".to_string(),
+            traffic_view: None,
         };
         plugin.set_has_captcha(&link, Some(&view), Some(true));
         plugin.set_has_captcha(&free_link, Some(&view), Some(false));
@@ -563,6 +567,57 @@ mod tests {
         assert!(
             order_valid.equals(Some(&entries[0])),
             "Account.equals 按 hoster/user 值比较"
+        );
+    }
+    #[test]
+    fn cached_account_can_handle_applies_account_info_traffic_rules() {
+        let plugin = CachePlugin::new("traffic.test");
+        let mut account = Account::new("alice", "pw");
+        account.set_hoster(Some("traffic.test"));
+        let mut info = AccountInfo::default();
+        account.set_account_info(Some(info.clone()));
+        let mut link = DownloadLink::new("f.bin", "https://traffic.test/f.bin", "traffic.test");
+        link.set_download_size(1_000);
+
+        // trafficLeft=0 且不可补满 -> 流量不足，canHandle=false。
+        info.set_traffic_refill(false);
+        info.set_traffic_left(0);
+        account.set_account_info(Some(info.clone()));
+        let cached = CachedAccount::new("traffic.test", Some(&account), Some(&plugin));
+        assert!(!cached.can_handle(&link, None));
+
+        info.set_traffic_left(2_000);
+        account.set_account_info(Some(info.clone()));
+        let cached = CachedAccount::new("traffic.test", Some(&account), Some(&plugin));
+        assert!(cached.can_handle(&link, None));
+
+        // 剩余 500 < 需下载 1000：不可补满 false；可补满对应 WaitForTraffic，bool 同样 false。
+        info.set_traffic_left(500);
+        account.set_account_info(Some(info.clone()));
+        assert!(
+            !CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
+                .can_handle(&link, None)
+        );
+        info.set_traffic_refill(true);
+        account.set_account_info(Some(info.clone()));
+        assert!(
+            !CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
+                .can_handle(&link, None)
+        );
+
+        // 特殊流量 / 不限流量直接放行。
+        info.set_special_traffic(true);
+        account.set_account_info(Some(info.clone()));
+        assert!(
+            CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
+                .can_handle(&link, None)
+        );
+        info.set_special_traffic(false);
+        info.set_unlimited_traffic();
+        account.set_account_info(Some(info));
+        assert!(
+            CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
+                .can_handle(&link, None)
         );
     }
 }
