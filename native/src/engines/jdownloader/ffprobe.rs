@@ -2,9 +2,14 @@
 //! `ffmpeg/json/{StreamInfo,Stream,Format,Tags,StreamTags}.java` 的纯命令构造、JSON 模型与解析部分。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 未移植：`AbstractFFmpegBinary` 管道/进程服务器（`HttpServer`、`initPipe`/`closePipe`）、
-//! `isCompatible` 的 Windows 7 哈希黑名单与进程执行；调用方以 `run_ffprobe` 执行命令并传入 stdout。
+//! `isCompatible` 的 Windows 7 哈希黑名单；进程执行经 `FfmpegCommandRunner` 注入（`Ffprobe`）。
+
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+use super::ffmpeg_runner::FfmpegCommandRunner;
+use super::unique_alltime_id::UniqueAlltimeID;
 
 /// 对应 `FFprobe.getStreamInfo` 命令行固定参数（15 秒 analyze 时长、JSON 输出）。
 pub const FFPROBE_LOGLEVEL: &str = "48";
@@ -339,6 +344,61 @@ pub fn parse_stream_info_json(json: &str) -> Option<FfprobeStreamInfo> {
     FfprobeStreamInfo::parse(json)
 }
 
+/// 对应 `FFprobe`：持有 `binaryPathProbe`，`getStreamInfo` 经 `FfmpegCommandRunner`
+/// 执行命令行并解析 JSON；任何不可用/执行失败/解析失败按上游返回 `None`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ffprobe {
+    pub binary_path: String,
+}
+
+impl Ffprobe {
+    pub fn new(binary_path: impl Into<String>) -> Self {
+        Self {
+            binary_path: binary_path.into(),
+        }
+    }
+
+    pub fn get_full_path(&self) -> &str {
+        &self.binary_path
+    }
+
+    pub fn is_available(&self) -> bool {
+        Path::new(self.get_full_path()).is_file()
+    }
+
+    /// 对应 `FFprobe.getStreamInfo(String)`：
+    /// `server_address` 仅在 `HttpServer` 运行中时传入，每次调用分配新的 `processID`。
+    /// `isCompatible()` 为 true（Windows 7 二进制哈希黑名单未建模）且 `isAvailable()` 才执行。
+    pub fn get_stream_info<R: FfmpegCommandRunner>(
+        &self,
+        runner: &mut R,
+        url: &str,
+        server_address: Option<&str>,
+    ) -> Option<FfprobeStreamInfo> {
+        if !self.is_available() {
+            return None;
+        }
+        let proxy = server_address.map(|address| FfprobeProxy {
+            server_address: address.to_string(),
+            process_id: UniqueAlltimeID::new().get_id(),
+        });
+        let command_line = ffprobe_command_line(self.get_full_path(), url, proxy.as_ref());
+        let ret = runner.run_command(None, &command_line).ok()?;
+        FfprobeStreamInfo::parse(&ret)
+    }
+
+    /// 对应 `FFprobe.getStreamInfo(File dummy)`：`None` 直接返回 `None`。
+    pub fn get_stream_info_file<R: FfmpegCommandRunner>(
+        &self,
+        runner: &mut R,
+        file: Option<&Path>,
+        server_address: Option<&str>,
+    ) -> Option<FfprobeStreamInfo> {
+        let file = file?;
+        self.get_stream_info(runner, &file.to_string_lossy(), server_address)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,5 +540,88 @@ mod tests {
         assert_eq!(info.get_format().unwrap().get_format_name(), Some("x"));
         assert_eq!(info.get_format().unwrap().get_nb_streams(), 0);
         assert_eq!(info.get_format().unwrap().parse_duration(), -1);
+    }
+    struct MockRunner {
+        response: Result<String, super::super::ffmpeg::FfmpegException>,
+        seen: Vec<Vec<String>>,
+    }
+
+    impl super::super::ffmpeg_runner::FfmpegCommandRunner for MockRunner {
+        fn run_command(
+            &mut self,
+            _progress: Option<&super::super::plugin_progress::FfmpegProgress>,
+            command_line: &[String],
+        ) -> Result<String, super::super::ffmpeg::FfmpegException> {
+            self.seen.push(command_line.to_vec());
+            self.response.clone()
+        }
+    }
+
+    #[test]
+    fn ffprobe_wrapper_executes_command_and_parses_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "qw_ffprobe_wrapper_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("ffprobe");
+        std::fs::write(&binary, b"").unwrap();
+        let probe = Ffprobe::new(binary.to_string_lossy());
+        let mut runner = MockRunner {
+            response: Ok(SAMPLE.to_string()),
+            seen: Vec::new(),
+        };
+        let info = probe
+            .get_stream_info(
+                &mut runner,
+                "https://example.com/v.m3u8",
+                Some("127.0.0.1:9"),
+            )
+            .unwrap();
+        assert_eq!(info.get_streams().len(), 2);
+        assert_eq!(runner.seen.len(), 1);
+        let cmd = &runner.seen[0];
+        assert_eq!(cmd[0], binary.to_string_lossy());
+        let prefix = "http://127.0.0.1:9/m3u8?id=";
+        let rewritten = cmd.last().unwrap();
+        assert!(rewritten.starts_with(prefix));
+        let process_id = &rewritten[prefix.len()..];
+        assert!(!process_id.is_empty());
+        assert!(process_id.chars().all(|c| c.is_ascii_digit()));
+
+        let mut invalid = MockRunner {
+            response: Ok("not json".to_string()),
+            seen: Vec::new(),
+        };
+        assert_eq!(probe.get_stream_info(&mut invalid, "file.mp4", None), None);
+        let mut failed = MockRunner {
+            response: Err(super::super::ffmpeg::FfmpegException::new("exit 1")),
+            seen: Vec::new(),
+        };
+        assert_eq!(probe.get_stream_info(&mut failed, "file.mp4", None), None);
+        assert_eq!(probe.get_stream_info_file(&mut failed, None, None), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ffprobe_wrapper_unavailable_skips_runner() {
+        let probe = Ffprobe::new("/nonexistent/ffprobe");
+        let mut runner = MockRunner {
+            response: Ok(SAMPLE.to_string()),
+            seen: Vec::new(),
+        };
+        assert_eq!(probe.get_stream_info(&mut runner, "x.mp4", None), None);
+        assert!(runner.seen.is_empty());
+        assert!(!probe.is_available());
+        let file = Path::new("/tmp/dummy.mp4");
+        assert_eq!(
+            probe.get_stream_info_file(&mut runner, Some(file), None),
+            None
+        );
+        assert!(runner.seen.is_empty());
     }
 }

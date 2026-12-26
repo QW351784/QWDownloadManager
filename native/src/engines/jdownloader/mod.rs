@@ -110,8 +110,8 @@ pub use ffmpeg_setup::{
     DEFAULT_BINARY_DIRS, DEFAULT_FFMPEG_BINARY_NAME, DEFAULT_FFPROBE_BINARY_NAME,
 };
 pub use ffprobe::{
-    ffprobe_command_line, parse_stream_info_json, FfprobeFormat, FfprobeProxy, FfprobeStream,
-    FfprobeStreamInfo, FfprobeStreamTags, FfprobeTags, FFPROBE_ANALYZEDURATION_US,
+    ffprobe_command_line, parse_stream_info_json, Ffprobe, FfprobeFormat, FfprobeProxy,
+    FfprobeStream, FfprobeStreamInfo, FfprobeStreamTags, FfprobeTags, FFPROBE_ANALYZEDURATION_US,
     FFPROBE_LOGLEVEL,
 };
 pub use final_link_state::FinalLinkState;
