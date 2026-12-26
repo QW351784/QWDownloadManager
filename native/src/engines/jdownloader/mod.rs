@@ -22,6 +22,7 @@ pub mod connection_validation;
 pub mod connection_verifier;
 pub mod contract;
 pub mod direct_http;
+pub mod domain_info;
 pub mod download;
 pub mod download_executor;
 pub mod download_link_downloadable;
@@ -109,12 +110,15 @@ pub use candidate_result::{
     CandidateThrowable, CandidateThrowableKind, DownloadLinkCandidateResult, StackFrame,
 };
 pub use candidate_selector::{
-    compare_candidate_results_for_cleanup, get_blocking_download_link_candidate_result,
-    get_cached_account_permission, sort_candidate_results_for_cleanup, CachedAccountPermission,
-    DownloadLinkCandidate, DownloadLinkCandidateHistory, DownloadLinkCandidatePermission,
-    ProxyBalanceMode, DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS,
+    compare_candidate_results_for_cleanup, cycle_free_proxies,
+    get_blocking_download_link_candidate_result, get_cached_account_permission,
+    sort_candidate_results_for_cleanup, ActiveDownload, CachedAccountPermission,
+    DownloadLinkCandidate, DownloadLinkCandidateHistory, DownloadLinkCandidateLoadBalancer,
+    DownloadLinkCandidatePermission, ProxyBalanceMode,
+    DEFAULT_DOWNLOAD_TEMP_UNAVAILABLE_RETRY_WAITTIME_MS,
 };
 pub use clean_url::{browser_get_host, clean_url, is_supported_protocol};
+pub use domain_info::{domain_info_cache_id, hardcoded_domain_icon_key, DomainInfo};
 pub use extraction_status::ExtractionStatus;
 pub use ffmpeg::{
     check_ffmpeg_exit, classify_ffmpeg_failure, codec_to_container, fill_command,

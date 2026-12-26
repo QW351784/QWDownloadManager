@@ -9,11 +9,13 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
 use super::account::AccountError;
 use super::account_cache::{AccountCacheType, CachedAccount};
 use super::candidate_result::DownloadLinkCandidateResult;
+use super::domain_info::DomainInfo;
 use super::history_entry::HistoryResultKind;
 
 /// 对应 `GeneralSettings.getDownloadTempUnavailableRetryWaittime()` 默认值 `30 * 60 * 1000`。
@@ -481,6 +483,103 @@ pub fn sort_candidate_results_for_cleanup(results: &mut [DownloadLinkCandidateRe
     results.sort_by(compare_candidate_results_for_cleanup);
 }
 
+/// 对应 `DownloadLinkCandidateLoadBalancer` 统计活跃下载所需的最少控制器信息：
+/// `controller.getDownloadLinkCandidate().getCachedAccount().getPlugin().getHost()` 与
+/// `controller.getDownloadLink().getDomainInfo()`。
+#[derive(Clone, Debug)]
+pub struct ActiveDownload {
+    pub plugin_host: String,
+    pub domain_info: Option<Arc<DomainInfo>>,
+}
+
+impl ActiveDownload {
+    pub fn new(plugin_host: impl Into<String>, domain_info: Option<Arc<DomainInfo>>) -> Self {
+        Self {
+            plugin_host: plugin_host.into(),
+            domain_info,
+        }
+    }
+}
+
+/// 对应 `jd.controlling.downloadcontroller.DownloadLinkCandidateLoadBalancer`：
+/// 按代理当前活跃下载数做负载均衡排序。`special_handling` 对应
+/// `candidate.getCachedAccount().getPlugin().isHandlingMultipleHosts()`；
+/// `domain_info == controller.domain` 对应 Java 引用相等（`Arc::ptr_eq`，双方皆 `None` 亦看作相等）。
+#[derive(Clone, Debug)]
+pub struct DownloadLinkCandidateLoadBalancer {
+    plugin_host: String,
+    special_handling: bool,
+    domain_info: Option<Arc<DomainInfo>>,
+}
+
+impl DownloadLinkCandidateLoadBalancer {
+    pub fn new(
+        plugin_host: impl Into<String>,
+        special_handling: bool,
+        domain_info: Option<Arc<DomainInfo>>,
+    ) -> Self {
+        Self {
+            plugin_host: plugin_host.into(),
+            special_handling,
+            domain_info,
+        }
+    }
+
+    /// 对应 `countActiveDownloads(AbstractProxySelectorImpl proxy)`：遍历给定代理上的活跃下载，
+    /// 插件 host 相同且（非特殊处理或 DomainInfo 引用相同）则计数 +1。
+    pub fn count_active_downloads(&self, active_downloads: &[ActiveDownload]) -> usize {
+        let mut count = 0;
+        for controller in active_downloads {
+            if self.plugin_host == controller.plugin_host
+                && (!self.special_handling
+                    || option_arc_ptr_eq(&self.domain_info, &controller.domain_info))
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// 对应 `compare(proxy1, proxy2)`：活跃下载数升序。
+    pub fn compare(
+        &self,
+        proxy1_active_downloads: &[ActiveDownload],
+        proxy2_active_downloads: &[ActiveDownload],
+    ) -> Ordering {
+        self.count_active_downloads(proxy1_active_downloads)
+            .cmp(&self.count_active_downloads(proxy2_active_downloads))
+    }
+}
+
+fn option_arc_ptr_eq<T>(first: &Option<Arc<T>>, second: &Option<Arc<T>>) -> bool {
+    match (first, second) {
+        (None, None) => true,
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    }
+}
+
+/// 对应 `DownloadLinkCandidateSelector.getProxies` 的 CYCLE 分支（共享 `CYCLE` 计数器由调用方传入）。
+/// 逐行保留上游循环写法与 quirk：for 循环结束时 `cycleIndex == proxies.len()`，随后
+/// `if (cycleIndex > 0) cycle.addAll(ret.subList(0, cycleIndex))` 会把整组代理再次追加，
+/// 因此返回值包含两段副本；下一次计数器为 `len` 时归零重新从索引 0 开始。
+pub fn cycle_free_proxies<T: Clone>(proxies: &[T], cycle_counter: &AtomicUsize) -> Vec<T> {
+    let mut cycle_index = cycle_counter.fetch_add(1, AtomicOrdering::SeqCst);
+    if cycle_index >= proxies.len() {
+        cycle_counter.store(0, AtomicOrdering::SeqCst);
+        cycle_index = 0;
+    }
+    let mut cycle = Vec::new();
+    while cycle_index < proxies.len() {
+        cycle.push(proxies[cycle_index].clone());
+        cycle_index += 1;
+    }
+    if cycle_index > 0 {
+        cycle.extend_from_slice(&proxies[..cycle_index]);
+    }
+    cycle
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,5 +833,49 @@ mod tests {
             compare_candidate_results_for_cleanup(&longer, &earlier),
             Ordering::Less
         );
+    }
+
+    #[test]
+    fn load_balancer_active_counts_and_cycle_proxy_order_match_upstream() {
+        let domain_a = DomainInfo::get_instance(Some("balance-a.example")).unwrap();
+        let domain_b = DomainInfo::get_instance(Some("balance-b.example")).unwrap();
+        let active = vec![
+            ActiveDownload::new("hoster", Some(domain_a.clone())),
+            ActiveDownload::new("hoster", Some(domain_b.clone())),
+            ActiveDownload::new("other", Some(domain_a.clone())),
+        ];
+        let special =
+            DownloadLinkCandidateLoadBalancer::new("hoster", true, Some(domain_a.clone()));
+        assert_eq!(special.count_active_downloads(&active), 1);
+        let generic = DownloadLinkCandidateLoadBalancer::new("hoster", false, None);
+        assert_eq!(generic.count_active_downloads(&active), 2);
+        let empty_proxy: Vec<ActiveDownload> = Vec::new();
+        assert_eq!(special.compare(&empty_proxy, &active), Ordering::Less);
+        assert_eq!(special.compare(&active, &active), Ordering::Equal);
+        // 同域名重新从缓存取同一实例时按引用相等；值相同但不是同一实例则不等。
+        let domain_a_again = DomainInfo::get_instance(Some("balance-a.example")).unwrap();
+        let same_instance = vec![ActiveDownload::new("hoster", Some(domain_a_again))];
+        assert_eq!(special.count_active_downloads(&same_instance), 1);
+        let counter = AtomicUsize::new(0);
+        let proxies = vec!["a", "b", "c"];
+        assert_eq!(
+            cycle_free_proxies(&proxies, &counter),
+            vec!["a", "b", "c", "a", "b", "c"]
+        );
+        assert_eq!(
+            cycle_free_proxies(&proxies, &counter),
+            vec!["b", "c", "a", "b", "c"]
+        );
+        assert_eq!(
+            cycle_free_proxies(&proxies, &counter),
+            vec!["c", "a", "b", "c"]
+        );
+        assert_eq!(
+            cycle_free_proxies(&proxies, &counter),
+            vec!["a", "b", "c", "a", "b", "c"]
+        );
+        assert_eq!(counter.load(AtomicOrdering::SeqCst), 0);
+        let empty: Vec<&str> = Vec::new();
+        assert!(cycle_free_proxies(&empty, &counter).is_empty());
     }
 }
