@@ -1,7 +1,7 @@
 //! 逐行移植自 JDownloader 2 `src/org/jdownloader/plugins/SkipReason.java`：
 //! 16 个枚举项、英文默认说明与 `getExplanation(requestor, link)` 的 NO_ACCOUNT 自定义消息分支。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：`getIcon`（Swing Icon/主题缓存）。
+//! 未移植：`getIcon` 的 Swing Icon 合成/主题缓存（保留 `get_icon_key()` 徽标键）。
 
 use super::contract::DownloadLink;
 
@@ -72,6 +72,28 @@ impl SkipReason {
         }
     }
 
+    /// 对应上游构造器传入的 `IconKey`：`getIcon` 以固定 `skipped` 为主图标，
+    /// 该键作为 75% 大小徽标（`MANUAL` 上游用 `IconKey.ICON_SKIPPED`，即 `skipped`）。
+    pub fn get_icon_key(self) -> &'static str {
+        match self {
+            Self::ConnectionUnavailable => "error",
+            Self::TooManyRetries => "error",
+            Self::Captcha => "ocr",
+            Self::Manual => "skipped",
+            Self::DiskFull => "save",
+            Self::NoAccount => "premium",
+            Self::InvalidDestination
+            | Self::InvalidDestinationPermissionIssue
+            | Self::InvalidDestinationTooLongFilename
+            | Self::InvalidDestinationTooLongPath => "saveto",
+            Self::FileExists => "copy",
+            Self::UpdateRestartRequired => "restart",
+            Self::FfmpegMissing | Self::FfprobeMissing => "logo/ffmpeg",
+            Self::PhantomJsMissing => "logo/phantomjs-logo",
+            Self::PluginDefect => "false",
+        }
+    }
+
     /// 对应 `getExplanation(Object requestor)` 的英文默认 `_JDT.T` 文案。
     pub fn get_explanation(self) -> &'static str {
         match self {
@@ -132,6 +154,23 @@ mod tests {
             Some(SkipReason::FfmpegMissing)
         );
         assert_eq!(SkipReason::from_name("UNKNOWN"), None);
+        assert_eq!(SkipReason::Manual.get_icon_key(), "skipped");
+        assert_eq!(SkipReason::ConnectionUnavailable.get_icon_key(), "error");
+        assert_eq!(SkipReason::Captcha.get_icon_key(), "ocr");
+        assert_eq!(SkipReason::DiskFull.get_icon_key(), "save");
+        assert_eq!(SkipReason::NoAccount.get_icon_key(), "premium");
+        assert_eq!(
+            SkipReason::InvalidDestinationTooLongPath.get_icon_key(),
+            "saveto"
+        );
+        assert_eq!(SkipReason::FileExists.get_icon_key(), "copy");
+        assert_eq!(SkipReason::UpdateRestartRequired.get_icon_key(), "restart");
+        assert_eq!(SkipReason::FfmpegMissing.get_icon_key(), "logo/ffmpeg");
+        assert_eq!(
+            SkipReason::PhantomJsMissing.get_icon_key(),
+            "logo/phantomjs-logo"
+        );
+        assert_eq!(SkipReason::PluginDefect.get_icon_key(), "false");
         assert_eq!(
             SkipReason::PluginDefect.get_explanation_for_link(None),
             "Plugin outdated"

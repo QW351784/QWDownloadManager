@@ -238,6 +238,16 @@ impl HistoryEntry {
         self.account_type = account_type;
     }
 
+    /// 对应 `HistoryEntry.updateResult(history, candidate, DownloadLinkCandidateResult)`：
+    /// 由完整候选结果对象转换为字段子集后复用同一映射。
+    pub fn update_result_from_candidate(
+        &mut self,
+        result: Option<&super::candidate_result::DownloadLinkCandidateResult>,
+    ) {
+        let update = result.map(|result| result.to_history_update());
+        self.update_result(update.as_ref());
+    }
+
     /// 对应 `HistoryEntry.updateResult(HistoryEntry, DownloadLinkCandidate, DownloadLinkCandidateResult)`。
     ///
     /// 注意：与上游一致，只清 `resultStatus`/`resultIconKey`，不预先清空旧的
@@ -381,6 +391,39 @@ mod tests {
         );
         assert_eq!(entry.get_result_skip_reason(), Some(SkipReason::NoAccount));
         assert_eq!(entry.get_result_icon_key(), None);
+    }
+
+    #[test]
+    fn history_entry_update_result_accepts_full_candidate_result() {
+        use super::super::candidate_result::{CandidateThrowable, DownloadLinkCandidateResult};
+
+        let mut entry = HistoryEntry::new_running_at(1);
+        let candidate = DownloadLinkCandidateResult::new(
+            HistoryResultKind::ConnectionIssues,
+            Some(CandidateThrowable::other(
+                "java.net.SocketTimeoutException",
+                Some("read timed out"),
+                Vec::new(),
+            )),
+            Some("example.com"),
+            true,
+        );
+        entry.update_result_from_candidate(Some(&candidate));
+        assert_eq!(entry.get_result_icon_key(), None);
+        assert_eq!(entry.get_result_status(None).as_deref(), None);
+        assert!(entry.get_result_conditional_skip_reason().is_some());
+
+        let skipped = DownloadLinkCandidateResult::skipped(SkipReason::DiskFull, None, None, false);
+        entry.update_result_from_candidate(Some(&skipped));
+        assert_eq!(entry.get_result_skip_reason(), Some(SkipReason::DiskFull));
+        assert_eq!(
+            entry.get_result_status(None).as_deref(),
+            Some("Skipped - Disk is full")
+        );
+
+        entry.update_result_from_candidate(None);
+        assert_eq!(entry.get_result_status(None).as_deref(), Some("Running"));
+        assert_eq!(entry.get_result_icon_key(), Some("play"));
     }
 
     #[test]

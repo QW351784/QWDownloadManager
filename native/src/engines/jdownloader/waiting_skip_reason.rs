@@ -2,7 +2,8 @@
 //! `WaitingSkipReason.java`、`TimeOutCondition.java` 与 `ValidatableConditionalSkipReason.java`
 //! 的纯状态/超时/消息部分。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植：Swing Icon、`finalize(DownloadLink)` 空实现保留、CustomConditionalSkipReasonMessageIcon。
+//! 未移植：Swing Icon（保留构造器选择图标键的 `WaitingCause::get_icon_key`）、
+//! `finalize(DownloadLink)` 空实现保留、CustomConditionalSkipReasonMessageIcon。
 
 use super::contract::DownloadLink;
 use super::formatter::format_seconds;
@@ -54,6 +55,20 @@ impl WaitingCause {
             Self::HostTempUnavailable => "HOST_TEMP_UNAVAILABLE",
             Self::MultihostQueueDownloadPending => "MULTIHOST_QUEUE_DOWNLOAD_PENDING",
             Self::RetryIn => "RETRY_IN",
+        }
+    }
+
+    /// 对应 `WaitingSkipReason` 构造器 `switch (cause)` 选择的 Swing 图标键：
+    /// FILE_TEMP_UNAVAILABLE -> warning_green，HOST_TEMP_UNAVAILABLE -> warning_red，
+    /// IP_BLOCKED -> auto-reconnect，其余（含 RETRY_IN）-> wait。
+    pub fn get_icon_key(self) -> &'static str {
+        match self {
+            Self::FileTempUnavailable => "warning_green",
+            Self::HostTempUnavailable => "warning_red",
+            Self::IpBlocked => "auto-reconnect",
+            Self::ConnectionTempUnavailable
+            | Self::MultihostQueueDownloadPending
+            | Self::RetryIn => "wait",
         }
     }
 
@@ -113,6 +128,11 @@ impl WaitingSkipReason {
 
     pub fn get_cause(&self) -> WaitingCause {
         self.cause
+    }
+
+    /// 对应 `getIcon()`：返回构造器按 cause 选定的图标键（尺寸固定 16）。
+    pub fn get_icon_key(&self) -> &'static str {
+        self.cause.get_icon_key()
     }
 
     pub fn get_time_out_time_stamp(&self) -> i64 {
@@ -263,6 +283,26 @@ mod tests {
             Some("Download from this host is currently not possible")
         );
         assert_eq!(WaitingCause::RetryIn.get_explanation(), None);
+        assert_eq!(
+            WaitingCause::FileTempUnavailable.get_icon_key(),
+            "warning_green"
+        );
+        assert_eq!(
+            WaitingCause::HostTempUnavailable.get_icon_key(),
+            "warning_red"
+        );
+        assert_eq!(WaitingCause::IpBlocked.get_icon_key(), "auto-reconnect");
+        assert_eq!(
+            WaitingCause::ConnectionTempUnavailable.get_icon_key(),
+            "wait"
+        );
+        assert_eq!(
+            WaitingCause::MultihostQueueDownloadPending.get_icon_key(),
+            "wait"
+        );
+        assert_eq!(WaitingCause::RetryIn.get_icon_key(), "wait");
+        let reason = WaitingSkipReason::with_timeout_timestamp(WaitingCause::RetryIn, 0, None);
+        assert_eq!(reason.get_icon_key(), "wait");
         let mut reason = WaitingSkipReason::with_timeout_timestamp(WaitingCause::RetryIn, 0, None);
         assert!(reason.is_valid());
         reason.invalidate();

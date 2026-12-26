@@ -9,6 +9,7 @@ pub mod account_scheduler;
 pub mod account_settings;
 pub mod authentication;
 pub mod bytes_map;
+pub mod candidate_result;
 pub mod chunk;
 pub mod chunk_strategy;
 pub mod chunk_worker;
@@ -78,6 +79,9 @@ pub use account_settings::{
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
+pub use candidate_result::{
+    CandidateThrowable, CandidateThrowableKind, DownloadLinkCandidateResult, StackFrame,
+};
 pub use extraction_status::ExtractionStatus;
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
