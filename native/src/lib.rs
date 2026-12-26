@@ -3544,11 +3544,71 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
         }
     };
 
-    let opts = BtRunOptions {
+    let mut opts = BtRunOptions {
         output_dir: dir_path,
         create_subfolder: true,
         ..Default::default()
     };
+    // Gopeed 默认做种策略与上游 `bt/config.go` 一致（seedKeep=false、1.0、120 分钟）。
+    if t.engine == "gopeed" {
+        opts.seed_ratio = 1.0;
+        opts.seed_time_secs = 120 * 60;
+    }
+    let options_text = t.options.lock().map(|v| v.clone()).unwrap_or_default();
+    if let Ok(serde_json::Value::Object(map)) =
+        serde_json::from_str::<serde_json::Value>(&options_text)
+    {
+        if let Some(list) = map.get("onlyFiles").or_else(|| map.get("selectFiles")) {
+            if let Some(arr) = list.as_array() {
+                let files: Vec<usize> = arr
+                    .iter()
+                    .filter_map(|v| v.as_u64().map(|n| n as usize))
+                    .collect();
+                if !files.is_empty() {
+                    opts.only_files = Some(files);
+                }
+            }
+        }
+        let trackers_raw = map
+            .get("bt-tracker")
+            .and_then(|v| v.as_str())
+            .or_else(|| map.get("trackers").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        if !trackers_raw.trim().is_empty() {
+            opts.trackers.extend(
+                trackers_raw
+                    .split([',', '\n'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        }
+        if let Some(port) = map.get("bt-listen-port").and_then(|v| v.as_u64()) {
+            opts.listen_port = Some(port as u16);
+        }
+        if let Some(n) = map.get("bt-max-connections").and_then(|v| v.as_u64()) {
+            opts.max_connections = Some(n as usize);
+        }
+        if let Some(n) = map.get("bt-max-peers-per-torrent").and_then(|v| v.as_u64()) {
+            opts.max_peers_per_torrent = Some(n as usize);
+        }
+        if let Some(flag) = map.get("disableDht").or_else(|| map.get("bt-disable-dht")) {
+            if let Some(flag) = flag.as_bool() {
+                opts.disable_dht = flag;
+            }
+        }
+        if let Some(flag) = map.get("seedKeep").and_then(|v| v.as_bool()) {
+            opts.seed_keep = flag;
+        }
+        if let Some(ratio) = map.get("seedRatio").and_then(|v| v.as_f64()) {
+            if ratio >= 0.0 {
+                opts.seed_ratio = ratio;
+            }
+        }
+        if let Some(secs) = map.get("seedTime").and_then(|v| v.as_u64()) {
+            opts.seed_time_secs = secs;
+        }
+    }
     let result = if lower.starts_with("magnet:") {
         run_magnet_blocking(&url, opts, 300, cancel, on_progress)
     } else {

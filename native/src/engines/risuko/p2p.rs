@@ -137,6 +137,12 @@ pub struct BtRunOptions {
     pub max_peers_per_torrent: Option<usize>,
     pub initial_peers: Vec<SocketAddr>,
     pub initial_tracker_peers: Vec<SocketAddr>,
+    /// 上游 Gopeed `SeedKeep`：下载完成后持续做种直到手动停止。
+    pub seed_keep: bool,
+    /// 上游 Gopeed `SeedRatio`：上传/下载比达到该值后停止做种（0 表示不按比例）。
+    pub seed_ratio: f64,
+    /// 上游 Gopeed `SeedTime`：下载完成后的最长做种秒数（0 表示不按时间）。
+    pub seed_time_secs: u64,
 }
 
 impl Default for BtRunOptions {
@@ -155,6 +161,9 @@ impl Default for BtRunOptions {
             max_peers_per_torrent: None,
             initial_peers: Vec::new(),
             initial_tracker_peers: Vec::new(),
+            seed_keep: false,
+            seed_ratio: 0.0,
+            seed_time_secs: 0,
         }
     }
 }
@@ -186,6 +195,28 @@ fn bt_progress(stats: &bt::TorrentStats) -> BtProgress {
         finished: stats.finished,
         peers: stats.peers.len(),
     }
+}
+
+/// 上游 Gopeed `fetcher.go` 做种停止判定：`!SeedKeep` 且比例或时间任一达标即停止。
+pub fn seeding_complete(
+    seed_keep: bool,
+    seed_ratio: f64,
+    seed_time_secs: u64,
+    downloaded_bytes: u64,
+    uploaded_bytes: u64,
+    seeding_elapsed: Duration,
+) -> bool {
+    if seed_keep {
+        return false;
+    }
+    if seed_ratio <= 0.0 && seed_time_secs == 0 {
+        return true;
+    }
+    let ratio_done = seed_ratio > 0.0
+        && downloaded_bytes > 0
+        && uploaded_bytes as f64 / downloaded_bytes as f64 >= seed_ratio;
+    let time_done = seed_time_secs > 0 && seeding_elapsed.as_secs() >= seed_time_secs;
+    ratio_done || time_done
 }
 
 /// 运行一个 BT `.torrent` 任务：创建会话、加入种子、轮询统计直到完成或取消。
@@ -255,7 +286,7 @@ where
                 return Err(format!("BT select files failed: {e}"));
             }
         }
-        let final_stats = loop {
+        loop {
             if cancel.is_cancelled() {
                 session.pause(&handle).await.ok();
                 session.shutdown().await;
@@ -270,26 +301,51 @@ where
                 return Err(format!("BT download failed: {error}"));
             }
             if stats.finished {
-                session.shutdown().await;
-                break progress;
+                // 按上游 Gopeed `SeedKeep`/`SeedRatio`/`SeedTime` 继续做种；
+                // 未配置做种时立即结束（与原行为一致）。
+                let mut seeding_since: Option<tokio::time::Instant> = None;
+                loop {
+                    if cancel.is_cancelled() {
+                        session.pause(&handle).await.ok();
+                        session.shutdown().await;
+                        return Err("Download cancelled".to_string());
+                    }
+                    let elapsed = seeding_since
+                        .get_or_insert_with(tokio::time::Instant::now)
+                        .elapsed();
+                    let stats = handle.stats();
+                    if seeding_complete(
+                        opts.seed_keep,
+                        opts.seed_ratio,
+                        opts.seed_time_secs,
+                        stats.total_bytes,
+                        stats.uploaded_bytes,
+                        elapsed,
+                    ) {
+                        session.shutdown().await;
+                        let progress = bt_progress(&stats);
+                        on_progress(&progress);
+                        let files = handle
+                            .with_metadata(|meta| {
+                                meta.info
+                                    .files
+                                    .iter()
+                                    .map(torrent_file_summary)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        return Ok(BtRunResult {
+                            info_hash: summary.info_hash.clone(),
+                            name: summary.name.clone(),
+                            stats: progress,
+                            files,
+                        });
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
-        };
-        let files = handle
-            .with_metadata(|meta| {
-                meta.info
-                    .files
-                    .iter()
-                    .map(torrent_file_summary)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        Ok(BtRunResult {
-            info_hash: summary.info_hash.clone(),
-            name: summary.name.clone(),
-            stats: final_stats,
-            files,
-        })
+        }
     })
 }
 
@@ -588,6 +644,17 @@ mod tests {
             session.shutdown().await;
             let _ = std::fs::remove_dir_all(&dir);
         });
+    }
+
+    #[test]
+    fn seeding_stop_matches_gopeed_seed_keep_ratio_and_time() {
+        let d = Duration::from_secs;
+        assert!(!seeding_complete(true, 1.0, 10, 100, 999, d(999)));
+        assert!(seeding_complete(false, 1.0, 120, 100, 100, d(0)));
+        assert!(!seeding_complete(false, 1.0, 120, 100, 99, d(5)));
+        assert!(seeding_complete(false, 0.0, 30, 100, 0, d(30)));
+        assert!(!seeding_complete(false, 0.0, 30, 100, 0, d(29)));
+        assert!(seeding_complete(false, 0.0, 0, 100, 0, d(0)));
     }
 
     #[test]
