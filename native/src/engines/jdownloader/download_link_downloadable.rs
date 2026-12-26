@@ -14,6 +14,7 @@ use std::path::Path;
 
 use super::contract::{AvailableStatus, DownloadLink, HostPlugin, LinkStatus};
 use super::direct_http::PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE;
+use super::file_access::{FileAccessManager, FileLockError, FileLockHolder};
 use super::hash::HashResult;
 use super::headers::DispositionHeader;
 use super::link_view::DownloadLinkView;
@@ -225,6 +226,32 @@ impl<'a> DownloadLinkDownloadable<'a> {
     /// 对应 `isInterrupted()`：控制器未建模时恒为 false。
     pub fn is_interrupted(&self) -> bool {
         false
+    }
+
+    /// 对应 `lockFiles(File...)`：逐个调用控制器 `lockFile`，遇错立即返回
+    /// （已获得的锁不回滚，与上游循环语义一致）。
+    pub fn lock_files(
+        &self,
+        manager: &FileAccessManager,
+        files: &[&Path],
+        holder: &FileLockHolder,
+    ) -> Result<(), FileLockError> {
+        for file in files {
+            manager.lock(Some(file), Some(holder))?;
+        }
+        Ok(())
+    }
+
+    /// 对应 `unlockFiles(File...)`：逐个调用控制器 `unlockFile`，忽略返回值。
+    pub fn unlock_files(
+        &self,
+        manager: &FileAccessManager,
+        files: &[&Path],
+        holder: &FileLockHolder,
+    ) {
+        for file in files {
+            manager.unlock(Some(file), Some(holder));
+        }
     }
 
     /// 对应 `setLinkStatus(int finished)` → 控制器 `LinkStatus.setStatus(finished)`。
@@ -535,5 +562,27 @@ mod tests {
         assert_eq!(std::fs::read(&output).unwrap(), b"payload");
         assert!(!part.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lock_files_and_unlock_files_forward_in_order_and_stop_on_first_error() {
+        let manager = FileAccessManager::new();
+        let holder = FileLockHolder::new();
+        let other = FileLockHolder::new();
+        let a = Path::new("/downloads/a.bin");
+        let b = Path::new("/downloads/b.bin");
+        let mut link = self::link();
+        let dl = DownloadLinkDownloadable::new(&mut link);
+        // 先占住 b，再锁 [a,b]：a 已锁、b 失败返回 Locked(other)，a 不回滚。
+        manager.lock(Some(b), Some(&other)).unwrap();
+        assert_eq!(
+            dl.lock_files(&manager, &[a, b], &holder),
+            Err(FileLockError::Locked(other.clone()))
+        );
+        assert!(manager.is_locked_by(Some(a), Some(&holder)));
+        assert!(manager.is_locked_by(Some(b), Some(&other)));
+        dl.unlock_files(&manager, &[a, b], &holder);
+        assert!(!manager.is_locked(Some(a)));
+        assert!(manager.is_locked_by(Some(b), Some(&other)));
     }
 }

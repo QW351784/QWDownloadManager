@@ -32,6 +32,7 @@ pub mod ffmpeg_meta_data;
 pub mod ffmpeg_runner;
 pub mod ffmpeg_setup;
 pub mod ffprobe;
+pub mod file_access;
 pub mod file_bytes_cache;
 pub mod filetype;
 pub mod final_link_state;
@@ -139,6 +140,7 @@ pub use ffprobe::{
     FfprobeStreamTags, FfprobeTags, FFPROBE_ANALYZEDURATION_US, FFPROBE_LOGLEVEL,
     WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256,
 };
+pub use file_access::{FileAccessManager, FileLockError, FileLockHolder};
 pub use file_bytes_cache::{FileBytesCache, FileBytesCacheFlusher};
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
