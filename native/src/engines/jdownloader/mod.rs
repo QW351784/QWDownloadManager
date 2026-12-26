@@ -31,6 +31,7 @@ pub mod extraction_status;
 pub mod ffmpeg;
 pub mod ffmpeg_install;
 pub mod ffmpeg_meta_data;
+pub mod ffmpeg_provider;
 pub mod ffmpeg_runner;
 pub mod ffmpeg_setup;
 pub mod ffprobe;
@@ -138,7 +139,11 @@ pub use ffmpeg_install::{
     FfmpegInstallOs, FfmpegInstallPlatform,
 };
 pub use ffmpeg_meta_data::{FfmpegMetaData, FfmpegMetaDataEntry, FfmpegMetaDataKey};
-pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, SystemFfmpegRunner};
+pub use ffmpeg_provider::{
+    FfmpegInstallDecision, FfmpegInstallSession, FfmpegInstallThreadSlot, FfmpegProvider,
+    FFMPEG_INSTALL_CHECK,
+};
+pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, FfmpegRunnerRef, SystemFfmpegRunner};
 pub use ffmpeg_setup::{
     default_binary_path, default_binary_path_in, default_ffmpeg_binary_path,
     default_ffprobe_binary_path, resolve_binary_full_path, set_binary_path, validate_binary_path,

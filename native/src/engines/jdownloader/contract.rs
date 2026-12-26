@@ -10,11 +10,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::account::{Account, AccountError, AccountInfo};
 use super::domain_info::DomainInfo;
 use super::extraction_status::ExtractionStatus;
+use super::ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, FfmpegRunnerRef};
 use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
 use super::history_entry::{HistoryEntry, DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES};
 use super::link_info::{LinkInfo, LinkInfoExtension};
-use super::link_variant::GenericVariants;
+use super::link_variant::{GenericVariants, LinkVariantError};
 use super::plugin_progress::{PluginProgress, PluginProgressRef};
 use super::priority::Priority;
 use super::skip_reason::SkipReason;
@@ -3229,6 +3230,29 @@ pub trait HostPlugin {
         Ok(())
     }
 
+    /// 对应 `PluginForHost.postHandle(DownloadLink, Account, PluginForHost)` 的纯编排部分：
+    /// host 相等且同时具备 generic variant/variant 支持时，取当前 variant 执行
+    /// `runPostDownload`（FFmpeg 实例由调用方提供，对应上游 `getFFmpeg(null, downloadLink)`）。
+    fn post_handle(
+        &self,
+        download_link: &mut DownloadLink,
+        download_directory: &str,
+        ffmpeg: &Ffmpeg,
+        runner: &mut dyn FfmpegCommandRunner,
+    ) -> Result<(), LinkVariantError> {
+        if !download_link.get_host().eq_ignore_ascii_case(&self.host()) {
+            return Ok(());
+        }
+        if !(download_link.has_generic_variant_support() && download_link.has_variant_support()) {
+            return Ok(());
+        }
+        if let Some(mut variant) = download_link.get_variant() {
+            let mut adapter = FfmpegRunnerRef::new(runner);
+            variant.run_post_download(download_link, download_directory, ffmpeg, &mut adapter)?;
+        }
+        Ok(())
+    }
+
     fn update_account_password(&self, password: &str) -> String {
         let needle = format!("<{}:EMPTY>", self.host());
         let mut out = String::with_capacity(password.len());
@@ -6272,5 +6296,95 @@ mod tests {
                 .get_tld(),
             "plugin-domain.example"
         );
+    }
+
+    #[test]
+    fn plugin_post_handle_runs_current_variant_with_directory_and_runner() {
+        use crate::engines::jdownloader::ffmpeg::{FfmpegCommands, FfmpegException};
+        use crate::engines::jdownloader::plugin_progress::FfmpegProgress;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct Runner {
+            calls: Rc<RefCell<Vec<Vec<String>>>>,
+            output: String,
+        }
+        impl FfmpegCommandRunner for Runner {
+            fn run_command(
+                &mut self,
+                _progress: Option<&FfmpegProgress>,
+                command_line: &[String],
+            ) -> Result<String, FfmpegException> {
+                self.calls.borrow_mut().push(command_line.to_vec());
+                let output_index = command_line
+                    .iter()
+                    .position(|arg| arg == "-y")
+                    .and_then(|index| index.checked_sub(1))
+                    .unwrap();
+                std::fs::write(&command_line[output_index], &self.output).unwrap();
+                Ok("ok".to_string())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "qw_jd_post_handle_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plugin = dummy();
+        let make_link = |host: &str| {
+            let mut link = DownloadLink::new("clip.mp3", "https://dummy.example/clip.mp3", host);
+            link.set_variants(&[GenericVariants::DemuxMp3]);
+            link.set_variant(GenericVariants::DemuxMp3, None);
+            link.set_property(PROPERTY_GENERIC_VARIANTS, PropertyValue::Bool(true));
+            link
+        };
+
+        // host 不匹配或无 generic/variant 支持时不触碰文件/runner。
+        let mut other = make_link("other");
+        let mut runner = Runner {
+            calls: Rc::new(RefCell::new(Vec::new())),
+            output: "decoded".into(),
+        };
+        let ffmpeg = Ffmpeg::new("/opt/ffmpeg");
+        assert!(plugin
+            .post_handle(&mut other, dir.to_str().unwrap(), &ffmpeg, &mut runner)
+            .is_ok());
+        assert!(runner.calls.borrow().is_empty());
+
+        // preHandle 写入 tmp append 后创建临时文件；postHandle 调用 FFmpeg 命令并把输出改为终态名。
+        let mut link = make_link("dummy");
+        assert!(plugin.pre_handle(&mut link, true).is_ok());
+        let tmp_file = link
+            .get_file_output(dir.to_str().unwrap(), false, false)
+            .unwrap();
+        let final_file = link
+            .get_file_output(dir.to_str().unwrap(), false, true)
+            .unwrap();
+        std::fs::write(&tmp_file, b"source").unwrap();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut runner = Runner {
+            calls: calls.clone(),
+            output: "decoded".into(),
+        };
+        assert!(plugin
+            .post_handle(&mut link, dir.to_str().unwrap(), &ffmpeg, &mut runner)
+            .is_ok());
+        assert_eq!(calls.borrow().len(), 1);
+        assert_eq!(calls.borrow()[0][0], "/opt/ffmpeg");
+        assert_eq!(calls.borrow()[0][1], "-i");
+        assert_eq!(calls.borrow()[0][2], tmp_file);
+        assert_eq!(calls.borrow()[0].last().map(String::as_str), Some("-y"));
+        assert!(!std::path::Path::new(&tmp_file).exists());
+        assert_eq!(std::fs::read(&final_file).unwrap(), b"decoded");
+        assert_eq!(link.get_download_size(), 7);
+        assert_eq!(link.get_download_current(), 7);
+        assert_eq!(link.get_internal_tmp_filename_append(), None);
+        assert!(link.plugin_progress_entries().is_empty());
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 }

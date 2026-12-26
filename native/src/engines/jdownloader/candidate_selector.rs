@@ -483,6 +483,164 @@ pub fn sort_candidate_results_for_cleanup(results: &mut [DownloadLinkCandidateRe
     results.sort_by(compare_candidate_results_for_cleanup);
 }
 
+/// 对应 `DownloadLinkCandidateSelector.validateDownloadLinkCandidate` 的守卫结果：
+/// `ExcludedWithoutResult` 对应上游 `linkResult`/`proxyResult` 均非空但 `linkResult` 落在
+/// default 分支只打印 `FIXME` 且未调用 `addExcluded` 就 `return false` 的原样 quirk。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CandidateValidationOutcome {
+    Valid,
+    Excluded(DownloadLinkCandidateResult),
+    ExcludedWithoutResult,
+}
+
+/// 对应 `DownloadLinkCandidateSelector.validateDownloadLinkCandidate` 的纯判定部分。
+pub fn validate_download_link_candidate(
+    link_result: Option<DownloadLinkCandidateResult>,
+    proxy_result: Option<DownloadLinkCandidateResult>,
+) -> CandidateValidationOutcome {
+    match (link_result, proxy_result) {
+        (None, None) => CandidateValidationOutcome::Valid,
+        (Some(link_result), None) => CandidateValidationOutcome::Excluded(link_result),
+        (None, Some(proxy_result)) => CandidateValidationOutcome::Excluded(proxy_result),
+        (Some(link_result), Some(proxy_result)) => match link_result.get_result() {
+            HistoryResultKind::PluginDefect
+            | HistoryResultKind::AccountRequired
+            | HistoryResultKind::FatalError
+            | HistoryResultKind::Skipped => CandidateValidationOutcome::Excluded(link_result),
+            HistoryResultKind::FileUnavailable | HistoryResultKind::ConnectionIssues => {
+                let link_remaining = link_result.get_remaining_time();
+                let proxy_remaining = proxy_result.get_remaining_time();
+                if proxy_remaining >= link_remaining {
+                    CandidateValidationOutcome::Excluded(proxy_result)
+                } else {
+                    CandidateValidationOutcome::Excluded(link_result)
+                }
+            }
+            _ => CandidateValidationOutcome::ExcludedWithoutResult,
+        },
+    }
+}
+
+/// 对应 `DownloadLinkCandidateSelector.roundResults`：保持 `LinkedHashMap<DownloadLink,
+/// LinkedHashMap<DownloadLinkCandidate, DownloadLinkCandidateResult>>` 的插入顺序。
+/// Java 以 `DownloadLink` 对象身份为键，这里以逻辑 `link_id` 近似；值为空 map 对应
+/// `setExcluded(link)` 写入 `null` 后 `containsKey` 仍为 true 的语义。
+#[derive(Debug, Default, Clone)]
+pub struct CandidateRoundResults {
+    link_maps: Vec<(
+        Option<i64>,
+        Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)>,
+    )>,
+}
+
+impl CandidateRoundResults {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn link_maps(
+        &self,
+    ) -> &[(
+        Option<i64>,
+        Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)>,
+    )] {
+        &self.link_maps
+    }
+
+    fn find_link_index(&self, link_id: Option<i64>) -> Option<usize> {
+        self.link_maps
+            .iter()
+            .position(|(existing_link_id, _)| *existing_link_id == link_id)
+    }
+
+    /// 对应 `isExcluded(DownloadLink link)`：`roundResults.containsKey(link)`。
+    pub fn is_excluded(&self, link_id: Option<i64>) -> bool {
+        self.find_link_index(link_id).is_some()
+    }
+
+    /// 对应 `setExcluded(DownloadLink link)`：`roundResults.put(link, null)`。
+    pub fn set_excluded(&mut self, link_id: Option<i64>) {
+        if self.find_link_index(link_id).is_none() {
+            self.link_maps.push((link_id, Vec::new()));
+        }
+    }
+
+    /// 对应 `addExcluded(DownloadLinkCandidate candidate, DownloadLinkCandidateResult result)`：
+    /// result 非空校验、带 skipReason 时经调用方提供的 history 执行 `attach`/`dettach`、
+    /// 按 link 分组写入候选结果 map。`DownloadSession.stopMark` 检查未移植。
+    pub fn add_excluded(
+        &mut self,
+        candidate: &DownloadLinkCandidate,
+        result: &DownloadLinkCandidateResult,
+        history: Option<&mut DownloadLinkCandidateHistory>,
+    ) {
+        // 上游 Java 只要求 result 非 null；只有带 skipReason 才写 history。
+        if result.get_skip_reason().is_some() {
+            if let Some(history) = history {
+                history.attach(candidate.clone());
+                history.dettach(candidate, result.clone());
+            }
+        }
+        let link_id = candidate.get_link_id();
+        let index = self.find_link_index(link_id).unwrap_or_else(|| {
+            self.link_maps.push((link_id, Vec::new()));
+            self.link_maps.len() - 1
+        });
+        let map = &mut self.link_maps[index].1;
+        if let Some(entry) = map.iter_mut().find(|(existing, _)| existing == candidate) {
+            entry.1 = result.clone();
+        } else {
+            map.push((candidate.clone(), result.clone()));
+        }
+    }
+
+    /// 对应 `finalizeDownloadLinkCandidatesResults`（保留上游把排序与 `ret.put` 放在内层
+    /// `it2` 循环内的原样 quirk：每加入一个候选就排序一次并写入当前最优，因此部分候选
+    /// 可能不会出现在最终结果里；`CONNECTION_TEMP_UNAVAILABLE` 跳过整个链接的其它结果，
+    /// 但不会回滚本轮已写入 `ret` 的同链结果；非法结果对应上游
+    /// `throw WTFException("This should not happen ...")`）。
+    pub fn finalize_download_link_candidates_results(
+        &self,
+    ) -> Result<Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)>, HistoryResultKind> {
+        let mut ret: Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)> = Vec::new();
+        'link_loop: for (_, map) in &self.link_maps {
+            if map.is_empty() {
+                continue;
+            }
+            let mut results: Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)> = Vec::new();
+            for (candidate, candidate_result) in map {
+                match candidate_result.get_result() {
+                    HistoryResultKind::ConnectionTempUnavailable => continue 'link_loop,
+                    HistoryResultKind::PluginDefect
+                    | HistoryResultKind::AccountRequired
+                    | HistoryResultKind::FatalError
+                    | HistoryResultKind::Skipped
+                    | HistoryResultKind::ProxyUnavailable
+                    | HistoryResultKind::FileUnavailable
+                    | HistoryResultKind::ConnectionIssues
+                    | HistoryResultKind::ConditionalSkipped => {
+                        results.push((candidate.clone(), candidate_result.clone()));
+                    }
+                    other => return Err(other),
+                }
+                results.sort_by(|(_, left), (_, right)| {
+                    compare_candidate_results_for_cleanup(left, right)
+                });
+                let (best_candidate, best_result) = results[0].clone();
+                if let Some(entry) = ret
+                    .iter_mut()
+                    .find(|(existing, _)| existing == &best_candidate)
+                {
+                    entry.1 = best_result;
+                } else {
+                    ret.push((best_candidate, best_result));
+                }
+            }
+        }
+        Ok(ret)
+    }
+}
+
 /// 对应 `DownloadLinkCandidateLoadBalancer` 统计活跃下载所需的最少控制器信息：
 /// `controller.getDownloadLinkCandidate().getCachedAccount().getPlugin().getHost()` 与
 /// `controller.getDownloadLink().getDomainInfo()`。
@@ -877,5 +1035,177 @@ mod tests {
         assert_eq!(counter.load(AtomicOrdering::SeqCst), 0);
         let empty: Vec<&str> = Vec::new();
         assert!(cycle_free_proxies(&empty, &counter).is_empty());
+    }
+
+    #[test]
+    fn validation_round_results_and_finalize_match_upstream() {
+        use crate::engines::jdownloader::skip_reason::SkipReason;
+
+        let now = current_time_millis();
+        let with_wait = |kind: HistoryResultKind, wait_ms: i64| {
+            let mut result = result(kind);
+            result.set_finish_time(now);
+            result.set_wait_time(wait_ms);
+            result
+        };
+
+        // validateDownloadLinkCandidate 纯判定。
+        assert_eq!(
+            validate_download_link_candidate(None, None),
+            CandidateValidationOutcome::Valid
+        );
+        let link_block = with_wait(HistoryResultKind::FileUnavailable, 10_000);
+        assert_eq!(
+            validate_download_link_candidate(Some(link_block.clone()), None),
+            CandidateValidationOutcome::Excluded(link_block.clone())
+        );
+        let proxy_block = with_wait(HistoryResultKind::ProxyUnavailable, 20_000);
+        assert_eq!(
+            validate_download_link_candidate(None, Some(proxy_block.clone())),
+            CandidateValidationOutcome::Excluded(proxy_block.clone())
+        );
+        // 同为 FILE_UNAVAILABLE/CONNECTION_ISSUES 时剩余时间更长者阻塞（>= 取 proxy）。
+        let proxy_long = with_wait(HistoryResultKind::ConnectionIssues, 20_000);
+        assert_eq!(
+            validate_download_link_candidate(Some(link_block.clone()), Some(proxy_long.clone())),
+            CandidateValidationOutcome::Excluded(proxy_long)
+        );
+        let proxy_short = with_wait(HistoryResultKind::ProxyUnavailable, 5_000);
+        assert_eq!(
+            validate_download_link_candidate(Some(link_block.clone()), Some(proxy_short.clone())),
+            CandidateValidationOutcome::Excluded(link_block)
+        );
+        let link_defect = with_wait(HistoryResultKind::AccountRequired, 1_000);
+        assert_eq!(
+            validate_download_link_candidate(Some(link_defect.clone()), Some(proxy_short.clone())),
+            CandidateValidationOutcome::Excluded(link_defect)
+        );
+        let link_retry = with_wait(HistoryResultKind::Retry, 1_000);
+        assert_eq!(
+            validate_download_link_candidate(Some(link_retry), Some(proxy_short)),
+            CandidateValidationOutcome::ExcludedWithoutResult
+        );
+
+        // addExcluded：带 skipReason 写 history；同 link 候选 map 保留插入顺序并覆盖同候选。
+        let link_key = Some(88);
+        let candidate = DownloadLinkCandidate::new(link_key, false);
+        let second = DownloadLinkCandidate::new(link_key, true);
+        let skipped = DownloadLinkCandidateResult::skipped(
+            SkipReason::Manual,
+            None,
+            Some("example.test"),
+            false,
+        );
+        let mut history = DownloadLinkCandidateHistory::new();
+        let mut rounds = CandidateRoundResults::new();
+        assert!(!rounds.is_excluded(link_key));
+        rounds.add_excluded(&candidate, &skipped, Some(&mut history));
+        assert!(rounds.is_excluded(link_key));
+        assert_eq!(history.size(), 1);
+        assert_eq!(history.get_history()[0].1, Some(skipped.clone()));
+        // 不带 skipReason 的结果不写 history。
+        let retry = result(HistoryResultKind::Retry);
+        rounds.add_excluded(&second, &retry, Some(&mut history));
+        assert_eq!(history.size(), 1);
+        assert_eq!(rounds.link_maps()[0].1.len(), 2);
+        // 覆盖同候选不改变顺序。
+        let defect = result(HistoryResultKind::PluginDefect);
+        rounds.add_excluded(&candidate, &defect, Some(&mut history));
+        assert_eq!(rounds.link_maps()[0].1.len(), 2);
+        assert_eq!(rounds.link_maps()[0].1[0].1, defect);
+
+        // 新候选 join 后，内层每步排序/写 ret 的 quirk：先优先后劣时劣者不会进入 ret。
+        let quirk_link = Some(99);
+        let strong = DownloadLinkCandidate::new(quirk_link, false);
+        let weak = DownloadLinkCandidate::new(quirk_link, true);
+        let mut quirk = CandidateRoundResults::new();
+        quirk.add_excluded(
+            &strong,
+            &with_wait(HistoryResultKind::FileUnavailable, 20_000),
+            None,
+        );
+        quirk.add_excluded(
+            &weak,
+            &with_wait(HistoryResultKind::ConnectionIssues, 10_000),
+            None,
+        );
+        let finalized = quirk.finalize_download_link_candidates_results().unwrap();
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].0, strong);
+
+        // 先劣后优：两者都会按顺序进入 ret。
+        let mut quirk2 = CandidateRoundResults::new();
+        quirk2.add_excluded(
+            &weak,
+            &with_wait(HistoryResultKind::ConnectionIssues, 10_000),
+            None,
+        );
+        quirk2.add_excluded(
+            &strong,
+            &with_wait(HistoryResultKind::FileUnavailable, 20_000),
+            None,
+        );
+        let finalized = quirk2.finalize_download_link_candidates_results().unwrap();
+        assert_eq!(finalized.len(), 2);
+        assert_eq!(finalized[0].0, weak);
+        assert_eq!(finalized[1].0, strong);
+
+        // CONNECTION_TEMP_UNAVAILABLE 跳过整个 link 的其它结果；此前已写入 ret 的同链
+        // 结果不会回滚（上游 continue linkLoop 的原样行为）。
+        let mut skipped_link = CandidateRoundResults::new();
+        skipped_link.add_excluded(
+            &strong,
+            &with_wait(HistoryResultKind::FileUnavailable, 20_000),
+            None,
+        );
+        skipped_link.add_excluded(
+            &weak,
+            &result(HistoryResultKind::ConnectionTempUnavailable),
+            None,
+        );
+        let finalized = skipped_link
+            .finalize_download_link_candidates_results()
+            .unwrap();
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].0, strong);
+
+        // 若首项就是 CONNECTION_TEMP_UNAVAILABLE，则整条链接不产生结果。
+        let temp_link = Some(100);
+        let temp_candidate = DownloadLinkCandidate::new(temp_link, false);
+        let later_candidate = DownloadLinkCandidate::new(temp_link, true);
+        let mut skipped_first = CandidateRoundResults::new();
+        skipped_first.add_excluded(
+            &temp_candidate,
+            &result(HistoryResultKind::ConnectionTempUnavailable),
+            None,
+        );
+        skipped_first.add_excluded(
+            &later_candidate,
+            &with_wait(HistoryResultKind::FileUnavailable, 20_000),
+            None,
+        );
+        assert!(skipped_first
+            .finalize_download_link_candidates_results()
+            .unwrap()
+            .is_empty());
+
+        // 默认分支抛 WTFException（本模型返回 Err）。
+        let mut invalid = CandidateRoundResults::new();
+        invalid.add_excluded(&candidate, &result(HistoryResultKind::Retry), None);
+        assert_eq!(
+            invalid.finalize_download_link_candidates_results(),
+            Err(HistoryResultKind::Retry)
+        );
+
+        // setExcluded 写入空 map，isExcluded=true，finalize 跳过空 map。
+        let mut set_only = CandidateRoundResults::new();
+        set_only.set_excluded(Some(1));
+        set_only.set_excluded(Some(1));
+        assert!(set_only.is_excluded(Some(1)));
+        assert_eq!(set_only.link_maps().len(), 1);
+        assert!(set_only
+            .finalize_download_link_candidates_results()
+            .unwrap()
+            .is_empty());
     }
 }

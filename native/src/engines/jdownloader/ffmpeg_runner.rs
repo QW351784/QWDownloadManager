@@ -53,6 +53,28 @@ impl SystemFfmpegRunner {
     }
 }
 
+/// 把 `&mut dyn FfmpegCommandRunner` 适配为泛型 `R: FfmpegCommandRunner` 实现，
+/// 供 `GenericVariants::run_post_download` 与宿主插件 trait 方法（对象安全）衔接。
+pub struct FfmpegRunnerRef<'a> {
+    pub runner: &'a mut dyn FfmpegCommandRunner,
+}
+
+impl<'a> FfmpegRunnerRef<'a> {
+    pub fn new(runner: &'a mut dyn FfmpegCommandRunner) -> Self {
+        Self { runner }
+    }
+}
+
+impl FfmpegCommandRunner for FfmpegRunnerRef<'_> {
+    fn run_command(
+        &mut self,
+        progress: Option<&FfmpegProgress>,
+        command_line: &[String],
+    ) -> Result<String, FfmpegException> {
+        self.runner.run_command(progress, command_line)
+    }
+}
+
 impl FfmpegCommandRunner for SystemFfmpegRunner {
     fn run_command(
         &mut self,
