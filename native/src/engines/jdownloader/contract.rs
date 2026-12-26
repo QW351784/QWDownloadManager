@@ -869,6 +869,98 @@ impl DownloadLink {
         }
     }
 
+    /// 对应 `DownloadLink.getRawName()`：原始文件名等于 `unknownFileName` 时返回 None。
+    pub fn get_raw_name(&self) -> Option<&str> {
+        if self.name == UNKNOWN_FILE_NAME {
+            None
+        } else {
+            Some(self.name.as_str())
+        }
+    }
+
+    /// 对应 `DownloadLink.isNameSet()`：raw/forced/final 任一存在即 true。
+    pub fn is_name_set(&self) -> bool {
+        self.get_raw_name().is_some()
+            || self.get_forced_file_name().is_some()
+            || self.get_final_file_name().is_some()
+    }
+
+    /// 对应 `DownloadLink.getName(boolean ignoreUnsafe, boolean ignoreForcedFilename)`：
+    /// 优先级 tmpAsynchRename(未建模) > forcedFileName > finalFileName > rawName > URL 文件名
+    /// > `unknownFileName`。forced 分支上游不做 `replaceCustomExtension`，其余分支会替换。
+    pub fn get_name_with(&self, ignore_unsafe: bool, ignore_forced_filename: bool) -> String {
+        if !ignore_forced_filename {
+            if let Some(forced) = self.get_forced_file_name() {
+                if !forced.is_empty() {
+                    return forced.to_string();
+                }
+            }
+        }
+        if let Some(final_name) = self.get_final_file_name() {
+            if !final_name.is_empty() {
+                return self
+                    .replace_custom_extension(Some(final_name))
+                    .unwrap_or_default();
+            }
+        }
+        if ignore_unsafe {
+            return UNKNOWN_FILE_NAME.to_string();
+        }
+        if let Some(raw) = self.get_raw_name() {
+            if !raw.is_empty() {
+                return self.replace_custom_extension(Some(raw)).unwrap_or_default();
+            }
+        }
+        let url = self.get_content_url_or_pattern_matcher();
+        if !url.is_empty() {
+            if let Some(url_name) = super::plugin::extract_file_name_from_url(Some(&url)) {
+                if !url_name.is_empty() {
+                    return self
+                        .replace_custom_extension(Some(&url_name))
+                        .unwrap_or_default();
+                }
+            }
+        }
+        UNKNOWN_FILE_NAME.to_string()
+    }
+
+    /// 对应 `DownloadLink.getName()`：`getName(false, false)`。
+    pub fn get_name(&self) -> String {
+        self.get_name_with(false, false)
+    }
+
+    /// 对应 `DownloadLink.getFileOutput(downloadDirectory, ignoreUnsafe, ignoreCustom)`：
+    /// 自定义临时名优先；否则命名后按需追加 `getInternalTmpFilenameAppend()`。
+    pub fn get_file_output(
+        &self,
+        download_directory: &str,
+        ignore_unsafe: bool,
+        ignore_custom: bool,
+    ) -> Option<String> {
+        if !ignore_custom {
+            if let Some(file_name) = self.get_internal_tmp_filename() {
+                return Some(
+                    std::path::Path::new(download_directory)
+                        .join(file_name)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        let mut file_name = self.get_name_with(ignore_unsafe, false);
+        if !ignore_custom {
+            if let Some(append) = self.get_internal_tmp_filename_append() {
+                file_name.push_str(append);
+            }
+        }
+        Some(
+            std::path::Path::new(download_directory)
+                .join(file_name)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
     /// 对应 `DownloadLink.getNameSetbyPlugin()`：优先 finalFileName，否则原名。
     pub fn get_name_set_by_plugin(&self) -> &str {
         self.get_final_file_name().unwrap_or(&self.name)
@@ -2609,5 +2701,81 @@ mod tests {
         link.set_plugin_pattern_matcher(None, None);
         assert_eq!(link.get_plugin_pattern_matcher(), "");
         assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
+    }
+
+    #[test]
+    fn name_priority_custom_extension_and_file_output_follow_upstream() {
+        let mut link = DownloadLink::new(
+            UNKNOWN_FILE_NAME,
+            "https://example.com/dir/original.zip?token=1",
+            "example.com",
+        );
+        assert_eq!(link.get_raw_name(), None);
+        assert!(!link.is_name_set());
+        // 无 raw/final 时从 content URL 提取文件名。
+        assert_eq!(link.get_name(), "original.zip");
+
+        link.name = "raw.bin".to_string();
+        assert_eq!(link.get_raw_name(), Some("raw.bin"));
+        assert!(link.is_name_set());
+        assert_eq!(link.get_name(), "raw.bin");
+        assert_eq!(link.get_name_with(true, false), UNKNOWN_FILE_NAME);
+
+        link.set_custom_extension(Some("mkv"));
+        assert_eq!(link.get_name(), "raw.mkv");
+        link.set_final_file_name("final.mp4");
+        assert_eq!(link.get_name(), "final.mkv");
+        // 忽略 forced 仍命中 final；清掉 final 后才回退 raw。
+        assert_eq!(link.get_name_with(false, true), "final.mkv");
+        link.clear_final_file_name();
+        assert_eq!(link.get_name_with(false, true), "raw.mkv");
+        link.set_final_file_name("final.mp4");
+
+        link.set_property(
+            PROPERTY_FORCEDFILENAME,
+            PropertyValue::Str("forced.avi".to_string()),
+        );
+        assert_eq!(link.get_name(), "forced.avi");
+        assert_eq!(link.get_name_with(false, true), "final.mkv");
+        // ignoreUnsafe 只跳过 raw/URL 不安全名，final/forced 仍优先。
+        assert_eq!(link.get_name_with(true, true), "final.mkv");
+
+        // 无任何名称且 content URL 无文件名时退回 unknownFileName。
+        let mut bare = DownloadLink::new(UNKNOWN_FILE_NAME, "https://example.com/", "example.com");
+        bare.set_property(
+            URL_CONTENT,
+            PropertyValue::Str("https://example.com/".to_string()),
+        );
+        assert_eq!(bare.get_name(), UNKNOWN_FILE_NAME);
+        assert_eq!(bare.get_name_with(true, false), UNKNOWN_FILE_NAME);
+
+        // getFileOutput：自定义临时名优先，append 仅影响常规名，ignoreCustom 同时跳过二者。
+        let mut out = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(
+            out.get_file_output("/downloads", false, false),
+            Some("/downloads/clip.mp4".to_string())
+        );
+        out.set_internal_tmp_filename_append(Some(".part"));
+        assert_eq!(
+            out.get_file_output("/downloads", false, false),
+            Some("/downloads/clip.mp4.part".to_string())
+        );
+        assert_eq!(
+            out.get_file_output("/downloads", false, true),
+            Some("/downloads/clip.mp4".to_string())
+        );
+        out.set_internal_tmp_filename(Some("custom.tmp"));
+        assert_eq!(
+            out.get_file_output("/downloads", false, false),
+            Some("/downloads/custom.tmp".to_string())
+        );
+        assert_eq!(
+            out.get_file_output("/downloads", false, true),
+            Some("/downloads/clip.mp4".to_string())
+        );
+        assert_eq!(
+            out.get_file_output("/downloads", true, false),
+            Some("/downloads/custom.tmp".to_string())
+        );
     }
 }
