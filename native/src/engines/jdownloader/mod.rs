@@ -48,6 +48,7 @@ pub mod proxy;
 pub mod size_formatter;
 pub mod skip_reason;
 pub mod time_formatter;
+pub mod unique_alltime_id;
 pub mod url_protection;
 pub mod waiting_skip_reason;
 
@@ -131,6 +132,7 @@ pub use skip_reason::SkipReason;
 pub use time_formatter::{
     format_milli_seconds, format_time_seconds, CLOCK, HIDE_MARKER, HIDE_SECONDS,
 };
+pub use unique_alltime_id::UniqueAlltimeID;
 pub use url_protection::UrlProtection;
 pub use waiting_skip_reason::{
     ConditionalSkipReason, ValidatableConditionalSkipReason, WaitingCause, WaitingRequestor,

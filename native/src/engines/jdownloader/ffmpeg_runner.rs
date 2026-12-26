@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +19,7 @@ use super::ffmpeg::{
     FfmpegErrorKind, FfmpegException,
 };
 use super::plugin_progress::{FfmpegProgress, PluginProgress};
+use super::unique_alltime_id::UniqueAlltimeID;
 
 /// 对应 `AbstractFFmpegBinary.runCommand` 的子进程执行抽象。
 pub trait FfmpegCommandRunner {
@@ -158,16 +158,9 @@ pub struct Ffmpeg {
     pub use_original_last_modified: bool,
 }
 
-static TEMP_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-/// 对应 `UniqueAlltimeID.create()`：仅需进程内唯一的临时文件名后缀。
-fn unique_alltime_id() -> u64 {
-    let counter = TEMP_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0);
-    nanos.wrapping_add(counter.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+/// 对应 `UniqueAlltimeID.next()`：临时文件名后缀。
+fn unique_alltime_id() -> i64 {
+    UniqueAlltimeID::next()
 }
 
 fn delete_file(path: &Path) {
