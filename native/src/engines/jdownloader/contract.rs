@@ -619,6 +619,12 @@ impl DownloadLink {
         }
     }
 
+    /// 对应 `DownloadLink.setAvailableStatusUnsafe(AvailableStatus)`：仅写字段，
+    /// null 归一为 UNCHECKED，不更新时间戳、不联动 `finalLinkState`。
+    pub fn set_available_status_unsafe(&mut self, available_status: Option<AvailableStatus>) {
+        self.available_status = available_status.unwrap_or(AvailableStatus::Unchecked);
+    }
+
     /// 对应 `DownloadLink.getAvailableStatus()`。
     pub fn get_available_status(&self) -> AvailableStatus {
         self.available_status
@@ -1736,6 +1742,12 @@ impl DownloadLink {
         {
             self.set_link_id_with(plugin, Some(&previous_url));
         }
+    }
+
+    /// 对应 `DownloadLink.setPluginPatternMatcherUnsafe(String)`：仅写字段，
+    /// 不清缓存、不迁移原 pattern 到 `LINKDUPEID`（上游 null 在 Rust 侧清空为 `""`）。
+    pub fn set_plugin_pattern_matcher_unsafe(&mut self, plugin_pattern: Option<&str>) {
+        self.plugin_pattern_matcher = plugin_pattern.unwrap_or("").to_string();
     }
 
     /// 对应 `DownloadLink.getLinkID()`：绑定默认插件时委托 `PluginForHost.getLinkID`；
@@ -5117,5 +5129,26 @@ mod tests {
         );
         assert_eq!(plugin.expect_captcha(&link, None), Some(true));
         clear_captcha_cache_for_tests();
+    }
+    #[test]
+    fn download_link_unsafe_setters_skip_side_effects() {
+        let mut link = DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
+        link.set_final_link_state(Some(FinalLinkState::Finished));
+        let before = link.get_last_available_status_change();
+        link.set_available_status_unsafe(Some(AvailableStatus::False));
+        assert_eq!(link.get_available_status(), AvailableStatus::False);
+        assert_eq!(link.get_last_available_status_change(), before);
+        assert_eq!(link.get_final_link_state(), Some(FinalLinkState::Finished));
+        link.set_available_status_unsafe(None);
+        assert_eq!(link.get_available_status(), AvailableStatus::Unchecked);
+
+        // unsafe 版本不清 linkID、不迁移旧 pattern。
+        link.set_link_id_with(None, Some("stable-id"));
+        link.set_plugin_pattern_matcher_unsafe(Some("https://example.com/new.bin"));
+        assert_eq!(link.get_url_download(), "https://example.com/new.bin");
+        assert_eq!(link.get_set_link_id().as_deref(), Some("stable-id"));
+        link.set_plugin_pattern_matcher_unsafe(None);
+        assert_eq!(link.get_url_download(), "");
+        assert_eq!(link.get_set_link_id().as_deref(), Some("stable-id"));
     }
 }
