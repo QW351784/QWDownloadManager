@@ -62,6 +62,7 @@ pub mod priority;
 pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
+pub mod proxy_info_history;
 pub mod single_download_controller;
 pub mod size_formatter;
 pub mod skip_reason;
@@ -324,6 +325,9 @@ pub use proxy::{
     NoProxySelector, ProxyController, ProxyData, ProxyEvent, ProxyEventType, ProxyFailureKind,
     ProxySelector, ProxyType, SelectProxyByUrlHook, SelectedProxy, SelectorBase,
     SingleBasicProxySelector,
+};
+pub use proxy_info_history::{
+    ProxyHistoryCandidate, ProxyInfoHistory, ProxyWaitingSkipReasonContainer,
 };
 
 /// 测试临时目录清理：对并行单测/杀毒扫描/网络盘造成的瞬时 ENOTEMPTY、共享冲突重试，
