@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::account::{Account, AccountError, AccountInfo};
+use super::domain_info::DomainInfo;
 use super::extraction_status::ExtractionStatus;
 use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
@@ -454,12 +455,75 @@ pub enum PropertyValue {
     StrList(Vec<String>),
 }
 
+/// 对应 AppWork `Property` 中临时属性支持的最小类型集合（`DownloadLink.tempProperties`）：
+/// Java 侧可存任意对象，这里覆盖布尔/整数/字符串/字符串列表及两类 variant 缓存对象。
+#[derive(Clone, Debug, PartialEq)]
+pub enum TempPropertyValue {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    StrList(Vec<String>),
+    Variants(Vec<GenericVariants>),
+    Variant(GenericVariants),
+}
+
+/// 对应 AppWork `Property` 的临时属性表（不参与持久化）：`setProperty(key, null)` 删除键；
+/// `getProperty` 未命中返回 `None`。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TempProperties {
+    properties: HashMap<String, TempPropertyValue>,
+}
+
+impl TempProperties {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 对应 `Property.getProperty(String)`。
+    pub fn get_property(&self, key: &str) -> Option<&TempPropertyValue> {
+        self.properties.get(key)
+    }
+
+    /// 对应 `Property.setProperty(String, Object)`：`value == null` 等价删除该键。
+    pub fn set_property(&mut self, key: &str, value: Option<TempPropertyValue>) {
+        match value {
+            Some(value) => {
+                self.properties.insert(key.to_string(), value);
+            }
+            None => {
+                self.properties.remove(key);
+            }
+        }
+    }
+
+    /// 对应 `Property.removeProperty(String)`。
+    pub fn remove_property(&mut self, key: &str) -> Option<TempPropertyValue> {
+        self.properties.remove(key)
+    }
+
+    /// 对应 `Property.hasProperty(String)`。
+    pub fn has_property(&self, key: &str) -> bool {
+        self.properties.contains_key(key)
+    }
+
+    /// 对应 `Property.size()`。
+    pub fn size(&self) -> usize {
+        self.properties.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DownloadLink {
     pub name: String,
     pub url: String,
     pub plugin_pattern_matcher: String,
     pub host: String,
+    /// 对应 `DownloadLink.domainInfo` 缓存；首次 `getDomainInfo()` 写入，`setDomainInfo` 可覆盖/清空。
+    domain_info: Option<std::sync::Arc<DomainInfo>>,
     /// 对应 `DownloadLink.defaultplugin`：插件注册表中规范插件 host（本项目以 host 标识原型实例）。
     pub default_plugin_host: Option<String>,
     /// 对应 `DownloadLink.liveplugin`：当前下载会话临时绑定的插件 host。
@@ -495,10 +559,9 @@ pub struct DownloadLink {
     link_info: Option<LinkInfo>,
     /// 对应 `DownloadLink.partOfAnArchive`（三态 Boolean）。
     part_of_an_archive: Option<bool>,
-    /// 对应 `DownloadLink.tempProperties` 中缓存的 `"VARIANTS"`。
-    temp_variants: Option<Vec<GenericVariants>>,
-    /// 对应 `DownloadLink.tempProperties` 中缓存的 `"VARIANT"`。
-    temp_variant: Option<GenericVariants>,
+    /// 对应 `DownloadLink.tempProperties`：懒创建，`has_temp_properties` 在首次
+    /// `get_temp_properties()` 后为 true，不持久化。
+    temp_properties: Option<TempProperties>,
     /// 对应 `DownloadLink.pluginProgress`（懒创建；最多一个同身份条目且最新在前）。
     plugin_progress: Vec<PluginProgressRef>,
     /// 对应 `DownloadLink.uniqueID`：首次 `getUniqueID()` 时懒创建并保持不变。
@@ -605,6 +668,7 @@ impl DownloadLink {
             plugin_pattern_matcher: url.clone(),
             url,
             host: host.into(),
+            domain_info: None,
             default_plugin_host: None,
             live_plugin_host: None,
             available_status: AvailableStatus::Unchecked,
@@ -626,11 +690,27 @@ impl DownloadLink {
             history: Vec::new(),
             link_info: None,
             part_of_an_archive: None,
-            temp_variants: None,
-            temp_variant: None,
+            temp_properties: None,
             plugin_progress: Vec::new(),
             unique_id: std::sync::OnceLock::new(),
         }
+    }
+
+    /// 对应 `DownloadLink.getTempProperties()`：首次调用懒创建临时属性表并返回可变引用，
+    /// 之后返回同一张表。
+    pub fn get_temp_properties(&mut self) -> &mut TempProperties {
+        self.temp_properties
+            .get_or_insert_with(TempProperties::default)
+    }
+
+    /// 对应 `DownloadLink.hasTempProperties()`。
+    pub fn has_temp_properties(&self) -> bool {
+        self.temp_properties.is_some()
+    }
+
+    /// 只读查看临时属性表（未创建时返回 `None`）。
+    pub fn temp_properties_ref(&self) -> Option<&TempProperties> {
+        self.temp_properties.as_ref()
     }
 
     /// 对应 `DownloadLink.getView()`：返回借用当前链接的默认显示视图。
@@ -1129,7 +1209,8 @@ impl DownloadLink {
             != Some(variants_string.as_str())
         {
             self.set_property(PROPERTY_VARIANTS, PropertyValue::Str(variants_string));
-            self.temp_variants = None;
+            self.get_temp_properties()
+                .remove_property(PROPERTY_VARIANTS);
         }
     }
 
@@ -1143,9 +1224,15 @@ impl DownloadLink {
         }
         self.set_property(PROPERTY_VARIANT, PropertyValue::Str(unique_id.to_string()));
         self.set_variant_support(true);
-        if let Some(existing) = self.temp_variant {
+        // 上游在此条件分支内无条件调用 getTempProperties()（即使缓存不存在也会创建临时属性表），
+        // 仅当已有缓存对象且 ID 不同才 setProperty("VARIANT", null) 删除。
+        let existing_variant = match self.get_temp_properties().get_property(PROPERTY_VARIANT) {
+            Some(TempPropertyValue::Variant(existing)) => Some(*existing),
+            _ => None,
+        };
+        if let Some(existing) = existing_variant {
             if existing != variant {
-                self.temp_variant = None;
+                self.get_temp_properties().remove_property(PROPERTY_VARIANT);
             }
         }
         if let Some(plugin) = plugin {
@@ -1170,28 +1257,38 @@ impl DownloadLink {
     /// 对应 `DownloadLink.getVariants(Class<T>)` 的 `T = LinkVariant`（当前仅 GenericVariants）：
     /// 优先返回非空临时缓存；否则解析 `VARIANTS` JSON 并缓存；非法 JSON 返回 None。
     pub fn get_variants(&mut self) -> Option<Vec<GenericVariants>> {
-        if let Some(variants) = &self.temp_variants {
-            if !variants.is_empty() {
-                return Some(variants.clone());
+        let cached = match self.get_temp_properties().get_property(PROPERTY_VARIANTS) {
+            Some(TempPropertyValue::Variants(variants)) if !variants.is_empty() => {
+                Some(variants.clone())
             }
+            _ => None,
+        };
+        if let Some(variants) = cached {
+            return Some(variants);
         }
         let variants_id = self.get_string_property(PROPERTY_VARIANTS, None)?;
         let parsed = parse_generic_variants(&variants_id)?;
-        self.temp_variants = Some(parsed.clone());
+        self.get_temp_properties().set_property(
+            PROPERTY_VARIANTS,
+            Some(TempPropertyValue::Variants(parsed.clone())),
+        );
         Some(parsed)
     }
 
     /// 对应 `DownloadLink.getVariant(Class<T>)` 的 `T = LinkVariant`：
     /// 先查临时缓存，再按 `VARIANT` 属性 ID 在 `getVariants` 结果中匹配并缓存。
     pub fn get_variant(&mut self) -> Option<GenericVariants> {
-        if let Some(variant) = self.temp_variant {
-            return Some(variant);
+        if let Some(TempPropertyValue::Variant(variant)) =
+            self.get_temp_properties().get_property(PROPERTY_VARIANT)
+        {
+            return Some(*variant);
         }
         let variant_id = self.get_string_property(PROPERTY_VARIANT, None)?;
         let variants = self.get_variants()?;
         for variant in variants {
             if variant.as_str() == variant_id {
-                self.temp_variant = Some(variant);
+                self.get_temp_properties()
+                    .set_property(PROPERTY_VARIANT, Some(TempPropertyValue::Variant(variant)));
                 return Some(variant);
             }
         }
@@ -1842,6 +1939,32 @@ impl DownloadLink {
             }
         }
         self.get_host().to_string()
+    }
+
+    /// 对应 `DownloadLink.getDomainInfo()`：已缓存则直接返回；否则取
+    /// `DomainInfo.getInstance(getServiceHost(true))` 并写入缓存。`default_plugin` 对应上游
+    /// `getDefaultPlugin()`（本模型 link 只存插件 host，调用方可传入当前绑定插件）。
+    pub fn get_domain_info_with(
+        &mut self,
+        default_plugin: Option<&dyn HostPlugin>,
+    ) -> Option<std::sync::Arc<DomainInfo>> {
+        if let Some(domain_info) = &self.domain_info {
+            return Some(domain_info.clone());
+        }
+        let service_host = self.get_service_host(default_plugin, true);
+        let domain_info = DomainInfo::get_instance(Some(&service_host));
+        self.domain_info = domain_info.clone();
+        domain_info
+    }
+
+    /// 对应 `DownloadLink.getDomainInfo()` 的无默认插件调用入口（等价 `getDomainInfoWith(None)`）。
+    pub fn get_domain_info(&mut self) -> Option<std::sync::Arc<DomainInfo>> {
+        self.get_domain_info_with(None)
+    }
+
+    /// 对应 `DownloadLink.setDomainInfo(DomainInfo)`：直接覆盖缓存（null 清空，下次读取重新计算）。
+    pub fn set_domain_info(&mut self, domain_info: Option<std::sync::Arc<DomainInfo>>) {
+        self.domain_info = domain_info;
     }
 
     pub fn get_default_plugin_host(&self) -> Option<&str> {
@@ -5972,5 +6095,182 @@ mod tests {
         // ORIGINAL 变体无临时文件改写，也不依赖 FFmpeg。
         let mut original = make_link("dummy", GenericVariants::Original);
         assert!(plugin.pre_handle(&mut original, false).is_ok());
+    }
+
+    #[test]
+    fn temp_properties_lazy_bag_and_variant_cache_integration_match_upstream() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert!(!link.has_temp_properties());
+        assert!(link.temp_properties_ref().is_none());
+        {
+            let temp = link.get_temp_properties();
+            assert!(temp.is_empty());
+            assert_eq!(temp.size(), 0);
+            temp.set_property("flag", Some(TempPropertyValue::Bool(true)));
+            temp.set_property("count", Some(TempPropertyValue::Int(7)));
+            temp.set_property("text", Some(TempPropertyValue::Str("v".into())));
+            temp.set_property(
+                "list",
+                Some(TempPropertyValue::StrList(vec!["a".into(), "b".into()])),
+            );
+            assert!(temp.has_property("flag"));
+            assert_eq!(temp.get_property("count"), Some(&TempPropertyValue::Int(7)));
+            assert_eq!(temp.size(), 4);
+            // setProperty(key, null) 删除键。
+            temp.set_property("flag", None);
+            assert!(!temp.has_property("flag"));
+            assert_eq!(
+                temp.remove_property("text"),
+                Some(TempPropertyValue::Str("v".into()))
+            );
+            assert!(temp.remove_property("text").is_none());
+        }
+        assert!(link.has_temp_properties());
+        assert_eq!(link.temp_properties_ref().unwrap().size(), 2);
+
+        // getVariants 解析 VARIANTS 属性后写入临时表；无缓存时懒创建临时属性表。
+        let mut variants_link =
+            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        variants_link.set_property(
+            "VARIANTS",
+            PropertyValue::Str("[\"ORIGINAL\",\"DEMUX_MP3\"]".into()),
+        );
+        assert!(!variants_link.has_temp_properties());
+        assert_eq!(
+            variants_link.get_variants().unwrap(),
+            vec![GenericVariants::Original, GenericVariants::DemuxMp3]
+        );
+        assert!(variants_link.has_temp_properties());
+        assert_eq!(
+            variants_link
+                .temp_properties_ref()
+                .unwrap()
+                .get_property("VARIANTS"),
+            Some(&TempPropertyValue::Variants(vec![
+                GenericVariants::Original,
+                GenericVariants::DemuxMp3
+            ]))
+        );
+        // 清掉临时 VARIANTS 缓存后可重新解析属性。
+        variants_link
+            .get_temp_properties()
+            .remove_property("VARIANTS");
+        assert_eq!(
+            variants_link.get_variants().unwrap(),
+            vec![GenericVariants::Original, GenericVariants::DemuxMp3]
+        );
+
+        // getVariant 命中 VARIANTS 列表后缓存 VARIANT；set_variant 切换 ID 时清掉旧缓存。
+        variants_link.set_property("VARIANT", PropertyValue::Str("ORIGINAL".into()));
+        assert_eq!(variants_link.get_variant(), Some(GenericVariants::Original));
+        assert_eq!(
+            variants_link
+                .temp_properties_ref()
+                .unwrap()
+                .get_property("VARIANT"),
+            Some(&TempPropertyValue::Variant(GenericVariants::Original))
+        );
+        variants_link.set_variant(GenericVariants::DemuxMp3, None);
+        assert!(!variants_link
+            .temp_properties_ref()
+            .unwrap()
+            .has_property("VARIANT"));
+        // set_variants 内容变化时清掉临时 VARIANTS 缓存。
+        assert!(variants_link
+            .temp_properties_ref()
+            .unwrap()
+            .has_property("VARIANTS"));
+        variants_link.set_variants(&[GenericVariants::DemuxMp3]);
+        assert!(!variants_link
+            .temp_properties_ref()
+            .unwrap()
+            .has_property("VARIANTS"));
+        // 属性未变化时提前返回，不触碰临时表。
+        variants_link.get_temp_properties().set_property(
+            "VARIANTS",
+            Some(TempPropertyValue::Variants(vec![GenericVariants::DemuxMp3])),
+        );
+        variants_link.set_variants(&[GenericVariants::DemuxMp3]);
+        assert!(variants_link
+            .temp_properties_ref()
+            .unwrap()
+            .has_property("VARIANTS"));
+
+        // 上游在 setVariant 变化分支无条件 getTempProperties()，即便旧缓存为空也会创建临时表。
+        let mut fresh =
+            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert!(!fresh.has_temp_properties());
+        fresh.set_variant(GenericVariants::DemuxMp3, None);
+        assert!(fresh.has_temp_properties());
+        // 同值再次 setVariant 提前返回，不改变临时表。
+        fresh.set_variant(GenericVariants::DemuxMp3, None);
+        assert!(fresh.has_temp_properties());
+    }
+
+    #[test]
+    fn domain_info_cache_set_override_and_plugin_service_host_match_upstream() {
+        let mut link = DownloadLink::new(
+            "clip.mp4",
+            "https://Sub.Example.COM/clip.mp4",
+            "sub.example.com",
+        );
+        let info = link.get_domain_info().unwrap();
+        assert_eq!(info.get_tld(), "sub.example.com");
+        assert_eq!(info.get_domain(), "sub.example.com");
+        // 缓存后修改 host 不失效，仍返回首次缓存的 DomainInfo。
+        link.set_host("other.example");
+        assert!(std::sync::Arc::ptr_eq(
+            &link.get_domain_info().unwrap(),
+            &info
+        ));
+        // setDomainInfo(null) 清空缓存，下次按新 host 重新计算。
+        link.set_domain_info(None);
+        assert_eq!(link.get_domain_info().unwrap().get_tld(), "other.example");
+        let replacement = DomainInfo::get_instance(Some("replacement.example")).unwrap();
+        link.set_domain_info(Some(replacement.clone()));
+        assert!(std::sync::Arc::ptr_eq(
+            &link.get_domain_info().unwrap(),
+            &replacement
+        ));
+
+        // 默认插件可覆盖 getServiceHost(true)。
+        struct DomainPlugin(DummyPlugin);
+        impl HostPlugin for DomainPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.0.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn get_host(
+                &self,
+                _link: &DownloadLink,
+                _account: Option<&AccountView>,
+                include_subdomain: bool,
+            ) -> String {
+                if include_subdomain {
+                    "plugin-domain.example".to_string()
+                } else {
+                    String::new()
+                }
+            }
+        }
+        let plugin = DomainPlugin(dummy());
+        let mut plugin_link =
+            DownloadLink::new("clip.mp4", "https://cdn.example/clip.mp4", "cdn.example");
+        assert_eq!(
+            plugin_link
+                .get_domain_info_with(Some(&plugin))
+                .unwrap()
+                .get_tld(),
+            "plugin-domain.example"
+        );
     }
 }

@@ -91,6 +91,12 @@ impl DomainInfo {
     }
 }
 
+impl PartialEq for DomainInfo {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 impl fmt::Display for DomainInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.tld)
