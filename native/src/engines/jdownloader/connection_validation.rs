@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use super::bytes_map::FileBytesMap;
 use super::chunk::ChunkValidationOutcome;
 use super::download_executor::DownloadResponseHead;
-use super::headers::{is_none_content_encoding, parse_disposition_header};
+use super::headers::is_none_content_encoding;
+use super::plugin::parse_disposition_header_auto;
 
 /// 对应 `HTTPDownloader.VALIDATION`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,9 +118,9 @@ pub fn validate_connection(
         return result;
     }
     let initial_disposition =
-        parse_disposition_header(initial.header_first("content-disposition").as_deref());
+        parse_disposition_header_auto(initial.header_first("content-disposition").as_deref());
     let validating_disposition =
-        parse_disposition_header(validating.header_first("content-disposition").as_deref());
+        parse_disposition_header_auto(validating.header_first("content-disposition").as_deref());
     if initial_disposition.is_some() && validating_disposition.is_some() {
         result.set_ok(Validation::ContentDisposition);
         let initial_name = initial_disposition.and_then(|header| header.filename);

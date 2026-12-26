@@ -7,6 +7,7 @@
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,9 +15,10 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::ffmpeg::{
-    check_ffmpeg_exit, codec_to_container, fill_command, is_localhost_command_line,
-    parse_audio_streams, parse_ffmpeg_duration_ms, parse_ffmpeg_progress_time_ms, FfmpegCommands,
-    FfmpegErrorKind, FfmpegException,
+    check_ffmpeg_exit, codec_to_container, fill_command, flag_supported_in_outputs,
+    is_localhost_command_line, parse_audio_streams, parse_ffmpeg_duration_ms,
+    parse_ffmpeg_progress_time_ms, supported_flags_for_type_from_outputs, FfmpegCommands,
+    FfmpegErrorKind, FfmpegException, FfmpegFlag, FfmpegFlagType,
 };
 use super::plugin_progress::{FfmpegProgress, PluginProgress};
 use super::unique_alltime_id::UniqueAlltimeID;
@@ -201,6 +203,70 @@ impl Ffmpeg {
     /// 对应 `isAvailable()`：本地二进制路径存在且为文件。
     pub fn is_available(&self) -> bool {
         Path::new(self.get_full_path()).is_file()
+    }
+
+    fn execute_flag_command<R: FfmpegCommandRunner>(
+        &self,
+        flag_type: FfmpegFlagType,
+        runner: &mut R,
+    ) -> Option<(String, String)> {
+        let mut command_line = vec![self.get_full_path().to_string()];
+        command_line.extend(flag_type.command_args().iter().map(|arg| arg.to_string()));
+        match runner.run_command(None, &command_line) {
+            Ok(stdout) => Some((stdout, String::new())),
+            Err(error) if error.stdout.is_some() || error.stderr.is_some() => Some((
+                error.stdout.unwrap_or_default(),
+                error.stderr.unwrap_or_default(),
+            )),
+            Err(_) => None,
+        }
+    }
+
+    /// 对应 `AbstractFFmpegBinary.getSupported(FLAGTYPE)`：运行 `-codecs`/`-formats`/无参命令，
+    /// 按对应类型的 FLAG 正则匹配 stdout/stderr；路径不存在或执行失败返回 None。
+    pub fn get_supported<R: FfmpegCommandRunner>(
+        &self,
+        flag_type: FfmpegFlagType,
+        runner: &mut R,
+    ) -> Option<HashSet<FfmpegFlag>> {
+        if !self.is_available() {
+            return None;
+        }
+        let (stdout, stderr) = self.execute_flag_command(flag_type, runner)?;
+        Some(supported_flags_for_type_from_outputs(
+            flag_type,
+            &[&stdout, &stderr],
+        ))
+    }
+
+    /// 对应 `AbstractFFmpegBinary.getSupportedFlags()`：依次收集 LIB/FORMAT/CODEC 三类标志；
+    /// 任一类执行失败（上游 `execute` 抛 IOException）时整体返回 None。
+    pub fn get_supported_flags<R: FfmpegCommandRunner>(
+        &self,
+        runner: &mut R,
+    ) -> Option<HashSet<FfmpegFlag>> {
+        if !self.is_available() {
+            return None;
+        }
+        let mut supported = HashSet::new();
+        for flag_type in FfmpegFlagType::ALL {
+            supported.extend(self.get_supported(flag_type, runner)?);
+        }
+        Some(supported)
+    }
+
+    /// 对应 `AbstractFFmpegBinary.isSupported(FLAG)`：路径不存在或执行失败返回 None，
+    /// 否则按对应类型的输出判断是否命中标志（返回 Some(true/false)）。
+    pub fn is_supported_flag<R: FfmpegCommandRunner>(
+        &self,
+        flag: FfmpegFlag,
+        runner: &mut R,
+    ) -> Option<bool> {
+        if !self.is_available() {
+            return None;
+        }
+        let (stdout, stderr) = self.execute_flag_command(flag.get_type(), runner)?;
+        Some(flag_supported_in_outputs(flag, &stdout, &stderr))
     }
 
     fn preserve_mtime(&self, out_file: &Path, source_mtime: Option<i64>) {
@@ -962,5 +1028,76 @@ mod tests {
         let error = runner.run_command(None, &failing).unwrap_err();
         assert_eq!(error.get_error(), FfmpegErrorKind::PathLength);
         assert!(error.get_stderr().unwrap().contains("Invalid argument"));
+    }
+    #[test]
+    fn ffmpeg_supported_flags_query_runner_and_type_args() {
+        let dir = temp_dir("flags");
+        let binary = dir.join("ffmpeg");
+        std::fs::write(&binary, b"").unwrap();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let runner_calls = calls.clone();
+        let mut runner = FakeRunner {
+            calls: runner_calls,
+            func: Box::new(move |command| match command.last().map(String::as_str) {
+                Some("-codecs") => {
+                    Ok(" DEA.L. opus  Opus\n DEA.L. vorbis Vorbis\n DEV.L. av1 AV1\n".to_string())
+                }
+                Some("-formats") => Ok(
+                    " DE dash  DASH\n DE matroska,webm WebM\n D  hls,applehttp HLS\n".to_string(),
+                ),
+                _ => Ok("configuration: --enable-gpl".to_string()),
+            }),
+        };
+        let ffmpeg = Ffmpeg::new(binary.to_string_lossy().into_owned());
+        let supported = ffmpeg.get_supported_flags(&mut runner).unwrap();
+        assert_eq!(supported.len(), 6);
+        assert!(supported.contains(&FfmpegFlag::Opus));
+        assert!(supported.contains(&FfmpegFlag::Hls));
+        let recorded = calls.borrow();
+        assert_eq!(recorded.len(), 3);
+        // LIB 无参，随后 FORMAT(-formats)、CODEC(-codecs)，与 FLAGTYPE 声明顺序一致。
+        assert_eq!(recorded[0], vec![binary.to_string_lossy().into_owned()]);
+        assert_eq!(
+            recorded[1],
+            vec![
+                binary.to_string_lossy().into_owned(),
+                "-formats".to_string()
+            ]
+        );
+        assert_eq!(
+            recorded[2],
+            vec![binary.to_string_lossy().into_owned(), "-codecs".to_string()]
+        );
+        drop(recorded);
+        assert_eq!(
+            ffmpeg.is_supported_flag(FfmpegFlag::Opus, &mut runner),
+            Some(true)
+        );
+        assert_eq!(
+            ffmpeg.is_supported_flag(FfmpegFlag::Vorbis, &mut runner),
+            Some(true)
+        );
+        assert_eq!(
+            ffmpeg.is_supported_flag(FfmpegFlag::Dash, &mut runner),
+            Some(true)
+        );
+        assert_eq!(
+            ffmpeg
+                .get_supported(FfmpegFlagType::Format, &mut runner)
+                .unwrap()
+                .len(),
+            3
+        );
+        let missing = Ffmpeg::new("/no/such/ffmpeg");
+        assert_eq!(missing.get_supported_flags(&mut runner), None);
+        assert_eq!(
+            missing.is_supported_flag(FfmpegFlag::Opus, &mut runner),
+            None
+        );
+        assert_eq!(
+            missing.get_supported(FfmpegFlagType::Lib, &mut runner),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

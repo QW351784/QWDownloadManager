@@ -1,7 +1,8 @@
 //! 逐行移植自 JDownloader 2 `src/jd/plugins/Plugin.java` 的文件名/扩展名纯逻辑：
 //! `extractFileNameFromURL`、`getFileNameExtensionFromString`、`getFileNameExtensionFromURL`、
 //! `correctOrApplyFileNameExtension`、`allowFileNameExtension`、`applyFilenameExtension`、
-//! `getFileNameFromURL`。依赖 `filetype.rs` 中完整移植的 `CompiledFiletypeFilter`。
+//! `getFileNameFromURL`、`parseDispositionHeader`（自动修编码）、`getExtensionFromConnection`。
+//! 依赖 `filetype.rs` 中完整移植的 `CompiledFiletypeFilter`。
 //! 上游 Copyright (C) JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use regex::Regex;
 use super::contract::{DownloadLink, HostPlugin, HostPluginRegistry};
 use super::filetype::{FiletypeExtension, FiletypeGroup};
 use super::hash::{HashInfo, HashType};
+use super::headers::{parse_disposition_header, DispositionHeader};
 
 /// 对应 `Encoding.htmlOnlyDecode` 的常见实体单次解码（含数字实体）。
 pub fn html_only_decode(input: &str) -> String {
@@ -211,6 +213,54 @@ fn java_url_path(url: &str) -> Option<&str> {
 /// 对应 `Plugin.getFileNameFromURL(URL url)`。
 pub fn file_name_from_url(url: &str) -> Option<String> {
     extract_file_name_from_url(java_url_path(url))
+}
+
+/// 对应 `Plugin.parseDispositionHeader(URLConnectionAdapter)`：先走 `HTTPConnectionUtils`
+/// 解析；仅当 encoding 为空、filename 非空且含 `%` 时调用 `decodeURIComponentFindBestEncoding`，
+/// 命中候选则用最佳候选的文本与编码（上游 `AutoDispositionHeader`）替换，否则保留原对象。
+pub fn parse_disposition_header_auto(header: Option<&str>) -> Option<DispositionHeader> {
+    let mut ret = parse_disposition_header(header)?;
+    let Some(filename) = ret.filename.as_deref() else {
+        return Some(ret);
+    };
+    if ret.encoding.is_some() || filename.is_empty() || !filename.contains('%') {
+        return Some(ret);
+    }
+    if let Some(mut results) = decode_uri_component_find_best_encoding(Some(filename), &[]) {
+        if !results.is_empty() {
+            let best = results.remove(0);
+            ret.filename = Some(best.value);
+            ret.encoding = Some(best.encoding);
+        }
+    }
+    Some(ret)
+}
+
+/// 对应 `Plugin.getFileNameFromDispositionHeader(URLConnectionAdapter)`（deprecated static）：
+/// 自动修编码解析后返回 filename，无 disposition 返回 None。
+pub fn get_file_name_from_disposition_header(header: Option<&str>) -> Option<String> {
+    parse_disposition_header_auto(header).and_then(|disposition| disposition.filename)
+}
+
+/// 对应 `Plugin.getExtensionFromConnection(URLConnectionAdapter)`：依次尝试
+/// disposition filename 的扩展名 → MIME 类型映射 → URL path 的扩展名；
+/// `disposition_filename` 传 `None` 表示连接无该头，`url_path` 传 `None` 表示无连接。
+pub fn get_extension_from_connection(
+    disposition_filename: Option<&str>,
+    content_type: Option<&str>,
+    url_path: Option<&str>,
+) -> Option<String> {
+    let mut ret = None;
+    if let Some(file_name) = disposition_filename {
+        ret = get_file_name_extension_from_string(Some(file_name), None);
+    }
+    if ret.is_none() {
+        ret = content_type.and_then(FiletypeExtension::extension_from_mime_type);
+    }
+    if ret.is_none() {
+        ret = url_path.and_then(|path| get_file_name_extension_from_string(Some(path), None));
+    }
+    ret
 }
 
 /// 对应 `Plugin.getFileNameExtensionFromURL(String url, String failover)`。
@@ -856,6 +906,64 @@ mod tests {
         assert_eq!(
             auto_filename_correction(&host, "same.bin", &link, &[mirror, link.clone()], &registry),
             Some("mirror-name.bin".to_string())
+        );
+    }
+    #[test]
+    fn disposition_header_auto_decode_and_connection_extension_helpers_match_upstream() {
+        let decoded =
+            parse_disposition_header_auto(Some("attachment; filename=\"caf%E9.txt\"")).unwrap();
+        assert_eq!(decoded.filename.as_deref(), Some("cafй.txt"));
+        assert_eq!(decoded.encoding.as_deref(), Some("cp1251"));
+        let utf8 =
+            parse_disposition_header_auto(Some("attachment; filename=\"%E4%B8%AD.txt\"")).unwrap();
+        assert_eq!(utf8.filename.as_deref(), Some("中.txt"));
+        assert_eq!(utf8.encoding.as_deref(), Some("UTF-8"));
+        // encoding 已声明（charset）时不自动修编码。
+        let with_encoding = parse_disposition_header_auto(Some(
+            "attachment; filename=\"a%20b.txt\"; charset=UTF-8",
+        ))
+        .unwrap();
+        assert_eq!(with_encoding.filename.as_deref(), Some("a%20b.txt"));
+        assert_eq!(with_encoding.encoding.as_deref(), Some("UTF-8"));
+        // 无百分号或无 filename 时保持原对象。
+        let plain =
+            parse_disposition_header_auto(Some("attachment; filename=\"plain.txt\"")).unwrap();
+        assert_eq!(plain.filename.as_deref(), Some("plain.txt"));
+        assert_eq!(plain.encoding, None);
+        let missing_name = parse_disposition_header_auto(Some("attachment")).unwrap();
+        assert_eq!(missing_name.filename, None);
+        assert_eq!(parse_disposition_header_auto(None), None);
+        assert_eq!(
+            get_file_name_from_disposition_header(Some("attachment; filename=\"%E4%B8%AD.txt\"")),
+            Some("中.txt".to_string())
+        );
+        assert_eq!(get_file_name_from_disposition_header(None), None);
+
+        // disposition 扩展名优先于 MIME/URL；disposition 无扩展名时回退 MIME，再回退 URL。
+        assert_eq!(
+            get_extension_from_connection(
+                Some("movie.mp4"),
+                Some("video/webm"),
+                Some("/path/file.bin")
+            ),
+            Some(".mp4".to_string())
+        );
+        assert_eq!(
+            get_extension_from_connection(Some("readme"), Some("video/mp4"), Some("/p/x")),
+            Some("mp4".to_string())
+        );
+        assert_eq!(
+            get_extension_from_connection(None, Some("audio/mpeg"), Some("/p/file.bin")),
+            Some("mp3".to_string())
+        );
+        assert_eq!(
+            get_extension_from_connection(None, None, Some("/p/file.zip")),
+            Some(".zip".to_string())
+        );
+        assert_eq!(get_extension_from_connection(None, None, None), None);
+        assert_eq!(
+            get_extension_from_connection(Some(""), Some(""), Some("/p/noext")),
+            None
         );
     }
 }

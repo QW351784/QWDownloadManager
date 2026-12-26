@@ -3,11 +3,12 @@
 //! 属性读取、磁盘空间预留大小计算（`createDiskSpaceReservation`）与
 //! `checkAndReserve` 结果到 `SkipReason` 的映射。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
-//! 未移植（依赖下载控制器/Browser/文件锁/磁盘管理器）：`getHost` 的连接 URL 分支、
+//! 未移植（依赖下载控制器/Browser/文件锁/磁盘管理器）：
 //! `setLinkStatus`/`setLinkStatusText`/`getLinkStatus`、`checkIfWeCanWrite`、`lockFiles`/`unlockFiles`、
 //! `setConnectionHandler`/`removeConnectionHandler`、`isDebug`、`validateLastChallengeResponse`、
 //! `setHashResult` 的控制器转发、`rename` 磁盘空间管理器回调。`updateFinalFileName` 已以
-//! `FinalFileNameContext` 注入连接头/URL/扩展名/开关，纯逻辑 1:1 移植。
+//! `FinalFileNameContext` 注入连接头/URL/扩展名/开关，纯逻辑 1:1 移植；`getHost` 提供
+//! 连接 URL host 优先的 `get_host_with_connection_url_host`。
 
 use super::contract::{AvailableStatus, DownloadLink};
 use super::direct_http::PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE;

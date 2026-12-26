@@ -1,11 +1,13 @@
 //! 逐行移植自 JDownloader 2 `src/org/jdownloader/controlling/ffmpeg/FFMpegException.java` 与
 //! `AbstractFFmpegBinary.java` 的纯命令/格式解析部分（`fillCommand`、`requiresAdtstoAsc`、
 //! `getDefaultFormatByFileName`、`formatStringToMilliseconds`、`demuxAudio` 音频流正则、
-//! `codecToContainer`、`isLocalhost`）。
+//! `codecToContainer`、`isLocalhost`）以及 `AbstractFFmpegBinary` 的 `FLAGTYPE`/`FLAG`
+//! 能力标志（OPUS/VORBIS/AV1/WEBM/DASH/HLS 正则与输出判定）。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 未移植：进程启动/管道/进度解析/下载代理管道与 FFmpegSetup 配置读写（由执行层按需注入）。
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -99,6 +101,113 @@ impl fmt::Display for FfmpegException {
 }
 
 impl std::error::Error for FfmpegException {}
+
+/// 对应 `AbstractFFmpegBinary.FLAGTYPE`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FfmpegFlagType {
+    Lib,
+    Format,
+    Codec,
+}
+
+impl FfmpegFlagType {
+    pub const ALL: [FfmpegFlagType; 3] = [
+        FfmpegFlagType::Lib,
+        FfmpegFlagType::Format,
+        FfmpegFlagType::Codec,
+    ];
+
+    /// 对应 `getSupported(flagType)` 传给 `execute` 的参数（LIB 无参）。
+    pub fn command_args(self) -> &'static [&'static str] {
+        match self {
+            FfmpegFlagType::Codec => &["-codecs"],
+            FfmpegFlagType::Format => &["-formats"],
+            FfmpegFlagType::Lib => &[],
+        }
+    }
+}
+
+/// 对应 `AbstractFFmpegBinary.FLAG`（声明顺序、类型与正则原样保留）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FfmpegFlag {
+    Opus,
+    Vorbis,
+    Av1,
+    Webm,
+    Dash,
+    Hls,
+}
+
+impl FfmpegFlag {
+    pub const ALL: [FfmpegFlag; 6] = [
+        FfmpegFlag::Opus,
+        FfmpegFlag::Vorbis,
+        FfmpegFlag::Av1,
+        FfmpegFlag::Webm,
+        FfmpegFlag::Dash,
+        FfmpegFlag::Hls,
+    ];
+
+    pub fn get_type(self) -> FfmpegFlagType {
+        match self {
+            FfmpegFlag::Opus | FfmpegFlag::Vorbis | FfmpegFlag::Av1 => FfmpegFlagType::Codec,
+            FfmpegFlag::Webm | FfmpegFlag::Dash | FfmpegFlag::Hls => FfmpegFlagType::Format,
+        }
+    }
+
+    pub fn pattern(self) -> &'static str {
+        match self {
+            FfmpegFlag::Opus => r"D.A...\s*opus",
+            FfmpegFlag::Vorbis => r"D.A...\s*vorbis",
+            FfmpegFlag::Av1 => r"D.V...\s*av1",
+            FfmpegFlag::Webm => r"E\s*(webm|matroska,webm)",
+            FfmpegFlag::Dash => r"E\s*dash",
+            FfmpegFlag::Hls => r"D\s*(hls|applehttp)",
+        }
+    }
+
+    /// 对应 `FLAG.isSupported(String)`：Java `Pattern.matcher(string).find()`（非锚定搜索）。
+    pub fn is_supported(self, output: &str) -> bool {
+        regex::Regex::new(self.pattern())
+            .expect("ffmpeg flag pattern")
+            .is_match(output)
+    }
+}
+
+/// 对应 `getSupported(flagType)` 的输出判定部分：只检查该类型的输出是否命中任一 FLAG。
+pub fn supported_flags_for_type_from_outputs(
+    flag_type: FfmpegFlagType,
+    outputs: &[&str],
+) -> HashSet<FfmpegFlag> {
+    let mut supported = HashSet::new();
+    for flag in FfmpegFlag::ALL {
+        if flag.get_type() != flag_type {
+            continue;
+        }
+        if outputs.iter().any(|output| flag.is_supported(output)) {
+            supported.insert(flag);
+        }
+    }
+    supported
+}
+
+/// 对应 `getSupportedFlags()` 的纯输出判定：按 `FfmpegFlagType::ALL` 顺序给出每类 stdout/stderr。
+pub fn supported_flags_from_outputs(flag_outputs: &[(&str, &str); 3]) -> HashSet<FfmpegFlag> {
+    let mut supported = HashSet::new();
+    for (index, flag_type) in FfmpegFlagType::ALL.iter().enumerate() {
+        let (stdout, stderr) = flag_outputs[index];
+        supported.extend(supported_flags_for_type_from_outputs(
+            *flag_type,
+            &[stdout, stderr],
+        ));
+    }
+    supported
+}
+
+/// 对应 `isSupported(FLAG)` 的多输出判定：stdout/stderr 任一命中即 true。
+pub fn flag_supported_in_outputs(flag: FfmpegFlag, stdout: &str, stderr: &str) -> bool {
+    flag.is_supported(stdout) || flag.is_supported(stderr)
+}
 
 /// 对应 `FFmpegSetup` 的 `@DefaultStringArrayValue` 默认命令（按 `FFmpeg.java` 调用顺序）。
 pub const DEFAULT_MUX_TO_MP4_COMMAND: &[&str] = &[
@@ -801,5 +910,37 @@ mod tests {
         assert!(is_ffmpeg_binary_compatible(true, false, None));
         assert_eq!(blocked.len(), 64);
         assert_eq!(other.len(), 64);
+    }
+    #[test]
+    fn ffmpeg_flag_patterns_and_output_matching_match_upstream() {
+        let codecs = " DEA.L. opus                  Opus (Opus Audio)\n DEA.L. vorbis                Vorbis\n DEV.L. av1                   Alliance for Open Media AV1\n";
+        let formats = " DE dash         DASH Muxer\n DE matroska,webm  Matroska / WebM\n D  hls,applehttp HLS Apple HTTP Live Streaming\n";
+        assert!(FfmpegFlag::Opus.is_supported(codecs));
+        assert!(FfmpegFlag::Vorbis.is_supported(codecs));
+        assert!(FfmpegFlag::Av1.is_supported(codecs));
+        assert!(FfmpegFlag::Dash.is_supported(formats));
+        assert!(FfmpegFlag::Webm.is_supported(formats));
+        assert!(FfmpegFlag::Hls.is_supported(formats));
+        // 非锚定搜索：上下文中出现即命中；缺 D 的 E 行不能命中 HLS。
+        assert!(FfmpegFlag::Hls.is_supported("prefix HLS line:  D  hls  suffix"));
+        assert!(!FfmpegFlag::Hls.is_supported(" E  hls"));
+        assert!(!FfmpegFlag::Dash.is_supported(" D  hls,applehttp"));
+        // stdout/stderr 任一命中即可。
+        assert!(flag_supported_in_outputs(FfmpegFlag::Opus, "", codecs));
+        assert!(!flag_supported_in_outputs(
+            FfmpegFlag::Vorbis,
+            "",
+            " D  hls"
+        ));
+        let codec_set = supported_flags_for_type_from_outputs(FfmpegFlagType::Codec, &[codecs, ""]);
+        assert_eq!(
+            codec_set,
+            HashSet::from([FfmpegFlag::Opus, FfmpegFlag::Vorbis, FfmpegFlag::Av1])
+        );
+        let all = supported_flags_from_outputs(&[("", ""), (formats, ""), ("", codecs)]);
+        assert_eq!(all.len(), 6);
+        assert!(all.contains(&FfmpegFlag::Webm));
+        assert!(all.contains(&FfmpegFlag::Av1));
+        assert!(supported_flags_from_outputs(&[("", ""), ("", ""), ("", "")]).is_empty());
     }
 }

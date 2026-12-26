@@ -18,9 +18,8 @@ use super::direct_http::{
     DirectHttp, BYPASS_CLOUDFLARE_BGJ, FIXNAME, IOEXCEPTIONS, PROPERTY_AVOID_HEAD_REQUEST,
     PROPERTY_OPTION_SET, PROPERTY_REQUEST_TYPE, TRY_ALL,
 };
-use super::filetype::FiletypeExtension;
-use super::headers::{parse_content_range, parse_disposition_header, ResponseHeaders};
-use super::plugin::{get_file_name_extension_from_string, get_file_name_extension_from_url};
+use super::headers::{parse_content_range, ResponseHeaders};
+use super::plugin::{get_extension_from_connection, parse_disposition_header_auto};
 use super::probe::{EmbeddedLinkResult, PlsProbeAction, ProbeIoErrorKind};
 
 /// 与网络解耦的单次 HTTP 响应视图。
@@ -593,8 +592,9 @@ impl DirectHttp {
 
             let content_type = response.content_type();
             let content_type_lower = content_type.as_deref().unwrap_or("").to_ascii_lowercase();
-            let disposition =
-                parse_disposition_header(response.header_first("content-disposition").as_deref());
+            let disposition = parse_disposition_header_auto(
+                response.header_first("content-disposition").as_deref(),
+            );
             let disposition_present = disposition.is_some();
             let disposition_filename = disposition
                 .as_ref()
@@ -812,15 +812,11 @@ impl DirectHttp {
             };
             let complete_length = response_headers.complete_content_length(false);
             let connection_hash_info = response_headers.hash_info_from_headers();
-            let connection_extension = disposition_filename
-                .as_deref()
-                .and_then(|name| get_file_name_extension_from_string(Some(name), None))
-                .or_else(|| {
-                    content_type
-                        .as_deref()
-                        .and_then(FiletypeExtension::extension_from_mime_type)
-                })
-                .or_else(|| get_file_name_extension_from_url(&response_url, None));
+            let connection_extension = get_extension_from_connection(
+                disposition_filename.as_deref(),
+                content_type.as_deref(),
+                Some(url_path.as_str()),
+            );
             self.apply_probe_metadata(
                 link,
                 complete_length,
@@ -1082,6 +1078,37 @@ mod tests {
             .headers
             .get("Referer")
             .is_some_and(|value| value == "https://ref.example/"));
+    }
+
+    #[test]
+    fn get_probe_auto_decodes_percent_encoded_disposition_filename() {
+        let mut plugin = DirectHttp::default();
+        let mut link = DownloadLink::new(
+            "fallback.bin",
+            "https://auto-decode.example.com/download",
+            "auto-decode.example.com",
+        );
+        link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
+        let transport = MockTransport::new(vec![Ok(response(
+            200,
+            "https://auto-decode.example.com/download",
+            &[
+                ("Content-Length", "5"),
+                ("Content-Type", "application/octet-stream"),
+                ("Content-Disposition", "attachment; filename=\"caf%E9.txt\""),
+            ],
+            None,
+        ))]);
+        let status = plugin
+            .probe_request_file_information(&mut link, &transport)
+            .unwrap();
+        assert_eq!(status, AvailableStatus::True);
+        // Plugin.parseDispositionHeader 自动按最匹配编码（cp1251）修百分号文件名。
+        assert_eq!(link.get_final_file_name(), Some("cafй.txt"));
+        assert_eq!(
+            link.get_string_property(FIXNAME, None).as_deref(),
+            Some("cafй.txt")
+        );
     }
 
     #[test]

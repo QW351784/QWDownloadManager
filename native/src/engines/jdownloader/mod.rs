@@ -207,8 +207,9 @@ pub use filetype::{compile_all_pattern, FiletypeExtension, FiletypeGroup};
 
 pub use plugin::{
     allow_file_name_extension, apply_filename_extension, correct_or_apply_filename_extension,
-    extract_file_name_from_url, file_name_from_url, get_file_name_extension_from_string,
-    get_file_name_extension_from_url, html_only_decode,
+    extract_file_name_from_url, file_name_from_url, get_extension_from_connection,
+    get_file_name_extension_from_string, get_file_name_extension_from_url,
+    get_file_name_from_disposition_header, html_only_decode, parse_disposition_header_auto,
 };
 
 pub use connection::{
