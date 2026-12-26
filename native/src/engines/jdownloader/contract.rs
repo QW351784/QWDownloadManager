@@ -2177,6 +2177,8 @@ pub struct AccountView {
     pub premium: bool,
     /// 0 = 使用旧版 `getMaxSimultanPremiumDownloadNum()`，-1 = 不限，>=1 直接上限。
     pub max_simultan_downloads: i32,
+    /// 对应 `Account.getType().name()`；空串表示未指定（`expectCaptcha` 缓存键的一部分）。
+    pub account_type: String,
 }
 
 impl AccountView {
@@ -2186,6 +2188,7 @@ impl AccountView {
             username: username.into(),
             premium: false,
             max_simultan_downloads: 0,
+            account_type: String::new(),
         }
     }
 
@@ -2195,7 +2198,14 @@ impl AccountView {
             username: username.into(),
             premium: true,
             max_simultan_downloads: 0,
+            account_type: String::new(),
         }
+    }
+
+    /// 设置账号类型（`Account.getType().name()`），用于 `expectCaptcha` 缓存键。
+    pub fn with_account_type(mut self, account_type: impl Into<String>) -> Self {
+        self.account_type = account_type.into();
+        self
     }
 }
 
@@ -2211,6 +2221,32 @@ fn valid_email_address_regex() -> &'static regex::Regex {
 /// 对应 `PluginForHost.looksLikeValidEmailAddress(String)` 的全串正则匹配。
 pub fn looks_like_valid_email_address(value: Option<&str>) -> bool {
     value.is_some_and(|value| valid_email_address_regex().is_match(value))
+}
+
+/// 对应 `PluginForHost.AUTOCAPTCHAMAP`：按账号（以 hoster+username 标识）分组的
+/// `(插件 host, 账号类型, 链接 host) -> hasCaptcha` 缓存。上游 WeakHashMap 以 Account
+/// 对象身份为键；Rust 侧无对象身份引用，以账号唯一名称近似，语义在单账号生命周期内一致。
+fn captcha_cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<Option<String>, std::collections::HashMap<String, bool>>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<Option<String>, std::collections::HashMap<String, bool>>,
+        >,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn captcha_cache_account_key(account: Option<&AccountView>) -> Option<String> {
+    account.map(|account| format!("{}\u{0}{}", account.hoster, account.username))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_captcha_cache_for_tests() {
+    captcha_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
 }
 
 pub trait HostPlugin {
@@ -2790,6 +2826,69 @@ pub trait HostPlugin {
 
     fn has_captcha(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
         false
+    }
+
+    /// 对应 `PluginForHost.expectCaptcha(DownloadLink, Account)`：优先读取
+    /// `AUTOCAPTCHAMAP` 缓存，未命中时回退 `hasCaptcha`。
+    fn expect_captcha(&self, link: &DownloadLink, account: Option<&AccountView>) -> Option<bool> {
+        let account_key = captcha_cache_account_key(account);
+        let id = format!(
+            "{}_{}_{}",
+            self.host(),
+            account
+                .map(|account| account.account_type.as_str())
+                .unwrap_or(""),
+            link.get_host()
+        );
+        {
+            let cache = captcha_cache()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(map) = cache.get(&account_key) {
+                if let Some(value) = map.get(&id) {
+                    return Some(*value);
+                }
+            }
+        }
+        Some(self.has_captcha(link, account))
+    }
+
+    /// 对应 `PluginForHost.setHasCaptcha(DownloadLink, Account, Boolean)`：
+    /// `has_captcha == None` 删除缓存键，空 map 时删除账号条目；仅在已有账号 map 或
+    /// 写入 `true` 时创建账号 map（上游在 `map == null && FALSE` 时不落缓存的原样语义）。
+    fn set_has_captcha(
+        &self,
+        link: &DownloadLink,
+        account: Option<&AccountView>,
+        has_captcha: Option<bool>,
+    ) {
+        let account_key = captcha_cache_account_key(account);
+        let id = format!(
+            "{}_{}_{}",
+            self.host(),
+            account
+                .map(|account| account.account_type.as_str())
+                .unwrap_or(""),
+            link.get_host()
+        );
+        let mut cache = captcha_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !cache.contains_key(&account_key) && has_captcha == Some(true) {
+            cache.insert(account_key.clone(), std::collections::HashMap::new());
+        }
+        if let Some(map) = cache.get_mut(&account_key) {
+            match has_captcha {
+                None => {
+                    if map.remove(&id).is_some() && map.is_empty() {
+                        cache.remove(&account_key);
+                    }
+                }
+                Some(value) => {
+                    map.insert(id, value);
+                }
+            }
+        }
     }
 
     fn has_auto_captcha(&self) -> bool {
@@ -4934,5 +5033,89 @@ mod tests {
         assert!(link.is_enabled());
         assert_eq!(link.get_comment(), Some("resumed by plugin"));
         assert_eq!(plugin.resume_calls, 1);
+    }
+    struct CaptchaPlugin {
+        descriptor: HostPluginDescriptor,
+    }
+
+    impl HostPlugin for CaptchaPlugin {
+        fn descriptor(&self) -> &HostPluginDescriptor {
+            &self.descriptor
+        }
+
+        fn request_file_information(
+            &self,
+            _link: &mut DownloadLink,
+        ) -> Result<AvailableStatus, PluginException> {
+            Ok(AvailableStatus::True)
+        }
+
+        fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+            Ok(())
+        }
+
+        fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+
+        fn has_captcha(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn expect_captcha_uses_account_plugin_and_link_host_cache() {
+        clear_captcha_cache_for_tests();
+        let plugin = CaptchaPlugin {
+            descriptor: HostPluginDescriptor {
+                names: vec!["CaptchaTestHost".to_string()],
+                urls: vec![r"https://captchatest\.example/.*".to_string()],
+                interface_version: 2,
+                revision: "$Revision$".to_string(),
+            },
+        };
+        let link = DownloadLink::new(
+            "file.bin",
+            "https://captchatest.example/file.bin",
+            "captchatest.example",
+        );
+        let other_host = DownloadLink::new(
+            "file.bin",
+            "https://other.example/file.bin",
+            "other.example",
+        );
+        let account = AccountView::new("captchatest.example", "alice").with_account_type("PREMIUM");
+        assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(true));
+        // 无已有 map 时写入 false 不落缓存（上游 `map == null && TRUE` 才创建）。
+        plugin.set_has_captcha(&link, Some(&account), Some(false));
+        assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(true));
+        plugin.set_has_captcha(&link, Some(&account), Some(true));
+        assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(true));
+        plugin.set_has_captcha(&link, Some(&account), Some(false));
+        assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(false));
+        assert_eq!(
+            plugin.expect_captcha(&other_host, Some(&account)),
+            Some(true)
+        );
+        plugin.set_has_captcha(&link, Some(&account), None);
+        assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(true));
+
+        let fresh = AccountView::new("captchatest.example", "bob").with_account_type("FREE");
+        plugin.set_has_captcha(&link, Some(&fresh), Some(true));
+        plugin.set_has_captcha(&link, Some(&fresh), Some(false));
+        assert_eq!(plugin.expect_captcha(&link, Some(&fresh)), Some(false));
+        plugin.set_has_captcha(&link, Some(&fresh), None);
+        assert_eq!(plugin.expect_captcha(&link, Some(&fresh)), Some(true));
+
+        // 账号类型属于缓存键，null 账号单独成键。
+        let free_same_user =
+            AccountView::new("captchatest.example", "alice").with_account_type("FREE");
+        plugin.set_has_captcha(&link, Some(&account), Some(true));
+        plugin.set_has_captcha(&link, Some(&account), Some(false));
+        assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(false));
+        assert_eq!(
+            plugin.expect_captcha(&link, Some(&free_same_user)),
+            Some(true)
+        );
+        assert_eq!(plugin.expect_captcha(&link, None), Some(true));
+        clear_captcha_cache_for_tests();
     }
 }
