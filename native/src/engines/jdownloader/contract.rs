@@ -49,6 +49,10 @@ const PROPERTY_MIRRORID: &str = "MID";
 pub const RELATIVE_DOWNLOAD_FOLDER_PATH: &str = "subfolderbyplugin";
 /// 对应 `DownloadLink.PROPERTY_EXTRACTION_STATUS`。
 pub const PROPERTY_EXTRACTION_STATUS: &str = "EXTRACTION_STATUS";
+/// 对应 `DownloadLink.PROPERTY_JOB_ID`。
+pub const PROPERTY_JOB_ID: &str = "JOB_ID";
+const PROPERTY_VARIANT_SUPPORT: &str = "VARIANT_SUPPORT";
+const PROPERTY_GENERIC_VARIANTS: &str = "GENERIC_VARIANTS";
 
 /// 对应 `@HostPlugin` 注解。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -556,6 +560,42 @@ impl DownloadLink {
             }
         }
         true
+    }
+
+    /// 对应 `DownloadLink.getJobID()`：读取 `JOB_ID` 属性，缺省 -1。
+    pub fn get_job_id(&self) -> i64 {
+        self.get_long_property(PROPERTY_JOB_ID, -1)
+    }
+
+    /// 对应 `DownloadLink.setVariantSupport(boolean)`：写入/删除 `VARIANT_SUPPORT` 布尔属性。
+    pub fn set_variant_support(&mut self, enabled: bool) -> bool {
+        if enabled == self.has_variant_support() {
+            return false;
+        }
+        if enabled {
+            self.set_property(PROPERTY_VARIANT_SUPPORT, PropertyValue::Bool(true));
+        } else {
+            self.remove_property(PROPERTY_VARIANT_SUPPORT);
+        }
+        true
+    }
+
+    /// 对应 `DownloadLink.hasVariantSupport()`。
+    pub fn has_variant_support(&self) -> bool {
+        self.get_boolean_property(PROPERTY_VARIANT_SUPPORT, false)
+    }
+
+    /// 对应 `DownloadLink.setGenericVariantSupport(boolean)`：上游实现为空 TODO，无状态变化。
+    pub fn set_generic_variant_support(&mut self, _enabled: bool) {}
+
+    /// 对应 `DownloadLink.hasGenericVariantSupport()`。
+    pub fn has_generic_variant_support(&self) -> bool {
+        self.get_boolean_property(PROPERTY_GENERIC_VARIANTS, false)
+    }
+
+    /// 对应废弃别名 `isGenericVariantSupport()`。
+    pub fn is_generic_variant_support(&self) -> bool {
+        self.has_generic_variant_support()
     }
 
     /// 对应 `DownloadLink.setRelativeDownloadFolderPath` / `getRelativeDownloadFolderPath`。
@@ -3032,6 +3072,29 @@ mod tests {
         link.set_plugin_pattern_matcher(None, None);
         assert_eq!(link.get_plugin_pattern_matcher(), "");
         assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
+    }
+
+    #[test]
+    fn variant_support_flags_and_job_id_match_upstream() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(link.get_job_id(), -1);
+        link.set_property(PROPERTY_JOB_ID, PropertyValue::Int(4242));
+        assert_eq!(link.get_job_id(), 4242);
+
+        assert!(!link.has_variant_support());
+        assert!(!link.set_variant_support(false));
+        assert!(link.set_variant_support(true));
+        assert!(link.has_variant_support());
+        assert!(!link.set_variant_support(true));
+        assert!(link.set_variant_support(false));
+        assert!(!link.has_variant_support());
+
+        assert!(!link.has_generic_variant_support());
+        link.set_property(PROPERTY_GENERIC_VARIANTS, PropertyValue::Bool(true));
+        assert!(link.has_generic_variant_support());
+        assert!(link.is_generic_variant_support());
+        link.set_generic_variant_support(false);
+        assert!(link.has_generic_variant_support());
     }
 
     #[test]

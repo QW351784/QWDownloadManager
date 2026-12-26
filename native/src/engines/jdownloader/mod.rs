@@ -24,6 +24,7 @@ pub mod filetype;
 pub mod hash;
 pub mod headers;
 pub mod link_crawler_rule;
+pub mod link_variant;
 pub mod linkname_cleaner;
 pub mod multi_chunk;
 pub mod multi_host_host;
@@ -69,6 +70,7 @@ pub use account_settings::{
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 pub use extraction_status::ExtractionStatus;
+pub use link_variant::{GenericVariants, LinkVariant};
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
     LinknamePatterns,
