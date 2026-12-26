@@ -21,6 +21,7 @@ pub mod connection;
 pub mod connection_validation;
 pub mod connection_verifier;
 pub mod contract;
+pub mod deep_inspector;
 pub mod direct_http;
 pub mod domain_info;
 pub mod domain_rules;
@@ -237,6 +238,11 @@ pub use direct_http::{
     PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, SSLTRUSTALL, SSLTRUSTALL_DEFAULT, TRY_ALL,
 };
 
+pub use deep_inspector::{
+    is_html_content, is_other_text_content, is_plain_text_content, is_text_content,
+    last_path_segment, looks_like_dash_url, looks_like_downloadable_content, looks_like_mpeg_url,
+    DeepInspectConnectionInfo,
+};
 pub use download::{DownloadFailureAction, DownloadPlan, DownloadResponseAction};
 
 pub use hash::{
