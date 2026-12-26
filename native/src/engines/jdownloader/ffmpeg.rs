@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io;
+use std::path::Path;
 
 /// 对应 `FFMpegException.ERROR`（声明顺序与 `name()` 一致）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -97,6 +99,203 @@ impl fmt::Display for FfmpegException {
 }
 
 impl std::error::Error for FfmpegException {}
+
+/// 对应 `FFmpegSetup` 的 `@DefaultStringArrayValue` 默认命令（按 `FFmpeg.java` 调用顺序）。
+pub const DEFAULT_MUX_TO_MP4_COMMAND: &[&str] = &[
+    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy",
+    "-f", "mp4", "%out", "-y",
+];
+pub const DEFAULT_MUX_TO_MKV_COMMAND: &[&str] = &[
+    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy",
+    "-f", "matroska", "%out", "-y",
+];
+pub const DEFAULT_MUX_TO_WEBM_COMMAND: &[&str] = &[
+    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy",
+    "-f", "webm", "%out", "-y",
+];
+pub const DEFAULT_DASH2_M4A_COMMAND: &[&str] =
+    &["-i", "%audio", "-f", "mp4", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DASH2_AAC_COMMAND: &[&str] =
+    &["-i", "%audio", "-f", "adts", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DEMUX2_AAC_COMMAND: &[&str] = &[
+    "-i", "%audio", "-vn", "-f", "adts", "-c:a", "copy", "%out", "-y",
+];
+pub const DEFAULT_DEMUX2_M4A_COMMAND: &[&str] = &[
+    "-i", "%audio", "-vn", "-f", "mp4", "-c:a", "copy", "%out", "-y",
+];
+pub const DEFAULT_DEMUX2_MP3_COMMAND: &[&str] = &[
+    "-i", "%audio", "-vn", "-f", "mp3", "-c:a", "copy", "%out", "-y",
+];
+pub const DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND: &[&str] = &[
+    "-i",
+    "%audio",
+    "-vn",
+    "-f",
+    "ogg",
+    "-acodec",
+    "libvorbis",
+    "-aq",
+    "4",
+    "%out",
+    "-y",
+];
+pub const DEFAULT_DEMUX_GENERIC_COMMAND: &[&str] = &[
+    "-i", "%audio", "%map", "-acodec", "copy", "-vn", "%out", "-y",
+];
+pub const DEFAULT_DASH2_OPUS_AUDIO_COMMAND: &[&str] =
+    &["-i", "%audio", "-f", "opus", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DASH2_OGG_AUDIO_COMMAND: &[&str] =
+    &["-i", "%audio", "-f", "ogg", "-c:a", "copy", "%out", "-y"];
+
+/// 对应 `FFmpegSetup` 可覆盖的命令配置（默认值来自上游 `@DefaultStringArrayValue`）。
+/// `binary_path` 对应 `FFmpeg.getFullPath()`（上游默认由安装器解析，本模型由调用方注入）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FfmpegCommands {
+    pub binary_path: String,
+    pub mux_to_mp4: Vec<String>,
+    pub mux_to_mkv: Vec<String>,
+    pub mux_to_webm: Vec<String>,
+    pub dash2_m4a: Vec<String>,
+    pub dash2_aac: Vec<String>,
+    pub demux2_aac: Vec<String>,
+    pub demux2_m4a: Vec<String>,
+    pub demux2_mp3: Vec<String>,
+    pub demux_and_convert2_ogg: Vec<String>,
+    pub demux_generic: Vec<String>,
+    pub dash2_opus_audio: Vec<String>,
+    pub dash2_ogg_audio: Vec<String>,
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|value| (*value).to_string()).collect()
+}
+
+impl FfmpegCommands {
+    pub fn new(binary_path: impl Into<String>) -> Self {
+        Self {
+            binary_path: binary_path.into(),
+            mux_to_mp4: strings(DEFAULT_MUX_TO_MP4_COMMAND),
+            mux_to_mkv: strings(DEFAULT_MUX_TO_MKV_COMMAND),
+            mux_to_webm: strings(DEFAULT_MUX_TO_WEBM_COMMAND),
+            dash2_m4a: strings(DEFAULT_DASH2_M4A_COMMAND),
+            dash2_aac: strings(DEFAULT_DASH2_AAC_COMMAND),
+            demux2_aac: strings(DEFAULT_DEMUX2_AAC_COMMAND),
+            demux2_m4a: strings(DEFAULT_DEMUX2_M4A_COMMAND),
+            demux2_mp3: strings(DEFAULT_DEMUX2_MP3_COMMAND),
+            demux_and_convert2_ogg: strings(DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND),
+            demux_generic: strings(DEFAULT_DEMUX_GENERIC_COMMAND),
+            dash2_opus_audio: strings(DEFAULT_DASH2_OPUS_AUDIO_COMMAND),
+            dash2_ogg_audio: strings(DEFAULT_DASH2_OGG_AUDIO_COMMAND),
+        }
+    }
+}
+
+impl Default for FfmpegCommands {
+    fn default() -> Self {
+        Self::new("ffmpeg")
+    }
+}
+
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+/// 对应 `AbstractFFmpegBinary.runCommand` 退出码非 0 时的 stderr 分类（顺序与上游一致）。
+pub fn classify_ffmpeg_failure(stdout: &str, stderr: &str) -> FfmpegException {
+    if contains_ignore_case(stderr, "No such file or directory")
+        || contains_ignore_case(stderr, "Invalid argument")
+    {
+        FfmpegException::with_error(
+            "FFmpeg Failed: path too long?",
+            Some(stdout),
+            Some(stderr),
+            Some(FfmpegErrorKind::PathLength),
+        )
+    } else if contains_ignore_case(stderr, "Unrecognized option 'c:v'")
+        || contains_ignore_case(stderr, "Unrecognized option '-c:v'")
+    {
+        FfmpegException::with_error(
+            "FFmpeg Failed: version too old",
+            Some(stdout),
+            Some(stderr),
+            Some(FfmpegErrorKind::TooOld),
+        )
+    } else if contains_ignore_case(stderr, "No space left on device")
+        && contains_ignore_case(stderr, "Error writing")
+    {
+        FfmpegException::with_error(
+            "FFmpeg Failed: disk full",
+            Some(stdout),
+            Some(stderr),
+            Some(FfmpegErrorKind::DiskFull),
+        )
+    } else if contains_ignore_case(stderr, ": Protocol not found'")
+        || contains_ignore_case(stderr, "Did you mean file:http")
+    {
+        FfmpegException::with_error(
+            "FFmpeg Failed: version does not support http protocol",
+            Some(stdout),
+            Some(stderr),
+            Some(FfmpegErrorKind::Incompatible),
+        )
+    } else {
+        FfmpegException::with_outputs("FFmpeg Failed", Some(stdout), Some(stderr))
+    }
+}
+
+/// 对应 `runCommand` 的退出码处理：0 返回 stdout，否则按 stderr 分类抛 `FFmpegException`。
+pub fn check_ffmpeg_exit(
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<String, FfmpegException> {
+    if exit_code == 0 {
+        Ok(stdout.to_string())
+    } else {
+        Err(classify_ffmpeg_failure(stdout, stderr))
+    }
+}
+
+/// 对应 `runCommand` 中 `Duration\: (.*?).?\d*?\, start` + `formatStringToMilliseconds`。
+pub fn parse_ffmpeg_duration_ms(stderr: &str) -> Option<i64> {
+    let pattern = regex::Regex::new(r"Duration\: (.*?).?\d*?\, start").expect("duration pattern");
+    pattern
+        .captures(stderr)
+        .map(|captures| format_string_to_milliseconds(&captures[1]))
+}
+
+/// 对应 `runCommand` 中 `time=(.*?).?\d*? ` 的 `getColumn(0)` 末项 + `formatStringToMilliseconds`。
+pub fn parse_ffmpeg_progress_time_ms(stderr: &str) -> Option<i64> {
+    let pattern = regex::Regex::new(r"time=(.*?).?\d*? ").expect("progress time pattern");
+    pattern
+        .captures_iter(stderr)
+        .last()
+        .map(|captures| format_string_to_milliseconds(&captures[1]))
+}
+
+/// 对应 `FFmpeg.moveFile(File dest, File source)`：源必须存在；目标删除失败且仍存在时报错；
+/// 随后把源复制到目标（上游未删除源文件）。
+pub fn move_file(dest: &Path, source: &Path) -> io::Result<()> {
+    if !source.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("source:{}", source.display()),
+        ));
+    }
+    if dest.exists() && fs_remove_file(dest).is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("cannot delete dest:{}", dest.display()),
+        ));
+    }
+    std::fs::copy(source, dest).map(|_| ())
+}
+
+fn fs_remove_file(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}
 
 /// 对应 `AbstractFFmpegBinary.DEFAULT_FORMAT_BY_EXTENSION` 的静态映射。
 const DEFAULT_FORMAT_BY_EXTENSION: &[(&str, &str)] = &[
@@ -427,5 +626,80 @@ mod tests {
             "ffmpeg".to_string(),
             "http://example.com/x".to_string()
         ]));
+    }
+    #[test]
+    fn ffmpeg_failure_classification_matches_upstream_order() {
+        let err = classify_ffmpeg_failure("out", "No such file or directory: /x");
+        assert_eq!(err.get_error(), FfmpegErrorKind::PathLength);
+        assert_eq!(err.message, "FFmpeg Failed: path too long?");
+        assert_eq!(err.get_stdout(), Some("out"));
+        assert_eq!(err.get_stderr(), Some("No such file or directory: /x"));
+
+        let err = classify_ffmpeg_failure("", "Unrecognized option '-c:v'");
+        assert_eq!(err.get_error(), FfmpegErrorKind::TooOld);
+        let err = classify_ffmpeg_failure("", "No space left on device\nError writing frame");
+        assert_eq!(err.get_error(), FfmpegErrorKind::DiskFull);
+        let err = classify_ffmpeg_failure("", "Did you mean file:http?");
+        assert_eq!(err.get_error(), FfmpegErrorKind::Incompatible);
+        let err = classify_ffmpeg_failure("out", "something else");
+        assert_eq!(err.get_error(), FfmpegErrorKind::Unknown);
+        assert_eq!(err.message, "FFmpeg Failed");
+
+        assert_eq!(check_ffmpeg_exit(0, "ok", "").unwrap(), "ok");
+        assert_eq!(
+            check_ffmpeg_exit(1, "", "Invalid argument")
+                .unwrap_err()
+                .get_error(),
+            FfmpegErrorKind::PathLength
+        );
+    }
+
+    #[test]
+    fn ffmpeg_progress_parsers_and_default_commands_match_upstream() {
+        let line = "  Duration: 00:01:23.45, start: 0.000000, bitrate: 1234 kb/s";
+        assert_eq!(parse_ffmpeg_duration_ms(line), Some(83_000));
+        let progress = "frame= 12 time=00:00:05.67 bitrate=10k time=00:00:07.89 speed=1x";
+        assert_eq!(parse_ffmpeg_progress_time_ms(progress), Some(7_000));
+        assert_eq!(parse_ffmpeg_duration_ms("no duration"), None);
+        assert_eq!(parse_ffmpeg_progress_time_ms("no time"), None);
+
+        let commands = FfmpegCommands::default();
+        assert_eq!(commands.binary_path, "ffmpeg");
+        assert_eq!(commands.mux_to_mp4, strings(DEFAULT_MUX_TO_MP4_COMMAND));
+        assert_eq!(
+            commands.demux_generic,
+            vec!["-i", "%audio", "%map", "-acodec", "copy", "-vn", "%out", "-y"]
+        );
+        assert_eq!(
+            commands.demux2_mp3,
+            vec!["-i", "%audio", "-vn", "-f", "mp3", "-c:a", "copy", "%out", "-y"]
+        );
+        let custom = FfmpegCommands::new("/opt/ffmpeg");
+        assert_eq!(custom.binary_path, "/opt/ffmpeg");
+    }
+
+    #[test]
+    fn ffmpeg_move_file_matches_upstream_copy_semantics() {
+        let base = std::env::temp_dir().join(format!(
+            "qw_jd_ffmpeg_move_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let source = base.join("source.bin");
+        let dest = base.join("dest.bin");
+        std::fs::write(&source, b"payload").unwrap();
+        std::fs::write(&dest, b"old").unwrap();
+        move_file(&dest, &source).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"payload");
+        assert!(source.exists(), "upstream moveFile copies and keeps source");
+
+        let missing = base.join("missing.bin");
+        let err = move_file(&dest, &missing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

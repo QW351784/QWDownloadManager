@@ -22,6 +22,7 @@ pub mod download;
 pub mod download_executor;
 pub mod extraction_status;
 pub mod ffmpeg;
+pub mod ffmpeg_runner;
 pub mod filetype;
 pub mod final_link_state;
 pub mod formatter;
@@ -85,10 +86,17 @@ pub use candidate_result::{
 };
 pub use extraction_status::ExtractionStatus;
 pub use ffmpeg::{
-    codec_to_container, fill_command, fill_command_with_platform, format_string_to_milliseconds,
-    get_default_format_by_file_name, is_localhost_command_line, parse_audio_streams,
-    requires_adtsto_asc, FfmpegErrorKind, FfmpegException,
+    check_ffmpeg_exit, classify_ffmpeg_failure, codec_to_container, fill_command,
+    fill_command_with_platform, format_string_to_milliseconds, get_default_format_by_file_name,
+    is_localhost_command_line, move_file, parse_audio_streams, parse_ffmpeg_duration_ms,
+    parse_ffmpeg_progress_time_ms, requires_adtsto_asc, FfmpegCommands, FfmpegErrorKind,
+    FfmpegException, DEFAULT_DASH2_AAC_COMMAND, DEFAULT_DASH2_M4A_COMMAND,
+    DEFAULT_DASH2_OGG_AUDIO_COMMAND, DEFAULT_DASH2_OPUS_AUDIO_COMMAND, DEFAULT_DEMUX2_AAC_COMMAND,
+    DEFAULT_DEMUX2_M4A_COMMAND, DEFAULT_DEMUX2_MP3_COMMAND, DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND,
+    DEFAULT_DEMUX_GENERIC_COMMAND, DEFAULT_MUX_TO_MKV_COMMAND, DEFAULT_MUX_TO_MP4_COMMAND,
+    DEFAULT_MUX_TO_WEBM_COMMAND,
 };
+pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, SystemFfmpegRunner};
 pub use final_link_state::FinalLinkState;
 pub use formatter::{format_seconds, format_seconds_with_option};
 pub use history_entry::{
