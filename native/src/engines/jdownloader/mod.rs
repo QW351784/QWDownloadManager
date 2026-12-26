@@ -2,6 +2,7 @@
 //! 上游：https://github.com/mirror/jdownloader （GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 
 pub mod account;
+pub mod account_cache;
 pub mod account_checker;
 pub mod account_controller;
 pub mod account_data;
@@ -57,6 +58,9 @@ pub use account::{
     DEFAULT_ACCOUNT_TEMP_DISABLED_TIMEOUT_MS, DEFAULT_NEXT_DAY_DATE_FORMATTER,
     DEFAULT_NEXT_DAY_FAILOVER_MS, DEFAULT_REFRESH_TIMEOUT_MS, IS_MULTI_HOSTER_ACCOUNT,
     MIN_REFRESH_TIMEOUT_MS, PROPERTY_REFRESH_TIMEOUT,
+};
+pub use account_cache::{
+    AccountCache, AccountCacheType, AccountGroupRule, CachedAccount, CachedAccountGroup,
 };
 pub use account_checker::{
     is_account_checker_thread, AccountCheckExecutor, AccountCheckJob, AccountChecker,

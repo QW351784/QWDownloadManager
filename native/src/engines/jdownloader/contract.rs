@@ -2369,6 +2369,12 @@ pub trait HostPlugin {
         true
     }
 
+    /// 对应 `PluginForHost.enoughTrafficFor(DownloadLink, Account)`：默认不限制流量；
+    /// 具体账号流量视图（`AccountTrafficView`）未建模，由插件按需覆盖。
+    fn enough_traffic_for(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
+        true
+    }
+
     fn allow_handle(&self, _link: &DownloadLink, _other: &dyn HostPlugin) -> bool {
         true
     }
