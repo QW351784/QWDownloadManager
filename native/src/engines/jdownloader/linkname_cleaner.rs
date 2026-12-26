@@ -345,6 +345,53 @@ pub fn clean_packagename(package_name: &str, clean_up_packagenames: bool) -> Str
     alleviate_path_parts(&ret, false)
 }
 
+/// 对应 `LinknameCleaner.shortenFilename(ParsedFilename, int)`：
+/// 保留高级扩展名，按 Java `String.length()`（UTF-16 code unit）截断并 trim；
+/// 默认 `FilenameTooLongRegexReplaceMap` 为空映射，故替换步骤保持原串不变。
+pub fn shorten_filename(
+    pfilename: &super::parsed_filename::ParsedFilename,
+    max_length: i32,
+) -> Result<Option<String>, &'static str> {
+    if max_length <= 0 {
+        return Err("maxLength must be > 0");
+    }
+    let max_length = max_length as usize;
+    let ext = pfilename.get_extension_advanced();
+    let ext_java_len = ext.map(java_len).unwrap_or(0);
+    if ext.is_some() && ext_java_len > max_length {
+        return Ok(None);
+    }
+    let max_length_without_ext = max_length - ext_java_len;
+    let mut filename_without_extension = pfilename
+        .get_filename_without_extension_advanced()
+        .to_string();
+    filename_without_extension = java_trim(&filename_without_extension).to_string();
+    if java_len(&filename_without_extension) > max_length_without_ext {
+        filename_without_extension =
+            take_java_prefix(&filename_without_extension, max_length_without_ext);
+        filename_without_extension = java_trim(&filename_without_extension).to_string();
+    }
+    if let Some(ext) = ext {
+        filename_without_extension.push_str(ext);
+    }
+    Ok(Some(filename_without_extension))
+}
+
+/// 取前 `max_units` 个 UTF-16 code unit（对应 Java `substring(0, maxLength)`）。
+fn take_java_prefix(value: &str, max_units: usize) -> String {
+    let mut units = 0usize;
+    let mut end = 0usize;
+    for (idx, ch) in value.char_indices() {
+        let width = ch.len_utf16();
+        if units + width > max_units {
+            break;
+        }
+        units += width;
+        end = idx + ch.len_utf8();
+    }
+    value[..end].to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +485,43 @@ mod tests {
         assert_eq!(clean_packagename("a.b_c", true), "a b c");
         assert_eq!(clean_packagename("a..__b", true), "a b");
         assert_eq!(clean_packagename("x:y", true), "x;y");
+    }
+
+    #[test]
+    fn shorten_filename_keeps_extension_and_trims_cut_result() {
+        use super::super::parsed_filename::ParsedFilename;
+        assert!(shorten_filename(&ParsedFilename::new("a.mp4"), 0).is_err());
+        assert_eq!(
+            shorten_filename(&ParsedFilename::new("abcdefghij.mp4"), 10),
+            Ok(Some("abcdef.mp4".to_string()))
+        );
+        assert_eq!(
+            shorten_filename(&ParsedFilename::new("abc def gh.mp4"), 8),
+            Ok(Some("abc.mp4".to_string()))
+        );
+        // 扩展名本身超过上限返回 None。
+        assert_eq!(
+            shorten_filename(&ParsedFilename::new("a.longextension"), 5),
+            Ok(None)
+        );
+        // 双点分卷扩展名整体保留。
+        assert_eq!(
+            shorten_filename(&ParsedFilename::new("movie.part01.rar"), 12),
+            Ok(Some("m.part01.rar".to_string()))
+        );
+        assert_eq!(
+            shorten_filename(&ParsedFilename::new("movie.part01.rar"), 8),
+            Ok(None)
+        );
+        // 截断后恰好落在一个完整单词上。
+        assert_eq!(
+            shorten_filename(&ParsedFilename::new("hello world.txt"), 9),
+            Ok(Some("hello.txt".to_string()))
+        );
+        // 无扩展名直接截断。
+        assert_eq!(
+            shorten_filename(&ParsedFilename::new("abcdef"), 3),
+            Ok(Some("abc".to_string()))
+        );
     }
 }

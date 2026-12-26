@@ -43,6 +43,8 @@ const PROPERTY_SPEEDLIMIT: &str = "SPEEDLIMIT";
 const PROPERTY_PASS: &str = "pass";
 const PROPERTY_PASSWORD_PROTECTED: &str = "PASSWORD_PROTECTED";
 const PROPERTY_MIRRORID: &str = "MID";
+/// 对应 `DownloadLink.RELATIVE_DOWNLOAD_FOLDER_PATH`。
+pub const RELATIVE_DOWNLOAD_FOLDER_PATH: &str = "subfolderbyplugin";
 
 /// 对应 `@HostPlugin` 注解。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,6 +354,8 @@ pub struct DownloadLink {
     created: i64,
     /// 对应 `DownloadLink.isEnabled` 瞬态字段。
     enabled: bool,
+    /// 对应 `DownloadLink.lastAvailableStatusChange`。
+    last_available_status_change: i64,
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -398,6 +402,7 @@ impl DownloadLink {
             properties: HashMap::new(),
             created: current_time_millis(),
             enabled: true,
+            last_available_status_change: -1,
         }
     }
 
@@ -446,15 +451,54 @@ impl DownloadLink {
         });
     }
 
-    /// 对应 `DownloadLink.setAvailableStatus(AvailableStatus)`：内部同步 FinalLinkState 的
-    /// OFFLINE/null 语义尚未建模，仅更新可用性字段。
+    /// 对应 `DownloadLink.setAvailableStatus(AvailableStatus)`：UNCHECKED 清空
+    /// lastAvailableStatusChange，其余写入当前时间；FinalLinkState 的 OFFLINE/null 联动尚未建模。
     pub fn set_available_status(&mut self, available_status: AvailableStatus) {
+        self.last_available_status_change = if available_status == AvailableStatus::Unchecked {
+            -1
+        } else {
+            current_time_millis()
+        };
         self.available_status = available_status;
     }
 
     /// 对应 `DownloadLink.getAvailableStatus()`。
     pub fn get_available_status(&self) -> AvailableStatus {
         self.available_status
+    }
+
+    /// 对应 `DownloadLink.isAvailabilityStatusChecked()`。
+    pub fn is_availability_status_checked(&self) -> bool {
+        self.available_status != AvailableStatus::Unchecked
+    }
+
+    /// 对应 `DownloadLink.isAvailable()`：只有 FALSE 返回 false，UNCHECKED/UNCHECKABLE 均为 true。
+    pub fn is_available(&self) -> bool {
+        self.available_status != AvailableStatus::False
+    }
+
+    /// 对应 `DownloadLink.getLastAvailableStatusChange()`。
+    pub fn get_last_available_status_change(&self) -> i64 {
+        self.last_available_status_change
+    }
+
+    /// 对应 `DownloadLink.setRelativeDownloadFolderPath` / `getRelativeDownloadFolderPath`。
+    pub fn get_relative_download_folder_path(&self) -> Option<&str> {
+        str_property(self, RELATIVE_DOWNLOAD_FOLDER_PATH)
+    }
+
+    pub fn set_relative_download_folder_path(&mut self, path: Option<&str>) -> bool {
+        match path {
+            Some(value) if !value.is_empty() => {
+                let changed = self.get_relative_download_folder_path() != Some(value);
+                self.set_property(
+                    RELATIVE_DOWNLOAD_FOLDER_PATH,
+                    PropertyValue::Str(value.to_string()),
+                );
+                changed
+            }
+            _ => self.remove_property_checked(RELATIVE_DOWNLOAD_FOLDER_PATH),
+        }
     }
 
     /// 对应 `DownloadLink.getFinishedDate()`。
@@ -719,6 +763,9 @@ impl DownloadLink {
     }
 
     pub fn set_download_current(&mut self, value: i64) {
+        if self.download_current == value {
+            return;
+        }
         self.download_current = value;
     }
 
@@ -2909,6 +2956,43 @@ mod tests {
         link.set_plugin_pattern_matcher(None, None);
         assert_eq!(link.get_plugin_pattern_matcher(), "");
         assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
+    }
+
+    #[test]
+    fn availability_helpers_and_relative_folder_property_follow_upstream() {
+        let mut link = DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
+        assert!(!link.is_availability_status_checked());
+        assert!(link.is_available());
+        assert_eq!(link.get_last_available_status_change(), -1);
+        link.set_available(false);
+        assert!(link.is_availability_status_checked());
+        assert!(!link.is_available());
+        assert_eq!(link.get_available_status(), AvailableStatus::False);
+        let changed_at = link.get_last_available_status_change();
+        assert!(changed_at > 0);
+        link.set_available_status(AvailableStatus::Unchecked);
+        assert!(!link.is_availability_status_checked());
+        assert!(link.is_available());
+        assert_eq!(link.get_last_available_status_change(), -1);
+        link.set_available_status(AvailableStatus::Uncheckable);
+        assert!(link.is_available());
+        assert!(link.get_last_available_status_change() > 0);
+
+        assert_eq!(link.get_relative_download_folder_path(), None);
+        assert!(link.set_relative_download_folder_path(Some("cloud/path")));
+        assert_eq!(link.get_relative_download_folder_path(), Some("cloud/path"));
+        assert!(!link.set_relative_download_folder_path(Some("cloud/path")));
+        assert!(link.set_relative_download_folder_path(None));
+        assert_eq!(link.get_relative_download_folder_path(), None);
+
+        // 本项目将 live 进度（download_current）与已提交 raw 进度分开存储；
+        // setDownloadCurrent 相同值提前返回，不覆盖 raw 字段。
+        link.set_download_current_raw(77);
+        link.set_download_current(88);
+        assert_eq!(link.get_download_current(), 88);
+        assert_eq!(link.get_download_current_raw(), 77);
+        link.set_download_current(88);
+        assert_eq!(link.get_download_current(), 88);
     }
 
     #[test]
