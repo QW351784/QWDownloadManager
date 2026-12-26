@@ -25,6 +25,7 @@ pub mod headers;
 pub mod link_crawler_rule;
 pub mod multi_chunk;
 pub mod multi_host_host;
+pub mod natural_order;
 pub mod plugin;
 pub mod plugin_finder;
 pub mod probe;
@@ -64,6 +65,7 @@ pub use account_settings::{
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 pub use multi_host_host::{MultiHostHost, MultihosterHostStatus, MAX_UNAVAILABLE_TIME_MS};
+pub use natural_order::{compare_right, natural_order_compare, natural_order_sort};
 pub use plugin_finder::PluginFinder;
 pub use size_formatter::{
     get_best_unit, get_bigger_unit, get_size, get_size_with_kibi, get_size_with_options,
@@ -73,7 +75,7 @@ pub use size_formatter::{
 pub use contract::{
     current_time_millis, link_status, AccountView, AvailableStatus, DownloadLink, Feature,
     HostPlugin, HostPluginDescriptor, HostPluginRegistry, LinkStatus, PluginException,
-    PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
+    PropertyValue, HOST_PLUGIN_INTERFACE_VERSION, PROPERTY_LINKDUPEID, PROPERTY_ORG_LINK_ID,
 };
 pub use direct_http::{
     current_nano_time, DigestAlgorithm, DigestChallenge, DirectHttp, PreprocessResult,

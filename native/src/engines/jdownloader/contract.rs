@@ -11,6 +11,11 @@ use super::hash::{HashInfo, HashResult, HashType};
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
 
+/// 对应 `DownloadLink.PROPERTY_LINKDUPEID`。
+pub const PROPERTY_LINKDUPEID: &str = "LINKDUPEID";
+/// 对应 `PluginForHost.getLinkID/setLinkID` 迁移旧链接 ID 时读取的属性。
+pub const PROPERTY_ORG_LINK_ID: &str = "ORG_LINKID";
+
 /// 对应 `@HostPlugin` 注解。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostPluginDescriptor {
@@ -399,6 +404,38 @@ impl DownloadLink {
         self.live_plugin_host = plugin_host;
     }
 
+    /// 对应 `DownloadLink.getSetLinkID()`：读取显式写入的 `LINKDUPEID` 属性（可能为空串）。
+    pub fn get_set_link_id(&self) -> Option<String> {
+        self.get_string_property(PROPERTY_LINKDUPEID, None)
+    }
+
+    /// 对应 `DownloadLink.getLinkID()`：绑定默认插件时委托 `PluginForHost.getLinkID`；
+    /// 未绑定时优先 `LINKDUPEID`，空则退回 `pluginPatternMatcher`。
+    pub fn get_link_id_with(&self, plugin: Option<&dyn HostPlugin>) -> String {
+        if let Some(plugin) = plugin {
+            return plugin.get_link_id(self);
+        }
+        match self.get_set_link_id() {
+            Some(link_id) if !link_id.is_empty() => link_id,
+            _ => self.plugin_pattern_matcher.clone(),
+        }
+    }
+
+    /// 对应 `DownloadLink.setLinkID(String)`：绑定默认插件时委托插件，
+    /// 否则空串/null 删除属性，非空写入 `LINKDUPEID`。
+    pub fn set_link_id_with(&mut self, plugin: Option<&dyn HostPlugin>, link_id: Option<&str>) {
+        if let Some(plugin) = plugin {
+            plugin.set_link_id(self, link_id);
+            return;
+        }
+        match link_id {
+            Some(value) if !value.is_empty() => {
+                self.set_property(PROPERTY_LINKDUPEID, PropertyValue::Str(value.to_string()));
+            }
+            _ => self.remove_property(PROPERTY_LINKDUPEID),
+        }
+    }
+
     /// 对应 `DownloadLink.getNameSetbyPlugin()`：优先 finalFileName，否则原名。
     pub fn get_name_set_by_plugin(&self) -> &str {
         self.get_final_file_name().unwrap_or(&self.name)
@@ -672,6 +709,37 @@ pub trait HostPlugin {
     /// 对应 `LazyHostPlugin.isHasRewrite()`。
     fn has_rewrite(&self) -> bool {
         false
+    }
+
+    /// 对应 `PluginForHost.getLinkID(DownloadLink)`：优先显式 `LINKDUPEID`，
+    /// 空则退回 `pluginPatternMatcher`；存在 `ORG_LINKID` 时去掉结尾 `_ORIGINAL`。
+    fn get_link_id(&self, link: &DownloadLink) -> String {
+        let Some(link_id) = link.get_set_link_id() else {
+            return link.get_plugin_pattern_matcher().to_string();
+        };
+        if link_id.is_empty() {
+            return link.get_plugin_pattern_matcher().to_string();
+        }
+        if link
+            .get_string_property(PROPERTY_ORG_LINK_ID, None)
+            .is_some()
+        {
+            return link_id
+                .strip_suffix("_ORIGINAL")
+                .unwrap_or(link_id.as_str())
+                .to_string();
+        }
+        link_id
+    }
+
+    /// 对应 `PluginForHost.setLinkID(DownloadLink, String)`。
+    fn set_link_id(&self, link: &mut DownloadLink, link_id: Option<&str>) {
+        match link_id {
+            Some(value) if !value.is_empty() => {
+                link.set_property(PROPERTY_LINKDUPEID, PropertyValue::Str(value.to_string()));
+            }
+            _ => link.remove_property(PROPERTY_LINKDUPEID),
+        }
     }
 
     /// 对应 `PluginForHost.correctDownloadLink(DownloadLink)`：需要修正链接的插件覆盖，默认无操作。
@@ -1086,5 +1154,99 @@ mod tests {
         assert!(registry
             .find_by_url("https://other.example/file.zip")
             .is_none());
+    }
+
+    #[test]
+    fn link_id_defaults_to_pattern_and_migrates_original_suffix() {
+        let mut link = DownloadLink::new("file.bin", "https://dummy.example/file.bin", "dummy");
+        assert_eq!(
+            link.get_link_id_with(None),
+            "https://dummy.example/file.bin"
+        );
+        assert_eq!(link.get_set_link_id(), None);
+
+        link.set_link_id_with(None, Some("abc"));
+        assert_eq!(link.get_set_link_id().as_deref(), Some("abc"));
+        assert_eq!(link.get_link_id_with(None), "abc");
+
+        // 无插件绑定走 DownloadLink.getLinkID 直通分支：不做 ORG_LINKID 迁移。
+        link.set_link_id_with(None, Some("abc_ORIGINAL"));
+        assert_eq!(link.get_link_id_with(None), "abc_ORIGINAL");
+
+        // 只有默认插件 PluginForHost.getLinkID 在 ORG_LINKID 存在时剥离一次结尾 _ORIGINAL。
+        let default_plugin = dummy();
+        link.set_property(PROPERTY_ORG_LINK_ID, PropertyValue::Str("old".into()));
+        link.set_link_id_with(None, Some("abc_ORIGINAL_ORIGINAL"));
+        assert_eq!(default_plugin.get_link_id(&link), "abc_ORIGINAL");
+        link.set_link_id_with(None, Some("abc_ORIGINAL_b"));
+        assert_eq!(default_plugin.get_link_id(&link), "abc_ORIGINAL_b");
+        link.remove_property(PROPERTY_ORG_LINK_ID);
+        link.set_link_id_with(None, Some("abc_ORIGINAL"));
+        assert_eq!(default_plugin.get_link_id(&link), "abc_ORIGINAL");
+
+        // 空串/null 删除属性，空白串不是空串。
+        link.set_link_id_with(None, Some(" "));
+        assert_eq!(link.get_set_link_id().as_deref(), Some(" "));
+        link.set_link_id_with(None, Some(""));
+        assert_eq!(link.get_set_link_id(), None);
+        link.set_link_id_with(None, Some("x"));
+        link.set_link_id_with(None, None);
+        assert_eq!(
+            link.get_link_id_with(None),
+            "https://dummy.example/file.bin"
+        );
+
+        // 显式存放空串时按 StringUtils.isEmpty 回退到 pluginPatternMatcher。
+        link.set_property(PROPERTY_LINKDUPEID, PropertyValue::Str(String::new()));
+        assert_eq!(link.get_set_link_id().as_deref(), Some(""));
+        assert_eq!(
+            link.get_link_id_with(None),
+            "https://dummy.example/file.bin"
+        );
+    }
+
+    #[test]
+    fn link_id_delegates_to_bound_plugin() {
+        struct LinkIdPlugin(DummyPlugin);
+        impl HostPlugin for LinkIdPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.0.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn get_link_id(&self, link: &DownloadLink) -> String {
+                format!("custom-{}", link.get_set_link_id().unwrap_or_default())
+            }
+            fn set_link_id(&self, link: &mut DownloadLink, link_id: Option<&str>) {
+                let value = link_id.unwrap_or("none");
+                link.set_property("PLUGIN_ID", PropertyValue::Str(value.to_string()));
+            }
+        }
+        let plugin = LinkIdPlugin(dummy());
+        let mut link = DownloadLink::new("a", "https://dummy.example/a", "dummy");
+        assert_eq!(link.get_link_id_with(Some(&plugin)), "custom-");
+        link.set_link_id_with(Some(&plugin), Some("id-7"));
+        assert_eq!(
+            link.get_string_property("PLUGIN_ID", None).as_deref(),
+            Some("id-7")
+        );
+        assert_eq!(link.get_set_link_id(), None);
+        assert_eq!(link.get_link_id_with(Some(&plugin)), "custom-");
+
+        // 默认 trait 实现同样可直接调用。
+        let default_plugin = dummy();
+        assert_eq!(default_plugin.get_link_id(&link), "https://dummy.example/a");
+        default_plugin.set_link_id(&mut link, Some("dupe"));
+        assert_eq!(default_plugin.get_link_id(&link), "dupe");
+        default_plugin.set_link_id(&mut link, None);
+        assert_eq!(default_plugin.get_link_id(&link), "https://dummy.example/a");
     }
 }

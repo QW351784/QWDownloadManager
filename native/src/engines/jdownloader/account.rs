@@ -581,7 +581,7 @@ impl AccountInfo {
             self.remove_property(PROPERTY_MULTI_HOST_SUPPORT);
             return None;
         }
-        final_results.sort();
+        super::natural_order::natural_order_sort(&mut final_results);
         self.set_property(
             PROPERTY_MULTI_HOST_SUPPORT,
             Some(PropertyValue::StrList(final_results.clone())),
