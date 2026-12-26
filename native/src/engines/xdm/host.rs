@@ -113,6 +113,9 @@ pub struct ProgressInfo {
     pub files_total: i32,
     /// 全部连接都在等服务器时的下一次重试时刻（毫秒），0 表示没在等。
     pub retry_at: i64,
+    /// QW 宿主扩展：当前已知/估算的总字节数（HTTP 总长或流式分段总长；`None` 表示未知）。
+    /// 上游 `ProgressInfo` 没有该字段，放在末尾以免影响既有字段映射。
+    pub total_size: Option<i64>,
 }
 
 /// 向上游 `DownloadStatusInfo.FinalInfo` 提供的数据。

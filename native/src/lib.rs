@@ -3001,6 +3001,11 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                     .done
                     .store(event.downloaded as u64, Ordering::Relaxed);
             }
+            if let Some(total) = event.total_size {
+                if total > 0 {
+                    self.t.total.store(total as u64, Ordering::Relaxed);
+                }
+            }
             self.t
                 .speed
                 .store(event.speed.max(0.0) as u64, Ordering::Relaxed);

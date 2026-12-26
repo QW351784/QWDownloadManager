@@ -1057,6 +1057,7 @@ impl HttpDownloaderTask {
                 prg.eta = eta;
                 prg.segments = segments;
                 prg.slots = slots;
+                prg.total_size = self.progress_tracker.total_size();
                 prg.clone()
             };
             self.host.on_download_progress(&snapshot);
@@ -1134,6 +1135,7 @@ impl HttpDownloaderTask {
             prg.eta = 0;
             prg.segments = self.progress_tracker.segment_data();
             prg.slots = self.progress_tracker.slot_data();
+            prg.total_size = self.progress_tracker.total_size();
             prg.clone()
         };
         self.host.on_download_progress(&snapshot);

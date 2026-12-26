@@ -438,8 +438,11 @@ class _HomePageState extends State<HomePage> {
                           errorText: t.error.isEmpty ? '下载失败' : t.error,
                           speed: Ui.formatSpeed(t.speed),
                           eta: Ui.formatEta(t.eta),
-                          sizeText:
-                              '${Ui.formatBytes(t.done)} / ${Ui.formatBytes(t.total)}',
+                          // 流式任务（HLS/DASH）在拿到全部分段大小时 total 才非 0；
+                          // 未知总长时只显示已完成字节，避免出现“done / 0 B”。
+                          sizeText: t.total > 0
+                              ? '${Ui.formatBytes(t.done)} / ${Ui.formatBytes(t.total)}'
+                              : Ui.formatBytes(t.done),
                           conns: t.conns,
                           kind: t.kind,
                           onPause: () {

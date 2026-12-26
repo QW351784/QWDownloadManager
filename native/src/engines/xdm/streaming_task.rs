@@ -934,6 +934,7 @@ impl StreamingDownloaderTask {
             info.speed = self.progress_tracker.download_speed();
             info.segments = self.progress_tracker.segment_data();
             info.slots = self.progress_tracker.slot_data();
+            info.total_size = self.progress_tracker.total_size();
             let _ = id;
             info.clone()
         };
@@ -1044,6 +1045,15 @@ impl StreamingDownloaderTask {
                 .iter()
                 .map(|chunk| chunk.downloaded.load(Ordering::SeqCst))
                 .sum();
+            if info.total_size.is_none() {
+                let lengths: i64 = chunks
+                    .iter()
+                    .map(|chunk| chunk.length.load(Ordering::SeqCst))
+                    .sum();
+                if lengths > 0 {
+                    info.total_size = Some(lengths);
+                }
+            }
             info.speed = 0.0;
             info.eta = 0;
             info.segments = self.progress_tracker.segment_data();
@@ -2057,6 +2067,11 @@ mod tests {
         assert_eq!(state.successes.len(), 1);
         assert_eq!(state.successes[0].final_file_name, "movie.mp4");
         assert_eq!(state.successes[0].file_size, 6);
+        // 流式进度事件把分段总长带给宿主，供任务卡展示 done / total。
+        assert!(state
+            .progresses
+            .iter()
+            .any(|progress| progress.total_size == Some(6)));
         assert_eq!(fs::read(out_dir.join("movie.mp4")).unwrap(), b"AAABBB");
         assert!(state.assemble_starts.contains(&41));
         assert!(state.assemble_progress.contains(&50));

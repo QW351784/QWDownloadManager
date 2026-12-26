@@ -299,12 +299,19 @@ impl ProgressTracker {
         state.stream_downloaded_bytes = stream_bytes;
         let base = state.total_downloaded_bytes;
         let prg = total_size.map(|size| (base + downloaded_bytes) as f32 * 100.0 / size as f32);
+        // 流式任务没有单一 Content-Length：把 `stream_size` 按全部分段长度求出的总长
+        // 留给宿主读取；未完全已知时为按已取得长度估算的总长，0 表示尚无可估算依据。
+        let tracked_total = if estimated > 0 {
+            Some(estimated)
+        } else {
+            total_size
+        };
         Self::tick(
             &mut state,
             ticks,
             ticks_elapsed,
             downloaded_bytes,
-            total_size,
+            tracked_total,
             Some(prg.unwrap_or(percent as f32)),
             remaining.or_else(|| total_size.map(|size| size - base)),
         );
@@ -647,6 +654,27 @@ mod tests {
         }];
         slots.update(&next);
         assert_eq!(slots.snapshot()[0].bytes, 110);
+    }
+
+    #[test]
+    fn streaming_update_tracks_estimated_and_exact_total() {
+        let tracker = ProgressTracker::new(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let first = Arc::new(StreamingChunk::new(1, 0, "https://cdn/a.ts", "VIDEO"));
+        first.length.store(100, Ordering::SeqCst);
+        let second = Arc::new(StreamingChunk::new(2, 1, "https://cdn/b.ts", "VIDEO"));
+        let chunks = vec![Arc::clone(&first), Arc::clone(&second)];
+        // 只有第一段知道长度：按已知均长估算总长 200。
+        tracker.update_streaming(0, None, &chunks, 0);
+        assert_eq!(tracker.total_size(), Some(200));
+        // 第二段长度到达后，总长变为精确的 400。
+        second.length.store(300, Ordering::SeqCst);
+        tracker.update_streaming(0, None, &chunks, 0);
+        assert_eq!(tracker.total_size(), Some(400));
+        // 没有任何长度信息时保持 None，不虚构总长。
+        let empty = ProgressTracker::new(false);
+        empty.update_streaming(0, None, &[], 0);
+        assert_eq!(empty.total_size(), None);
     }
 
     #[test]
