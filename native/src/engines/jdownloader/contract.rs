@@ -12,6 +12,9 @@ use super::extraction_status::ExtractionStatus;
 use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
 use super::history_entry::{HistoryEntry, DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES};
+use super::link_info::LinkInfo;
+use super::link_variant::GenericVariants;
+use super::priority::Priority;
 use super::skip_reason::SkipReason;
 use super::url_protection::UrlProtection;
 use super::waiting_skip_reason::WaitingSkipReason;
@@ -27,6 +30,13 @@ pub const VALUE_ID_PREMIUM_ONLY: i64 = 2;
 pub const PROPERTY_LINKDUPEID: &str = "LINKDUPEID";
 /// 对应 `PluginForHost.getLinkID/setLinkID` 迁移旧链接 ID 时读取的属性。
 pub const PROPERTY_ORG_LINK_ID: &str = "ORG_LINKID";
+/// 对应 `DownloadLink.PROPERTY_ARCHIVE_ID`。
+pub const PROPERTY_ARCHIVE_ID: &str = "ARCHIVE_ID";
+/// 对应 `DownloadLink.PROPERTY_PRIORITY`（上游键名为 `PRIORITY2`）。
+const PROPERTY_PRIORITY: &str = "PRIORITY2";
+/// 对应 `DownloadLink.setVariants/setVariant` 使用的属性键。
+const PROPERTY_VARIANTS: &str = "VARIANTS";
+const PROPERTY_VARIANT: &str = "VARIANT";
 /// 对应 `DownloadLink.URL_CONTAINER/URL_CONTENT/URL_CUSTOM`。
 pub const URL_CONTAINER: &str = "URL_CONTAINER";
 pub const URL_CONTENT: &str = "URL_CONTENT";
@@ -382,6 +392,51 @@ pub struct DownloadLink {
     conditional_skip_reason: Option<WaitingSkipReason>,
     /// 对应 `DownloadLink.history`（默认懒创建，语义等价空列表）。
     history: Vec<HistoryEntry>,
+    /// 对应 `DownloadLink.linkInfo` 缓存。
+    link_info: Option<LinkInfo>,
+    /// 对应 `DownloadLink.partOfAnArchive`（三态 Boolean）。
+    part_of_an_archive: Option<bool>,
+    /// 对应 `DownloadLink.tempProperties` 中缓存的 `"VARIANTS"`。
+    temp_variants: Option<Vec<GenericVariants>>,
+    /// 对应 `DownloadLink.tempProperties` 中缓存的 `"VARIANT"`。
+    temp_variant: Option<GenericVariants>,
+}
+
+/// `JSonStorage.serializeToJson(List<LinkVariant>)` 对枚举数组输出紧凑 JSON 字符串数组。
+fn serialize_generic_variants(list: &[GenericVariants]) -> String {
+    let mut out = String::from("[");
+    for (index, variant) in list.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(variant.as_str());
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+fn parse_generic_variants(value: &str) -> Option<Vec<GenericVariants>> {
+    let trimmed = value.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?;
+    if inner.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let mut result = Vec::new();
+    for part in inner.split(',') {
+        let item = part.trim().strip_prefix('"')?.strip_suffix('"')?;
+        let variant = match item {
+            "ORIGINAL" => GenericVariants::Original,
+            "DEMUX_MP3" => GenericVariants::DemuxMp3,
+            "DEMUX_AAC" => GenericVariants::DemuxAac,
+            "DEMUX_M4A" => GenericVariants::DemuxM4a,
+            "DEMUX_GENERIC_AUDIO" => GenericVariants::DemuxGenericAudio,
+            _ => return None,
+        };
+        result.push(variant);
+    }
+    Some(result)
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -435,13 +490,17 @@ impl DownloadLink {
             skip_reason: None,
             conditional_skip_reason: None,
             history: Vec::new(),
+            link_info: None,
+            part_of_an_archive: None,
+            temp_variants: None,
+            temp_variant: None,
         }
     }
 
     /// 对应 `DownloadLink.reset(List<PluginForHost>)` 中已建模字段：清空临时名/最终名、
     /// 重算大小（保留当前显示大小写回 downloadMax）、清分片进度/分片数/限速/已下载/完成时间/
     /// 累计下载时间、可用状态回 UNCHECKED、重新启用，并依次调用插件 `resetLink`。
-    /// 注：extractionStatus/linkInfo/历史尚未建模。
+    /// 注：历史/变体缓存/优先级/归档标记未在 reset 中清空（与上游 reset 一致）。
     pub fn reset(&mut self, reset_plugins: &mut [&mut dyn HostPlugin]) {
         self.set_internal_tmp_filename_append(None);
         self.set_internal_tmp_filename(None);
@@ -462,6 +521,8 @@ impl DownloadLink {
         self.add_download_time(-1);
         self.set_available_status(AvailableStatus::Unchecked);
         self.set_enabled(true);
+        self.link_info = None;
+        self.set_extraction_status(None);
         for plugin in reset_plugins.iter_mut() {
             plugin.reset_download_link(self);
         }
@@ -764,6 +825,174 @@ impl DownloadLink {
     /// 对应废弃别名 `isGenericVariantSupport()`。
     pub fn is_generic_variant_support(&self) -> bool {
         self.has_generic_variant_support()
+    }
+
+    /// 对应 `DownloadLink.getSetLinkInfo()`：返回缓存，不触发创建。
+    pub fn get_set_link_info(&self) -> Option<&LinkInfo> {
+        self.link_info.as_ref()
+    }
+
+    /// 对应 `DownloadLink.getLinkInfo()`：缓存为空时按显示名（`getName()`）生成并写入缓存。
+    pub fn get_link_info(&mut self) -> Option<&LinkInfo> {
+        if self.link_info.is_none() {
+            let name = self.get_name();
+            self.link_info = LinkInfo::get_link_info(Some(&name));
+        }
+        self.link_info.as_ref()
+    }
+
+    /// 对应 `DownloadLink.isPartOfAnArchive()`（三态 Boolean）。
+    pub fn is_part_of_an_archive(&self) -> Option<bool> {
+        self.part_of_an_archive
+    }
+
+    /// 对应 `DownloadLink.setPartOfAnArchive(Boolean)`：
+    /// 仅当 `archivePart != FALSE` 或文件名有合法扩展名时才处理；若为 FALSE 且
+    /// `getLinkInfo().getExtension()` 与归档扩展名同组，则归为 null（无法确定不是分卷）。
+    pub fn set_part_of_an_archive(&mut self, archive_part: Option<bool>) {
+        if archive_part != Some(false)
+            || super::link_info::get_extension(Some(&self.get_name())).is_some()
+        {
+            let archive_group = self
+                .get_link_info()
+                .and_then(|info| info.get_extension())
+                .is_some_and(|extension| extension.is_archive_group());
+            if archive_part == Some(false) && archive_group {
+                self.part_of_an_archive = None;
+            } else {
+                self.part_of_an_archive = archive_part;
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.getArchiveID()`。
+    pub fn get_archive_id(&self) -> Option<&str> {
+        str_property(self, PROPERTY_ARCHIVE_ID)
+    }
+
+    /// 对应 `DownloadLink.setArchiveID(String)`：非空写属性并把 partOfAnArchive 置 true；
+    /// 空串/null 删属性并置 null；即使 id 相同，非空也会置 true、空置 null。
+    pub fn set_archive_id(&mut self, id: Option<&str>) {
+        let current = self.get_archive_id().map(str::to_string);
+        let next = id.map(str::to_string);
+        if next != current {
+            match id.filter(|value| !value.is_empty()) {
+                Some(value) => {
+                    self.set_property(PROPERTY_ARCHIVE_ID, PropertyValue::Str(value.to_string()));
+                    self.set_part_of_an_archive(Some(true));
+                }
+                None => {
+                    self.remove_property(PROPERTY_ARCHIVE_ID);
+                    self.set_part_of_an_archive(None);
+                }
+            }
+        } else if id.is_some_and(|value| !value.is_empty()) {
+            self.set_part_of_an_archive(Some(true));
+        } else {
+            self.set_part_of_an_archive(None);
+        }
+    }
+
+    /// 对应 `DownloadLink.getPriorityEnum()`：读取 `PRIORITY2`，空/未知/异常回退 DEFAULT。
+    pub fn get_priority_enum(&self) -> Priority {
+        self.get_string_property(PROPERTY_PRIORITY, None)
+            .and_then(|name| Priority::from_name(&name))
+            .unwrap_or(Priority::Default)
+    }
+
+    /// 对应 `DownloadLink.setPriorityEnum(Priority priority)`：null 视为 DEFAULT；
+    /// 与当前值不同时 DEFAULT 删除属性，其余写枚举名。返回是否发生变化。
+    pub fn set_priority_enum(&mut self, priority: Option<Priority>) -> bool {
+        let priority = priority.unwrap_or(Priority::Default);
+        if self.get_priority_enum() == priority {
+            return false;
+        }
+        if priority == Priority::Default {
+            self.remove_property(PROPERTY_PRIORITY);
+        } else {
+            self.set_property(
+                PROPERTY_PRIORITY,
+                PropertyValue::Str(priority.as_str().to_string()),
+            );
+        }
+        true
+    }
+
+    /// 对应 `DownloadLink.setVariants(List<? extends LinkVariant>)`：
+    /// 按上游 JSON 串（枚举名数组）比较，变化才写 `VARIANTS` 属性并清临时列表缓存。
+    pub fn set_variants(&mut self, list: &[GenericVariants]) {
+        let variants_string = serialize_generic_variants(list);
+        if self.get_string_property(PROPERTY_VARIANTS, None).as_deref()
+            != Some(variants_string.as_str())
+        {
+            self.set_property(PROPERTY_VARIANTS, PropertyValue::Str(variants_string));
+            self.temp_variants = None;
+        }
+    }
+
+    /// 对应 `DownloadLink.setVariant(LinkVariant)`（上游假设 variant 非 null）：
+    /// 写入 `VARIANT` 唯一 ID、置 variantSupport=true、必要时失效临时缓存，再按默认插件
+    /// 或 fallback 分支更新 linkID。`plugin` 为 None 时走上游无默认插件的 fallback 分支。
+    pub fn set_variant(&mut self, variant: GenericVariants, plugin: Option<&dyn HostPlugin>) {
+        let unique_id = variant.as_str();
+        if self.get_string_property(PROPERTY_VARIANT, None).as_deref() == Some(unique_id) {
+            return;
+        }
+        self.set_property(PROPERTY_VARIANT, PropertyValue::Str(unique_id.to_string()));
+        self.set_variant_support(true);
+        if let Some(existing) = self.temp_variant {
+            if existing != variant {
+                self.temp_variant = None;
+            }
+        }
+        if let Some(plugin) = plugin {
+            plugin.set_link_id_variant(self, variant);
+        } else {
+            let is_original = variant == GenericVariants::Original;
+            let org_link_id = self.get_string_property(PROPERTY_ORG_LINK_ID, None);
+            if is_original {
+                if let Some(org_link_id) = org_link_id {
+                    self.set_link_id_with(None, Some(&org_link_id));
+                }
+            } else if let Some(org_link_id) = org_link_id {
+                self.set_link_id_with(None, Some(&format!("{}_{}", org_link_id, variant.as_str())));
+            } else {
+                let link_id = self.get_link_id_with(None);
+                self.set_property(PROPERTY_ORG_LINK_ID, PropertyValue::Str(link_id.clone()));
+                self.set_link_id_with(None, Some(&format!("{}_{}", link_id, variant.as_str())));
+            }
+        }
+    }
+
+    /// 对应 `DownloadLink.getVariants(Class<T>)` 的 `T = LinkVariant`（当前仅 GenericVariants）：
+    /// 优先返回非空临时缓存；否则解析 `VARIANTS` JSON 并缓存；非法 JSON 返回 None。
+    pub fn get_variants(&mut self) -> Option<Vec<GenericVariants>> {
+        if let Some(variants) = &self.temp_variants {
+            if !variants.is_empty() {
+                return Some(variants.clone());
+            }
+        }
+        let variants_id = self.get_string_property(PROPERTY_VARIANTS, None)?;
+        let parsed = parse_generic_variants(&variants_id)?;
+        self.temp_variants = Some(parsed.clone());
+        Some(parsed)
+    }
+
+    /// 对应 `DownloadLink.getVariant(Class<T>)` 的 `T = LinkVariant`：
+    /// 先查临时缓存，再按 `VARIANT` 属性 ID 在 `getVariants` 结果中匹配并缓存。
+    pub fn get_variant(&mut self) -> Option<GenericVariants> {
+        if let Some(variant) = self.temp_variant {
+            return Some(variant);
+        }
+        let variant_id = self.get_string_property(PROPERTY_VARIANT, None)?;
+        let variants = self.get_variants()?;
+        for variant in variants {
+            if variant.as_str() == variant_id {
+                self.temp_variant = Some(variant);
+                return Some(variant);
+            }
+        }
+        None
     }
 
     /// 对应 `DownloadLink.setRelativeDownloadFolderPath` / `getRelativeDownloadFolderPath`。
@@ -1444,7 +1673,11 @@ impl DownloadLink {
         } else {
             self.remove_property(PROPERTY_FINALFILENAME);
         }
-        self.get_name() != old_name
+        let changed = self.get_name() != old_name;
+        if changed {
+            self.link_info = None;
+        }
+        changed
     }
 
     /// 对应 `DownloadLink.setFinalFileName(null)`：删除 `FINAL_FILENAME` 属性。
@@ -1473,7 +1706,11 @@ impl DownloadLink {
             name = UNKNOWN_FILE_NAME.to_string();
         }
         self.name = name;
-        self.get_name() != old_name
+        let changed = self.get_name() != old_name;
+        if changed {
+            self.link_info = None;
+        }
+        changed
     }
 
     /// 对应 `DownloadLink.forceForcedFileName(String)`：与 `setForcedFileName` 不同，
@@ -1500,7 +1737,11 @@ impl DownloadLink {
                 self.set_property(PROPERTY_FORCEDFILENAME, PropertyValue::Str(cleaned));
             }
         }
-        self.get_name() != old_name
+        let changed = self.get_name() != old_name;
+        if changed {
+            self.link_info = None;
+        }
+        changed
     }
 
     /// 对应 `DownloadLink.setForcedFileName(String)`：空串删除 forced 属性；与忽略
@@ -1529,7 +1770,11 @@ impl DownloadLink {
                 }
             }
         }
-        self.get_name() != old_name
+        let changed = self.get_name() != old_name;
+        if changed {
+            self.link_info = None;
+        }
+        changed
     }
 
     /// 对应 `DownloadLink.getCustomExtension()` / `setCustomExtension(String)`。
@@ -1883,6 +2128,31 @@ pub trait HostPlugin {
                 link.set_property(PROPERTY_LINKDUPEID, PropertyValue::Str(value.to_string()));
             }
             _ => link.remove_property(PROPERTY_LINKDUPEID),
+        }
+    }
+
+    /// 对应 `PluginForHost.setLinkID(DownloadLink, LinkVariant)`：
+    /// ORIGINAL（或 null）恢复 `ORG_LINKID`；其余变体首次迁移原 linkID 到 `ORG_LINKID`，
+    /// 再把 linkID 写成 `<base>_<variantId>`。
+    fn set_link_id_variant(&self, download_link: &mut DownloadLink, variant: GenericVariants) {
+        let is_original = variant == GenericVariants::Original;
+        let org_link_id = download_link.get_string_property(PROPERTY_ORG_LINK_ID, None);
+        if is_original {
+            if let Some(org_link_id) = org_link_id {
+                self.set_link_id(download_link, Some(&org_link_id));
+            }
+        } else if let Some(org_link_id) = org_link_id {
+            self.set_link_id(
+                download_link,
+                Some(&format!("{}_{}", org_link_id, variant.as_str())),
+            );
+        } else {
+            let link_id = self.get_link_id(download_link);
+            download_link.set_property(PROPERTY_ORG_LINK_ID, PropertyValue::Str(link_id.clone()));
+            self.set_link_id(
+                download_link,
+                Some(&format!("{}_{}", link_id, variant.as_str())),
+            );
         }
     }
 
@@ -3292,6 +3562,182 @@ mod tests {
         assert_eq!(history.len(), 11);
         assert_eq!(history.first().unwrap().get_create_time(), 1);
         assert_eq!(history.last().unwrap().get_create_time(), 11);
+    }
+
+    #[test]
+    fn link_info_cache_tracks_display_name_and_archive_flag() {
+        let mut link = DownloadLink::new(
+            "archive.part01.rar",
+            "https://example.com/a.rar",
+            "example.com",
+        );
+        assert_eq!(link.get_set_link_info(), None);
+        let info = link.get_link_info().unwrap().clone();
+        assert_eq!(info.get_part_num(), 1);
+        assert!(info.get_extension().unwrap().is_archive_group());
+        assert_eq!(link.get_set_link_info(), Some(&info));
+
+        // 未知扩展名 + FALSE 保留 FALSE；归档扩展名 + FALSE 归为 null。
+        link.set_part_of_an_archive(Some(false));
+        assert_eq!(link.is_part_of_an_archive(), None);
+        link.set_name("note.xyz");
+        assert_eq!(link.get_set_link_info(), None);
+        link.set_part_of_an_archive(Some(false));
+        assert_eq!(link.is_part_of_an_archive(), Some(false));
+        // 无扩展名时 setPartOfAnArchive(false) 直接忽略。
+        link.set_part_of_an_archive(Some(true));
+        link.set_part_of_an_archive(Some(false));
+        assert_eq!(link.is_part_of_an_archive(), Some(false));
+        link.set_name("README");
+        assert_eq!(link.get_set_link_info(), None);
+        link.set_part_of_an_archive(Some(false));
+        assert_eq!(link.is_part_of_an_archive(), Some(false));
+    }
+
+    #[test]
+    fn archive_id_toggles_part_of_an_archive_flag() {
+        let mut link = DownloadLink::new("archive.rar", "https://example.com/a.rar", "example.com");
+        assert_eq!(link.get_archive_id(), None);
+        link.set_archive_id(Some("abc"));
+        assert_eq!(link.get_archive_id(), Some("abc"));
+        assert_eq!(link.is_part_of_an_archive(), Some(true));
+        link.set_part_of_an_archive(None);
+        link.set_archive_id(Some("abc"));
+        assert_eq!(link.is_part_of_an_archive(), Some(true));
+        link.set_archive_id(Some("def"));
+        assert_eq!(link.get_archive_id(), Some("def"));
+        link.set_archive_id(Some(""));
+        assert_eq!(link.get_archive_id(), None);
+        assert_eq!(link.is_part_of_an_archive(), None);
+        link.set_archive_id(None);
+        assert_eq!(link.get_archive_id(), None);
+    }
+
+    #[test]
+    fn priority_enum_uses_priority2_property_and_defaults_cleanly() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(link.get_priority_enum(), Priority::Default);
+        assert!(link.set_priority_enum(Some(Priority::High)));
+        assert_eq!(link.get_priority_enum(), Priority::High);
+        assert_eq!(
+            link.get_string_property("PRIORITY2", None).as_deref(),
+            Some("HIGH")
+        );
+        assert!(!link.set_priority_enum(Some(Priority::High)));
+        link.set_property("PRIORITY2", PropertyValue::Str("BOGUS".into()));
+        assert_eq!(link.get_priority_enum(), Priority::Default);
+        assert!(link.set_priority_enum(Some(Priority::Low)));
+        assert_eq!(link.get_priority_enum(), Priority::Low);
+        assert!(link.set_priority_enum(None));
+        assert_eq!(link.get_priority_enum(), Priority::Default);
+        assert_eq!(link.get_string_property("PRIORITY2", None), None);
+    }
+
+    #[test]
+    fn generic_variants_round_trip_and_update_link_id() {
+        use super::super::link_variant::GenericVariants;
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(link.get_variants(), None);
+        assert_eq!(link.get_variant(), None);
+
+        let variants = [GenericVariants::Original, GenericVariants::DemuxMp3];
+        link.set_variants(&variants);
+        assert_eq!(
+            link.get_string_property("VARIANTS", None).as_deref(),
+            Some("[\"ORIGINAL\",\"DEMUX_MP3\"]")
+        );
+        assert_eq!(link.get_variants(), Some(variants.to_vec()));
+
+        // 无效 JSON（新链接尚无临时缓存）：返回 None，不写缓存。
+        let mut invalid =
+            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        invalid.set_property("VARIANTS", PropertyValue::Str("not-json".into()));
+        assert_eq!(invalid.get_variants(), None);
+
+        link.set_variants(&variants);
+        link.set_variant(GenericVariants::DemuxMp3, None);
+        assert_eq!(link.get_variant(), Some(GenericVariants::DemuxMp3));
+        assert!(link.has_variant_support());
+        assert_eq!(
+            link.get_string_property(super::PROPERTY_ORG_LINK_ID, None)
+                .as_deref(),
+            Some("https://example.com/clip.mp4")
+        );
+        assert_eq!(
+            link.get_link_id_with(None),
+            "https://example.com/clip.mp4_DEMUX_MP3"
+        );
+        // 再切到其它变体使用保留的 ORG_LINKID 作为基址。
+        link.set_variant(GenericVariants::DemuxM4a, None);
+        assert_eq!(
+            link.get_link_id_with(None),
+            "https://example.com/clip.mp4_DEMUX_M4A"
+        );
+        // ORIGINAL 恢复 ORG_LINKID。
+        link.set_variant(GenericVariants::Original, None);
+        assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4");
+        // 已是同一 ID 时不重复处理。
+        link.set_property("VARIANT", PropertyValue::Str("DEMUX_M4A".into()));
+        link.set_variant(GenericVariants::DemuxM4a, None);
+        assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4");
+
+        // 有默认插件时委托插件 setLinkID(DownloadLink, LinkVariant)。
+        struct VariantPlugin {
+            descriptor: HostPluginDescriptor,
+        }
+        impl HostPlugin for VariantPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn set_link_id_variant(&self, link: &mut DownloadLink, variant: GenericVariants) {
+                link.set_property(
+                    PROPERTY_LINKDUPEID,
+                    PropertyValue::Str(format!("custom-{}", variant.as_str())),
+                );
+            }
+        }
+        let plugin = VariantPlugin {
+            descriptor: HostPluginDescriptor {
+                names: vec!["example.com".into()],
+                urls: vec![r"https?://example\.com/.*".into()],
+                interface_version: HOST_PLUGIN_INTERFACE_VERSION,
+                revision: "1".into(),
+            },
+        };
+        link.set_property("VARIANT", PropertyValue::Str("ORIGINAL".into()));
+        link.set_variant(GenericVariants::DemuxMp3, Some(&plugin));
+        assert_eq!(
+            link.get_string_property(PROPERTY_LINKDUPEID, None)
+                .as_deref(),
+            Some("custom-DEMUX_MP3")
+        );
+        assert_eq!(link.get_variant(), Some(GenericVariants::DemuxMp3));
+    }
+
+    #[test]
+    fn reset_clears_link_info_and_extraction_status() {
+        let mut link = DownloadLink::new("archive.rar", "https://example.com/a.rar", "example.com");
+        let _ = link.get_link_info();
+        assert!(link.get_set_link_info().is_some());
+        link.set_extraction_status(Some(ExtractionStatus::Successful));
+        assert_eq!(
+            link.get_extraction_status(),
+            Some(ExtractionStatus::Successful)
+        );
+        let mut plugins: Vec<&mut dyn HostPlugin> = Vec::new();
+        link.reset(&mut plugins);
+        assert!(link.get_set_link_info().is_none());
+        assert_eq!(link.get_extraction_status(), None);
     }
 
     #[test]

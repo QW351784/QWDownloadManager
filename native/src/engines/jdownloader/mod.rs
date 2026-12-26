@@ -27,6 +27,7 @@ pub mod hash;
 pub mod headers;
 pub mod history_entry;
 pub mod link_crawler_rule;
+pub mod link_info;
 pub mod link_variant;
 pub mod linkname_cleaner;
 pub mod multi_chunk;
@@ -35,6 +36,7 @@ pub mod natural_order;
 pub mod parsed_filename;
 pub mod plugin;
 pub mod plugin_finder;
+pub mod priority;
 pub mod probe;
 pub mod probe_executor;
 pub mod proxy;
@@ -81,6 +83,7 @@ pub use history_entry::{
     HistoryAccountType, HistoryEntry, HistoryResultKind, HistoryResultUpdate,
     DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES,
 };
+pub use link_info::{get_extension, LinkInfo, LinkInfoExtension};
 pub use link_variant::{GenericVariants, LinkVariant};
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
@@ -90,6 +93,7 @@ pub use multi_host_host::{MultiHostHost, MultihosterHostStatus, MAX_UNAVAILABLE_
 pub use natural_order::{compare_right, natural_order_compare, natural_order_sort};
 pub use parsed_filename::ParsedFilename;
 pub use plugin_finder::PluginFinder;
+pub use priority::Priority;
 pub use size_formatter::{
     format_bytes, get_best_unit, get_bigger_unit, get_size, get_size_with_kibi,
     get_size_with_options, get_smaller_unit, SizeUnit,
