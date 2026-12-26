@@ -22,6 +22,7 @@ pub mod download_executor;
 pub mod extraction_status;
 pub mod filetype;
 pub mod final_link_state;
+pub mod formatter;
 pub mod hash;
 pub mod headers;
 pub mod link_crawler_rule;
@@ -39,6 +40,7 @@ pub mod proxy;
 pub mod size_formatter;
 pub mod skip_reason;
 pub mod url_protection;
+pub mod waiting_skip_reason;
 
 pub use account::{
     get_list_of_cookie_storables, get_list_of_cookie_storables_without_anti_ddos,
@@ -73,6 +75,7 @@ pub use account_settings::{
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
 pub use extraction_status::ExtractionStatus;
 pub use final_link_state::FinalLinkState;
+pub use formatter::{format_seconds, format_seconds_with_option};
 pub use link_variant::{GenericVariants, LinkVariant};
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
@@ -88,6 +91,10 @@ pub use size_formatter::{
 };
 pub use skip_reason::SkipReason;
 pub use url_protection::UrlProtection;
+pub use waiting_skip_reason::{
+    ConditionalSkipReason, ValidatableConditionalSkipReason, WaitingCause, WaitingRequestor,
+    WaitingSkipReason,
+};
 
 pub use contract::{
     current_time_millis, link_status, looks_like_valid_email_address, AccountExceptionKind,

@@ -13,6 +13,7 @@ use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
 use super::skip_reason::SkipReason;
 use super::url_protection::UrlProtection;
+use super::waiting_skip_reason::WaitingSkipReason;
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
 
@@ -376,6 +377,8 @@ pub struct DownloadLink {
     final_link_state: Option<FinalLinkState>,
     /// 对应 `DownloadLink.skipReason`。
     skip_reason: Option<SkipReason>,
+    /// 对应 `DownloadLink.conditionalSkipReason`。
+    conditional_skip_reason: Option<WaitingSkipReason>,
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -427,19 +430,21 @@ impl DownloadLink {
             extraction_status: None,
             final_link_state: None,
             skip_reason: None,
+            conditional_skip_reason: None,
         }
     }
 
     /// 对应 `DownloadLink.reset(List<PluginForHost>)` 中已建模字段：清空临时名/最终名、
     /// 重算大小（保留当前显示大小写回 downloadMax）、清分片进度/分片数/限速/已下载/完成时间/
     /// 累计下载时间、可用状态回 UNCHECKED、重新启用，并依次调用插件 `resetLink`。
-    /// 注：conditionalSkipReason/extractionStatus/linkInfo 尚未建模。
+    /// 注：extractionStatus/linkInfo/历史尚未建模。
     pub fn reset(&mut self, reset_plugins: &mut [&mut dyn HostPlugin]) {
         self.set_internal_tmp_filename_append(None);
         self.set_internal_tmp_filename(None);
         self.clear_final_file_name();
         self.set_final_link_state(None);
         self.set_skip_reason(None);
+        self.set_conditional_skip_reason(None);
         let size = self.get_download_size();
         self.set_verified_file_size(-1);
         if size >= 0 {
@@ -463,6 +468,7 @@ impl DownloadLink {
     pub fn resume(&mut self, reset_plugins: &mut [&mut dyn HostPlugin]) {
         self.set_available_status(AvailableStatus::Unchecked);
         self.set_skip_reason(None);
+        self.set_conditional_skip_reason(None);
         self.set_enabled(true);
         for plugin in reset_plugins.iter_mut() {
             plugin.resume_download_link(self);
@@ -616,6 +622,20 @@ impl DownloadLink {
         let old = self.skip_reason;
         self.skip_reason = skip_reason;
         old
+    }
+
+    /// 对应 `DownloadLink.getConditionalSkipReason()`。
+    pub fn get_conditional_skip_reason(&self) -> Option<&WaitingSkipReason> {
+        self.conditional_skip_reason.as_ref()
+    }
+
+    /// 对应 `DownloadLink.setConditionalSkipReason(ConditionalSkipReason)`：写入并返回旧值
+    /// （通知监听器未建模）。
+    pub fn set_conditional_skip_reason(
+        &mut self,
+        conditional_skip_reason: Option<WaitingSkipReason>,
+    ) -> Option<WaitingSkipReason> {
+        std::mem::replace(&mut self.conditional_skip_reason, conditional_skip_reason)
     }
 
     /// 对应 `DownloadLink.isSkipped()`。
@@ -3179,6 +3199,25 @@ mod tests {
         link.set_plugin_pattern_matcher(None, None);
         assert_eq!(link.get_plugin_pattern_matcher(), "");
         assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
+    }
+
+    #[test]
+    fn conditional_skip_reason_participates_in_reset_and_resume() {
+        use super::super::waiting_skip_reason::WaitingCause;
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert_eq!(link.get_conditional_skip_reason(), None);
+        let reason = WaitingSkipReason::with_timeout_timestamp(WaitingCause::RetryIn, 5_000, None);
+        assert_eq!(link.set_conditional_skip_reason(Some(reason.clone())), None);
+        assert_eq!(link.get_conditional_skip_reason(), Some(&reason));
+        let mut plugins: Vec<&mut dyn HostPlugin> = Vec::new();
+        link.resume(&mut plugins);
+        assert_eq!(link.get_conditional_skip_reason(), None);
+
+        link.set_conditional_skip_reason(Some(reason.clone()));
+        assert_eq!(link.set_conditional_skip_reason(None), Some(reason.clone()));
+        link.set_conditional_skip_reason(Some(reason));
+        link.reset(&mut plugins);
+        assert_eq!(link.get_conditional_skip_reason(), None);
     }
 
     #[test]
