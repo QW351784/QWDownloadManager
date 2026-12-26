@@ -543,6 +543,11 @@ impl DownloadLink {
         }
     }
 
+    /// 对应 `DownloadLink.getView()`：返回借用当前链接的默认显示视图。
+    pub fn get_view(&self) -> super::link_view::DefaultDownloadLinkView<'_> {
+        super::link_view::DefaultDownloadLinkView::new(self)
+    }
+
     /// 对应 `DownloadLink.getUniqueID()`：首次调用时创建并缓存进程内唯一 ID。
     pub fn get_unique_id(&self) -> UniqueAlltimeID {
         *self.unique_id.get_or_init(UniqueAlltimeID::new)

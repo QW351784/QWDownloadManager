@@ -35,6 +35,7 @@ pub mod history_entry;
 pub mod link_crawler_rule;
 pub mod link_info;
 pub mod link_variant;
+pub mod link_view;
 pub mod linkname_cleaner;
 pub mod multi_chunk;
 pub mod multi_host_host;
@@ -122,6 +123,10 @@ pub use history_entry::{
 };
 pub use link_info::{get_extension, LinkInfo, LinkInfoExtension};
 pub use link_variant::{GenericVariants, LinkVariant, LinkVariantError};
+pub use link_view::{
+    get_display_url_with_order, get_url_by_type, DefaultDownloadLinkView, DownloadLinkView,
+    UrlDisplayType,
+};
 pub use linkname_cleaner::{
     alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
     LinknamePatterns,
