@@ -814,6 +814,34 @@ impl DownloadLink {
         self.get_string_property(PROPERTY_LINKDUPEID, None)
     }
 
+    /// 对应 `DownloadLink.getPluginPatternMatcher()` / 已弃用别名 `getUrlDownload()`。
+    pub fn get_url_download(&self) -> &str {
+        self.get_plugin_pattern_matcher()
+    }
+
+    /// 对应 `DownloadLink.setPluginPatternMatcher(String)`：相同值直接返回；修改后若
+    /// 原链接 ID 为空（插件返回 null 语义）且原 pattern 非空，则把原 pattern 写为 linkID。
+    /// 上游 null 入参在 Rust 侧以 `None` 表示（清空为 `""`）。
+    pub fn set_plugin_pattern_matcher(
+        &mut self,
+        plugin: Option<&dyn HostPlugin>,
+        plugin_pattern: Option<&str>,
+    ) {
+        let previous_url = self.plugin_pattern_matcher.clone();
+        let previous_link_id = self.get_link_id_with(plugin);
+        let next_pattern = plugin_pattern.unwrap_or("").to_string();
+        if plugin_pattern.is_some() && previous_url == next_pattern {
+            return;
+        }
+        self.plugin_pattern_matcher = next_pattern;
+        if previous_link_id.is_empty()
+            && !previous_url.is_empty()
+            && previous_url != self.plugin_pattern_matcher
+        {
+            self.set_link_id_with(plugin, Some(&previous_url));
+        }
+    }
+
     /// 对应 `DownloadLink.getLinkID()`：绑定默认插件时委托 `PluginForHost.getLinkID`；
     /// 未绑定时优先 `LINKDUPEID`，空则退回 `pluginPatternMatcher`。
     pub fn get_link_id_with(&self, plugin: Option<&dyn HostPlugin>) -> String {
@@ -2517,5 +2545,69 @@ mod tests {
         assert_eq!(link.get_source_plugin_password_list(), Some(passwords));
         link.set_source_plugin_password_list(Some(&[]));
         assert_eq!(link.get_source_plugin_password_list(), None);
+    }
+
+    #[test]
+    fn set_plugin_pattern_matcher_keeps_link_id_and_migrates_when_empty() {
+        struct EmptyLinkIdPlugin {
+            base: DummyPlugin,
+        }
+        impl HostPlugin for EmptyLinkIdPlugin {
+            fn descriptor(&self) -> &HostPluginDescriptor {
+                &self.base.descriptor
+            }
+            fn request_file_information(
+                &self,
+                _link: &mut DownloadLink,
+            ) -> Result<AvailableStatus, PluginException> {
+                Ok(AvailableStatus::True)
+            }
+            fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
+                Ok(())
+            }
+            fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
+            fn get_link_id(&self, _link: &DownloadLink) -> String {
+                String::new()
+            }
+            fn set_link_id(&self, link: &mut DownloadLink, link_id: Option<&str>) {
+                match link_id {
+                    Some(value) if !value.is_empty() => {
+                        link.set_property(
+                            PROPERTY_LINKDUPEID,
+                            PropertyValue::Str(value.to_string()),
+                        );
+                    }
+                    _ => {
+                        link.remove_property(PROPERTY_LINKDUPEID);
+                    }
+                }
+            }
+        }
+        let mut link = DownloadLink::new("file.bin", "https://example.com/old.bin", "example.com");
+        // 相同值直接返回。
+        link.set_plugin_pattern_matcher(None, Some("https://example.com/old.bin"));
+        assert_eq!(
+            link.get_plugin_pattern_matcher(),
+            "https://example.com/old.bin"
+        );
+
+        // 默认无插件：previousLinkID 非空（退回 pattern），不写 LINKDUPEID。
+        link.set_plugin_pattern_matcher(None, Some("https://example.com/new.bin"));
+        assert_eq!(link.get_url_download(), "https://example.com/new.bin");
+        assert_eq!(link.get_set_link_id(), None);
+
+        // 插件返回空 linkID（语义等同 null）：迁移旧 pattern 到 LINKDUPEID。
+        let plugin = EmptyLinkIdPlugin { base: dummy() };
+        let mut link = DownloadLink::new("file.bin", "old://pattern", "example.com");
+        link.set_plugin_pattern_matcher(Some(&plugin), Some("new://pattern"));
+        assert_eq!(link.get_plugin_pattern_matcher(), "new://pattern");
+        assert_eq!(link.get_set_link_id(), Some("old://pattern".to_string()));
+
+        // None 清空 pattern（上游 null 分支），不改已有 linkID。
+        let mut link = DownloadLink::new("file.bin", "keep://pattern", "example.com");
+        link.set_link_id_with(None, Some("fixed-id"));
+        link.set_plugin_pattern_matcher(None, None);
+        assert_eq!(link.get_plugin_pattern_matcher(), "");
+        assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
     }
 }
