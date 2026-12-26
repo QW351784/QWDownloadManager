@@ -2526,27 +2526,26 @@ pub(crate) mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    fn tempdir() -> TempDir {
-        let dir = std::env::temp_dir().join(format!(
-            "risuko-usenet-par2-test-{}-{}",
+    fn unique_temp_suffix() -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        format!(
+            "{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
-        ));
+                .as_nanos(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+    fn tempdir() -> TempDir {
+        let dir =
+            std::env::temp_dir().join(format!("risuko-usenet-par2-test-{}", unique_temp_suffix()));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
     fn tempdir_in(base: &Path) -> TempDir {
-        let dir = base.join(format!(
-            "risuko-par2-in-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = base.join(format!("risuko-par2-in-{}", unique_temp_suffix()));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
