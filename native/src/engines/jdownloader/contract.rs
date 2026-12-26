@@ -11,6 +11,7 @@ use super::account::{Account, AccountError, AccountInfo};
 use super::extraction_status::ExtractionStatus;
 use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
+use super::skip_reason::SkipReason;
 use super::url_protection::UrlProtection;
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
@@ -373,6 +374,8 @@ pub struct DownloadLink {
     extraction_status: Option<ExtractionStatus>,
     /// 对应 `DownloadLink.finalLinkState`。
     final_link_state: Option<FinalLinkState>,
+    /// 对应 `DownloadLink.skipReason`。
+    skip_reason: Option<SkipReason>,
 }
 
 fn str_property<'a>(link: &'a DownloadLink, key: &str) -> Option<&'a str> {
@@ -423,18 +426,20 @@ impl DownloadLink {
             url_protection: UrlProtection::Unset,
             extraction_status: None,
             final_link_state: None,
+            skip_reason: None,
         }
     }
 
     /// 对应 `DownloadLink.reset(List<PluginForHost>)` 中已建模字段：清空临时名/最终名、
     /// 重算大小（保留当前显示大小写回 downloadMax）、清分片进度/分片数/限速/已下载/完成时间/
     /// 累计下载时间、可用状态回 UNCHECKED、重新启用，并依次调用插件 `resetLink`。
-    /// 注：skipReason/conditionalSkipReason/extractionStatus/linkInfo/finalLinkState 尚未建模。
+    /// 注：conditionalSkipReason/extractionStatus/linkInfo 尚未建模。
     pub fn reset(&mut self, reset_plugins: &mut [&mut dyn HostPlugin]) {
         self.set_internal_tmp_filename_append(None);
         self.set_internal_tmp_filename(None);
         self.clear_final_file_name();
         self.set_final_link_state(None);
+        self.set_skip_reason(None);
         let size = self.get_download_size();
         self.set_verified_file_size(-1);
         if size >= 0 {
@@ -454,9 +459,10 @@ impl DownloadLink {
     }
 
     /// 对应 `DownloadLink.resume(List<PluginForHost>)`：可用状态回 UNCHECKED、重新启用，
-    /// 依次调用插件 `resumeDownloadlink`（skipReason 未建模）。
+    /// 依次调用插件 `resumeDownloadlink`。
     pub fn resume(&mut self, reset_plugins: &mut [&mut dyn HostPlugin]) {
         self.set_available_status(AvailableStatus::Unchecked);
+        self.set_skip_reason(None);
         self.set_enabled(true);
         for plugin in reset_plugins.iter_mut() {
             plugin.resume_download_link(self);
@@ -598,6 +604,23 @@ impl DownloadLink {
         }
         self.set_property("PROPERTY_RESUMEABLE", PropertyValue::Bool(resumeable));
         true
+    }
+
+    /// 对应 `DownloadLink.getSkipReason()`。
+    pub fn get_skip_reason(&self) -> Option<SkipReason> {
+        self.skip_reason
+    }
+
+    /// 对应 `DownloadLink.setSkipReason(SkipReason)`：写入并返回旧值（通知监听器未建模）。
+    pub fn set_skip_reason(&mut self, skip_reason: Option<SkipReason>) -> Option<SkipReason> {
+        let old = self.skip_reason;
+        self.skip_reason = skip_reason;
+        old
+    }
+
+    /// 对应 `DownloadLink.isSkipped()`。
+    pub fn is_skipped(&self) -> bool {
+        self.skip_reason.is_some()
     }
 
     /// 对应 `DownloadLink.getFinalLinkState()`。
@@ -3156,6 +3179,32 @@ mod tests {
         link.set_plugin_pattern_matcher(None, None);
         assert_eq!(link.get_plugin_pattern_matcher(), "");
         assert_eq!(link.get_set_link_id(), Some("fixed-id".to_string()));
+    }
+
+    #[test]
+    fn skip_reason_is_cleared_by_reset_and_resume() {
+        let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert!(!link.is_skipped());
+        assert_eq!(link.set_skip_reason(Some(SkipReason::Captcha)), None);
+        assert_eq!(link.get_skip_reason(), Some(SkipReason::Captcha));
+        assert!(link.is_skipped());
+        assert_eq!(
+            link.set_skip_reason(Some(SkipReason::DiskFull)),
+            Some(SkipReason::Captcha)
+        );
+        link.set_available_status(AvailableStatus::Unchecked);
+        link.set_enabled(false);
+
+        let mut plugins: Vec<&mut dyn HostPlugin> = Vec::new();
+        link.resume(&mut plugins);
+        assert_eq!(link.get_skip_reason(), None);
+        assert!(!link.is_skipped());
+        assert!(link.is_enabled());
+
+        link.set_skip_reason(Some(SkipReason::FileExists));
+        link.reset(&mut plugins);
+        assert_eq!(link.get_skip_reason(), None);
+        assert!(!link.is_skipped());
     }
 
     #[test]
