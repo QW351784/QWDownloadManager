@@ -23,6 +23,7 @@ pub mod filetype;
 pub mod hash;
 pub mod headers;
 pub mod link_crawler_rule;
+pub mod linkname_cleaner;
 pub mod multi_chunk;
 pub mod multi_host_host;
 pub mod natural_order;
@@ -64,6 +65,7 @@ pub use account_settings::{
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
+pub use linkname_cleaner::{derive_packagename_from_filename, LinknamePatterns};
 pub use multi_host_host::{MultiHostHost, MultihosterHostStatus, MAX_UNAVAILABLE_TIME_MS};
 pub use natural_order::{compare_right, natural_order_compare, natural_order_sort};
 pub use plugin_finder::PluginFinder;
