@@ -84,6 +84,15 @@ impl GenericVariants {
         }
     }
 
+    /// 对应枚举常量构造参数里的 `AbstractIcon(IconKey.*, 16)` 图标键：
+    /// ORIGINAL 为 `video`，其余音频提取变体为 `audio`。
+    pub fn get_icon_key(self) -> &'static str {
+        match self {
+            Self::Original => "video",
+            Self::DemuxMp3 | Self::DemuxAac | Self::DemuxM4a | Self::DemuxGenericAudio => "audio",
+        }
+    }
+
     /// 对应 `runPreDownload` 中不依赖 `checkFFmpeg` 的文件名追加动作：
     /// 非 ORIGINAL 变体写入 `.<ENUM_NAME>.tmp` 作为内部临时文件后缀。
     pub fn apply_pre_download_tmp_append(self, link: &mut DownloadLink) {
@@ -508,5 +517,17 @@ mod tests {
             Some(".DEMUX_MP3.tmp")
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn generic_variant_icon_keys_match_upstream() {
+        assert_eq!(GenericVariants::Original.get_icon_key(), "video");
+        for variant in [
+            GenericVariants::DemuxMp3,
+            GenericVariants::DemuxAac,
+            GenericVariants::DemuxM4a,
+            GenericVariants::DemuxGenericAudio,
+        ] {
+            assert_eq!(variant.get_icon_key(), "audio");
+        }
     }
 }
