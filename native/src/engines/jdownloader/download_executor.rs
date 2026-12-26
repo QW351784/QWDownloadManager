@@ -239,6 +239,51 @@ pub fn get_last_modified_date(
         .and_then(|value| httpdate::parse_http_date(value.trim()).ok())
 }
 
+/// 对应 `DownloadLinkDownloadable.rename(File outputPartFile, File outputCompleteFile)`：
+/// 先重试 5 次 `renameTo`（每次间隔 1 秒）；全部失败后走复制回退（`IO.copyFile` 成功后删除
+/// 源 `.part`）。复制抛错时若目标存在且长度与源不同则删除目标（上游 FileCreationManager.delete）。
+fn rename_output_file(part_path: &Path, output_path: &Path) -> bool {
+    rename_output_with(
+        part_path,
+        output_path,
+        5,
+        Duration::from_secs(1),
+        |from, to| fs::rename(from, to),
+        |from, to| fs::copy(from, to),
+    )
+}
+
+fn rename_output_with(
+    part_path: &Path,
+    output_path: &Path,
+    retries: u32,
+    retry_delay: Duration,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    mut copy: impl FnMut(&Path, &Path) -> std::io::Result<u64>,
+) -> bool {
+    for _ in 0..retries {
+        if rename(part_path, output_path).is_ok() {
+            return true;
+        }
+        std::thread::sleep(retry_delay);
+    }
+    match copy(part_path, output_path) {
+        Ok(_) => {
+            let _ = fs::remove_file(part_path);
+            true
+        }
+        Err(_) => {
+            let source_len = fs::metadata(part_path).map(|meta| meta.len()).unwrap_or(0);
+            if let Ok(meta) = fs::metadata(output_path) {
+                if meta.len() != source_len {
+                    let _ = fs::remove_file(output_path);
+                }
+            }
+            false
+        }
+    }
+}
+
 impl DirectHttp {
     /// 对应 `HTTPDownloader.finalizeDownload`：把 `.part` 重命名为成品并按设置写回 mtime。
     /// `useOriginalLastModified=true` 且有源时间时写源时间，否则写当前时间；设置 mtime 失败只忽略。
@@ -249,13 +294,11 @@ impl DirectHttp {
         output_path: &Path,
         response_head: Option<&DownloadResponseHead>,
     ) -> Result<(), PluginException> {
-        if output_path.exists() {
-            let _ = fs::remove_file(output_path);
-        }
-        if let Err(error) = fs::rename(part_path, output_path) {
-            return Err(PluginException::with_message(
-                link_status::ERROR_FATAL,
-                format!("rename failed: {error}"),
+        if !rename_output_file(part_path, output_path) {
+            return Err(PluginException::with_value(
+                link_status::ERROR_DOWNLOAD_FAILED,
+                Some("Could not rename file"),
+                link_status::VALUE_LOCAL_IO_ERROR as i64,
             ));
         }
         let original = self
@@ -2392,5 +2435,81 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(1_700_000_000)
         );
         let _ = fs::remove_dir_all(output.parent().unwrap());
+    }
+    #[test]
+    fn rename_output_retries_then_copy_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "qw_jd_rename_retry_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let part = root.join("file.part");
+        let out = root.join("file.bin");
+        fs::write(&part, b"payload").unwrap();
+        // 前 4 次 rename 失败、第 5 次成功：恰好重试 5 次，不进入复制回退。
+        let mut rename_calls = 0;
+        let mut copy_calls = 0;
+        let ok = rename_output_with(
+            &part,
+            &out,
+            5,
+            Duration::ZERO,
+            |from, to| {
+                rename_calls += 1;
+                if rename_calls < 5 {
+                    Err(std::io::Error::new(std::io::ErrorKind::Other, "locked"))
+                } else {
+                    fs::rename(from, to)
+                }
+            },
+            |from, to| {
+                copy_calls += 1;
+                fs::copy(from, to)
+            },
+        );
+        assert!(ok);
+        assert_eq!(rename_calls, 5);
+        assert_eq!(copy_calls, 0);
+        assert_eq!(fs::read(&out).unwrap(), b"payload");
+        assert!(!part.exists());
+
+        // 5 次 rename 全失败后走复制回退并删除 part。
+        fs::write(&part, b"second").unwrap();
+        let mut copy_calls = 0;
+        let ok = rename_output_with(
+            &part,
+            &out,
+            5,
+            Duration::ZERO,
+            |_, _| Err(std::io::Error::new(std::io::ErrorKind::Other, "locked")),
+            |from, to| {
+                copy_calls += 1;
+                fs::copy(from, to)
+            },
+        );
+        assert!(ok);
+        assert_eq!(copy_calls, 1);
+        assert_eq!(fs::read(&out).unwrap(), b"second");
+        assert!(!part.exists());
+
+        // 复制也失败且目标长度不同：删除不完整目标，返回 false。
+        fs::write(&part, b"third-longer").unwrap();
+        fs::write(&out, b"x").unwrap();
+        let ok = rename_output_with(
+            &part,
+            &out,
+            2,
+            Duration::ZERO,
+            |_, _| Err(std::io::Error::new(std::io::ErrorKind::Other, "locked")),
+            |_, _| Err(std::io::Error::new(std::io::ErrorKind::Other, "copy")),
+        );
+        assert!(!ok);
+        assert!(!out.exists());
+        assert!(part.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 }
