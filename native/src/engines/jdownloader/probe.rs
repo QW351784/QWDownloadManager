@@ -435,7 +435,9 @@ mod tests {
         assert_eq!(dl.get_verified_file_size(), 10);
 
         plugin.apply_probe_metadata(&mut dl, -1, None, Some("gzip"), false);
-        assert_eq!(dl.get_download_size(), -1);
+        // downloadMax 归 -1，current 仍为 0：getDownloadSize 为 max(0,-1)=0，known 为 -1。
+        assert_eq!(dl.get_download_size(), 0);
+        assert_eq!(dl.get_known_download_size(), -1);
         assert_eq!(dl.get_verified_file_size(), -1);
         assert_eq!(
             plugin.apply_probe_metadata(&mut dl, -1, None, None, false),

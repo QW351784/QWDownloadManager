@@ -34,6 +34,7 @@ pub const PROPERTY_FINALFILENAME: &str = "FINAL_FILENAME";
 pub const PROPERTY_FORCEDFILENAME: &str = "FORCED_FILENAME";
 pub const PROPERTY_CUSTOMEXTENSION: &str = "EXTENSION";
 pub const PROPERTY_PWLIST: &str = "PWLIST";
+pub const PROPERTY_VERIFIEDFILESIZE: &str = "VERIFIEDFILESIZE";
 pub const UNKNOWN_FILE_NAME: &str = "unknownFileName";
 const PROPERTY_FINISHTIME: &str = "FINISHTIME";
 const PROPERTY_DOWNLOADTIME: &str = "DOWNLOADTIME";
@@ -338,8 +339,8 @@ pub struct DownloadLink {
     /// 对应 `DownloadLink.liveplugin`：当前下载会话临时绑定的插件 host。
     pub live_plugin_host: Option<String>,
     pub available_status: AvailableStatus,
+    /// 对应上游 `DownloadLink.downloadMax`（非负上限，-1 表示未知）。
     pub download_size: i64,
-    pub verified_file_size: i64,
     pub download_current: i64,
     pub download_current_raw: i64,
     pub last_modified_timestamp: i64,
@@ -388,7 +389,6 @@ impl DownloadLink {
             live_plugin_host: None,
             available_status: AvailableStatus::Unchecked,
             download_size: -1,
-            verified_file_size: -1,
             download_current: 0,
             download_current_raw: 0,
             last_modified_timestamp: -1,
@@ -589,20 +589,57 @@ impl DownloadLink {
         self.enabled = enabled;
     }
 
+    /// 对应 `DownloadLink.getKnownDownloadSize()`：已验证大小优先，否则返回 downloadMax。
+    pub fn get_known_download_size(&self) -> i64 {
+        let verified = self.get_verified_file_size();
+        if verified >= 0 {
+            verified
+        } else {
+            self.download_size
+        }
+    }
+
+    /// 对应 `DownloadLink.getDownloadSize()`：已验证大小优先，否则
+    /// `Math.max(getDownloadCurrent(), downloadMax)`。
     pub fn get_download_size(&self) -> i64 {
-        self.download_size
+        let verified = self.get_verified_file_size();
+        if verified >= 0 {
+            verified
+        } else {
+            self.get_download_current().max(self.download_size)
+        }
     }
 
+    /// 对应 `DownloadLink.setDownloadSize(long)`：相同值直接返回，钳制到 `Math.max(-1, x)`。
     pub fn set_download_size(&mut self, value: i64) {
-        self.download_size = value;
+        if self.download_size == value {
+            return;
+        }
+        self.download_size = value.max(-1);
     }
 
+    /// 对应 `DownloadLink.getVerifiedFileSize()`：读取 `VERIFIEDFILESIZE` 属性，默认 -1。
     pub fn get_verified_file_size(&self) -> i64 {
-        self.verified_file_size
+        self.get_long_property(PROPERTY_VERIFIEDFILESIZE, -1)
     }
 
-    pub fn set_verified_file_size(&mut self, value: i64) {
-        self.verified_file_size = value;
+    /// 对应 `DownloadLink.setVerifiedFileSize(long)`：相同值返回；先同步 `setDownloadSize(size)`，
+    /// 再写入或删除 `VERIFIEDFILESIZE` 属性。
+    pub fn set_verified_file_size(&mut self, size: i64) {
+        if size == self.get_verified_file_size() {
+            return;
+        }
+        self.set_download_size(size);
+        if size < 0 {
+            self.remove_property(PROPERTY_VERIFIEDFILESIZE);
+        } else {
+            self.set_property(PROPERTY_VERIFIEDFILESIZE, PropertyValue::Int(size));
+        }
+    }
+
+    /// 对应 `DownloadLink.isSizeSet()`：downloadMax != -1 或 verifiedFileSize != -1。
+    pub fn is_size_set(&self) -> bool {
+        self.download_size != -1 || self.get_verified_file_size() != -1
     }
 
     pub fn get_download_current(&self) -> i64 {
@@ -2784,5 +2821,52 @@ mod tests {
             out.get_file_output("/downloads", true, false),
             Some("/downloads/custom.tmp".to_string())
         );
+    }
+
+    #[test]
+    fn download_and_verified_size_semantics_match_upstream() {
+        let mut link = DownloadLink::new("f.bin", "https://example.com/f.bin", "example.com");
+        // 初始 current=0、downloadMax=-1：getDownloadSize 为 Math.max(0, -1)=0，known 仍 -1。
+        assert_eq!(link.get_download_size(), 0);
+        assert_eq!(link.get_known_download_size(), -1);
+        assert_eq!(link.get_verified_file_size(), -1);
+        assert!(!link.is_size_set());
+
+        link.set_download_size(500);
+        assert_eq!(link.download_size, 500);
+        assert_eq!(link.get_download_size(), 500);
+        assert_eq!(link.get_known_download_size(), 500);
+        assert!(link.is_size_set());
+
+        // downloadSize 是 max(current, downloadMax)，current 更大时返回 current。
+        link.set_download_current(700);
+        assert_eq!(link.get_download_size(), 700);
+        assert_eq!(link.get_known_download_size(), 500);
+
+        // 负值钳制到 -1。
+        link.set_download_size(-99);
+        assert_eq!(link.download_size, -1);
+        assert_eq!(link.get_download_size(), 700);
+
+        // setVerifiedFileSize 同步 downloadMax 并写属性；负值删属性。
+        link.set_verified_file_size(900);
+        assert_eq!(link.get_verified_file_size(), 900);
+        assert_eq!(link.download_size, 900);
+        assert_eq!(link.get_download_size(), 900);
+        assert_eq!(link.get_known_download_size(), 900);
+        assert_eq!(
+            link.get_property(PROPERTY_VERIFIEDFILESIZE),
+            Some(&PropertyValue::Int(900))
+        );
+
+        // 相同值不重复改动；负数删除属性，同时 setDownloadSize(-1)。
+        link.set_verified_file_size(-5);
+        assert_eq!(link.get_verified_file_size(), -1);
+        assert_eq!(link.download_size, -1);
+        assert_eq!(link.get_property(PROPERTY_VERIFIEDFILESIZE), None);
+        // current 仍保留，getDownloadSize 返回 max(700, -1)。
+        assert_eq!(link.get_download_size(), 700);
+        assert_eq!(link.get_known_download_size(), -1);
+        assert!(!link.is_size_set());
     }
 }
