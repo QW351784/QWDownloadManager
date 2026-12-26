@@ -65,7 +65,10 @@ pub use account_settings::{
     MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES,
 };
 pub use authentication::{AuthenticationController, AuthenticationInfo, AuthenticationType, Login};
-pub use linkname_cleaner::{derive_packagename_from_filename, LinknamePatterns};
+pub use linkname_cleaner::{
+    alleviate_path_parts, clean_filename, clean_packagename, derive_packagename_from_filename,
+    LinknamePatterns,
+};
 pub use multi_host_host::{MultiHostHost, MultihosterHostStatus, MAX_UNAVAILABLE_TIME_MS};
 pub use natural_order::{compare_right, natural_order_compare, natural_order_sort};
 pub use plugin_finder::PluginFinder;

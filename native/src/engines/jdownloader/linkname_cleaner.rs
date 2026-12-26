@@ -4,6 +4,8 @@
 
 use std::sync::OnceLock;
 
+use once_cell::sync::Lazy;
+
 use regex::{Regex, RegexBuilder};
 
 use super::direct_http::ENDINGS;
@@ -261,6 +263,88 @@ pub fn derive_packagename_from_filename(name: &str) -> String {
     name
 }
 
+static INVALID_PATH_CHARS: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"([\\<>|\r\n\t":*?/\x00-\x1f])+"#).expect("invalid path chars"));
+static LEADING_DOTS: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\.+").expect("leading dots"));
+static TRAILING_DOTS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\.+$").expect("trailing dots"));
+static FORBIDDEN_WINDOWS_FILENAME: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^(CON|PRN|AUX|NUL|COM\d+|LPT\d+|CLOCK)\s*?(\.|$)")
+        .expect("forbidden windows filename")
+});
+
+/// 对应 Java `String.trim()`：仅去掉两端 <= U+0020 的字符。
+fn java_trim(value: &str) -> &str {
+    value.trim_matches(|ch: char| ch <= ' ')
+}
+
+/// 对应 `GeneralSettings.getFilenameReplaceMap()` 的默认值（`@DefaultJsonObject`）。
+/// 上游用正则替换表，默认条目全部为单字符，逐一替换结果与 HashMap 遍历顺序无关。
+fn replace_filename_characters(input: &str) -> String {
+    input
+        .replace(':', ";")
+        .replace('|', "\u{00A6}")
+        .replace('<', "[")
+        .replace('>', "]")
+        .replace('/', "\u{2044}")
+        .replace('\\', "\u{2216}")
+        .replace('*', "#")
+        .replace('?', "\u{00BF}")
+        .replace('"', "'")
+}
+
+/// 对应 `CrossSystem.alleviatePathParts(String pathPart, boolean removeLeadingHidingDot)`。
+pub fn alleviate_path_parts(path_part: &str, remove_leading_hiding_dot: bool) -> String {
+    if path_part.is_empty() {
+        return path_part.to_string();
+    }
+    let mut value = java_trim(path_part).to_string();
+    value = INVALID_PATH_CHARS.replace_all(&value, "_").into_owned();
+    if cfg!(windows) && FORBIDDEN_WINDOWS_FILENAME.is_match(&value) {
+        value.insert(0, '_');
+    }
+    if remove_leading_hiding_dot {
+        value = LEADING_DOTS.replace(&value, "").into_owned();
+    } else {
+        value = LEADING_DOTS.replace(&value, ".").into_owned();
+    }
+    value = TRAILING_DOTS.replace(&value, "").into_owned();
+    value = java_trim(&value).to_string();
+    if value.is_empty() {
+        "_".to_string()
+    } else {
+        value
+    }
+}
+
+/// 对应 `LinknameCleaner.cleanFilename(String)`。
+pub fn clean_filename(file_name: &str) -> String {
+    let ret = replace_filename_characters(file_name);
+    alleviate_path_parts(&ret, false)
+}
+
+/// 对应 `LinknameCleaner.cleanPackagename(String, boolean)`：`clean_up_packagenames`
+/// 对应 `CFG_GENERAL.CLEAN_UP_PACKAGENAMES`（默认 false）。
+pub fn clean_packagename(package_name: &str, clean_up_packagenames: bool) -> String {
+    let mut ret = replace_filename_characters(package_name);
+    if clean_up_packagenames {
+        let mut sb = String::with_capacity(ret.len());
+        let mut last_char = 'a';
+        for ch in ret.chars() {
+            if ch == '_' || ch == '.' {
+                if last_char != ' ' {
+                    sb.push(' ');
+                }
+                last_char = ' ';
+            } else {
+                last_char = ch;
+                sb.push(ch);
+            }
+        }
+        ret = sb;
+    }
+    alleviate_path_parts(&ret, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +418,25 @@ mod tests {
         let no_dots = Regex::new(r"\.{2,}").unwrap();
         let out = no_dots.replace_all("a....b", ".").into_owned();
         assert_eq!(no_dots.replace_all(&out, ".").into_owned(), "a.b");
+    }
+
+    #[test]
+    fn clean_filename_replaces_invalid_characters_and_trims_path_parts() {
+        assert_eq!(
+            clean_filename("a:b|c<d>e/f\\g*h?i\"j"),
+            "a;b\u{00A6}c[d]e\u{2044}f\u{2216}g#h\u{00BF}i'j"
+        );
+        assert_eq!(clean_filename("  .hidden.mp4.  "), ".hidden.mp4");
+        assert_eq!(clean_filename("   "), "_");
+        assert_eq!(clean_filename("..."), "_");
+        assert_eq!(clean_filename("name\twith\ncontrol\r"), "name_with_control");
+    }
+
+    #[test]
+    fn clean_packagename_optional_space_cleanup_matches_general_setting() {
+        assert_eq!(clean_packagename("a.b_c", false), "a.b_c");
+        assert_eq!(clean_packagename("a.b_c", true), "a b c");
+        assert_eq!(clean_packagename("a..__b", true), "a b");
+        assert_eq!(clean_packagename("x:y", true), "x;y");
     }
 }

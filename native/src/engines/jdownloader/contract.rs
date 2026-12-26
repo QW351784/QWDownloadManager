@@ -552,15 +552,31 @@ impl DownloadLink {
         str_property(self, PROPERTY_CUSTOM_LOCALFILENAMEAPPEND).filter(|value| !value.is_empty())
     }
 
-    /// 对应 `DownloadLink.setInternalTmpFilename(String)`；空串/null 删除属性。
-    /// 注：上游还会经 `LinknameCleaner.cleanFilename` 清理文件名，该方法尚未移植。
-    pub fn set_internal_tmp_filename(&mut self, file_name: Option<&str>) -> bool {
-        set_link_url_property(self, PROPERTY_CUSTOM_LOCALFILENAME, file_name)
+    /// 对应 `DownloadLink.fixFilename(String)`：委托 `LinknameCleaner.cleanFilename`。
+    pub fn fix_filename(&self, filename: &str) -> String {
+        super::linkname_cleaner::clean_filename(filename)
     }
 
-    /// 对应 `DownloadLink.setInternalTmpFilenameAppend(String)`；空串/null 删除属性。
+    /// 对应 `DownloadLink.setInternalTmpFilename(String)`；空串/null 删除属性，非空先
+    /// 经 `fixFilename` 清理后再写入。
+    pub fn set_internal_tmp_filename(&mut self, file_name: Option<&str>) -> bool {
+        let cleaned = file_name
+            .filter(|value| !value.is_empty())
+            .map(|value| self.fix_filename(value));
+        set_link_url_property(self, PROPERTY_CUSTOM_LOCALFILENAME, cleaned.as_deref())
+    }
+
+    /// 对应 `DownloadLink.setInternalTmpFilenameAppend(String)`；空串/null 删除属性，
+    /// 非空先经 `fixFilename` 清理后再写入。
     pub fn set_internal_tmp_filename_append(&mut self, file_name: Option<&str>) -> bool {
-        set_link_url_property(self, PROPERTY_CUSTOM_LOCALFILENAMEAPPEND, file_name)
+        let cleaned = file_name
+            .filter(|value| !value.is_empty())
+            .map(|value| self.fix_filename(value));
+        set_link_url_property(
+            self,
+            PROPERTY_CUSTOM_LOCALFILENAMEAPPEND,
+            cleaned.as_deref(),
+        )
     }
 
     /// 对应 `DownloadLink.getComment()` / `setComment(String)`。
@@ -1084,9 +1100,20 @@ impl DownloadLink {
         str_property(self, PROPERTY_FINALFILENAME)
     }
 
-    /// 写入 `FINAL_FILENAME` 属性（上游 `setFinalFileName` 的清理/改名部分未完全接线）。
-    pub fn set_final_file_name(&mut self, name: impl Into<String>) {
-        self.set_property(PROPERTY_FINALFILENAME, PropertyValue::Str(name.into()));
+    /// 对应 `DownloadLink.setFinalFileName(String)`：非空时先 `fixFilename` 写入
+    /// `FINAL_FILENAME`，再调用 `setName` 更新 rawName；空串走清除分支。
+    /// 返回文件名是否发生变化（linkInfo 清理与通知尚未建模）。
+    pub fn set_final_file_name(&mut self, name: impl Into<String>) -> bool {
+        let name = name.into();
+        let old_name = self.get_name();
+        if !name.is_empty() {
+            let cleaned = self.fix_filename(&name);
+            self.set_property(PROPERTY_FINALFILENAME, PropertyValue::Str(cleaned.clone()));
+            self.set_name(&cleaned);
+        } else {
+            self.remove_property(PROPERTY_FINALFILENAME);
+        }
+        self.get_name() != old_name
     }
 
     /// 对应 `DownloadLink.setFinalFileName(null)`：删除 `FINAL_FILENAME` 属性。
@@ -1097,6 +1124,81 @@ impl DownloadLink {
     /// 对应 `DownloadLink.getForcedFileName()` 的属性分支（线程本地会话文件名分支尚未移植）。
     pub fn get_forced_file_name(&self) -> Option<&str> {
         str_property(self, PROPERTY_FORCEDFILENAME)
+    }
+
+    /// 对应 `DownloadLink.setName(String)`：空串时回退 URL 文件名；非空经 `fixFilename`
+    /// 清理；清理后仍为空则写 `unknownFileName`。返回显示名是否变化。
+    pub fn set_name(&mut self, name: &str) -> bool {
+        let old_name = self.get_name();
+        let mut name = name.to_string();
+        if name.is_empty() {
+            let url = self.get_content_url_or_pattern_matcher();
+            name = super::plugin::extract_file_name_from_url(Some(&url)).unwrap_or_default();
+        }
+        if !name.is_empty() {
+            name = self.fix_filename(&name);
+        }
+        if name.is_empty() {
+            name = UNKNOWN_FILE_NAME.to_string();
+        }
+        self.name = name;
+        self.get_name() != old_name
+    }
+
+    /// 对应 `DownloadLink.forceForcedFileName(String)`：与 `setForcedFileName` 不同，
+    /// 写入前先按忽略 forced 的显示名判断是否变化，清除分支返回旧显示名与最终显示名差异。
+    pub fn force_forced_file_name(&mut self, new_forced: Option<&str>) -> bool {
+        fn non_empty(value: Option<&str>) -> Option<&str> {
+            value.filter(|value| !value.is_empty())
+        }
+        let old_forced = self.get_string_property(PROPERTY_FORCEDFILENAME, None);
+        if non_empty(new_forced) == non_empty(old_forced.as_deref()) {
+            return false;
+        }
+        let old_name = if non_empty(new_forced).is_none() {
+            self.get_name()
+        } else {
+            self.get_name_with(false, true)
+        };
+        match non_empty(new_forced) {
+            None => {
+                self.remove_property(PROPERTY_FORCEDFILENAME);
+            }
+            Some(value) => {
+                let cleaned = self.fix_filename(value);
+                self.set_property(PROPERTY_FORCEDFILENAME, PropertyValue::Str(cleaned));
+            }
+        }
+        self.get_name() != old_name
+    }
+
+    /// 对应 `DownloadLink.setForcedFileName(String)`：空串删除 forced 属性；与忽略
+    /// forced 的显示名相同且原来没有 forced 时不写属性；否则清理后写入。
+    pub fn set_forced_file_name(&mut self, name: Option<&str>) -> bool {
+        let current_forced = self.get_string_property(PROPERTY_FORCEDFILENAME, None);
+        if name == current_forced.as_deref() {
+            return false;
+        }
+        let mut old_name = self.get_name_with(false, true);
+        match name.filter(|value| !value.is_empty()) {
+            None => {
+                self.remove_property(PROPERTY_FORCEDFILENAME);
+                old_name = self.get_name();
+            }
+            Some(value) => {
+                if old_name == value {
+                    if current_forced.is_none() {
+                        return false;
+                    }
+                    self.remove_property(PROPERTY_FORCEDFILENAME);
+                    old_name = self.get_name();
+                } else {
+                    let cleaned = self.fix_filename(value);
+                    self.set_property(PROPERTY_FORCEDFILENAME, PropertyValue::Str(cleaned));
+                }
+            }
+        }
+        self.get_name() != old_name
     }
 
     /// 对应 `DownloadLink.getCustomExtension()` / `setCustomExtension(String)`。
@@ -2810,6 +2912,63 @@ mod tests {
     }
 
     #[test]
+    fn name_setters_clean_and_forced_semantics_match_upstream() {
+        let mut link = DownloadLink::new(
+            "raw.bin",
+            "https://example.com/dir/original.zip?token=1",
+            "example.com",
+        );
+        assert!(link.set_name("bad:name?.mp4"));
+        assert_eq!(link.get_raw_name(), Some("bad;name\u{00BF}.mp4"));
+        assert!(!link.set_name("bad:name?.mp4"));
+        assert!(link.set_name(""));
+        assert_eq!(link.get_raw_name(), Some("original.zip"));
+        assert!(link.set_name("  .hidden:/file.mp4.  "));
+        assert_eq!(link.get_raw_name(), Some(".hidden;\u{2044}file.mp4"));
+
+        let mut tmp = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert!(tmp.set_internal_tmp_filename(Some("tmp:1?.bin")));
+        assert_eq!(tmp.get_internal_tmp_filename(), Some("tmp;1\u{00BF}.bin"));
+        assert!(tmp.set_internal_tmp_filename_append(Some(".part:1")));
+        assert_eq!(tmp.get_internal_tmp_filename_append(), Some(".part;1"));
+
+        let mut forced =
+            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert!(!forced.set_forced_file_name(Some("")));
+        assert!(!forced.set_forced_file_name(Some("clip.mp4")));
+        assert_eq!(forced.get_forced_file_name(), None);
+        assert!(forced.set_forced_file_name(Some("forced:1.mp4")));
+        assert_eq!(forced.get_forced_file_name(), Some("forced;1.mp4"));
+        assert_eq!(forced.get_name(), "forced;1.mp4");
+        assert!(!forced.set_forced_file_name(Some("forced;1.mp4")));
+        // 与忽略 forced 后的显示名一致：删除 forced 属性，但显示名未变。
+        assert!(!forced.set_forced_file_name(Some("clip.mp4")));
+        assert_eq!(forced.get_forced_file_name(), None);
+        assert_eq!(forced.get_name(), "clip.mp4");
+
+        assert!(!forced.force_forced_file_name(Some("")));
+        assert!(forced.force_forced_file_name(Some("forced:2.mp4")));
+        assert_eq!(forced.get_name(), "forced;2.mp4");
+        assert!(!forced.force_forced_file_name(Some("forced;2.mp4")));
+        assert!(forced.force_forced_file_name(Some("")));
+        assert_eq!(forced.get_forced_file_name(), None);
+        assert_eq!(forced.get_name(), "clip.mp4");
+        assert!(forced.force_forced_file_name(Some("forced.a")));
+        assert_eq!(forced.get_name(), "forced.a");
+
+        let mut fin = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        assert!(fin.set_final_file_name("final:1.mp4"));
+        assert_eq!(fin.get_final_file_name(), Some("final;1.mp4"));
+        // 上游 setFinalFileName 同步 setName，rawName 一并变为清理后的 final 名。
+        assert_eq!(fin.get_raw_name(), Some("final;1.mp4"));
+        assert!(!fin.set_final_file_name("final:1.mp4"));
+        // 删除 final 后 rawName 仍保留 final 名，显示名未变化。
+        assert!(!fin.set_final_file_name(""));
+        assert_eq!(fin.get_final_file_name(), None);
+        assert_eq!(fin.get_raw_name(), Some("final;1.mp4"));
+    }
+
+    #[test]
     fn name_priority_custom_extension_and_file_output_follow_upstream() {
         let mut link = DownloadLink::new(
             UNKNOWN_FILE_NAME,
@@ -2831,9 +2990,12 @@ mod tests {
         assert_eq!(link.get_name(), "raw.mkv");
         link.set_final_file_name("final.mp4");
         assert_eq!(link.get_name(), "final.mkv");
-        // 忽略 forced 仍命中 final；清掉 final 后才回退 raw。
+        // 上游 setFinalFileName 会调用 setName，把 final 清理后的名字同步写入 rawName；
+        // 因此清掉 final 后显示名仍保留 final.mp4（再经 custom extension 替换）。
         assert_eq!(link.get_name_with(false, true), "final.mkv");
         link.clear_final_file_name();
+        assert_eq!(link.get_name_with(false, true), "final.mkv");
+        link.set_name("raw.bin");
         assert_eq!(link.get_name_with(false, true), "raw.mkv");
         link.set_final_file_name("final.mp4");
 

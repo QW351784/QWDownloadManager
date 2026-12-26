@@ -865,7 +865,9 @@ impl DirectHttp {
                         prefer_head_before: DirectHttp::is_prefer_head_request(Some(&options)),
                     };
                     match &pre_set_final_name {
-                        Some(value) => link.set_final_file_name(value.clone()),
+                        Some(value) => {
+                            link.set_final_file_name(value.clone());
+                        }
                         None => {
                             link.clear_final_file_name();
                         }

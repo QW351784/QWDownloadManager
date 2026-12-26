@@ -577,7 +577,7 @@ mod tests {
         );
         assert_eq!(link.get_host(), "normal");
         assert_eq!(link.get_default_plugin_host(), Some("normal"));
-        assert_eq!(link.get_final_file_name(), Some("assigned:normal"));
+        assert_eq!(link.get_final_file_name(), Some("assigned;normal"));
 
         // 拒绝绑定 -> 无 fallback -> None，链接保持原样。
         let mut rejected = DownloadLink::new("r.bin", "https://example/r.bin", "reject");
@@ -598,7 +598,7 @@ mod tests {
         );
         assert_eq!(rejected.get_host(), "fallback");
         assert_eq!(rejected.get_default_plugin_host(), Some("fallback"));
-        assert_eq!(rejected.get_final_file_name(), Some("assigned:fallback"));
+        assert_eq!(rejected.get_final_file_name(), Some("assigned;fallback"));
 
         // 完全未命中且存在 fallback 时同样走 fallback。
         let mut unknown = DownloadLink::new("u.bin", "https://example/u.bin", "unknown");
@@ -627,7 +627,7 @@ mod tests {
         );
         assert_eq!(link.get_host(), "special");
         assert_eq!(link.get_default_plugin_host(), Some("special"));
-        assert_eq!(link.get_final_file_name(), Some("assigned:special"));
+        assert_eq!(link.get_final_file_name(), Some("assigned;special"));
 
         // AssignPlugin 插件拒绝时回到 DirectHTTP 自身默认绑定。
         let mut registry = HostPluginRegistry::new();
