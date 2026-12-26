@@ -3086,6 +3086,26 @@ pub trait HostPlugin {
         Ok(())
     }
 
+    /// 对应 `PluginForHost.preHandle(DownloadLink, DownloadLinkDownloadable)` 的纯逻辑部分：
+    /// 链接主机与插件 host 不区分大小写相等，且同时具备 generic variant 支持与 variant 支持时，
+    /// 取当前 variant 执行 `runPreDownload`（FFmpeg 可用性由调用方以 `ffmpeg_available` 传入）。
+    fn pre_handle(
+        &self,
+        download_link: &mut DownloadLink,
+        ffmpeg_available: bool,
+    ) -> Result<(), SkipReason> {
+        if !download_link.get_host().eq_ignore_ascii_case(&self.host()) {
+            return Ok(());
+        }
+        if !(download_link.has_generic_variant_support() && download_link.has_variant_support()) {
+            return Ok(());
+        }
+        if let Some(mut variant) = download_link.get_variant() {
+            variant.run_pre_download(download_link, ffmpeg_available)?;
+        }
+        Ok(())
+    }
+
     fn update_account_password(&self, password: &str) -> String {
         let needle = format!("<{}:EMPTY>", self.host());
         let mut out = String::with_capacity(password.len());
@@ -5916,5 +5936,41 @@ mod tests {
         account.set_account_info(Some(unlimited));
         assert!(plugin.update(&link, Some(&mut account), 500).is_ok());
         assert!(account.get_account_info().unwrap().is_unlimited_traffic());
+    }
+
+    #[test]
+    fn plugin_pre_handle_requires_matching_host_generic_variant_support_and_variant() {
+        let plugin = dummy();
+        let make_link = |host: &str, variant: GenericVariants| {
+            let mut link = DownloadLink::new("clip.mp4", "https://example.test/clip.mp4", host);
+            link.set_variants(&[variant]);
+            link.set_variant(variant, None);
+            link.set_property(PROPERTY_GENERIC_VARIANTS, PropertyValue::Bool(true));
+            link
+        };
+
+        // host 不区分大小写相等 + generic/variant 支持 + FFmpeg 缺失：返回 FFMPEG_MISSING。
+        let mut link = make_link("dummy", GenericVariants::DemuxMp3);
+        assert_eq!(
+            plugin.pre_handle(&mut link, false).unwrap_err(),
+            SkipReason::FfmpegMissing
+        );
+        assert!(plugin.pre_handle(&mut link, true).is_ok());
+
+        // host 不匹配时完全不检查 variant / FFmpeg。
+        let mut other = make_link("other", GenericVariants::DemuxMp3);
+        assert!(plugin.pre_handle(&mut other, false).is_ok());
+
+        // 缺少 generic variant 支持或 variant 支持时跳过。
+        let mut no_generic = make_link("dummy", GenericVariants::DemuxMp3);
+        no_generic.set_property(PROPERTY_GENERIC_VARIANTS, PropertyValue::Bool(false));
+        assert!(plugin.pre_handle(&mut no_generic, false).is_ok());
+        let mut no_variant = make_link("dummy", GenericVariants::DemuxMp3);
+        assert!(no_variant.set_variant_support(false));
+        assert!(plugin.pre_handle(&mut no_variant, false).is_ok());
+
+        // ORIGINAL 变体无临时文件改写，也不依赖 FFmpeg。
+        let mut original = make_link("dummy", GenericVariants::Original);
+        assert!(plugin.pre_handle(&mut original, false).is_ok());
     }
 }

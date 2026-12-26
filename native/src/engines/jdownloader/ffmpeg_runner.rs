@@ -828,7 +828,7 @@ mod tests {
             err.message,
             "demux failed because input file equals output file!"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
     #[test]
@@ -890,7 +890,7 @@ mod tests {
         assert!(!leftovers
             .iter()
             .any(|name| name.starts_with("ffmpeg_audio_in_")));
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
     #[test]
@@ -945,7 +945,7 @@ mod tests {
         assert!(calls[2]
             .windows(2)
             .any(|pair| pair[0] == "-map" && pair[1] == "0:2"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
     #[test]
@@ -1001,7 +1001,7 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(1_600_000_000),
             "mux uses max(video, audio) mtime when original-last-modified is enabled"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
     #[cfg(unix)]
     #[test]
@@ -1098,6 +1098,6 @@ mod tests {
             missing.get_supported(FfmpegFlagType::Lib, &mut runner),
             None
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 }

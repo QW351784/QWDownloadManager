@@ -278,8 +278,10 @@ pub use download_executor::{
     ReqwestDownloadTransport,
 };
 pub use download_link_downloadable::{
-    check_disk_space_reservation_result, disk_space_reservation_size, DiskSpaceReservationResult,
-    DownloadLinkDownloadable, FinalFileNameContext,
+    check_disk_space_reservation_result, disk_space_reservation_size, hash_infos_from_filename,
+    is_checksum_file_name, is_valid_hash_info, parse_checksum_lines_for_file,
+    select_best_hash_info, DiskSpaceReservationResult, DownloadLinkDownloadable,
+    FinalFileNameContext, PROPERTY_ALLOW_HASHCHECK,
 };
 pub use download_link_storable::DownloadLinkStorable;
 
@@ -300,3 +302,18 @@ pub use proxy::{
     ProxySelector, ProxyType, SelectProxyByUrlHook, SelectedProxy, SelectorBase,
     SingleBasicProxySelector,
 };
+
+/// 测试临时目录清理：对并行单测/杀毒扫描/网络盘造成的瞬时 ENOTEMPTY、共享冲突重试，
+/// 避免仅因清理失败让已通过的单测误报失败。
+#[cfg(test)]
+pub(crate) fn cleanup_test_dir(dir: &std::path::Path) {
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    // 最后再尝试一次；仍失败说明目录被外部进程占用，不掩盖测试主体断言结果。
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -15,7 +15,7 @@ use std::path::Path;
 use super::contract::{AvailableStatus, DownloadLink, HostPlugin, LinkStatus};
 use super::direct_http::PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE;
 use super::file_access::{FileAccessManager, FileLockError, FileLockHolder};
-use super::hash::HashResult;
+use super::hash::{HashInfo, HashResult, HashType};
 use super::headers::DispositionHeader;
 use super::link_view::DownloadLinkView;
 use super::plugin::{correct_or_apply_filename_extension, decode_uri_component_find_best_encoding};
@@ -53,6 +53,143 @@ pub fn disk_space_reservation_size(
     let part_size = part_file_size.filter(|size| *size >= 0).unwrap_or(0);
     let done_size = part_size.max(download_bytes_loaded);
     known_download_size - done_size.max(0)
+}
+
+/// 对应 `DownloadLinkDownloadable.PROPERTY_ALLOW_HASHCHECK`（上游直接写字面量 `"ALLOW_HASHCHECK"`）。
+pub const PROPERTY_ALLOW_HASHCHECK: &str = "ALLOW_HASHCHECK";
+
+/// 对应 `DownloadLinkDownloadable.getHashInfo()` 的 `HashInfo.TYPE` 自动顺序：
+/// 非 auto mode 类型（WHIRLPOOL/CRC32C/NONE）跳过，其余按枚举顺序提取
+/// `.*?\\[([A-Fa-f0-9]{size})\\]` 的首个匹配；返回 `(hash, type)`，trustworthy=false。
+pub fn hash_infos_from_filename(name: &str) -> Vec<HashInfo> {
+    let mut out = Vec::new();
+    for hash_type in HashType::ALL {
+        if !hash_type.is_auto_mode() {
+            continue;
+        }
+        let size = hash_type.size();
+        if let Some(hash) = find_bracket_hex(name, size) {
+            if let Ok(info) = HashInfo::new(&hash, hash_type, false, false) {
+                out.push(info);
+            }
+        }
+    }
+    out
+}
+
+fn is_hex_ascii(text: &str) -> bool {
+    text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn find_bracket_hex(text: &str, size: usize) -> Option<String> {
+    let bytes = text.as_bytes();
+    if size == 0 || bytes.len() < size + 2 {
+        return None;
+    }
+    for start in 0..bytes.len() {
+        if bytes[start] != b'[' {
+            continue;
+        }
+        let content_start = start + 1;
+        let content_end = content_start + size;
+        if content_end >= bytes.len() || bytes[content_end] != b']' {
+            continue;
+        }
+        if is_hex_ascii(&text[content_start..content_end]) {
+            return Some(text[content_start..content_end].to_string());
+        }
+    }
+    None
+}
+
+/// 对应 `DownloadLinkDownloadable.getHashInfo()` 末段“多候选选最佳”的纯比较循环：
+/// 首个候选为初始 best；后续仅当“更强且（自身可信或 best 不可信）”或“自身可信而 best 不可信”时替换。
+pub fn select_best_hash_info(infos: Vec<HashInfo>) -> Option<HashInfo> {
+    if infos.len() == 1 {
+        return infos.into_iter().next();
+    } else if infos.is_empty() {
+        return None;
+    }
+    let mut best: Option<HashInfo> = None;
+    for info in infos {
+        match &best {
+            None => best = Some(info),
+            Some(current) => {
+                if info.is_stronger_than(Some(current))
+                    && (info.is_trustworthy() || !current.is_trustworthy())
+                {
+                    best = Some(info);
+                } else if info.is_trustworthy() && !current.is_trustworthy() {
+                    best = Some(info);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// 对应 `DownloadLinkDownloadable.isValidHashInfo(HashInfo)`：非 null 且类型不为 NONE。
+pub fn is_valid_hash_info(hash_info: Option<&HashInfo>) -> bool {
+    hash_info.is_some_and(|info| !info.is_none())
+}
+
+/// 对应上游 checksum 文件过滤：`fileName.matches(".*\\.(sfv|md5|sha1|sha256|sha512)$")`。
+pub fn is_checksum_file_name(file_name: &str) -> bool {
+    // 上游 Java `String.matches` 大小写敏感，按原文后缀比较。
+    [".sfv", ".md5", ".sha1", ".sha256", ".sha512"]
+        .iter()
+        .any(|suffix| file_name.ends_with(suffix))
+}
+
+/// 对应 `DownloadLinkDownloadable.getHashInfo()` 中 checksum 文件逐行解析（不含文件 IO 与 FilePackage）：
+/// 跳过以 `;` 开头或不含完整文件名的行；按 auto mode 类型对每行取
+/// `(?:^|\\s+)([A-Fa-f0-9]{size})(\\s+|$)` 的首个匹配，生成默认 trustworthy=true 的 `HashInfo`。
+pub fn parse_checksum_lines_for_file(content: &str, file_name: &str) -> Vec<HashInfo> {
+    let mut out = Vec::new();
+    if content.is_empty() {
+        return out;
+    }
+    for line in content.lines() {
+        if line.starts_with(';') || !line.contains(file_name) {
+            continue;
+        }
+        for hash_type in HashType::ALL {
+            if !hash_type.is_auto_mode() {
+                continue;
+            }
+            let size = hash_type.size();
+            if let Some(hash) = find_whitespace_hex_token(line, size) {
+                if let Ok(info) = HashInfo::with_defaults(&hash, hash_type) {
+                    out.push(info);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn find_whitespace_hex_token(line: &str, size: usize) -> Option<String> {
+    if size == 0 {
+        return None;
+    }
+    let mut token_start: Option<usize> = None;
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    while index <= bytes.len() {
+        let at_end = index == bytes.len();
+        let is_space = !at_end && (bytes[index] as char).is_whitespace();
+        if at_end || is_space {
+            if let Some(start) = token_start.take() {
+                if index - start == size && is_hex_ascii(&line[start..index]) {
+                    return Some(line[start..index].to_string());
+                }
+            }
+        } else if token_start.is_none() {
+            token_start = Some(index);
+        }
+        index += 1;
+    }
+    None
 }
 
 /// `updateFinalFileName` 所需连接信息（对应上游 `URLConnectionAdapter` 与 `DownloadInterface` 开关）：
@@ -202,6 +339,27 @@ impl<'a> DownloadLinkDownloadable<'a> {
     /// 对应 `isResumable()` → `DownloadLink.isResumeable()`。
     pub fn is_resumable(&self) -> bool {
         self.link.is_resumeable()
+    }
+
+    /// 对应 `DownloadLinkDownloadable.getHashInfo()`（链接已有 HashInfo 优先；否则扫描文件名
+    /// 自动模式哈希并选最佳；FilePackage/checksum 文件 IO 部分由独立纯函数覆盖）。
+    pub fn get_hash_info(&self) -> Option<HashInfo> {
+        if let Some(hash_info) = self.link.get_hash_info() {
+            return Some(hash_info);
+        }
+        select_best_hash_info(hash_infos_from_filename(&self.get_name()))
+    }
+
+    /// 对应 `DownloadLinkDownloadable.isHashCheckEnabled()`：`ALLOW_HASHCHECK` 默认 true；
+    /// 且（默认实现）`getHashInfo()` 为有效非 NONE 哈希。
+    pub fn is_hash_check_enabled(&self) -> bool {
+        if !self
+            .link
+            .get_boolean_property(PROPERTY_ALLOW_HASHCHECK, true)
+        {
+            return false;
+        }
+        is_valid_hash_info(self.get_hash_info().as_ref())
     }
 
     /// 对应 `getChunks()`。
@@ -561,7 +719,7 @@ mod tests {
         assert!(dl.rename(&part, &output));
         assert_eq!(std::fs::read(&output).unwrap(), b"payload");
         assert!(!part.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
     #[test]
@@ -584,5 +742,85 @@ mod tests {
         dl.unlock_files(&manager, &[a, b], &holder);
         assert!(!manager.is_locked(Some(a)));
         assert!(manager.is_locked_by(Some(b), Some(&other)));
+    }
+
+    #[test]
+    fn hash_info_filename_checksum_and_enabled_logic_match_upstream() {
+        let sha256 = "a".repeat(64);
+        let md5 = "b".repeat(32);
+        let sha1 = "c".repeat(40);
+
+        // 文件名自动模式：NONE/WHIRLPOOL/CRC32C 跳过，其余按枚举顺序提取 [hex]。
+        let name = format!("clip [{}] [{}].mp4", md5, sha256);
+        let infos = hash_infos_from_filename(&name);
+        assert_eq!(
+            infos.iter().map(HashInfo::hash_type).collect::<Vec<_>>(),
+            vec![HashType::Sha256, HashType::Md5]
+        );
+        assert!(infos.iter().all(|info| !info.is_trustworthy()));
+        let best = select_best_hash_info(infos).unwrap();
+        assert_eq!(best.hash_type(), HashType::Sha256);
+        assert!(hash_infos_from_filename("clip [zzzz].mp4").is_empty());
+
+        // 多候选选最佳：更强且可信、或可信而当前不可信时替换。
+        let weak_untrusted = HashInfo::new(&md5, HashType::Md5, false, false).unwrap();
+        let strong_untrusted = HashInfo::new(&sha256, HashType::Sha256, false, false).unwrap();
+        let weak_trusted = HashInfo::new(&md5, HashType::Md5, true, false).unwrap();
+        let strong_trusted = HashInfo::new(&sha256, HashType::Sha256, true, false).unwrap();
+        let strong_after_weak_trusted = select_best_hash_info(vec![
+            HashInfo::new(&md5, HashType::Md5, true, false).unwrap(),
+            HashInfo::new(&sha256, HashType::Sha256, false, false).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(strong_after_weak_trusted.hash_type(), HashType::Md5);
+        assert_eq!(
+            select_best_hash_info(vec![weak_untrusted.clone(), strong_trusted.clone()])
+                .unwrap()
+                .hash_type(),
+            HashType::Sha256
+        );
+        assert_eq!(
+            select_best_hash_info(vec![strong_untrusted.clone(), weak_trusted.clone()])
+                .unwrap()
+                .hash_type(),
+            HashType::Md5
+        );
+        assert!(select_best_hash_info(Vec::new()).is_none());
+
+        // checksum 文件名与逐行解析：分号/不含文件名跳过，trustworthy=true。
+        assert!(is_checksum_file_name("list.sha256"));
+        assert!(!is_checksum_file_name("list.SHA256"));
+        assert!(!is_checksum_file_name("list.txt"));
+        let content = format!(
+            "; {} file.bin\n{} *file.bin\n{}  other.bin\n",
+            sha1, sha1, sha256
+        );
+        let parsed = parse_checksum_lines_for_file(&content, "file.bin");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].hash_type(), HashType::Sha1);
+        assert_eq!(parsed[0].hash(), sha1);
+        assert!(parsed[0].is_trustworthy());
+        assert!(parse_checksum_lines_for_file("", "file.bin").is_empty());
+
+        // isHashCheckEnabled：ALLOW_HASHCHECK 默认 true，链接 HashInfo 优先，NONE 无效。
+        let auto_name = format!("clip [{}].mp4", md5);
+        let mut link =
+            DownloadLink::new(&auto_name, "https://example.test/clip.mp4", "example.test");
+        let mut dl = DownloadLinkDownloadable::new(&mut link);
+        assert!(dl.is_hash_check_enabled());
+        dl.get_download_link_mut()
+            .set_property(PROPERTY_ALLOW_HASHCHECK, PropertyValue::Bool(false));
+        assert!(!dl.is_hash_check_enabled());
+        dl.get_download_link_mut()
+            .set_property(PROPERTY_ALLOW_HASHCHECK, PropertyValue::Bool(true));
+        let none = HashInfo::new("", HashType::None, true, false).unwrap();
+        assert!(!is_valid_hash_info(Some(&none)));
+        // setHashInfo(NONE) 按上游移除 HASHINFO，getHashInfo 继续回退文件名自动哈希。
+        dl.get_download_link_mut().set_hash_info(Some(none));
+        assert!(dl.is_hash_check_enabled());
+        let forced_md5 = HashInfo::new(&md5, HashType::Md5, true, false).unwrap();
+        dl.get_download_link_mut().set_hash_info(Some(forced_md5));
+        assert!(dl.is_hash_check_enabled());
+        assert!(is_valid_hash_info(dl.get_hash_info().as_ref()));
     }
 }

@@ -420,7 +420,7 @@ mod tests {
         assert!(runner.calls[0]
             .iter()
             .any(|arg| arg == &final_file.to_string_lossy().into_owned()));
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
     #[test]
@@ -472,7 +472,7 @@ mod tests {
         );
         assert!(link.plugin_progress_entries().is_empty());
         assert_eq!(runner.calls.len(), 3);
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
     #[test]
     fn generic_variant_post_download_failure_removes_progress_and_keeps_temp_file() {
@@ -516,7 +516,7 @@ mod tests {
             link.get_internal_tmp_filename_append(),
             Some(".DEMUX_MP3.tmp")
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
     #[test]
     fn generic_variant_icon_keys_match_upstream() {
