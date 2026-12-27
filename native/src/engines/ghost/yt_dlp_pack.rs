@@ -1882,6 +1882,7 @@ mod tests {
         assert_eq!(json["isAudioEnabled"], true);
     }
 
+    #[cfg(unix)]
     #[test]
     fn runtime_probe_formats_uses_executable_json_and_retries_without_cookies() {
         let dir = std::env::temp_dir().join(format!("ghost-ytdlp-runtime-{}", std::process::id()));
@@ -1916,6 +1917,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_task_downloads_video_audio_and_merges_with_fake_ffmpeg() {
         use tiny_http::{Header, Response, Server};

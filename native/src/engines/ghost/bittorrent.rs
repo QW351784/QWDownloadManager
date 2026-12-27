@@ -266,24 +266,13 @@ pub fn merged_trackers(tracker_texts: &[String], custom_list: &str) -> Vec<Strin
 }
 
 /// 对应 `filesystem.py::localFilePath(url, {".torrent"})`。
+/// 使用 `url::Url::to_file_path` 兼容 Unix 与 Windows 盘符路径（`file:///C:/...`）。
 pub fn local_torrent_path(url: &str) -> Option<PathBuf> {
-    let rest = url.strip_prefix("file://")?;
-    let (authority, raw_path) = if let Some(after) = rest.strip_prefix('/') {
-        if let Some(path) = after.strip_prefix("localhost/") {
-            ("", format!("/{path}"))
-        } else {
-            ("", format!("/{after}"))
-        }
-    } else {
-        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        (authority, format!("/{path}"))
-    };
-    if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
-        // 与上游非 Windows 行为一致：远程主机 file URL 不视作本地文件。
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "file" {
         return None;
     }
-    let decoded = percent_decode(&raw_path);
-    let path = PathBuf::from(decoded);
+    let path = parsed.to_file_path().ok()?;
     if !path.is_file() {
         return None;
     }
@@ -295,25 +284,6 @@ pub fn local_torrent_path(url: &str) -> Option<PathBuf> {
         return None;
     }
     Some(path)
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
-            if let Some(value) = hex.and_then(|value| u8::from_str_radix(value, 16).ok()) {
-                out.push(value);
-                index += 3;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn url_scheme(url: &str) -> String {
@@ -1149,7 +1119,8 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("sample.torrent");
         std::fs::write(&path, sample_torrent_bytes()).unwrap();
-        let local = TaskOptions::new(format!("file://{}", path.display()));
+        let local_url = url::Url::from_file_path(&path).unwrap().to_string();
+        let local = TaskOptions::new(local_url);
         assert!(parser.match_options(&local));
         let task = parser.parse(&local).unwrap();
         assert_eq!(task.name, "hello.bin");
