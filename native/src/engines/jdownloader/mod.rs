@@ -31,6 +31,7 @@ pub mod download;
 pub mod download_executor;
 pub mod download_link_downloadable;
 pub mod download_link_storable;
+pub mod download_session;
 pub mod extraction_status;
 pub mod ffmpeg;
 pub mod ffmpeg_install;
@@ -334,6 +335,10 @@ pub use chunk_worker::{
 
 pub use multi_chunk::{run_multi_chunk, MultiChunkConfig, MultiChunkOutcome};
 
+pub use download_session::{
+    CaptchaMode, DownloadSession, FilePackageHandle, IfFileExistsAction, SessionController,
+    SessionNode, SessionState, StopMark, StopMarkEntry, StopMarkLinkState, StopMarkToggle,
+};
 pub use proxy::{
     classify_reqwest_proxy_error, BanKind, ConnectionBan, FilterList, FilterType, HttpProxy,
     NoProxySelector, ProxyController, ProxyData, ProxyEvent, ProxyEventType, ProxyFailureKind,
