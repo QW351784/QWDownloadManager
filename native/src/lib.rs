@@ -461,6 +461,21 @@ impl Engine {
             category = resolved_category;
             resolved_dir = target_dir;
         }
+        // IDM 兼容层：默认目录、分类子目录（Video/Compressed/...）与分类标签。
+        if engine == "idm" {
+            let config = engines::idm::current_idm_config();
+            if dir.trim().is_empty() && !config.default_folder.trim().is_empty() {
+                resolved_dir = config.default_folder.trim().to_string();
+            }
+            if config.categories_enabled {
+                category = config
+                    .category_for_name(name)
+                    .map(|cat| cat.id.clone())
+                    .unwrap_or_else(|| "other".into());
+                let (_, target_dir) = config.category_folder(name, &resolved_dir);
+                resolved_dir = target_dir;
+            }
+        }
         // Ghost 遵循上游 TaskStore.add 的 nameConflict：已存在同名文件/目录或
         // 被未完成任务占用时，按 keepBoth 生成 `stem(1)ext`；overwrite 仅在
         // 不占用未完成任务时尝试删除旧文件后复用原名。
@@ -500,6 +515,40 @@ impl Engine {
                 PathBuf::from(&resolved_dir).join(&resolved).display()
             ));
             resolved
+        } else if engine == "idm" && engines::idm::current_idm_config().unique_filename {
+            let reserved: Vec<PathBuf> = {
+                let map = self.tasks.lock().unwrap();
+                map.values()
+                    .filter(|t| t.status.load(Ordering::Relaxed) != 3)
+                    .map(|t| PathBuf::from(&t.dir).join(t.output_name()))
+                    .collect()
+            };
+            let dir_path = PathBuf::from(&resolved_dir);
+            if !dir_path.join(name).exists()
+                && !reserved.iter().any(|path| path == &dir_path.join(name))
+            {
+                name.to_string()
+            } else {
+                let path_obj = std::path::Path::new(name);
+                let stem = path_obj
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| name.to_string());
+                let ext = path_obj
+                    .extension()
+                    .map(|s| format!(".{}", s.to_string_lossy()))
+                    .unwrap_or_default();
+                let mut candidate = name.to_string();
+                for index in 1..10_000 {
+                    let test = format!("{stem} ({index}){ext}");
+                    let full = dir_path.join(&test);
+                    if !full.exists() && !reserved.iter().any(|path| path == &full) {
+                        candidate = test;
+                        break;
+                    }
+                }
+                candidate
+            }
         } else {
             name.to_string()
         };
@@ -4876,6 +4925,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         run_risuko_media_task(eng, t);
         return;
     }
+    if t.engine == "idm" && t.kind != "video" {
+        engines::idm::executor::run_idm_task(eng, t);
+        return;
+    }
     if t.kind == "video" {
         run_video(eng, t);
         return;
@@ -5225,6 +5278,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_yt_dlp_config.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_yt_dlp_config.json"));
             engines::ghost::set_yt_dlp_config_store_path(yt_dlp_config_path);
+            let idm_config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("idm_config.json"))
+                .unwrap_or_else(|| PathBuf::from("idm_config.json"));
+            engines::idm::set_idm_config_store_path(idm_config_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -7070,6 +7128,684 @@ fn urldecode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+
+// ---------------- IDM 兼容层（M）FFI ----------------
+
+static IDM_CLIPBOARD_MONITOR: OnceLock<Mutex<engines::idm::ClipboardMonitor>> = OnceLock::new();
+
+fn idm_clipboard_slot() -> &'static Mutex<engines::idm::ClipboardMonitor> {
+    IDM_CLIPBOARD_MONITOR.get_or_init(|| Mutex::new(engines::idm::ClipboardMonitor::new()))
+}
+
+fn idm_default_dir(e: &Engine) -> String {
+    let config = engines::idm::current_idm_config();
+    if config.default_folder.trim().is_empty() {
+        e.dir.clone()
+    } else {
+        config.default_folder.trim().to_string()
+    }
+}
+
+fn idm_queue_id_by_name(e: &Arc<Engine>, name: &str) -> Option<i64> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let queues = e.queues.lock().unwrap_or_else(|err| err.into_inner());
+    queues
+        .get_all()
+        .iter()
+        .find(|runtime| runtime.queue.model.name.eq_ignore_ascii_case(name))
+        .map(|runtime| runtime.queue.model.id)
+}
+
+fn idm_ensure_queue(e: &Arc<Engine>, name: &str) -> Result<i64, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("队列名称不能为空".into());
+    }
+    if let Some(id) = idm_queue_id_by_name(e, trimmed) {
+        return Ok(id);
+    }
+    e.add_queue(trimmed)
+}
+
+/// 添加一个 IDM 兼容任务（浏览器/CLI/EF2/剪贴板/手动共用）。
+fn idm_add_spec(
+    e: &Arc<Engine>,
+    spec: &engines::idm::IdmTaskSpec,
+    default_dir: &str,
+    conns: Option<u16>,
+    start: bool,
+    force_queue: Option<i64>,
+) -> Value {
+    let config = engines::idm::current_idm_config();
+    let mut spec = spec.clone().normalized();
+    if !spec.is_valid() {
+        return json!({"ok": false, "error": "不支持的下载链接协议"});
+    }
+    let mut dir = spec.directory.clone();
+    if dir.trim().is_empty() {
+        dir = default_dir.trim().to_string();
+    }
+    let mut name = spec.filename.clone();
+    if name.trim().is_empty() {
+        name = sanitize_name(&spec.url);
+    }
+    if name.trim().is_empty() {
+        name = "download".into();
+    }
+    // 选项里保存解析后的基准目录与文件名，导出 .ef2 再导入时不会叠分类子目录。
+    spec.directory = dir.clone();
+    spec.filename = name.clone();
+    let effective_conns = conns
+        .unwrap_or(config.max_connections)
+        .clamp(1, config.max_connections.max(1));
+    let options = spec.options_json();
+    let queue_id = match force_queue {
+        Some(id) => Some(id),
+        None if !spec.queue.is_empty() => match idm_ensure_queue(e, &spec.queue) {
+            Ok(id) => Some(id),
+            Err(error) => return json!({"ok": false, "error": error}),
+        },
+        None => None,
+    };
+    let added = match queue_id {
+        Some(queue_id) => e.add_queued(
+            &spec.url,
+            &dir,
+            &name,
+            effective_conns,
+            "http",
+            "idm",
+            queue_id,
+        ),
+        None => Ok(e.add(&spec.url, &dir, &name, effective_conns, "http", "idm")),
+    };
+    let id = match added {
+        Ok(id) => id,
+        Err(error) => return json!({"ok": false, "error": error}),
+    };
+    e.set_task_options(id, &options);
+    if queue_id.is_none() && start {
+        e.start(id);
+    }
+    if let Some(queue_id) = queue_id {
+        if start && config.queue_scheduler_enabled {
+            let _ = e.queue_start(queue_id);
+        } else if start {
+            e.start(id);
+        }
+    }
+    json!({
+        "ok": true,
+        "id": id,
+        "engine": "idm",
+        "url": spec.url,
+        "name": name,
+        "dir": dir,
+        "conns": effective_conns,
+        "queueId": queue_id,
+        "started": start && (queue_id.is_none() || config.queue_scheduler_enabled),
+    })
+}
+
+fn idm_fetch_html(url: &str) -> Option<String> {
+    let config = engines::idm::current_idm_config();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(6))
+        .user_agent(config.user_agent)
+        .build()
+        .ok()?;
+    let response = client
+        .get(url)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Encoding", "identity")
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    response.take(4 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).to_string())
+}
+
+fn idm_add_specs(
+    e: &Arc<Engine>,
+    specs: &[engines::idm::IdmTaskSpec],
+    default_dir: &str,
+    conns: Option<u16>,
+    start: bool,
+) -> (Vec<Value>, Vec<i64>) {
+    let mut results = Vec::new();
+    let mut ids = Vec::new();
+    for spec in specs {
+        let value = idm_add_spec(e, spec, default_dir, conns, start, None);
+        if let Some(id) = value.get("id").and_then(Value::as_i64) {
+            ids.push(id);
+        }
+        results.push(value);
+    }
+    (results, ids)
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_config_get() -> *mut c_char {
+    let config = engines::idm::current_idm_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::idm::parse_idm_config_json(&text) {
+        Ok(config) => match engines::idm::update_idm_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_compat_info() -> *mut c_char {
+    let config = engines::idm::current_idm_config();
+    to_c(
+        json!({
+            "success": true,
+            "version": engines::idm::IDM_COMPAT_VERSION,
+            "nativeHostName": config.native_host_name,
+            "capabilities": [
+                "ef2", "cli", "browser", "nativeMessaging", "siteGrabber",
+                "clipboard", "categories", "queues", "multiConnection", "resume"
+            ],
+        })
+        .to_string(),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_add_task(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    kind: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let raw_options = cstr(options_json);
+    let mut spec = engines::idm::parse_idm_task_options(&raw_options).unwrap_or_default();
+    let url_text = cstr(url);
+    if !url_text.trim().is_empty() {
+        spec.url = url_text;
+    }
+    let dir_text = cstr(dir);
+    if !dir_text.trim().is_empty() {
+        spec.directory = dir_text;
+    }
+    let name_text = cstr(name);
+    if !name_text.trim().is_empty() {
+        spec.filename = name_text;
+    }
+    let _kind = cstr(kind);
+    let default_dir = idm_default_dir(&e);
+    let conns = if conns > 0 { Some(conns as u16) } else { None };
+    let result = idm_add_spec(&e, &spec, &default_dir, conns, true, None);
+    to_c(result.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_add_task_queued(
+    url: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    kind: *const c_char,
+    options_json: *const c_char,
+    queue_id: i64,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let raw_options = cstr(options_json);
+    let mut spec = engines::idm::parse_idm_task_options(&raw_options).unwrap_or_default();
+    let url_text = cstr(url);
+    if !url_text.trim().is_empty() {
+        spec.url = url_text;
+    }
+    let dir_text = cstr(dir);
+    if !dir_text.trim().is_empty() {
+        spec.directory = dir_text;
+    }
+    let name_text = cstr(name);
+    if !name_text.trim().is_empty() {
+        spec.filename = name_text;
+    }
+    let _kind = cstr(kind);
+    let default_dir = idm_default_dir(&e);
+    let conns = if conns > 0 { Some(conns as u16) } else { None };
+    let result = idm_add_spec(&e, &spec, &default_dir, conns, false, Some(queue_id));
+    to_c(result.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_cli_preview(command: *const c_char) -> *mut c_char {
+    let command = cstr(command);
+    match engines::idm::parse_idm_command_line_string(&command) {
+        Ok(parsed) => to_c(json!({"ok": true, "command": parsed.to_value()}).to_string()),
+        Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_cli(command: *const c_char) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let command = cstr(command);
+    let parsed = match engines::idm::parse_idm_command_line_string(&command) {
+        Ok(parsed) => parsed,
+        Err(error) => return to_c(json!({"ok": false, "error": error}).to_string()),
+    };
+    let default_dir = idm_default_dir(&e);
+    let start = !parsed.add_only;
+    let result = idm_add_spec(
+        &e,
+        &parsed.spec,
+        &default_dir,
+        None,
+        start,
+        None,
+    );
+    let mut response = result;
+    if let Some(object) = response.as_object_mut() {
+        object.insert("silent".into(), Value::Bool(parsed.silent));
+        object.insert("addOnly".into(), Value::Bool(parsed.add_only));
+        object.insert("scheduler".into(), Value::Bool(parsed.scheduler));
+        object.insert("startQueue".into(), Value::Bool(parsed.start_queue));
+        if parsed.start_queue {
+            if let Some(queue_name) = object
+                .get("queueId")
+                .and_then(Value::as_i64)
+                .and_then(|queue_id| e.queue_start(queue_id).ok())
+                .map(|_| true)
+            {
+                object.insert("queueStarted".into(), Value::Bool(queue_name));
+            }
+        }
+    }
+    to_c(response.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_browser_message(raw: *const c_char) -> *mut c_char {
+    let raw_text = cstr(raw);
+    let config = engines::idm::current_idm_config();
+    let e = engine();
+    let default_dir = match &e {
+        Some(e) => idm_default_dir(e),
+        None => config.default_folder.clone(),
+    };
+    let mut response = engines::idm::handle_browser_message(
+        &raw_text,
+        &config,
+        &default_dir,
+        idm_fetch_html,
+    );
+    if let Some(e) = e {
+        if response.get("ok").and_then(Value::as_bool) == Some(true) {
+            if let Some(tasks_value) = response.get("tasks").cloned() {
+                if let Ok(specs) = serde_json::from_value::<Vec<engines::idm::IdmTaskSpec>>(tasks_value) {
+                    let (added, ids) = idm_add_specs(&e, &specs, &default_dir, None, true);
+                    if let Some(object) = response.as_object_mut() {
+                        object.insert("added".into(), Value::Array(added));
+                        object.insert("taskIds".into(), json!(ids));
+                    }
+                }
+            }
+        }
+    }
+    to_c(response.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_browser_parse(raw: *const c_char) -> *mut c_char {
+    let raw_text = cstr(raw);
+    let config = engines::idm::current_idm_config();
+    let default_dir = match engine() {
+        Some(e) => idm_default_dir(&e),
+        None => config.default_folder.clone(),
+    };
+    match engines::idm::parse_browser_request(&raw_text) {
+        Ok(request) => {
+            let outcome = engines::idm::handle_browser_request(&request, &config, &default_dir);
+            let value = match outcome {
+                engines::idm::BrowserOutcome::Pong(v)
+                | engines::idm::BrowserOutcome::Config(v) => v,
+                engines::idm::BrowserOutcome::Tasks(tasks) => {
+                    json!({"ok": true, "action": request.normalized_action(), "tasks": tasks})
+                }
+                engines::idm::BrowserOutcome::PageLinks { title, links, media_only } => {
+                    json!({"ok": true, "title": title, "links": links, "mediaOnly": media_only})
+                }
+                engines::idm::BrowserOutcome::NeedPageFetch { url, media_only } => {
+                    json!({"ok": true, "needPageFetch": true, "url": url, "mediaOnly": media_only})
+                }
+                engines::idm::BrowserOutcome::Ignored { reason } => {
+                    json!({"ok": false, "ignored": true, "error": reason})
+                }
+            };
+            to_c(value.to_string())
+        }
+        Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_page_links(url: *const c_char, media_only: c_int) -> *mut c_char {
+    let url_text = cstr(url);
+    if url_text.trim().is_empty() || url::Url::parse(url_text.trim()).is_err() {
+        return to_c(json!({"ok": false, "error": "页面地址无效"}).to_string());
+    }
+    let config = engines::idm::current_idm_config();
+    let Some(html) = idm_fetch_html(url_text.trim()) else {
+        return to_c(json!({"ok": false, "error": "页面抓取失败"}).to_string());
+    };
+    let request = engines::idm::BrowserRequest {
+        action: if media_only != 0 { "media".into() } else { "grabPage".into() },
+        page_url: url_text.trim().to_string(),
+        ..Default::default()
+    };
+    let mut outcome = engines::idm::complete_page_request(&request, &config, &html, media_only != 0);
+    if let engines::idm::BrowserOutcome::PageLinks { ref mut links, media_only: ref mut only, .. } = outcome {
+        if config.browser_skip_html {
+            *links = engines::idm::browser::filter_page_links(std::mem::take(links), true);
+        }
+        let _ = only;
+    }
+    let value = match outcome {
+        engines::idm::BrowserOutcome::PageLinks { title, links, media_only } => {
+            json!({"ok": true, "url": url_text.trim(), "title": title, "mediaOnly": media_only, "count": links.len(), "links": links})
+        }
+        engines::idm::BrowserOutcome::Ignored { reason } => {
+            json!({"ok": false, "ignored": true, "error": reason})
+        }
+        _ => json!({"ok": false, "error": "页面处理失败"}),
+    };
+    to_c(value.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_clipboard_scan(text: *const c_char, add_tasks: c_int) -> *mut c_char {
+    let text = cstr(text);
+    let config = engines::idm::current_idm_config();
+    if !config.clipboard_monitor {
+        return to_c(json!({"success": true, "disabled": true, "links": [], "added": []}).to_string());
+    }
+    let links = {
+        let mut monitor = idm_clipboard_slot().lock().unwrap_or_else(|e| e.into_inner());
+        monitor.poll(
+            &text,
+            config.clipboard_unwrap_links,
+            config.clipboard_batch_pattern,
+        )
+    };
+    let should_add = add_tasks != 0 || config.clipboard_auto_add;
+    let mut added = Vec::new();
+    let mut ids = Vec::new();
+    if should_add {
+        if let Some(e) = engine() {
+            let default_dir = idm_default_dir(&e);
+            let mut specs = Vec::new();
+            for link in &links {
+                let mut spec = engines::idm::IdmTaskSpec::new(link.clone(), sanitize_name(link));
+                spec.source = "clipboard".into();
+                specs.push(spec);
+            }
+            let (results, added_ids) = idm_add_specs(&e, &specs, &default_dir, None, true);
+            added = results;
+            ids = added_ids;
+        }
+    }
+    to_c(
+        json!({
+            "success": true,
+            "links": links,
+            "added": added,
+            "taskIds": ids,
+            "autoAdd": should_add,
+        })
+        .to_string(),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_clipboard_reset() -> *mut c_char {
+    if let Ok(mut monitor) = idm_clipboard_slot().lock() {
+        monitor.reset();
+    }
+    to_c(json!({"success": true}).to_string())
+}
+
+fn idm_import_ef2_package(
+    e: &Arc<Engine>,
+    package: &engines::idm::Ef2Package,
+    dir: &str,
+    auto_start: bool,
+) -> Value {
+    let default_dir = if dir.trim().is_empty() {
+        idm_default_dir(e)
+    } else {
+        dir.trim().to_string()
+    };
+    let mut specs = Vec::new();
+    for item in &package.items {
+        let item = item.clone().normalized();
+        if !item.is_valid() {
+            continue;
+        }
+        let mut spec = engines::idm::IdmTaskSpec::from_ef2_item(&item, "ef2");
+        if spec.directory.is_empty() {
+            spec.directory = default_dir.clone();
+        }
+        specs.push(spec);
+    }
+    let (results, ids) = idm_add_specs(e, &specs, &default_dir, None, auto_start);
+    json!({
+        "ok": true,
+        "count": ids.len(),
+        "skipped": package.items.len().saturating_sub(ids.len()),
+        "tasks": results,
+        "taskIds": ids,
+        "autoStart": auto_start,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_ef2_parse(data: *const c_char) -> *mut c_char {
+    let text = cstr(data);
+    match engines::idm::parse_ef2_text(&text) {
+        Ok(package) => to_c(json!({"ok": true, "package": package}).to_string()),
+        Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_ef2_import(
+    data: *const c_char,
+    dir: *const c_char,
+    auto_start: c_int,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let text = cstr(data);
+    let package = match engines::idm::parse_ef2_text(&text) {
+        Ok(package) => package,
+        Err(error) => return to_c(json!({"ok": false, "error": error}).to_string()),
+    };
+    let dir_text = cstr(dir);
+    let result = idm_import_ef2_package(&e, &package, &dir_text, auto_start != 0);
+    to_c(result.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_ef2_import_file(
+    path: *const c_char,
+    dir: *const c_char,
+    auto_start: c_int,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let path_text = cstr(path);
+    let path = std::path::Path::new(path_text.trim());
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => return to_c(json!({"ok": false, "error": format!("读取 ef2 文件失败：{error}")}).to_string()),
+    };
+    let package = match engines::idm::parse_ef2_bytes(&bytes) {
+        Ok(package) => package,
+        Err(error) => return to_c(json!({"ok": false, "error": error}).to_string()),
+    };
+    let dir_text = cstr(dir);
+    let result = idm_import_ef2_package(&e, &package, &dir_text, auto_start != 0);
+    to_c(result.to_string())
+}
+
+fn idm_parse_task_ids(e: &Arc<Engine>, ids_json: &str) -> Result<Vec<i64>, String> {
+    let trimmed = ids_json.trim();
+    if trimmed.is_empty() {
+        let tasks = e.tasks.lock().unwrap();
+        let mut ids: Vec<i64> = tasks.values().map(|t| t.id).collect();
+        ids.sort_unstable();
+        return Ok(ids);
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(array) = value.as_array() {
+            return Ok(array.iter().filter_map(Value::as_i64).collect());
+        }
+        if let Some(id) = value.as_i64() {
+            return Ok(vec![id]);
+        }
+    }
+    let mut ids = Vec::new();
+    for part in trimmed.split(',') {
+        if let Ok(id) = part.trim().parse::<i64>() {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        Err("任务 id 列表格式错误".into())
+    } else {
+        Ok(ids)
+    }
+}
+
+fn idm_task_to_ef2(t: &Task) -> engines::idm::Ef2Item {
+    let options_text = t.options.lock().map(|value| value.clone()).unwrap_or_default();
+    let spec = engines::idm::parse_idm_task_options(&options_text).unwrap_or_default();
+    let status = match t.status.load(Ordering::Relaxed) {
+        0 => "Queued",
+        1 => "Downloading",
+        2 => "Paused",
+        3 => "Complete",
+        4 => "Error",
+        5 => "Stopped",
+        _ => "",
+    };
+    engines::idm::Ef2Item {
+        url: t.url.clone(),
+        filename: t.output_name(),
+        referrer: spec.referrer,
+        cookies: spec.cookies,
+        headers: spec.headers,
+        // 导出原始基准目录，重新导入时由 Engine::add 再次按分类生成子目录，避免 Video/Video 叠层。
+        directory: if spec.directory.is_empty() { t.dir.clone() } else { spec.directory.clone() },
+        category: if spec.category.is_empty() { t.category.clone() } else { spec.category },
+        queue: spec.queue,
+        username: spec.username,
+        password: spec.password,
+        comment: spec.description.clone(),
+        description: spec.description,
+        size: t.total.load(Ordering::Relaxed),
+        status: status.into(),
+        added_at: t.created,
+    }
+}
+
+fn idm_build_export(e: &Arc<Engine>, ids_json: &str) -> Result<engines::idm::Ef2Package, String> {
+    let ids = idm_parse_task_ids(e, ids_json)?;
+    let tasks = e.tasks.lock().unwrap();
+    let mut items = Vec::new();
+    for id in ids {
+        if let Some(task) = tasks.get(&id) {
+            items.push(idm_task_to_ef2(task));
+        }
+    }
+    drop(tasks);
+    Ok(engines::idm::Ef2Package::new(items))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_ef2_export(ids_json: *const c_char) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let ids_text = cstr(ids_json);
+    match idm_build_export(&e, &ids_text) {
+        Ok(package) => {
+            let text = engines::idm::write_ef2_text(&package);
+            to_c(json!({"ok": true, "count": package.items.len(), "text": text}).to_string())
+        }
+        Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_idm_ef2_export_file(
+    path: *const c_char,
+    ids_json: *const c_char,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let path_text = cstr(path);
+    if path_text.trim().is_empty() {
+        return to_c(json!({"ok": false, "error": "导出路径不能为空"}).to_string());
+    }
+    let ids_text = cstr(ids_json);
+    match idm_build_export(&e, &ids_text) {
+        Ok(package) => {
+            let bytes = engines::idm::write_ef2_bytes(&package);
+            match std::fs::write(path_text.trim(), bytes) {
+                Ok(_) => to_c(
+                    json!({"ok": true, "count": package.items.len(), "path": path_text.trim()}).to_string(),
+                ),
+                Err(error) => to_c(json!({"ok": false, "error": format!("写入 ef2 文件失败：{error}")}).to_string()),
+            }
+        }
+        Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -10675,4 +11411,68 @@ mod tests {
         assert!(!error.contains("不支持该链接"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn idm_compat_helpers_add_export_import_and_parse() {
+        let dir = std::env::temp_dir().join(format!("qwget-idm-ffi-{}-{}", std::process::id(), now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::open(
+            dir.join("tasks.db").to_str().unwrap(),
+            dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let base = dir.to_string_lossy().to_string();
+        let mut spec = engines::idm::IdmTaskSpec::new("https://example.com/movie.mp4", "movie.mp4");
+        spec.cookies = "SID=1".into();
+        spec.queue = "IDM Main".into();
+        let added = idm_add_spec(&engine, &spec, &base, Some(4), false, None);
+        assert_eq!(added["ok"], true, "{added}");
+        let id = added["id"].as_i64().unwrap();
+        let task = engine.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(task.engine, "idm");
+        assert!(task.dir.replace('\\', "/").ends_with("/Video"), "{}", task.dir);
+        assert_eq!(task.category, "video");
+        let queue_id = added["queueId"].as_i64().unwrap();
+        assert!(engine.queues.lock().unwrap().get_queue(queue_id).is_ok());
+        let options = task.options.lock().unwrap().clone();
+        assert!(options.contains("SID=1"), "{options}");
+
+        let package = idm_build_export(&engine, &id.to_string()).unwrap();
+        assert_eq!(package.items.len(), 1);
+        assert_eq!(package.items[0].filename, "movie.mp4");
+        assert_eq!(package.items[0].cookies, "SID=1");
+        let text = engines::idm::write_ef2_text(&package);
+        let reparsed = engines::idm::parse_ef2_text(&text).unwrap();
+        assert_eq!(reparsed.items.len(), 1);
+        assert_eq!(reparsed.items[0].url, "https://example.com/movie.mp4");
+
+        let imported = idm_import_ef2_package(&engine, &reparsed, &base, false);
+        assert_eq!(imported["ok"], true, "{imported}");
+        assert_eq!(imported["count"], 1);
+        let imported_id = imported["taskIds"][0].as_i64().unwrap();
+        let imported_task = engine.tasks.lock().unwrap().get(&imported_id).cloned().unwrap();
+        assert_eq!(imported_task.engine, "idm");
+        assert!(imported_task.name.starts_with("movie"));
+        // 同名冲突生成 (1)，不覆盖已有任务/文件。
+        assert_ne!(imported_task.name, "movie.mp4");
+
+        let cli = engines::idm::parse_idm_command_line_string(
+            r#"IDMan.exe /d "https://example.com/a.zip" /p "D:\Downloads" /f "a.zip" /q /a /header "X-Test: 1""#,
+        )
+        .unwrap();
+        assert_eq!(cli.spec.filename, "a.zip");
+        assert_eq!(cli.spec.headers.get("X-Test").map(String::as_str), Some("1"));
+        let browser = engines::idm::parse_browser_request(
+            r#"{"action":"batch","links":["https://example.com/b.zip"],"pageUrl":"https://example.com/"}"#,
+        )
+        .unwrap();
+        let outcome = engines::idm::handle_browser_request(
+            &browser,
+            &engines::idm::current_idm_config(),
+            &base,
+        );
+        assert!(matches!(outcome, engines::idm::BrowserOutcome::Tasks(tasks) if tasks.len() == 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

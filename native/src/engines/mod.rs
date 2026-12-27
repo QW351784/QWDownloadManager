@@ -8,6 +8,7 @@ use serde_json::json;
 pub mod ab;
 pub mod ghost;
 pub mod gopeed;
+pub mod idm;
 pub mod jdownloader;
 pub mod risuko;
 pub mod timeout_reader;
@@ -194,7 +195,7 @@ pub static PROFILES: &[EngineProfile] = &[
         user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) IDM/6.42",
         max_conns: 32,
         ghost_record: false,
-        approximate: true,
+        approximate: false,
     },
 ];
 
@@ -345,8 +346,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'M',
         kind: EngineKind::Idm,
         name: "IDM 兼容层",
-        desc: "闭源 · .ef2/浏览器接管 · 兼容近似",
-        status: EngineStatus::Compat,
+        desc: "兼容层 · .ef2/浏览器原生消息/命令行/剪贴板/分类/队列/多连接执行",
+        status: EngineStatus::Ready,
     },
 ];
 

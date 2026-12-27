@@ -43,6 +43,12 @@ typedef _XdmAddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<
 typedef _XdmAddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>);
 typedef _XdmAddQueuedC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>, Int64);
 typedef _XdmAddQueuedD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int);
+typedef _StrIntC = Pointer<Utf8> Function(Pointer<Utf8>, Int32);
+typedef _StrIntD = Pointer<Utf8> Function(Pointer<Utf8>, int);
+typedef _Str2IntC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Int32);
+typedef _Str2IntD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, int);
+typedef _Str3IntC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32);
+typedef _Str3IntD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int);
 typedef _RegionC = Int32 Function(Int32);
 typedef _RegionD = int Function(int);
 typedef _RegionClearC = Int32 Function();
@@ -284,6 +290,23 @@ class QwBridge {
   _StrD? _xdmInspectPoll;
   _XdmAddD? _xdmAddTask;
   _XdmAddQueuedD? _xdmAddTaskQueued;
+  _StrD? _idmConfigGet;
+  _Str1D? _idmConfigSet;
+  _StrD? _idmCompatInfo;
+  _XdmAddD? _idmAddTask;
+  _XdmAddQueuedD? _idmAddTaskQueued;
+  _Str1D? _idmCliPreview;
+  _Str1D? _idmCli;
+  _Str1D? _idmBrowserMessage;
+  _Str1D? _idmBrowserParse;
+  _StrIntD? _idmPageLinks;
+  _StrIntD? _idmClipboardScan;
+  _StrD? _idmClipboardReset;
+  _Str1D? _idmEf2Parse;
+  _Str3IntD? _idmEf2Import;
+  _Str2IntD? _idmEf2ImportFile;
+  _Str1D? _idmEf2Export;
+  _Str2D? _idmEf2ExportFile;
 
   void _bind(DynamicLibrary lib) {
     _init = lib.lookupFunction<_InitC, _InitD>('qw_init');
@@ -368,6 +391,23 @@ class QwBridge {
     _xdmInspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_xdm_stream_inspect_poll');
     _xdmAddTask = lib.lookupFunction<_XdmAddC, _XdmAddD>('qw_add_xdm_task');
     _xdmAddTaskQueued = lib.lookupFunction<_XdmAddQueuedC, _XdmAddQueuedD>('qw_add_xdm_task_queued');
+    _idmConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_idm_config_get');
+    _idmConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_config_set');
+    _idmCompatInfo = lib.lookupFunction<_StrC, _StrD>('qw_idm_compat_info');
+    _idmAddTask = lib.lookupFunction<_XdmAddC, _XdmAddD>('qw_idm_add_task');
+    _idmAddTaskQueued = lib.lookupFunction<_XdmAddQueuedC, _XdmAddQueuedD>('qw_idm_add_task_queued');
+    _idmCliPreview = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_cli_preview');
+    _idmCli = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_cli');
+    _idmBrowserMessage = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_browser_message');
+    _idmBrowserParse = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_browser_parse');
+    _idmPageLinks = lib.lookupFunction<_StrIntC, _StrIntD>('qw_idm_page_links');
+    _idmClipboardScan = lib.lookupFunction<_StrIntC, _StrIntD>('qw_idm_clipboard_scan');
+    _idmClipboardReset = lib.lookupFunction<_StrC, _StrD>('qw_idm_clipboard_reset');
+    _idmEf2Parse = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_ef2_parse');
+    _idmEf2Import = lib.lookupFunction<_Str3IntC, _Str3IntD>('qw_idm_ef2_import');
+    _idmEf2ImportFile = lib.lookupFunction<_Str2IntC, _Str2IntD>('qw_idm_ef2_import_file');
+    _idmEf2Export = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_ef2_export');
+    _idmEf2ExportFile = lib.lookupFunction<_Str2C, _Str2D>('qw_idm_ef2_export_file');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -921,6 +961,166 @@ class QwBridge {
       malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k); malloc.free(o);
     }
     return {'ok': false, 'error': '调用失败'};
+  }
+
+  Map<String, dynamic> idmConfigGet() =>
+      open() && _idmConfigGet != null ? _json(_idmConfigGet!()) : {'success': false};
+
+  Map<String, dynamic> idmConfigSet(Map<String, dynamic> config) {
+    if (!open() || _idmConfigSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_idmConfigSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> idmCompatInfo() =>
+      open() && _idmCompatInfo != null ? _json(_idmCompatInfo!()) : {'success': false};
+
+  Map<String, dynamic> addIdmTask({
+    required String url,
+    required String dir,
+    required String name,
+    required int conns,
+    required String kind,
+    Map<String, dynamic>? options,
+    int? queueId,
+  }) {
+    if (!open() || _idmAddTask == null) return {'ok': false, 'error': '未初始化'};
+    final u = url.toNativeUtf8();
+    final d = dir.toNativeUtf8();
+    final n = name.toNativeUtf8();
+    final k = kind.toNativeUtf8();
+    final o = jsonEncode(options ?? const <String, dynamic>{}).toNativeUtf8();
+    try {
+      final raw = queueId != null && _idmAddTaskQueued != null
+          ? _take(_idmAddTaskQueued!(u, d, n, conns, k, o, queueId))
+          : _take(_idmAddTask!(u, d, n, conns, k, o));
+      final j = jsonDecode(raw);
+      if (j is Map<String, dynamic>) return j;
+    } catch (_) {}
+    finally {
+      malloc.free(u); malloc.free(d); malloc.free(n); malloc.free(k); malloc.free(o);
+    }
+    return {'ok': false, 'error': '调用失败'};
+  }
+
+  Map<String, dynamic> idmCliPreview(String command) {
+    if (!open() || _idmCliPreview == null) return {'ok': false, 'error': '未初始化'};
+    final c = command.toNativeUtf8();
+    try {
+      return _json(_idmCliPreview!(c));
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  Map<String, dynamic> idmCli(String command) {
+    if (!open() || _idmCli == null) return {'ok': false, 'error': '未初始化'};
+    final c = command.toNativeUtf8();
+    try {
+      return _json(_idmCli!(c));
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  Map<String, dynamic> idmBrowserMessage(String rawJson) {
+    if (!open() || _idmBrowserMessage == null) return {'ok': false, 'error': '未初始化'};
+    final r = rawJson.toNativeUtf8();
+    try {
+      return _json(_idmBrowserMessage!(r));
+    } finally {
+      malloc.free(r);
+    }
+  }
+
+  Map<String, dynamic> idmBrowserParse(String rawJson) {
+    if (!open() || _idmBrowserParse == null) return {'ok': false, 'error': '未初始化'};
+    final r = rawJson.toNativeUtf8();
+    try {
+      return _json(_idmBrowserParse!(r));
+    } finally {
+      malloc.free(r);
+    }
+  }
+
+  Map<String, dynamic> idmPageLinks(String url, {bool mediaOnly = false}) {
+    if (!open() || _idmPageLinks == null) return {'ok': false, 'error': '未初始化'};
+    final u = url.toNativeUtf8();
+    try {
+      return _json(_idmPageLinks!(u, mediaOnly ? 1 : 0));
+    } finally {
+      malloc.free(u);
+    }
+  }
+
+  Map<String, dynamic> idmClipboardScan(String text, {bool addTasks = false}) {
+    if (!open() || _idmClipboardScan == null) return {'success': false};
+    final t = text.toNativeUtf8();
+    try {
+      return _json(_idmClipboardScan!(t, addTasks ? 1 : 0));
+    } finally {
+      malloc.free(t);
+    }
+  }
+
+  Map<String, dynamic> idmClipboardReset() =>
+      open() && _idmClipboardReset != null ? _json(_idmClipboardReset!()) : {'success': false};
+
+  Map<String, dynamic> idmEf2Parse(String text) {
+    if (!open() || _idmEf2Parse == null) return {'ok': false, 'error': '未初始化'};
+    final t = text.toNativeUtf8();
+    try {
+      return _json(_idmEf2Parse!(t));
+    } finally {
+      malloc.free(t);
+    }
+  }
+
+  Map<String, dynamic> idmEf2Import(String text, {String dir = '', bool autoStart = true}) {
+    if (!open() || _idmEf2Import == null) return {'ok': false, 'error': '未初始化'};
+    final t = text.toNativeUtf8();
+    final d = dir.toNativeUtf8();
+    try {
+      return _json(_idmEf2Import!(t, d, autoStart ? 1 : 0));
+    } finally {
+      malloc.free(t); malloc.free(d);
+    }
+  }
+
+  Map<String, dynamic> idmEf2ImportFile(String path, {String dir = '', bool autoStart = true}) {
+    if (!open() || _idmEf2ImportFile == null) return {'ok': false, 'error': '未初始化'};
+    final p = path.toNativeUtf8();
+    final d = dir.toNativeUtf8();
+    try {
+      return _json(_idmEf2ImportFile!(p, d, autoStart ? 1 : 0));
+    } finally {
+      malloc.free(p); malloc.free(d);
+    }
+  }
+
+  Map<String, dynamic> idmEf2Export({List<int>? ids}) {
+    if (!open() || _idmEf2Export == null) return {'ok': false, 'error': '未初始化'};
+    final i = (ids == null ? '' : jsonEncode(ids)).toNativeUtf8();
+    try {
+      return _json(_idmEf2Export!(i));
+    } finally {
+      malloc.free(i);
+    }
+  }
+
+  Map<String, dynamic> idmEf2ExportFile(String path, {List<int>? ids}) {
+    if (!open() || _idmEf2ExportFile == null) return {'ok': false, 'error': '未初始化'};
+    final p = path.toNativeUtf8();
+    final i = (ids == null ? '' : jsonEncode(ids)).toNativeUtf8();
+    try {
+      return _json(_idmEf2ExportFile!(p, i));
+    } finally {
+      malloc.free(p); malloc.free(i);
+    }
   }
 
   List<QueueInfo> queueList() {

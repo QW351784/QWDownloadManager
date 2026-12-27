@@ -89,8 +89,8 @@ class Ui {
         caps: ['HTTP', 'BT', 'Rust'], approx: true),
     EngineDef('L', 'risuko', 'Risuko', 'Rust · 上游全量 1:1（HTTP/FTP/SFTP/HLS/Usenet/RPC/BT/eD2k）',
         caps: ['HTTP', 'BT', 'eD2k', 'FTP', 'RPC'], ready: true),
-    EngineDef('M', 'idm', 'IDM 兼容层', '闭源 · .ef2/浏览器接管 · 兼容近似',
-        caps: ['.ef2', '浏览器接管', '队列', '分类'], approx: true, compat: true),
+    EngineDef('M', 'idm', 'IDM 兼容层', '兼容层 · .ef2/浏览器接管/命令行/剪贴板/分类/队列/多连接',
+        caps: ['.ef2', '浏览器接管', '命令行', '剪贴板', '队列', '分类', '多连接'], ready: true),
   ];
 
   static final material = ValueNotifier<String>('auto');

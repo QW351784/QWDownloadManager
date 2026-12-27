@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/legacy.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -2159,6 +2160,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _Ed2kSection(),
         const SizedBox(height: 12),
+        const _IdmSection(),
+        const SizedBox(height: 12),
         const _HeadersPresetsSection(),
         const SizedBox(height: 12),
         const _IdentityPresetsSection(),
@@ -2205,6 +2208,448 @@ class _SettingsPageState extends State<SettingsPage> {
                     color: dark ? Colors.white54 : Colors.black45)),
           ],
         ),
+      ],
+    );
+  }
+}
+
+class _IdmSection extends StatefulWidget {
+  const _IdmSection();
+  @override
+  State<_IdmSection> createState() => _IdmSectionState();
+}
+
+class _IdmSectionState extends State<_IdmSection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final r = QwBridge.instance.idmConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _save(Map<String, dynamic> next) {
+    final r = QwBridge.instance.idmConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['message']?.toString() ?? '保存 IDM 兼容层配置失败')));
+    }
+  }
+
+  void _toggle(String key, bool value) {
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value;
+    _save(next);
+  }
+
+  Future<void> _editField(String title, String key,
+      {bool numeric = false, int maxLines = 1}) async {
+    final ctrl = TextEditingController(text: _cfg[key]?.toString() ?? '');
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: ctrl,
+            maxLines: maxLines,
+            keyboardType: numeric ? TextInputType.number : TextInputType.text,
+            decoration: const InputDecoration(isDense: true),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (value == null) return;
+    final next = Map<String, dynamic>.from(_cfg);
+    if (numeric) {
+      final parsed = int.tryParse(value);
+      if (parsed == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('请输入整数')));
+        }
+        return;
+      }
+      next[key] = parsed;
+    } else {
+      next[key] = value;
+    }
+    _save(next);
+  }
+
+  Future<void> _showTextDialog(String title, String text) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: SelectableText(text, style: const TextStyle(fontSize: 11.5, height: 1.5)),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: text));
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (mounted) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(const SnackBar(content: Text('已复制到剪贴板')));
+              }
+            },
+            child: const Text('复制'),
+          ),
+          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportAllEf2() async {
+    final r = QwBridge.instance.idmEf2Export();
+    if (!mounted) return;
+    if (r['ok'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['error']?.toString() ?? '导出 .ef2 失败')));
+      return;
+    }
+    final count = r['count'] ?? 0;
+    await _showTextDialog('导出 .ef2（$count 条任务）', r['text']?.toString() ?? '');
+  }
+
+  Future<void> _importEf2Dialog() async {
+    final ctrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('导入 .ef2 文本'),
+        content: SizedBox(
+          width: 520,
+          child: TextField(
+            controller: ctrl,
+            maxLines: 10,
+            decoration: const InputDecoration(
+              isDense: true,
+              hintText: 'URL: https://example.com/a.zip\nfilename: a.zip\n---',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true), child: const Text('导入并下载')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final r = QwBridge.instance.idmEf2Import(ctrl.text, autoStart: true);
+    if (!mounted) return;
+    if (r['ok'] == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已从 .ef2 导入 ${r['count'] ?? 0} 个任务')));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['error']?.toString() ?? '导入 .ef2 失败')));
+    }
+  }
+
+  Future<void> _cliDialog() async {
+    final ctrl = TextEditingController(
+        text: 'IDMan.exe /d "https://example.com/file.zip" /p "" /f "" /a');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('IDM 命令行（测试/执行）'),
+        content: SizedBox(
+          width: 560,
+          child: TextField(
+            controller: ctrl,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              isDense: true,
+              hintText: '/d URL /p 目录 /f 文件名 /q /a /n /referrer /cookie /user /pass /ua /header',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true), child: const Text('执行')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final r = QwBridge.instance.idmCli(ctrl.text);
+    if (!mounted) return;
+    if (r['ok'] == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('命令行任务已创建 #${r['id'] ?? ''}')));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['error']?.toString() ?? '命令行解析失败')));
+    }
+  }
+
+  Future<void> _pageGrabDialog() async {
+    final ctrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('抓取页面链接 / 媒体（站点抓取器）'),
+        content: SizedBox(
+          width: 520,
+          child: TextField(
+            controller: ctrl,
+            decoration: const InputDecoration(
+                isDense: true, hintText: 'https://example.com/page.html'),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true), child: const Text('抓取')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final r = QwBridge.instance.idmPageLinks(ctrl.text.trim());
+    if (!mounted) return;
+    if (r['ok'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['error']?.toString() ?? '抓取失败')));
+      return;
+    }
+    final links = (r['links'] as List?) ?? const [];
+    await _showTextDialog(
+        '页面链接（${links.length}）',
+        links
+            .whereType<Map>()
+            .map((e) => '${(e['mediaType'] ?? '').toString().padRight(8)} ${e['url'] ?? ''}')
+            .join('\n'));
+  }
+
+  Future<void> _clipboardImport() async {
+    final data = await Clipboard.getData('text/plain');
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('剪贴板是空的')));
+      }
+      return;
+    }
+    final r = QwBridge.instance.idmClipboardScan(text, addTasks: true);
+    if (!mounted) return;
+    if (r['success'] == true) {
+      final added = (r['taskIds'] as List?)?.length ??
+          (r['added'] as List?)?.length ??
+          0;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('剪贴板捕获 ${(r['links'] as List?)?.length ?? 0} 个链接，已添加 $added 个任务')));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['error']?.toString() ?? '剪贴板扫描失败')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_available) {
+      return const _Section(
+        title: 'IDM 兼容层（M）',
+        children: [Text('IDM 兼容层配置不可用', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    if (!_loaded) {
+      return const _Section(
+        title: 'IDM 兼容层（M）',
+        children: [Text('正在读取 IDM 兼容层配置...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    bool flag(String key) => _cfg[key] != false;
+    final categories = ((_cfg['categories'] as List?) ?? const [])
+        .whereType<Map>()
+        .toList();
+    final categoryText = categories.isEmpty
+        ? '未配置分类'
+        : categories
+            .map((cat) =>
+                '${cat['name'] ?? cat['id']}(${((cat['extensions'] as List?) ?? const []).length})')
+            .join(' · ');
+    return _Section(
+      title: 'IDM 兼容层（M）',
+      children: [
+        Text(
+          '对应 M 入口：.ef2 导出/导入、IDM 命令行、浏览器原生消息接管、站点抓取器、剪贴板批量链接捕获、分类目录、队列映射与 Rust 多连接断点续传执行层。',
+          style: TextStyle(fontSize: 10.5, height: 1.5, color: dark ? Colors.white38 : Colors.black38),
+        ),
+        const SizedBox(height: 8),
+        _SwitchRow(
+          title: '启用 IDM 兼容层',
+          subtitle: '总开关；关闭后浏览器/剪贴板/命令行不再自动接入',
+          value: flag('enabled'),
+          onChanged: (v) => _toggle('enabled', v),
+        ),
+        _SwitchRow(
+          title: '浏览器接管',
+          subtitle: '原生消息 Ping/Config/下载/批量/媒体抓取；Chrome/Edge/Firefox 扩展可用',
+          value: flag('browserIntegration'),
+          onChanged: (v) => _toggle('browserIntegration', v),
+        ),
+        _SwitchRow(
+          title: '站点抓取器',
+          subtitle: '下载本页全部链接 / 页面媒体提取',
+          value: flag('browserSiteGrabber'),
+          onChanged: (v) => _toggle('browserSiteGrabber', v),
+        ),
+        _SwitchRow(
+          title: '过滤网页（HTML）',
+          subtitle: '浏览器接管与抓取结果中隐藏 .html/.htm 等页面链接',
+          value: flag('browserSkipHtml'),
+          onChanged: (v) => _toggle('browserSkipHtml', v),
+        ),
+        _SwitchRow(
+          title: '剪贴板监听',
+          subtitle: '捕获 http/https/ftp/magnet/thunder/flashget/qqdl 及 [1-10] 批量地址',
+          value: flag('clipboardMonitor'),
+          onChanged: (v) => _toggle('clipboardMonitor', v),
+        ),
+        _SwitchRow(
+          title: '剪贴板自动添加任务',
+          subtitle: '监听捕获新链接后直接创建下载任务（否则只提示）',
+          value: flag('clipboardAutoAdd'),
+          onChanged: (v) => _toggle('clipboardAutoAdd', v),
+        ),
+        _SwitchRow(
+          title: '分类子目录',
+          subtitle: 'Video/Compressed/Documents/Music/Programs 自动归类并落盘',
+          value: flag('categoriesEnabled') && flag('useCategorySubfolders'),
+          onChanged: (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['categoriesEnabled'] = v;
+            next['useCategorySubfolders'] = v;
+            _save(next);
+          },
+        ),
+        _SwitchRow(
+          title: '断点续传',
+          subtitle: '保存 .idm.part + .idm.state.json，暂停/重启后按分段继续',
+          value: flag('resumeSupport'),
+          onChanged: (v) => _toggle('resumeSupport', v),
+        ),
+        _SwitchRow(
+          title: '同名自动重命名',
+          subtitle: '文件已存在或正被未完成任务占用时生成 stem (1).ext',
+          value: flag('uniqueFilename'),
+          onChanged: (v) => _toggle('uniqueFilename', v),
+        ),
+        _SwitchRow(
+          title: '队列调度',
+          subtitle: '按任务队列名映射到队列管理器并按并发上限调度',
+          value: flag('queueSchedulerEnabled'),
+          onChanged: (v) => _toggle('queueSchedulerEnabled', v),
+        ),
+        const SizedBox(height: 6),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('默认下载目录', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(
+              (_cfg['defaultFolder']?.toString() ?? '').trim().isEmpty
+                  ? '跟随全局下载目录'
+                  : _cfg['defaultFolder'].toString(),
+              style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editField('默认下载目录', 'defaultFolder'),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('最大连接数（1–32）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['maxConnections'] ?? 32}', style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editField('最大连接数', 'maxConnections', numeric: true),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('同时下载数', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['maxSimultaneous'] ?? 2}', style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editField('同时下载数', 'maxSimultaneous', numeric: true),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('重试次数', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['retryCount'] ?? 5}', style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editField('重试次数', 'retryCount', numeric: true),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('浏览器原生宿主名', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_cfg['nativeHostName']?.toString() ?? '',
+              style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editField('原生宿主名', 'nativeHostName'),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('User-Agent', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_cfg['userAgent']?.toString() ?? '',
+              maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editField('User-Agent', 'userAgent', maxLines: 2),
+        ),
+        const SizedBox(height: 6),
+        Text('分类映射：$categoryText',
+            style: TextStyle(fontSize: 10.5, color: dark ? Colors.white54 : Colors.black54)),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          OutlinedButton.icon(
+            onPressed: _exportAllEf2,
+            icon: const Icon(Icons.file_upload_outlined, size: 16),
+            label: const Text('导出全部 .ef2'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _importEf2Dialog,
+            icon: const Icon(Icons.file_download_outlined, size: 16),
+            label: const Text('导入 .ef2'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _clipboardImport,
+            icon: const Icon(Icons.content_paste_go_rounded, size: 16),
+            label: const Text('从剪贴板批量导入'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _cliDialog,
+            icon: const Icon(Icons.terminal_rounded, size: 16),
+            label: const Text('IDM 命令行'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _pageGrabDialog,
+            icon: const Icon(Icons.travel_explore_rounded, size: 16),
+            label: const Text('抓取页面链接'),
+          ),
+        ]),
       ],
     );
   }
@@ -5988,6 +6433,23 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+        }
+        return;
+      }
+    } else if (_engine == 'idm') {
+      final res = QwBridge.instance.addIdmTask(
+        url: url,
+        dir: dir,
+        name: name,
+        conns: _conns,
+        kind: _kind,
+        options: const <String, dynamic>{},
+        queueId: _queueChoice >= 0 ? _queueChoice : null,
+      );
+      if (res['ok'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(res['error']?.toString() ?? '创建 IDM 任务失败')));
         }
         return;
       }

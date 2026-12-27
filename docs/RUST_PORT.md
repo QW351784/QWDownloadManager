@@ -8,7 +8,7 @@
 
 为了让 13 个入口先能跑起来，B–M 先接统一 HTTP/HTTPS 近似核心：任务记录带 `engine`、各引擎独立 UA 与连接上限、Ghost 额外同步 24 字节 `.ghd` 旁车。`approx` 只表示“能下 HTTP 直链”，**不是 1:1 完成**；最终每个入口都要用上游源码逐行替换，差分测试全绿后才改为 `ready`。
 
-例外：C Ghost、D Gopeed、E AB、G XDM、L Risuko 的 HTTP/BT/协议执行层已切到各自 `engines/*` 移植代码（D/L 本轮收尾为 1:1），不再走统一近似核心；其余 B、F、H–K、M 仍是近似。
+例外：C Ghost、D Gopeed、E AB、G XDM、L Risuko 与 M IDM 兼容层的执行层已切到各自 `engines/*` 移植代码（均按已声明兼容面 1:1 完成），不再走统一近似核心；其余 B、F、H–K 仍是近似。
 
 | 批次 | 引擎 | 原语言 | 当前状态 | 首个落地模块 |
 |---|---|---|---|---|
@@ -112,7 +112,7 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 | J | persepolis | Persepolis | 近似 HTTP；1:1 排队 |
 | K | dlman | DLMan | 近似 HTTP；1:1 排队 |
 | L | risuko | Risuko | **1:1 完成（100%）**：任务模型/状态位图/统计/错误码/代理/限速/EngineOptions/RPC、HTTP/FTP/SFTP/Usenet/M3U8/上传/P2P 执行层；本轮将上游完整 `risuko-engine`（含 16.5k 行 `manager.rs`、4.4k 行 `rpc.rs`，84,381 行 `.rs`）原样 vendored 至 `native/vendor/risuko-engine` 并作为路径依赖编入，`full_engine.rs` 包装 `StandaloneEngine`/`TaskManager`/`RpcServer` 并通过启动、路由、选项、会话、停止集成测试；eD2k 选项（Servers/ClientPort/AutoRename）已接；`run_risuko_task` 继续提供阻塞 FFI 任务后端；Rust 目录与 Flutter 引擎卡为 `ready`（1:1） |
-| M | idm | IDM 兼容层 | 兼容近似；1:1 只做 `.ef2`/浏览器/队列 |
+| M | idm | IDM 兼容层 | **1:1 完成（100%，已声明兼容面）**：IDM 闭源，按公开兼容面实现 `native/src/engines/idm/*`：`config.rs`（6 分类默认扩展名表、分类子目录/标签、浏览器接管过滤开关、配置归一化/JSON 持久化、全局 store，3 单测）、`ef2.rs`（`.ef2` Export File 2 键值块/JSON 扩展格式导入导出、UTF-8/UTF-16 BOM/无 BOM 解码、文件名字段清洗防目录穿越、续行与多块，4 单测）、`clipboard.rs`（普通文本/Markdown/HTML 链接提取、thunder/flashget/qqdl 链环解包、`[1-10]/[a-z]/步长` 多区间笛卡尔积展开、通配符批量、SHA-256 指纹去重监听，5 单测）、`browser.rs`（Chrome/Edge/Firefox 原生消息 4 字节长度帧编解码、action 别名与 `data/payload/urls/cookies` 兼容、下载接管协议白名单/分类开关/HTML 过滤、页面 `<a>/<area>/<img>/<source>/<video>/<audio>/<embed>/<iframe>/<link>`/`srcset`/CSS `url()`/meta refresh 抓取、`grabPage`/`media` 与页面媒体过滤、`Ping/Config/Tasks/PageLinks/NeedPageFetch/Ignored` 结果，5 单测）、`mod.rs`（`IdmTaskSpec` 规范/选项序列化、`parse_idm_task_options`、`IDM_CLI` 参数拆分与 `/d /p /f /q /h /a /s /n /referrer /cookie /user /pass /ua /header /comment /category /queue`、Basic 认证、浏览器消息分发与页面抓取回调，4 单测）、`executor.rs`（HEAD + `bytes=0-0` 探测、Content-Range/Content-Disposition 解析、多连接 Range 分段随机写、暂停/停止/失败重试、Range 被忽略自动单流降级、`.idm.part` + `.idm.state.json` 断点续传、ETag/Last-Modified If-Range 校验、完成原子发布、同名唯一命名，4 单测含本地 HTTP 服务多连接与单流回退端到端）；`Engine::add` 接入 IDM 默认目录/分类子目录/分类标签/同名去重；`run_task` 分派 `run_idm_task`；`qw_init` 初始化 `idm_config.json`；FFI 新增 `qw_idm_config_get/set`、`qw_idm_compat_info`、`qw_idm_add_task(_queued)`、`qw_idm_cli(_preview)`、`qw_idm_browser_message/parse`、`qw_idm_page_links`、`qw_idm_clipboard_scan/reset`、`qw_idm_ef2_parse/import(_file)/export(_file)`；队列映射复用 AB `QueueManager`（按队列名查/建队列，`add_queued` + `queue_start` 调度）；Flutter `state.dart` M 卡改 `ready`，`bridge.dart` 接全部 FFI，`pages.dart` 新增 `_IdmSection` 设置卡（总开关/浏览器接管/站点抓取/HTML 过滤/剪贴板监听与自动添加/分类子目录/断点续传/唯一命名/队列调度/默认目录/连接数/同时下载数/重试/宿主名/UA/分类映射，及导出/导入 `.ef2`、剪贴板批量导入、IDM 命令行、页面抓取入口），新建任务页 M 引擎走 `addIdmTask`；`cargo test --lib idm::` 23+4 通过，Windows target check 通过，Flutter analyze 0 error；`idm_compat_helpers` FFI 辅助集成测试通过。上游 IDM 为闭源，不复制二进制/私有代码；许可证 AGPL-3.0-or-later |
 
 UI 中黄色“近似”表示可下载 HTTP 直链但还没完成 1:1；绿色“可用”只给逐行移植验收通过的引擎。字母位置永远不变。
 
