@@ -9,6 +9,7 @@ import 'bridge.dart';
 import 'm3u8_options.dart';
 import 'bili_options.dart';
 import 'xdm_options.dart';
+import 'ytdlp_options.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'update_util.dart';
@@ -1983,7 +1984,7 @@ class _SettingsPageState extends State<SettingsPage> {
           title: '下载引擎',
           children: [
             _RowLabel(
-                '引擎顺序', 'A 默认且永远第一；C/D 已换成 1:1 移植执行层，B、E–M 仍走统一 HTTP 近似核心'),
+                '引擎顺序', 'A 默认且永远第一；C Ghost、D Gopeed、E AB、G XDM、L Risuko 已为 1:1 移植执行层，B、F、H–K、M 仍走统一 HTTP 近似核心'),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -2151,6 +2152,12 @@ class _SettingsPageState extends State<SettingsPage> {
         const _CategorySection(),
         const SizedBox(height: 12),
         const _BiliSection(),
+        const SizedBox(height: 12),
+        const _YtDlpSection(),
+        const SizedBox(height: 12),
+        const _BitTorrentSection(),
+        const SizedBox(height: 12),
+        const _Ed2kSection(),
         const SizedBox(height: 12),
         const _HeadersPresetsSection(),
         const SizedBox(height: 12),
@@ -3632,6 +3639,623 @@ class _BiliSectionState extends State<_BiliSection> {
   }
 }
 
+class _YtDlpSection extends StatefulWidget {
+  const _YtDlpSection();
+  @override
+  State<_YtDlpSection> createState() => _YtDlpSectionState();
+}
+
+class _YtDlpSectionState extends State<_YtDlpSection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  static const List<int> _qualities = [0, 2160, 1440, 1080, 720, 480, 360];
+  static const List<String> _qualityLabels = [
+    '最高', '4K', '2K', '1080P', '720P', '480P', '360P'
+  ];
+  static const List<String> _codecs = ['auto', 'h264', 'vp9', 'av1'];
+  static const List<String> _codecLabels = ['自动', 'H.264', 'VP9', 'AV1'];
+  static const List<int> _audios = [0, 256, 160, 128, 64];
+  static const List<String> _audioLabels = ['最高', '256K', '160K', '128K', '64K'];
+
+  @override
+  void initState() {
+    super.initState();
+    final r = QwBridge.instance.ytDlpConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _save(Map<String, dynamic> next) {
+    final r = QwBridge.instance.ytDlpConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(r['message']?.toString() ?? '保存 YouTube 配置失败')));
+    }
+  }
+
+  Future<void> _editText(String title, String key, {int maxLines = 1}) async {
+    final ctrl = TextEditingController(text: _cfg[key]?.toString() ?? '');
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: ctrl,
+            maxLines: maxLines,
+            decoration: const InputDecoration(isDense: true),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (value == null) return;
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value;
+    _save(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_available) {
+      return const _Section(
+        title: 'YouTube 下载（Ghost yt_dlp_pack）',
+        children: [Text('YouTube 配置不可用', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    if (!_loaded) {
+      return const _Section(
+        title: 'YouTube 下载（Ghost yt_dlp_pack）',
+        children: [Text('正在读取 YouTube 配置...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    final quality = _qualities.contains(_cfg['defaultQuality']) ? _cfg['defaultQuality'] as int : 0;
+    final codec = _codecs.contains(_cfg['videoCodec']) ? _cfg['videoCodec'] as String : 'auto';
+    final audio = _audios.contains(_cfg['defaultAudioQuality']) ? _cfg['defaultAudioQuality'] as int : 0;
+    final cookie = _cfg['userCookie']?.toString() ?? '';
+    return _Section(
+      title: 'YouTube 下载（Ghost yt_dlp_pack）',
+      children: [
+        Text(
+          '对应上游 ytDlpConfig 与 YouTubeRuntime；Rust 侧调用官方独立 yt-dlp 可执行文件提取格式，再由 FFmpeg 合并（保留标题/作者/章节与裁剪）。',
+          style: TextStyle(fontSize: 10.5, height: 1.5, color: dark ? Colors.white38 : Colors.black38),
+        ),
+        const SizedBox(height: 8),
+        _SwitchRow(
+          title: '嵌入元数据',
+          subtitle: '下载完成后将标题、作者等信息写入文件（shouldEmbedMetadata）',
+          value: _cfg['shouldEmbedMetadata'] != false,
+          onChanged: (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['shouldEmbedMetadata'] = v;
+            _save(next);
+          },
+        ),
+        _SwitchRow(
+          title: '嵌入章节',
+          subtitle: '下载完成后将章节标记写入文件（shouldEmbedChapters）',
+          value: _cfg['shouldEmbedChapters'] != false,
+          onChanged: (v) {
+            final next = Map<String, dynamic>.from(_cfg);
+            next['shouldEmbedChapters'] = v;
+            _save(next);
+          },
+        ),
+        const SizedBox(height: 8),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('默认画质', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_qualityLabels[_qualities.indexOf(quality)],
+              style: const TextStyle(fontSize: 10.5)),
+          trailing: DropdownButton<int>(
+            value: quality,
+            isDense: true,
+            items: [
+              for (var i = 0; i < _qualities.length; i++)
+                DropdownMenuItem(value: _qualities[i], child: Text(_qualityLabels[i])),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              final next = Map<String, dynamic>.from(_cfg);
+              next['defaultQuality'] = v;
+              _save(next);
+            },
+          ),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('首选视频编码', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_codecLabels[_codecs.indexOf(codec)],
+              style: const TextStyle(fontSize: 10.5)),
+          trailing: DropdownButton<String>(
+            value: codec,
+            isDense: true,
+            items: [
+              for (var i = 0; i < _codecs.length; i++)
+                DropdownMenuItem(value: _codecs[i], child: Text(_codecLabels[i])),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              final next = Map<String, dynamic>.from(_cfg);
+              next['videoCodec'] = v;
+              _save(next);
+            },
+          ),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('默认音质', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_audioLabels[_audios.indexOf(audio)],
+              style: const TextStyle(fontSize: 10.5)),
+          trailing: DropdownButton<int>(
+            value: audio,
+            isDense: true,
+            items: [
+              for (var i = 0; i < _audios.length; i++)
+                DropdownMenuItem(value: _audios[i], child: Text(_audioLabels[i])),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              final next = Map<String, dynamic>.from(_cfg);
+              next['defaultAudioQuality'] = v;
+              _save(next);
+            },
+          ),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('默认字幕语言', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_cfg['subtitleLanguages']?.toString() ?? 'en',
+              style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editText('默认字幕语言（逗号分隔）', 'subtitleLanguages'),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('YouTube Cookie', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(
+              cookie.isEmpty ? '未配置（可导入浏览器扩展或点此手动填写）' : '已配置 ${cookie.length} 字符',
+              style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editText('YouTube Cookie', 'userCookie', maxLines: 4),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('运行环境安装目录', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_cfg['installFolder']?.toString() ?? '',
+              style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _editText('yt-dlp 安装目录', 'installFolder'),
+        ),
+      ],
+    );
+  }
+}
+
+class _BitTorrentSection extends StatefulWidget {
+  const _BitTorrentSection();
+  @override
+  State<_BitTorrentSection> createState() => _BitTorrentSectionState();
+}
+
+class _BitTorrentSectionState extends State<_BitTorrentSection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  static const List<String> _encryptions = ['enabled', 'forced', 'disabled'];
+  static const List<String> _encryptionLabels = ['优先加密', '强制加密', '关闭加密'];
+
+  @override
+  void initState() {
+    super.initState();
+    final r = QwBridge.instance.bittorrentConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _save(Map<String, dynamic> next) {
+    final r = QwBridge.instance.bittorrentConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+    } else {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '保存 BitTorrent 配置失败')));
+    }
+  }
+
+  void _setBool(String key, bool value) {
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value;
+    _save(next);
+  }
+
+  Future<void> _editNumber(String title, String key, int min, int max) async {
+    final ctrl = TextEditingController(text: '${_cfg[key] ?? 0}');
+    final value = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 320,
+          child: TextField(
+            controller: ctrl,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(
+                isDense: true, helperText: '范围 $min – $max'),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text.trim())),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (value == null) return;
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value.clamp(min, max);
+    _save(next);
+  }
+
+  Future<void> _editTrackers() async {
+    final ctrl = TextEditingController(
+        text: _cfg['webTrackerCustomList']?.toString() ?? '');
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('自定义 Web Tracker 列表'),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: ctrl,
+            maxLines: 6,
+            decoration: const InputDecoration(
+              hintText: '每行一个 tracker 地址',
+              isDense: true,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (value == null) return;
+    final next = Map<String, dynamic>.from(_cfg);
+    next['webTrackerCustomList'] = value;
+    _save(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_available) {
+      return const _Section(
+        title: 'BitTorrent（Ghost bittorrent_pack）',
+        children: [Text('BitTorrent 配置不可用', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    if (!_loaded) {
+      return const _Section(
+        title: 'BitTorrent（Ghost bittorrent_pack）',
+        children: [Text('正在读取 BitTorrent 配置...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    final encryption = _encryptions.contains(_cfg['encryptionMode'])
+        ? _cfg['encryptionMode'] as String
+        : 'enabled';
+    return _Section(
+      title: 'BitTorrent（Ghost bittorrent_pack）',
+      children: [
+        Text(
+          '对应上游 bittorrentConfig：magnet / .torrent 解析、Tracker 合并、做种上限与文件选择；网络后端复用仓库内 vendored risuko-bt。',
+          style: TextStyle(fontSize: 10.5, height: 1.5, color: dark ? Colors.white38 : Colors.black38),
+        ),
+        const SizedBox(height: 8),
+        _SwitchRow(
+          title: 'DHT',
+          subtitle: '启用 DHT 节点发现（enableDht）',
+          value: _cfg['enableDht'] != false,
+          onChanged: (v) => _setBool('enableDht', v),
+        ),
+        _SwitchRow(
+          title: '本地服务发现（LSD）',
+          subtitle: 'enableLsd',
+          value: _cfg['enableLsd'] != false,
+          onChanged: (v) => _setBool('enableLsd', v),
+        ),
+        _SwitchRow(
+          title: 'uTP',
+          subtitle: 'enableUtp',
+          value: _cfg['enableUtp'] != false,
+          onChanged: (v) => _setBool('enableUtp', v),
+        ),
+        _SwitchRow(
+          title: '在线 Tracker 列表',
+          subtitle: 'enableWebTrackers / autoRefreshWebTrackers',
+          value: _cfg['enableWebTrackers'] != false,
+          onChanged: (v) => _setBool('enableWebTrackers', v),
+        ),
+        _SwitchRow(
+          title: '自动刷新 Tracker 列表',
+          subtitle: 'autoRefreshWebTrackers',
+          value: _cfg['autoRefreshWebTrackers'] != false,
+          onChanged: (v) => _setBool('autoRefreshWebTrackers', v),
+        ),
+        _SwitchRow(
+          title: '解析在线 .torrent 链接',
+          subtitle: 'shouldParseOnlineTorrent',
+          value: _cfg['shouldParseOnlineTorrent'] != false,
+          onChanged: (v) => _setBool('shouldParseOnlineTorrent', v),
+        ),
+        _SwitchRow(
+          title: '保存种子文件',
+          subtitle: '下载时同时写出 <任务名>.torrent（saveMagnetFile）',
+          value: _cfg['saveMagnetFile'] == true,
+          onChanged: (v) => _setBool('saveMagnetFile', v),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('加密模式', style: TextStyle(fontSize: 12.5)),
+          trailing: DropdownButton<String>(
+            value: encryption,
+            isDense: true,
+            items: [
+              for (var i = 0; i < _encryptions.length; i++)
+                DropdownMenuItem(
+                    value: _encryptions[i], child: Text(_encryptionLabels[i])),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              final next = Map<String, dynamic>.from(_cfg);
+              next['encryptionMode'] = v;
+              _save(next);
+            },
+          ),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('最大上传速度（KB/s，0 不限）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['maxUploadSpeed'] ?? 0}'),
+          onTap: () => _editNumber('最大上传速度（KB/s）', 'maxUploadSpeed', 0, 1048576),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('最大连接数', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['maxConnections'] ?? 500}'),
+          onTap: () => _editNumber('最大连接数', 'maxConnections', 20, 2000),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('监听端口（0 自动）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['listenPort'] ?? 0}'),
+          onTap: () => _editNumber('监听端口', 'listenPort', 0, 65535),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('元数据超时（秒）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['metadataTimeout'] ?? 60}'),
+          onTap: () => _editNumber('元数据超时（秒）', 'metadataTimeout', 5, 600),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('做种分享率上限（%，0 不限）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['seedingRatioLimit'] ?? 0}'),
+          onTap: () => _editNumber('做种分享率上限（%）', 'seedingRatioLimit', 0, 10000),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('做种时间上限（分钟，0 不限）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['seedingTimeLimit'] ?? 0}'),
+          onTap: () => _editNumber('做种时间上限（分钟）', 'seedingTimeLimit', 0, 43200),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('自定义 Tracker 列表', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(
+              (_cfg['webTrackerCustomList']?.toString() ?? '').trim().isEmpty
+                  ? '未配置'
+                  : '已配置 ${(_cfg['webTrackerCustomList']?.toString() ?? '').split('\n').length} 行'),
+          onTap: _editTrackers,
+        ),
+      ],
+    );
+  }
+}
+
+class _Ed2kSection extends StatefulWidget {
+  const _Ed2kSection();
+  @override
+  State<_Ed2kSection> createState() => _Ed2kSectionState();
+}
+
+class _Ed2kSectionState extends State<_Ed2kSection> {
+  Map<String, dynamic> _cfg = {};
+  bool _loaded = false;
+  bool _available = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final r = QwBridge.instance.ed2kConfigGet();
+    if (r['success'] == true && r['config'] is Map) {
+      _cfg = Map<String, dynamic>.from(r['config'] as Map);
+    } else {
+      _available = false;
+    }
+    _loaded = true;
+  }
+
+  void _save(Map<String, dynamic> next) {
+    final r = QwBridge.instance.ed2kConfigSet(next);
+    if (!mounted) return;
+    if (r['success'] == true && r['config'] is Map) {
+      setState(() => _cfg = Map<String, dynamic>.from(r['config'] as Map));
+    } else {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(r['message']?.toString() ?? '保存 eD2k 配置失败')));
+    }
+  }
+
+  void _setBool(String key, bool value) {
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value;
+    _save(next);
+  }
+
+  Future<void> _editNumber(String title, String key, int min, int max) async {
+    final ctrl = TextEditingController(text: '${_cfg[key] ?? 0}');
+    final value = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 320,
+          child: TextField(
+            controller: ctrl,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(
+                isDense: true, helperText: '范围 $min – $max'),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text.trim())),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (value == null) return;
+    final next = Map<String, dynamic>.from(_cfg);
+    next[key] = value.clamp(min, max);
+    _save(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_available) {
+      return const _Section(
+        title: 'eD2k / Kad（Ghost ed2k_pack）',
+        children: [Text('eD2k 配置不可用', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    if (!_loaded) {
+      return const _Section(
+        title: 'eD2k / Kad（Ghost ed2k_pack）',
+        children: [Text('正在读取 eD2k 配置...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    return _Section(
+      title: 'eD2k / Kad（Ghost ed2k_pack）',
+      children: [
+        Text(
+          '对应上游 ed2kConfig：ed2k:// 链接解析、server.met/nodes.dat 列表解析与做种上限；网络后端复用仓库内 vendored risuko-ed2k。',
+          style: TextStyle(fontSize: 10.5, height: 1.5, color: dark ? Colors.white38 : Colors.black38),
+        ),
+        const SizedBox(height: 8),
+        _SwitchRow(
+          title: 'Kad 网络',
+          subtitle: 'enableKad',
+          value: _cfg['enableKad'] != false,
+          onChanged: (v) => _setBool('enableKad', v),
+        ),
+        _SwitchRow(
+          title: 'UPnP 端口映射',
+          subtitle: 'enableUpnp',
+          value: _cfg['enableUpnp'] != false,
+          onChanged: (v) => _setBool('enableUpnp', v),
+        ),
+        _SwitchRow(
+          title: '刷新服务器/节点列表',
+          subtitle: 'shouldRefreshLists：启动时按来源拉取 server.met 与 nodes.dat',
+          value: _cfg['shouldRefreshLists'] != false,
+          onChanged: (v) => _setBool('shouldRefreshLists', v),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('监听端口（0 自动）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['listenPort'] ?? 0}'),
+          onTap: () => _editNumber('eD2k 监听端口', 'listenPort', 0, 65535),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('上传限速（KB/s，0 不限）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['uploadRateLimit'] ?? 0}'),
+          onTap: () => _editNumber('上传限速（KB/s）', 'uploadRateLimit', 0, 1048576),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('做种分享率上限（%，0 不限）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['seedingRatioLimit'] ?? 0}'),
+          onTap: () => _editNumber('做种分享率上限（%）', 'seedingRatioLimit', 0, 10000),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('做种时间上限（分钟，0 不限）', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text('${_cfg['seedingTimeLimit'] ?? 0}'),
+          onTap: () => _editNumber('做种时间上限（分钟）', 'seedingTimeLimit', 0, 43200),
+        ),
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('安装目录', style: TextStyle(fontSize: 12.5)),
+          subtitle: Text(_cfg['installFolder']?.toString() ?? 'kelpie',
+              style: const TextStyle(fontSize: 10.5)),
+        ),
+      ],
+    );
+  }
+}
+
 class _HeadersPresetsSection extends StatefulWidget {
   const _HeadersPresetsSection();
   @override
@@ -4330,7 +4954,7 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
       title: '解析器链（Ghost 统一分发）',
       children: [
         Text(
-            '新增链接按上游 priority 匹配解析器：包裹链接 → GitHub → arXiv → M3U8 → HuggingFace → FTP → ZIP → 视频 → HTTP；未命中的链接按普通文件下载。',
+            '新增链接按上游 priority 匹配解析器：包裹链接 → eD2k → Bilibili → FFmpeg 合并 → YouTube → GitHub → arXiv → M3U8 → BitTorrent → HuggingFace → FTP → ZIP → 视频 → HTTP；未命中的链接按普通文件下载。',
             style: TextStyle(
                 fontSize: 10.5,
                 height: 1.5,
@@ -4349,6 +4973,13 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
           subtitle: '识别 arXiv 编号与 abs/pdf 链接，抓取标题并下载 PDF（上游默认开启）',
           value: _cfg['arxiv_enabled'] != false,
           onChanged: (v) => _setBool('arxiv_enabled', v),
+        ),
+        const SizedBox(height: 6),
+        _SwitchRow(
+          title: '在线 .torrent 链接解析',
+          subtitle: '已探测为 application/x-bittorrent 的 HTTP 链接交给 BitTorrent 解析器（上游 bittorrentConfig.shouldParseOnlineTorrent，默认开启）',
+          value: (_map('bittorrent')['shouldParseOnlineTorrent'] != false),
+          onChanged: (v) => _setNested('bittorrent', 'shouldParseOnlineTorrent', v),
         ),
         if (_cfg['github_enabled'] == true) ...[
           const SizedBox(height: 10),
@@ -4860,6 +5491,12 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   Map<String, dynamic>? _biliOptions;
   String _biliSummary = '';
   String _biliUrl = '';
+  bool _ytDlpInspecting = false;
+  int _ytDlpInspectSeq = 0;
+  Timer? _ytDlpInspectTimer;
+  Map<String, dynamic>? _ytDlpOptions;
+  String _ytDlpSummary = '';
+  String _ytDlpUrl = '';
   List<QueueInfo> _queues = const [];
   int _queueChoice = -1;
   Map<String, dynamic> _ghostGeneralCfg = const {};
@@ -4926,6 +5563,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     _inspectTimer?.cancel();
     _xdmInspectSeq++;
     _xdmInspectTimer?.cancel();
+    _ytDlpInspectSeq++;
+    _ytDlpInspectTimer?.cancel();
     _url.dispose();
     _name.dispose();
     _dir.dispose();
@@ -5013,6 +5652,78 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(res['message']?.toString() ?? '解析失败')));
+      }
+    });
+  }
+
+  bool _isYouTubeUrl(String url) {
+    final host = Uri.tryParse(url.trim())?.host.toLowerCase() ?? '';
+    return host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host == 'youtu.be';
+  }
+
+  Future<void> _inspectYtDlp() async {
+    final url = _url.text.trim();
+    if (url.isEmpty || !_isYouTubeUrl(url)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请输入 YouTube 视频链接')));
+      return;
+    }
+    final start = QwBridge.instance.ytDlpInspectStart(url);
+    if (start['success'] != true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(start['message']?.toString() ?? '解析启动失败')));
+      }
+      return;
+    }
+    _ytDlpInspectSeq++;
+    final seq = _ytDlpInspectSeq;
+    _ytDlpInspectTimer?.cancel();
+    setState(() {
+      _ytDlpInspecting = true;
+      _ytDlpOptions = null;
+      _ytDlpSummary = '';
+      _ytDlpUrl = '';
+    });
+    var ticks = 0;
+    _ytDlpInspectTimer =
+        Timer.periodic(const Duration(milliseconds: 300), (timer) async {
+      if (!mounted || seq != _ytDlpInspectSeq) {
+        timer.cancel();
+        return;
+      }
+      ticks++;
+      if (ticks > 300) {
+        timer.cancel();
+        setState(() => _ytDlpInspecting = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('解析 YouTube 格式超时，请稍后重试')));
+        return;
+      }
+      final poll = QwBridge.instance.ytDlpInspectPoll();
+      if (poll['success'] != true || poll['running'] == true) return;
+      timer.cancel();
+      final result = poll['result'];
+      if (!mounted || seq != _ytDlpInspectSeq) return;
+      setState(() => _ytDlpInspecting = false);
+      if (result is! Map) return;
+      final res = result.cast<String, dynamic>();
+      if (res['success'] == true && res['inspection'] is Map) {
+        final picked = await showYtDlpOptionsDialog(context, res);
+        if (picked == null || !mounted) return;
+        final options = picked['options'] is Map
+            ? (picked['options'] as Map).cast<String, dynamic>()
+            : const <String, dynamic>{};
+        setState(() {
+          _ytDlpOptions = options;
+          _ytDlpSummary = picked['summary']?.toString() ?? '';
+          _ytDlpUrl = url;
+        });
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(res['message']?.toString() ?? '解析失败（请确认已安装 yt-dlp 与 FFmpeg）')));
       }
     });
   }
@@ -5200,9 +5911,15 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
         _kind == 'http' &&
         _biliOptions != null &&
         _biliUrl == url;
+    final useYtDlp = _engine == 'ghost' &&
+        _kind == 'http' &&
+        !useBili &&
+        _ytDlpOptions != null &&
+        _ytDlpUrl == url;
     final useM3u8 = _engine == 'ghost' &&
         _kind == 'http' &&
         !useBili &&
+        !useYtDlp &&
         _m3u8Options != null &&
         _m3u8Url == url;
     final useXdm = _engine == 'xdm' &&
@@ -5217,6 +5934,22 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
         conns: _conns,
         kind: _kind,
         options: _xdmOptions,
+        queueId: _queueChoice >= 0 ? _queueChoice : null,
+      );
+      if (res['ok'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(res['error']?.toString() ?? '创建任务失败')));
+        }
+        return;
+      }
+    } else if (useYtDlp) {
+      final res = QwBridge.instance.addGhostYtDlpTask(
+        url: url,
+        dir: dir,
+        name: name,
+        conns: _conns,
+        options: _ytDlpOptions!,
         queueId: _queueChoice >= 0 ? _queueChoice : null,
       );
       if (res['ok'] != true) {
@@ -5362,6 +6095,11 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                       _xdmSummary = '';
                       _xdmUrl = '';
                     }
+                    if (_ytDlpOptions != null && _ytDlpUrl != v.trim()) {
+                      _ytDlpOptions = null;
+                      _ytDlpSummary = '';
+                      _ytDlpUrl = '';
+                    }
                     setState(() {});
                   }),
               const SizedBox(height: 10),
@@ -5484,19 +6222,33 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                     onChanged: (v) => setState(() => _conns = v.round())),
               if (_engine == 'ghost' && _kind == 'http') ...[
                 Builder(builder: (context) {
-                  final biliUrl = _isBiliUrl(_url.text.trim());
-                  final activeOptions = biliUrl ? _biliOptions : _m3u8Options;
-                  final summary = biliUrl ? _biliSummary : _m3u8Summary;
+                  final urlText = _url.text.trim();
+                  final biliUrl = _isBiliUrl(urlText);
+                  final ytDlpUrl = _isYouTubeUrl(urlText);
+                  final activeOptions = biliUrl
+                      ? _biliOptions
+                      : (ytDlpUrl ? _ytDlpOptions : _m3u8Options);
+                  final summary = biliUrl
+                      ? _biliSummary
+                      : (ytDlpUrl ? _ytDlpSummary : _m3u8Summary);
+                  final inspecting =
+                      biliUrl ? false : (ytDlpUrl ? _ytDlpInspecting : _inspecting);
                   final hintText = biliUrl
                       ? 'Bilibili 链接可先解析，编辑选集、画质音质、字幕弹幕与裁剪。'
-                      : 'M3U8 / DASH / 直播链接可先解析，编辑轨道、字幕、裁剪、解密密钥与录制限制。';
+                      : (ytDlpUrl
+                          ? 'YouTube 链接可先解析，选择视频/音频格式、字幕、封面与裁剪区间。'
+                          : 'M3U8 / DASH / 直播链接可先解析，编辑轨道、字幕、裁剪、解密密钥与录制限制。');
                   final statusText = biliUrl
                       ? (activeOptions != null
                           ? '已配置 Bilibili 选项${summary.isEmpty ? '' : '：$summary'}'
                           : hintText)
-                      : (activeOptions != null
-                          ? '已配置 M3U8 选项${summary.isEmpty ? '' : '：$summary'}'
-                          : hintText);
+                      : (ytDlpUrl
+                          ? (activeOptions != null
+                              ? '已配置 YouTube 选项${summary.isEmpty ? '' : '：$summary'}'
+                              : hintText)
+                          : (activeOptions != null
+                              ? '已配置 M3U8 选项${summary.isEmpty ? '' : '：$summary'}'
+                              : hintText));
                   return Row(children: [
                     Expanded(
                       child: Text(
@@ -5509,7 +6261,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    if (_inspecting)
+                    if (inspecting)
                       const Padding(
                         padding: EdgeInsets.symmetric(horizontal: 10),
                         child: SizedBox(
@@ -5519,11 +6271,15 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                       )
                     else
                       TextButton.icon(
-                        onPressed: biliUrl ? _inspectBili : _inspectM3u8,
+                        onPressed: biliUrl
+                            ? _inspectBili
+                            : (ytDlpUrl ? _inspectYtDlp : _inspectM3u8),
                         icon: const Icon(Icons.tune_rounded, size: 14),
                         label: Text(
                           activeOptions == null
-                              ? (biliUrl ? '解析 Bili 选项' : '解析选项')
+                              ? (biliUrl
+                                  ? '解析 Bili 选项'
+                                  : (ytDlpUrl ? '解析 YouTube 选项' : '解析选项'))
                               : '重编选项',
                           style: const TextStyle(fontSize: 11),
                         ),

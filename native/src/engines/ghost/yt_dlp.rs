@@ -12,15 +12,15 @@ pub const DIRECT_PROTOCOLS: &[&str] = &["https", "http"];
 pub const AUTO_VIDEO_CODEC_ORDER: &[(&str, i64)] =
     &[("av1", 4), ("vp9", 3), ("h265", 2), ("h264", 1)];
 
-fn field_str<'a>(fmt: &'a Value, key: &str) -> &'a str {
+pub(crate) fn field_str<'a>(fmt: &'a Value, key: &str) -> &'a str {
     fmt.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn field_num(fmt: &Value, key: &str) -> f64 {
+pub(crate) fn field_num(fmt: &Value, key: &str) -> f64 {
     fmt.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-fn field_int(fmt: &Value, key: &str) -> i64 {
+pub(crate) fn field_int(fmt: &Value, key: &str) -> i64 {
     match fmt.get(key) {
         Some(Value::Number(number)) => number
             .as_i64()
@@ -187,7 +187,7 @@ impl YtDlpTaskOptions {
     }
 }
 
-fn value_to_id(value: &Value) -> String {
+pub(crate) fn value_to_id(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Number(number) => number.to_string(),
@@ -195,7 +195,7 @@ fn value_to_id(value: &Value) -> String {
     }
 }
 
-fn formats_of(info: &Value) -> Vec<&Value> {
+pub(crate) fn formats_of(info: &Value) -> Vec<&Value> {
     info.get("formats")
         .and_then(Value::as_array)
         .map(|items| items.iter().filter(|item| item.is_object()).collect())

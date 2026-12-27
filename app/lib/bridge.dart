@@ -245,6 +245,14 @@ class QwBridge {
   _Str1D? _categoryConfigSet;
   _StrD? _biliConfigGet;
   _Str1D? _biliConfigSet;
+  _StrD? _btConfigGet;
+  _Str1D? _btConfigSet;
+  _StrD? _ed2kConfigGet;
+  _Str1D? _ed2kConfigSet;
+  _StrD? _ytDlpConfigGet;
+  _Str1D? _ytDlpConfigSet;
+  _Str1D? _ytDlpInspectStart;
+  _StrD? _ytDlpInspectPoll;
   _StrD? _m3u8RuntimeStatus;
   _StrD? _m3u8Install;
   _StrD? _m3u8InstallStatus;
@@ -321,6 +329,14 @@ class QwBridge {
     _categoryConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_category_config_set');
     _biliConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_bili_config_get');
     _biliConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_bili_config_set');
+    _btConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_bittorrent_config_get');
+    _btConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_bittorrent_config_set');
+    _ed2kConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ed2k_config_get');
+    _ed2kConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_ed2k_config_set');
+    _ytDlpConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_yt_dlp_config_get');
+    _ytDlpConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_yt_dlp_config_set');
+    _ytDlpInspectStart = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_ytdlp_inspect_start');
+    _ytDlpInspectPoll = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ytdlp_inspect_poll');
     _m3u8RuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_runtime_status');
     _m3u8Install = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install');
     _m3u8InstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_m3u8_install_status');
@@ -644,6 +660,76 @@ class QwBridge {
     } finally {
       malloc.free(a);
     }
+  }
+
+  Map<String, dynamic> bittorrentConfigGet() =>
+      open() && _btConfigGet != null ? _json(_btConfigGet!()) : {'success': false};
+
+  Map<String, dynamic> bittorrentConfigSet(Map<String, dynamic> config) {
+    if (!open() || _btConfigSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_btConfigSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> ed2kConfigGet() =>
+      open() && _ed2kConfigGet != null ? _json(_ed2kConfigGet!()) : {'success': false};
+
+  Map<String, dynamic> ed2kConfigSet(Map<String, dynamic> config) {
+    if (!open() || _ed2kConfigSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_ed2kConfigSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> ytDlpConfigGet() =>
+      open() && _ytDlpConfigGet != null ? _json(_ytDlpConfigGet!()) : {'success': false};
+
+  Map<String, dynamic> ytDlpConfigSet(Map<String, dynamic> config) {
+    if (!open() || _ytDlpConfigSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_ytDlpConfigSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> ytDlpInspectStart(String url) {
+    if (!open() || _ytDlpInspectStart == null) return {'success': false};
+    final u = url.toNativeUtf8();
+    try {
+      return _json(_ytDlpInspectStart!(u));
+    } finally {
+      malloc.free(u);
+    }
+  }
+
+  Map<String, dynamic> ytDlpInspectPoll() =>
+      open() && _ytDlpInspectPoll != null ? _json(_ytDlpInspectPoll!()) : {'success': false};
+
+  Map<String, dynamic> addGhostYtDlpTask({
+    required String url,
+    required String dir,
+    required String name,
+    required int conns,
+    required Map<String, dynamic> options,
+    int? queueId,
+  }) {
+    return addGhostM3u8Task(
+      url: url,
+      dir: dir,
+      name: name,
+      conns: conns,
+      options: {'ytdlp': options},
+      queueId: queueId,
+    );
   }
 
   Map<String, dynamic> headersPresetsGet() =>

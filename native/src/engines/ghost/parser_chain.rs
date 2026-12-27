@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use super::arxiv::ArxivParser;
 use super::bili::BilibiliParser;
+use super::bittorrent::{BitTorrentConfig, TorrentParser};
+use super::ed2k::Ed2kParser;
 use super::ffmpeg::VideoParser;
 use super::ftp::FtpParser;
 use super::github::{
@@ -37,13 +39,17 @@ use super::m3u8_pack::match_options as match_m3u8_options;
 use super::pack::HttpParser;
 use super::task::TaskOptions;
 use super::wrapped_link::WrappedLinkParser;
+use super::yt_dlp_pack::YtDlpParser;
 use super::zip::ZipParser;
 
 pub const WRAPPED_LINK_PARSER_PRIORITY: i32 = 10;
+pub const ED2K_PARSER_PRIORITY: i32 = 45;
 pub const BILI_PARSER_PRIORITY: i32 = 50;
 pub const MERGE_PARSER_PRIORITY: i32 = 60;
+pub const YT_DLP_PARSER_PRIORITY: i32 = 70;
 pub const GITHUB_PARSER_PRIORITY: i32 = 75;
 pub const ARXIV_PARSER_PRIORITY: i32 = 80;
+pub const BIT_TORRENT_PARSER_PRIORITY: i32 = 85;
 pub const HUGGINGFACE_PARSER_PRIORITY: i32 = 85;
 pub const FTP_PARSER_PRIORITY: i32 = 95;
 pub const ZIP_PARSER_PRIORITY: i32 = 96;
@@ -55,16 +61,22 @@ pub const HTTP_PARSER_PRIORITY: i32 = 100;
 pub enum GhostParserId {
     /// `wrapped_link_pack::WrappedLinkParser`（10）。
     WrappedLink,
-    /// `bili_pack::BilibiliParser`（50），已移植匹配逻辑，解析/下载执行层待接。
+    /// `ed2k_pack::ED2kParser`（45）。
+    Ed2k,
+    /// `bili_pack::BilibiliParser`（50）。
     Bili,
     /// `ffmpeg_pack::MergeParser`（60），只匹配 `MergeTaskOptions`。
     Merge,
+    /// `yt_dlp_pack::YouTubeParser`（70）。
+    YtDlp,
     /// `github_pack::GitHubParser`（75）。
     GitHub,
     /// `arxiv_pack::ArxivParser`（80）。
     Arxiv,
     /// `m3u8_pack::M3U8Parser`（80）。
     M3U8,
+    /// `bittorrent_pack::TorrentParser`（85，注册早于 huggingface）。
+    Bittorrent,
     /// `huggingface_pack::HuggingFaceParser`（85）。
     HuggingFace,
     /// `ftp_pack::FtpParser`（95）。
@@ -82,11 +94,14 @@ impl GhostParserId {
     pub fn pack_id(self) -> &'static str {
         match self {
             Self::WrappedLink => "wrapped_link",
+            Self::Ed2k => "ed2k",
             Self::Bili => "bili",
             Self::Merge | Self::Video => "ffmpeg",
+            Self::YtDlp => "ytdlp",
             Self::GitHub => "github",
             Self::Arxiv => "arxiv",
             Self::M3U8 => "m3u8",
+            Self::Bittorrent => "bt",
             Self::HuggingFace => "huggingface",
             Self::Ftp => "ftp",
             Self::Zip => "zip",
@@ -97,11 +112,14 @@ impl GhostParserId {
     pub fn parser_id(self) -> &'static str {
         match self {
             Self::WrappedLink => "WrappedLinkParser",
+            Self::Ed2k => "ED2kParser",
             Self::Bili => "BilibiliParser",
             Self::Merge => "MergeParser",
+            Self::YtDlp => "YouTubeParser",
             Self::GitHub => "GitHubParser",
             Self::Arxiv => "ArxivParser",
             Self::M3U8 => "M3U8Parser",
+            Self::Bittorrent => "TorrentParser",
             Self::HuggingFace => "HuggingFaceParser",
             Self::Ftp => "FtpParser",
             Self::Zip => "ZipParser",
@@ -113,11 +131,14 @@ impl GhostParserId {
     pub fn priority(self) -> i32 {
         match self {
             Self::WrappedLink => WRAPPED_LINK_PARSER_PRIORITY,
+            Self::Ed2k => ED2K_PARSER_PRIORITY,
             Self::Bili => BILI_PARSER_PRIORITY,
             Self::Merge => MERGE_PARSER_PRIORITY,
+            Self::YtDlp => YT_DLP_PARSER_PRIORITY,
             Self::GitHub => GITHUB_PARSER_PRIORITY,
             Self::Arxiv => ARXIV_PARSER_PRIORITY,
             Self::M3U8 => super::m3u8_pack::M3U8_PARSER_PRIORITY,
+            Self::Bittorrent => BIT_TORRENT_PARSER_PRIORITY,
             Self::HuggingFace => HUGGINGFACE_PARSER_PRIORITY,
             Self::Ftp => FTP_PARSER_PRIORITY,
             Self::Zip => ZIP_PARSER_PRIORITY,
@@ -127,15 +148,17 @@ impl GhostParserId {
     }
 }
 
-/// 上游解析器注册顺序按 `priority` 稳定排序后的结果。
-/// 未移植槽位：45 ed2k、70 yt_dlp、85 bittorrent（注册早于 huggingface）。
+/// 上游解析器注册顺序按 `priority` 稳定排序后的结果（全部 14 个槽位）。
 pub const PARSER_CHAIN_ORDER: &[GhostParserId] = &[
     GhostParserId::WrappedLink,
+    GhostParserId::Ed2k,
     GhostParserId::Bili,
     GhostParserId::Merge,
+    GhostParserId::YtDlp,
     GhostParserId::GitHub,
     GhostParserId::Arxiv,
     GhostParserId::M3U8,
+    GhostParserId::Bittorrent,
     GhostParserId::HuggingFace,
     GhostParserId::Ftp,
     GhostParserId::Zip,
@@ -155,6 +178,8 @@ pub struct ParserChainConfig {
     pub github: GitHubParser,
     /// `huggingfaceConfig`（上游 `HuggingFaceParser.match` 不检查 `isEnabled`，此处保持一致）。
     pub huggingface: HuggingFaceConfig,
+    /// `bittorrentConfig`（`TorrentParser.match` 检查 `shouldParseOnlineTorrent`）。
+    pub bittorrent: BitTorrentConfig,
 }
 
 impl Default for ParserChainConfig {
@@ -164,6 +189,7 @@ impl Default for ParserChainConfig {
             arxiv_enabled: true,
             github: GitHubParser::new(),
             huggingface: HuggingFaceConfig::default(),
+            bittorrent: BitTorrentConfig::default(),
         }
     }
 }
@@ -196,11 +222,13 @@ impl ParserChainConfig {
             huggingface.selected_site = MIRROR_SITES[0].to_string();
         }
         huggingface.access_token = huggingface.access_token.trim().to_string();
+        let bittorrent = self.bittorrent.normalized();
         Self {
             github_enabled: self.github_enabled,
             arxiv_enabled: self.arxiv_enabled,
             github,
             huggingface,
+            bittorrent,
         }
     }
 
@@ -208,15 +236,21 @@ impl ParserChainConfig {
     pub fn matches(&self, parser: GhostParserId, options: &TaskOptions) -> bool {
         match parser {
             GhostParserId::WrappedLink => WrappedLinkParser::new().match_options(options),
+            GhostParserId::Ed2k => Ed2kParser::new().match_options(options),
             // 上游 `BilibiliParser.match`：`api.` 主机跳过，其余 bilibili.com/b23.tv 等命中。
             GhostParserId::Bili => BilibiliParser::new().match_options(options),
             // 上游 `isinstance(options, MergeTaskOptions)`：普通 URL 任务不会命中。
             GhostParserId::Merge => false,
+            GhostParserId::YtDlp => YtDlpParser::new(super::yt_dlp_pack::default_yt_dlp_runtime())
+                .match_options(options),
             GhostParserId::GitHub => self.github_enabled && self.github.match_url(options),
             GhostParserId::Arxiv => {
                 self.arxiv_enabled && ArxivParser::new().match_url(&options.url)
             }
             GhostParserId::M3U8 => match_m3u8_options(options, options.is_probed()),
+            GhostParserId::Bittorrent => {
+                TorrentParser::new(self.bittorrent.clone()).match_options(options)
+            }
             GhostParserId::HuggingFace => {
                 HuggingFaceParser::new(self.huggingface.clone()).match_options(options)
             }
@@ -365,11 +399,14 @@ mod tests {
         assert!(priorities.windows(2).all(|pair| pair[0] <= pair[1]));
         // 与上游各 pack.py 的 priority 常量一致。
         assert_eq!(WrappedLinkParser::PRIORITY, 10);
+        assert_eq!(Ed2kParser::PRIORITY, 45);
         assert_eq!(BilibiliParser::PRIORITY, 50);
         assert_eq!(MergeParser::PRIORITY, 60);
+        assert_eq!(YtDlpParser::PRIORITY, 70);
         assert_eq!(GitHubParser::PRIORITY, 75);
         assert_eq!(ArxivParser::PRIORITY, 80);
         assert_eq!(super::super::m3u8_pack::M3U8_PARSER_PRIORITY, 80);
+        assert_eq!(TorrentParser::PRIORITY, 85);
         assert_eq!(HuggingFaceParser::PRIORITY, 85);
         assert_eq!(FtpParser::PRIORITY, 95);
         assert_eq!(ZipParser::PRIORITY, 96);
@@ -379,7 +416,7 @@ mod tests {
 
     #[test]
     fn same_priority_keeps_upstream_registration_order() {
-        // 80：arxiv 与 m3u8 并列，上游 arxiv 先注册；85：bittorrent 未移植，只剩 huggingface。
+        // 80：arxiv 与 m3u8 并列，上游 arxiv 先注册；85：bittorrent 先于 huggingface。
         let index = |id: GhostParserId| {
             PARSER_CHAIN_ORDER
                 .iter()
@@ -387,6 +424,7 @@ mod tests {
                 .unwrap()
         };
         assert!(index(GhostParserId::Arxiv) < index(GhostParserId::M3U8));
+        assert!(index(GhostParserId::Bittorrent) < index(GhostParserId::HuggingFace));
     }
 
     #[test]
@@ -562,9 +600,49 @@ mod tests {
     }
 
     #[test]
+    fn ed2k_youtube_and_bittorrent_slots_dispatch_in_priority_order() {
+        let config = ParserChainConfig::default();
+        let ed2k = options("ed2k://|file|demo.bin|10|0123456789ABCDEF0123456789ABCDEF|/");
+        assert_eq!(matched_parsers(&ed2k, &config), vec![GhostParserId::Ed2k]);
+        let youtube = options("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(
+            matched_parsers(&youtube, &config),
+            vec![GhostParserId::YtDlp, GhostParserId::Http]
+        );
+        assert_eq!(plan_parse(&youtube, &config), vec![GhostParserId::YtDlp]);
+        let magnet = options("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567");
+        assert_eq!(
+            matched_parsers(&magnet, &config),
+            vec![GhostParserId::Bittorrent]
+        );
+        let torrent = probed(
+            "https://example.com/file",
+            "a.torrent",
+            1000,
+            true,
+            "application/x-bittorrent",
+        );
+        assert_eq!(
+            matched_parsers(&torrent, &config),
+            vec![GhostParserId::Bittorrent, GhostParserId::Http]
+        );
+        let disabled = ParserChainConfig {
+            bittorrent: BitTorrentConfig {
+                should_parse_online_torrent: false,
+                ..BitTorrentConfig::default()
+            },
+            ..config
+        };
+        assert_eq!(
+            matched_parsers(&torrent, &disabled),
+            vec![GhostParserId::Http]
+        );
+    }
+
+    #[test]
     fn unknown_scheme_is_unsupported() {
         let config = ParserChainConfig::default();
-        let value = options("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567");
+        let value = options("gopher://example.com/file");
         assert!(matched_parsers(&value, &config).is_empty());
         assert!(plan_parse(&value, &config).is_empty());
     }

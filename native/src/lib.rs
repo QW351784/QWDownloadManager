@@ -1813,7 +1813,10 @@ fn ghost_parser_wired(parser: engines::ghost::GhostParserId) -> bool {
     matches!(
         parser,
         Id::WrappedLink
+            | Id::Ed2k
             | Id::Bili
+            | Id::YtDlp
+            | Id::Bittorrent
             | Id::GitHub
             | Id::M3U8
             | Id::Arxiv
@@ -2295,6 +2298,243 @@ fn ghost_run_parser(
                         Err(error) => {
                             fail_task(eng, t, error.to_string());
                             return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::YtDlp => {
+            let runtime = engines::ghost::default_yt_dlp_runtime();
+            let parser = engines::ghost::YtDlpParser::new(runtime.clone());
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
+                    if let Ok(raw) = t.options.lock() {
+                        if let Ok(saved) = serde_json::from_str::<Value>(&raw) {
+                            if let Some(saved_options) =
+                                saved.get("ytdlp").or_else(|| saved.get("ytDlpOptions"))
+                            {
+                                engines::ghost::apply_youtube_options_json(
+                                    &mut task,
+                                    saved_options,
+                                );
+                            }
+                        }
+                    }
+                    let total = task.file_size.max(0) as u64;
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    let hooks = ghost_run_hooks(eng.clone(), t.clone());
+                    let runtime_config = engines::ghost::current_yt_dlp_config();
+                    let ffmpeg = engines::ghost::FFmpegRuntime::default();
+                    match engines::ghost::run_youtube_task(
+                        &mut task,
+                        &runtime,
+                        &ffmpeg,
+                        &runtime_config,
+                        hooks,
+                    ) {
+                        Ok(engines::ghost::RunOutcome::Completed) => {
+                            let total = task.file_size.max(t.total.load(Ordering::Relaxed));
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Ok(engines::ghost::RunOutcome::Cancelled) => {
+                            t.done.store(task.received_bytes, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
+                            t.status.store(status, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            fail_task(eng, t, error.to_string());
+                            return GhostParserRun::Done;
+                        }
+                    }
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::Bittorrent => {
+            let parser = engines::ghost::TorrentParser::new(config.bittorrent.clone());
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
+                    if let Ok(raw) = t.options.lock() {
+                        if let Ok(saved) = serde_json::from_str::<Value>(&raw) {
+                            if let Some(saved_options) =
+                                saved.get("bt").or_else(|| saved.get("btOptions"))
+                            {
+                                task.apply_options_json(saved_options);
+                            }
+                        }
+                    }
+                    let total: u64 = task
+                        .files
+                        .iter()
+                        .filter(|file| file.selected)
+                        .map(|file| file.size)
+                        .sum();
+                    t.total.store(total, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    let cancel = engines::risuko::mirror::CancelToken::new();
+                    let cancel_thread = cancel.clone();
+                    let stop_task = t.clone();
+                    let monitor_done = Arc::new(AtomicBool::new(false));
+                    let monitor_done_thread = monitor_done.clone();
+                    let monitor = thread::spawn(move || {
+                        while !monitor_done_thread.load(Ordering::Relaxed) {
+                            if stop_task.stop.load(Ordering::Relaxed)
+                                || stop_task.pause.load(Ordering::Relaxed)
+                            {
+                                cancel_thread.cancel();
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                    });
+                    let tracker_texts = engines::ghost::fetch_tracker_texts(&config.bittorrent);
+                    let progress_task = t.clone();
+                    let progress_eng = eng.clone();
+                    let result = engines::ghost::run_bittorrent_task(
+                        &mut task,
+                        &config.bittorrent,
+                        &tracker_texts,
+                        cancel,
+                        |snapshot| {
+                            if snapshot.total_wanted > 0 {
+                                progress_task
+                                    .total
+                                    .store(snapshot.total_wanted, Ordering::Relaxed);
+                            }
+                            progress_task
+                                .done
+                                .store(snapshot.received_bytes, Ordering::Relaxed);
+                            progress_task
+                                .speed
+                                .store(snapshot.download_rate, Ordering::Relaxed);
+                        },
+                    );
+                    monitor_done.store(true, Ordering::Relaxed);
+                    let _ = monitor.join();
+                    match result {
+                        Ok(run_result) => {
+                            let total = task
+                                .file_size
+                                .max(run_result.files.iter().map(|file| file.length).sum::<u64>());
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            let cancelled =
+                                t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed);
+                            if cancelled && !t.stop.load(Ordering::Relaxed) {
+                                t.done.store(task.received_bytes, Ordering::Relaxed);
+                                t.speed.store(0, Ordering::Relaxed);
+                                t.status.store(2, Ordering::Relaxed);
+                            } else if cancelled {
+                                t.done.store(task.received_bytes, Ordering::Relaxed);
+                                t.speed.store(0, Ordering::Relaxed);
+                                t.status.store(5, Ordering::Relaxed);
+                            } else {
+                                fail_task(eng, t, error.to_string());
+                                return GhostParserRun::Done;
+                            }
+                        }
+                    }
+                    let _ = progress_eng;
+                    eng.save(t);
+                    GhostParserRun::Done
+                }
+                Err(error) => GhostParserRun::Retry(error.to_string()),
+            }
+        }
+        Id::Ed2k => {
+            let parser = engines::ghost::Ed2kParser::new();
+            match parser.parse(options) {
+                Ok(mut task) => {
+                    if !t.name.trim().is_empty() {
+                        task.set_name(&t.name);
+                    }
+                    t.total.store(task.file_size, Ordering::Relaxed);
+                    t.status.store(1, Ordering::Relaxed);
+                    let cancel = engines::risuko::mirror::CancelToken::new();
+                    let cancel_thread = cancel.clone();
+                    let stop_task = t.clone();
+                    let monitor_done = Arc::new(AtomicBool::new(false));
+                    let monitor_done_thread = monitor_done.clone();
+                    let monitor = thread::spawn(move || {
+                        while !monitor_done_thread.load(Ordering::Relaxed) {
+                            if stop_task.stop.load(Ordering::Relaxed)
+                                || stop_task.pause.load(Ordering::Relaxed)
+                            {
+                                cancel_thread.cancel();
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                    });
+                    let ed2k_config = engines::ghost::current_ed2k_config();
+                    let cache_dir = dirs::data_local_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join("GhostDownloader");
+                    let servers =
+                        engines::ghost::load_or_fetch_server_endpoints(&ed2k_config, &cache_dir);
+                    let progress_task = t.clone();
+                    let result = engines::ghost::run_ed2k_task(
+                        &mut task,
+                        &ed2k_config,
+                        servers,
+                        cancel,
+                        |snapshot| {
+                            if snapshot.file_size > 0 {
+                                progress_task
+                                    .total
+                                    .store(snapshot.file_size, Ordering::Relaxed);
+                            }
+                            progress_task
+                                .done
+                                .store(snapshot.received_bytes, Ordering::Relaxed);
+                            progress_task.speed.store(snapshot.speed, Ordering::Relaxed);
+                        },
+                    );
+                    monitor_done.store(true, Ordering::Relaxed);
+                    let _ = monitor.join();
+                    match result {
+                        Ok(_) => {
+                            let total = task.file_size.max(t.total.load(Ordering::Relaxed));
+                            t.total.store(total, Ordering::Relaxed);
+                            t.done.store(total, Ordering::Relaxed);
+                            t.speed.store(0, Ordering::Relaxed);
+                            t.status.store(3, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            let cancelled =
+                                t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed);
+                            if cancelled && !t.stop.load(Ordering::Relaxed) {
+                                t.done.store(task.received_bytes, Ordering::Relaxed);
+                                t.speed.store(0, Ordering::Relaxed);
+                                t.status.store(2, Ordering::Relaxed);
+                            } else if cancelled {
+                                t.done.store(task.received_bytes, Ordering::Relaxed);
+                                t.speed.store(0, Ordering::Relaxed);
+                                t.status.store(5, Ordering::Relaxed);
+                            } else {
+                                fail_task(eng, t, error.to_string());
+                                return GhostParserRun::Done;
+                            }
                         }
                     }
                     eng.save(t);
@@ -4970,6 +5210,21 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("ghost_bili_config.json"))
                 .unwrap_or_else(|| PathBuf::from("ghost_bili_config.json"));
             engines::ghost::set_bili_config_store_path(bili_config_path);
+            let bt_config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_bittorrent_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_bittorrent_config.json"));
+            engines::ghost::set_bittorrent_config_store_path(bt_config_path);
+            let ed2k_config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_ed2k_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_ed2k_config.json"));
+            engines::ghost::set_ed2k_config_store_path(ed2k_config_path);
+            let yt_dlp_config_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("ghost_yt_dlp_config.json"))
+                .unwrap_or_else(|| PathBuf::from("ghost_yt_dlp_config.json"));
+            engines::ghost::set_yt_dlp_config_store_path(yt_dlp_config_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -5094,6 +5349,83 @@ fn xdm_inspect_slot() -> &'static Mutex<XdmInspectState> {
             result: None,
         })
     })
+}
+
+#[derive(Clone)]
+struct GhostYtDlpInspectState {
+    id: u64,
+    running: bool,
+    result: Option<Value>,
+}
+
+static GHOST_YTDLP_INSPECT_STATE: OnceLock<Mutex<GhostYtDlpInspectState>> = OnceLock::new();
+
+fn ghost_ytdlp_inspect_slot() -> &'static Mutex<GhostYtDlpInspectState> {
+    GHOST_YTDLP_INSPECT_STATE.get_or_init(|| {
+        Mutex::new(GhostYtDlpInspectState {
+            id: 0,
+            running: false,
+            result: None,
+        })
+    })
+}
+
+/// 后台调用 yt-dlp 提取 YouTube 格式/字幕/音轨选项（对应上游 `YouTubeRuntime.probeFormats`）。
+#[no_mangle]
+pub extern "C" fn qw_ghost_ytdlp_inspect_start(url: *const c_char) -> *mut c_char {
+    let url = cstr(url);
+    if url.trim().is_empty() {
+        return to_c(json!({"success": false, "message": "链接为空"}).to_string());
+    }
+    let id = {
+        let mut state = match ghost_ytdlp_inspect_slot().lock() {
+            Ok(state) => state,
+            Err(_) => {
+                return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string())
+            }
+        };
+        state.id = state.id.wrapping_add(1).max(1);
+        state.running = true;
+        state.result = None;
+        state.id
+    };
+    thread::spawn(move || {
+        let runtime = engines::ghost::default_yt_dlp_runtime();
+        let config = engines::ghost::current_yt_dlp_config();
+        let result = match runtime.probe_formats(&url, &config) {
+            Ok(info) => json!({
+                "success": true,
+                "inspection": engines::ghost::build_yt_dlp_inspection(&info, &config),
+            }),
+            Err(error) => json!({"success": false, "message": error.to_string()}),
+        };
+        if let Ok(mut state) = ghost_ytdlp_inspect_slot().lock() {
+            if state.id == id {
+                state.running = false;
+                state.result = Some(result);
+            }
+        }
+    });
+    to_c(json!({"success": true, "id": id}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ytdlp_inspect_poll() -> *mut c_char {
+    let snapshot = match ghost_ytdlp_inspect_slot().lock() {
+        Ok(state) => state.clone(),
+        Err(_) => {
+            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
+        }
+    };
+    to_c(
+        json!({
+            "success": true,
+            "id": snapshot.id,
+            "running": snapshot.running,
+            "result": snapshot.result,
+        })
+        .to_string(),
+    )
 }
 
 /// 后台抓取 XDM 的 HLS/DASH 清单并返回可选画质（避免阻塞 Flutter UI）。
@@ -6170,6 +6502,72 @@ pub extern "C" fn qw_add_ghost_m3u8_task_queued(
             to_c(json!({"ok": true, "id": id, "engine": "ghost", "queueId": queue_id}).to_string())
         }
         Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_bittorrent_config_get() -> *mut c_char {
+    let config = engines::ghost::current_bittorrent_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_bittorrent_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_bittorrent_config_json(&text) {
+        Ok(config) => match engines::ghost::update_bittorrent_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ed2k_config_get() -> *mut c_char {
+    let config = engines::ghost::current_ed2k_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_ed2k_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_ed2k_config_json(&text) {
+        Ok(config) => match engines::ghost::update_ed2k_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_yt_dlp_config_get() -> *mut c_char {
+    let config = engines::ghost::current_yt_dlp_config();
+    to_c(json!({"success": true, "config": config}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_yt_dlp_config_set(payload: *const c_char) -> *mut c_char {
+    let text = cstr(payload);
+    match engines::ghost::parse_yt_dlp_config_json(&text) {
+        Ok(config) => match engines::ghost::update_yt_dlp_config(config) {
+            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+            Err(error) => to_c(
+                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
+            ),
+        },
+        Err(error) => {
+            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
+        }
     }
 }
 

@@ -13,8 +13,11 @@ pub mod bili_exec;
 pub mod bili_pack;
 pub mod bili_stream;
 pub mod bili_task;
+pub mod bittorrent;
+pub mod browser_service;
 pub mod category;
 pub mod checksum;
+pub mod ed2k;
 pub mod ffmpeg;
 pub mod ffmpeg_container;
 pub mod filesystem;
@@ -39,6 +42,7 @@ pub mod runner;
 pub mod task;
 pub mod wrapped_link;
 pub mod yt_dlp;
+pub mod yt_dlp_pack;
 pub mod zip;
 
 pub use arxiv::{parse_arxiv_id, ArxivId, ArxivParser, ArxivTask};
@@ -90,12 +94,37 @@ pub use bili_task::{
     set_episode_title, set_file_name, set_page_part, set_time_ranges, stream_page,
     stream_page_position, BiliStep, BiliStepKind, BilibiliTask, DANMAKU_OPTIONS,
 };
+pub use bittorrent::{
+    apply_bt_progress, bittorrent_config_to_json, current_bittorrent_config, decode_torrent_data,
+    encode_torrent_data, fetch_tracker_texts,
+    is_seeding_limit_reached as is_bt_seeding_limit_reached, local_torrent_path, merged_trackers,
+    parse_bittorrent_config_json, parse_tracker_list, parse_trackers, read_bittorrent_config_file,
+    run_bittorrent_task, set_bittorrent_config_store_path, to_magnet_url, to_torrent_meta,
+    update_bittorrent_config, write_bittorrent_config_file, BitTorrentConfig, BittorrentTask,
+    BtFile, TorrentMeta, TorrentParser, TorrentProgress,
+};
+pub use browser_service::{
+    apply_parsed_task_fields, create_task_status_for_parse, extract_crx, generate_pair_token,
+    parse_failed_events, to_int as browser_to_int, to_resource_task_options,
+    to_str as browser_to_str, to_task_options as browser_to_task_options, to_task_summary,
+    version_is_newer, BrowserClientSession, BrowserCommand, BrowserEvent, BrowserHandleResult,
+    BrowserService, BrowserTaskOptions, CreateTaskStatus, ErrorCode, MessageType, PageTaskOptions,
+    PairRequest, ResourceDownloadOptions, TaskAction, TaskSource, TaskSummaryInput,
+    CANDIDATE_PORTS, LATEST_EXTENSION_VERSION, PROTOCOL_VERSION, VERSION as GHOST_APP_VERSION,
+};
 pub use category::{
     category_config_to_json, current_category_config, default_categories, default_category_presets,
     parse_category_config_json, read_category_config_file, set_category_config_store_path,
     update_category_config, write_category_config_file, Category, CategoryConfig,
 };
 pub use checksum::{match_checksum, parse_checksum, to_checksum, ALGORITHMS, COMMON_ALGORITHMS};
+pub use ed2k::{
+    current_ed2k_config, ed2k_config_to_json,
+    is_seeding_limit_reached as is_ed2k_seeding_limit_reached, load_or_fetch_server_endpoints,
+    load_server_endpoints, parse_ed2k_config_json, parse_node_list, parse_server_list,
+    read_ed2k_config_file, run_ed2k_task, server_endpoints, set_ed2k_config_store_path,
+    update_ed2k_config, write_ed2k_config_file, Ed2kConfig, Ed2kParser, Ed2kTask,
+};
 pub use ffmpeg::{
     build_asset_target, current_ffmpeg_config, fetch_range, ffmpeg_config_to_json,
     parse_ffmpeg_config_json, probe_container_index, set_ffmpeg_config_store_path,
@@ -194,6 +223,15 @@ pub use task::{
     TaskStatus, TaskStep,
 };
 pub use wrapped_link::{to_inner_url, WrappedLinkParser};
+pub use yt_dlp_pack::{
+    apply_youtube_options_json, build_inspection as build_yt_dlp_inspection, current_yt_dlp_config,
+    default_yt_dlp_runtime, extract_auth_cookie, header_cookie, parse_yt_dlp_config_json,
+    read_yt_dlp_config_file, run_youtube_task, run_youtube_task_with_extractor,
+    set_yt_dlp_config_store_path, update_yt_dlp_config, write_yt_dlp_config_file,
+    youtube_options_json, yt_dlp_config_to_json, YouTubeFile, YouTubeTask, YtDlpConfig,
+    YtDlpParser, YtDlpRuntime, AUDIO_QUALITY_LABELS, AUDIO_QUALITY_VALUES, OEMBED_URL,
+    VIDEO_CODEC_LABELS, VIDEO_CODEC_VALUES, YOUTUBE_HOSTS, YTDLP_REPO,
+};
 pub use zip::{
     build_entries, build_zip_task, parse_central_offset, to_spans, SparseSource, SparseView,
     ZipEntry, ZipExtractStep, ZipInfo, ZipParser, ZipTask,
