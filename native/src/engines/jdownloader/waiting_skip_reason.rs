@@ -1,12 +1,13 @@
 //! 逐行移植自 JDownloader 2 `src/org/jdownloader/plugins/ConditionalSkipReason.java`、
-//! `WaitingSkipReason.java`、`TimeOutCondition.java` 与 `ValidatableConditionalSkipReason.java`
-//! 的纯状态/超时/消息部分。
+//! `WaitingSkipReason.java`、`WaitWhileWaitingSkipReasonIsSet.java`、`TimeOutCondition.java` 与
+//! `ValidatableConditionalSkipReason.java` 的纯状态/超时/消息部分。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 未移植：Swing Icon（保留构造器选择图标键的 `WaitingCause::get_icon_key`）、
 //! `finalize(DownloadLink)` 空实现保留、CustomConditionalSkipReasonMessageIcon。
 
 use super::contract::DownloadLink;
 use super::formatter::format_seconds;
+use super::unique_alltime_id::UniqueAlltimeID;
 
 /// 对应 `ConditionalSkipReason` 接口（不含 Swing Icon）。
 pub trait ConditionalSkipReason {
@@ -218,6 +219,258 @@ impl ValidatableConditionalSkipReason for WaitingSkipReason {
     }
 }
 
+/// 对应 `org.jdownloader.plugins.WaitWhileWaitingSkipReasonIsSet`
+/// （`ConditionalSkipReason` + `DownloadLinkCondition` + `ValidatableConditionalSkipReason`
+/// + `TimeOutCondition` 的纯逻辑部分）。
+///
+/// 上游以对象身份比较 `getDownloadLink().getConditionalSkipReason() != this` 与
+/// `getDownloadLink() == node`；Rust 移植用 `DownloadLink.get_unique_id()` 表示 source link，
+/// 并为每个 WaitWhile 实例分配进程唯一 `identity`，在 `DownloadLink` 中存入枚举包装后即可
+/// 保持等价的引用身份语义。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitWhileWaitingSkipReasonIsSet {
+    reason: WaitingSkipReason,
+    source_link_id: i64,
+    valid: bool,
+    identity: i64,
+}
+
+impl WaitWhileWaitingSkipReasonIsSet {
+    pub fn new(reason: WaitingSkipReason, source_link_id: i64) -> Self {
+        Self {
+            reason,
+            source_link_id,
+            valid: true,
+            identity: UniqueAlltimeID::next(),
+        }
+    }
+
+    /// 对应 `new WaitWhileWaitingSkipReasonIsSet(WaitingSkipReason reason, DownloadLink source)`。
+    pub fn for_link(reason: WaitingSkipReason, source: &DownloadLink) -> Self {
+        Self::new(reason, source.get_unique_id().get_id())
+    }
+
+    pub fn get_identity(&self) -> i64 {
+        self.identity
+    }
+
+    pub fn get_download_link_id(&self) -> i64 {
+        self.source_link_id
+    }
+
+    /// 对应 `getConditionalSkipReason()`。
+    pub fn get_conditional_skip_reason(&self) -> &WaitingSkipReason {
+        &self.reason
+    }
+
+    /// 对应 `getCause()`：委托给内部 `WaitingSkipReason`。
+    pub fn get_cause(&self) -> WaitingCause {
+        self.reason.get_cause()
+    }
+
+    /// 对应 `getTimeOutTimeStamp()`。
+    pub fn get_time_out_time_stamp(&self) -> i64 {
+        self.reason.get_time_out_time_stamp()
+    }
+
+    /// 对应 `getTimeOutLeft()`。
+    pub fn get_time_out_left_at(&self, now_ms: i64) -> i64 {
+        self.reason.get_time_out_left_at(now_ms)
+    }
+
+    pub fn get_time_out_left(&self) -> i64 {
+        self.reason.get_time_out_left()
+    }
+
+    /// 对应 `isValid()`：`valid && getConditionalSkipReason().isValid()`。
+    pub fn is_valid(&self) -> bool {
+        self.valid && ValidatableConditionalSkipReason::is_valid(&self.reason)
+    }
+
+    /// 对应 `invalidate()`：只清除本包装的 valid 位，不修改内部 reason。
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    /// 对应 `isConditionReached()`：
+    /// `getDownloadLink().getConditionalSkipReason() != this || getConditionalSkipReason().isConditionReached()`。
+    pub fn is_condition_reached_for(&self, source: &DownloadLink, now_ms: i64) -> bool {
+        let same_reason = matches!(
+            source.get_conditional_skip_reason(),
+            Some(LinkConditionalSkipReason::WaitWhile(current)) if current.identity == self.identity
+        );
+        !same_reason || self.reason.is_condition_reached_at(now_ms)
+    }
+
+    /// `ProxyInfoHistory.getConditionalSkipReason` 缓存校验用的同身份判断：
+    /// candidate 记录的 source link id 与当前 link 的 WaitWhile 身份都匹配，且内部原因未到期。
+    pub fn is_condition_reached_for_candidate(
+        &self,
+        source_link_id: i64,
+        current_wait_while_id: Option<i64>,
+        now_ms: i64,
+    ) -> bool {
+        source_link_id != self.source_link_id
+            || current_wait_while_id != Some(self.identity)
+            || self.reason.is_condition_reached_at(now_ms)
+    }
+
+    /// 对应 `getMessage(Object requestor, AbstractNode node)` 的纯逻辑部分：
+    /// - `requestor == this`（`SelfRequestor`）委托内部 reason 以自身为 requestor；
+    /// - `node` 是 source link 时按原 requestor 委托内部 reason；
+    /// - `TaskColumn`/`FilePackageView`/`HistoryEntry`/`DownloadControllerEventPublisher`/
+    ///   `DownloadsAPIV2Impl`/`ChannelCollector` 同样委托；
+    /// - 其余 requestor 返回 None（CustomConditionalSkipReasonMessageIcon 未建模）。
+    pub fn get_message_at(
+        &self,
+        now_ms: i64,
+        requestor: WaitingRequestor,
+        node_matches_source_link: bool,
+    ) -> Option<String> {
+        let delegated = match requestor {
+            WaitingRequestor::SelfRequestor => WaitingRequestor::SelfRequestor,
+            _ if node_matches_source_link => requestor,
+            WaitingRequestor::TaskColumn
+            | WaitingRequestor::FilePackageView
+            | WaitingRequestor::HistoryEntry
+            | WaitingRequestor::DownloadControllerEventPublisher
+            | WaitingRequestor::DownloadsApiV2
+            | WaitingRequestor::ChannelCollector => requestor,
+            _ => return None,
+        };
+        <WaitingSkipReason as ConditionalSkipReason>::get_message_at(
+            &self.reason,
+            now_ms,
+            delegated,
+        )
+    }
+}
+
+impl ValidatableConditionalSkipReason for WaitWhileWaitingSkipReasonIsSet {
+    fn is_valid(&self) -> bool {
+        WaitWhileWaitingSkipReasonIsSet::is_valid(self)
+    }
+
+    fn invalidate(&mut self) {
+        WaitWhileWaitingSkipReasonIsSet::invalidate(self);
+    }
+}
+
+/// 对应 `DownloadLink.conditionalSkipReason` 的实际存储类型：
+/// 上游接口可指向 `WaitingSkipReason` 或 `WaitWhileWaitingSkipReasonIsSet`（及其它实现），
+/// 当前已移植的两种实现用该枚举统一承载；后续新增实现可继续扩展变体。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkConditionalSkipReason {
+    Waiting(WaitingSkipReason),
+    WaitWhile(WaitWhileWaitingSkipReasonIsSet),
+}
+
+impl From<WaitingSkipReason> for LinkConditionalSkipReason {
+    fn from(value: WaitingSkipReason) -> Self {
+        Self::Waiting(value)
+    }
+}
+
+impl From<WaitWhileWaitingSkipReasonIsSet> for LinkConditionalSkipReason {
+    fn from(value: WaitWhileWaitingSkipReasonIsSet) -> Self {
+        Self::WaitWhile(value)
+    }
+}
+
+impl LinkConditionalSkipReason {
+    pub fn as_waiting(&self) -> Option<&WaitingSkipReason> {
+        match self {
+            Self::Waiting(reason) => Some(reason),
+            Self::WaitWhile(_) => None,
+        }
+    }
+
+    pub fn as_wait_while(&self) -> Option<&WaitWhileWaitingSkipReasonIsSet> {
+        match self {
+            Self::Waiting(_) => None,
+            Self::WaitWhile(reason) => Some(reason),
+        }
+    }
+
+    pub fn get_cause(&self) -> WaitingCause {
+        match self {
+            Self::Waiting(reason) => reason.get_cause(),
+            Self::WaitWhile(reason) => reason.get_cause(),
+        }
+    }
+
+    pub fn get_time_out_time_stamp(&self) -> i64 {
+        match self {
+            Self::Waiting(reason) => reason.get_time_out_time_stamp(),
+            Self::WaitWhile(reason) => reason.get_time_out_time_stamp(),
+        }
+    }
+
+    pub fn get_time_out_left_at(&self, now_ms: i64) -> i64 {
+        match self {
+            Self::Waiting(reason) => reason.get_time_out_left_at(now_ms),
+            Self::WaitWhile(reason) => reason.get_time_out_left_at(now_ms),
+        }
+    }
+
+    pub fn get_time_out_left(&self) -> i64 {
+        self.get_time_out_left_at(super::contract::current_time_millis())
+    }
+
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Waiting(reason) => ValidatableConditionalSkipReason::is_valid(reason),
+            Self::WaitWhile(reason) => WaitWhileWaitingSkipReasonIsSet::is_valid(reason),
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        match self {
+            Self::Waiting(reason) => ValidatableConditionalSkipReason::invalidate(reason),
+            Self::WaitWhile(reason) => WaitWhileWaitingSkipReasonIsSet::invalidate(reason),
+        }
+    }
+
+    /// 对应 `ConditionalSkipReason.isConditionReached()`；WaitWhile 需要 source link 当前
+    /// `conditionalSkipReason` 的引用身份。
+    pub fn is_condition_reached_at(&self, source: &DownloadLink, now_ms: i64) -> bool {
+        match self {
+            Self::Waiting(reason) => reason.is_condition_reached_at(now_ms),
+            Self::WaitWhile(reason) => reason.is_condition_reached_for(source, now_ms),
+        }
+    }
+
+    /// 对应 `ConditionalSkipReason.getMessage(requestor, node)`。
+    pub fn get_message_at(
+        &self,
+        now_ms: i64,
+        requestor: WaitingRequestor,
+        link: Option<&DownloadLink>,
+    ) -> Option<String> {
+        match self {
+            Self::Waiting(reason) => <WaitingSkipReason as ConditionalSkipReason>::get_message_at(
+                reason, now_ms, requestor,
+            ),
+            Self::WaitWhile(reason) => {
+                let node_matches = link
+                    .map(|link| link.get_unique_id().get_id() == reason.source_link_id)
+                    .unwrap_or(false);
+                reason.get_message_at(now_ms, requestor, node_matches)
+            }
+        }
+    }
+}
+
+impl ValidatableConditionalSkipReason for LinkConditionalSkipReason {
+    fn is_valid(&self) -> bool {
+        LinkConditionalSkipReason::is_valid(self)
+    }
+
+    fn invalidate(&mut self) {
+        LinkConditionalSkipReason::invalidate(self);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +519,105 @@ mod tests {
             Some("line reset"),
         );
         assert_eq!(custom.get_message_at(4_000), "line reset");
+    }
+
+    #[test]
+    fn wait_while_identity_validity_and_messages_match_upstream() {
+        let mut link = DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
+        let reason = WaitingSkipReason::with_timeout_timestamp(
+            WaitingCause::HostTempUnavailable,
+            10_000,
+            Some("host wait"),
+        );
+        let wait = WaitWhileWaitingSkipReasonIsSet::for_link(reason.clone(), &link);
+        assert_eq!(wait.get_cause(), WaitingCause::HostTempUnavailable);
+        assert_eq!(wait.get_time_out_time_stamp(), 10_000);
+        assert_eq!(wait.get_time_out_left_at(7_000), 3_000);
+        assert_eq!(wait.get_download_link_id(), link.get_unique_id().get_id());
+        assert!(wait.is_valid());
+
+        // 上游 `link.getConditionalSkipReason() != this`：link 未持有该 WaitWhile 时为 true。
+        assert!(wait.is_condition_reached_for(&link, 7_000));
+        link.set_conditional_skip_reason(Some(wait.clone().into()));
+        assert!(!wait.is_condition_reached_for(&link, 7_000));
+        assert!(wait.is_condition_reached_for(&link, 10_000));
+
+        // getMessage 分支：Other 不委托；TaskColumn/HistoryEntry 即使 node 非 source 也委托；
+        // node==source 时按原 requestor 委托（EtaColumn 得到剩余秒数）。
+        assert_eq!(
+            wait.get_message_at(7_000, WaitingRequestor::Other, true),
+            None
+        );
+        assert_eq!(
+            wait.get_message_at(7_000, WaitingRequestor::TaskColumn, false)
+                .as_deref(),
+            Some("host wait")
+        );
+        assert_eq!(
+            wait.get_message_at(7_000, WaitingRequestor::SelfRequestor, false)
+                .as_deref(),
+            Some("host wait")
+        );
+        assert_eq!(
+            wait.get_message_at(7_000, WaitingRequestor::EtaColumn, false),
+            None
+        );
+        assert_eq!(
+            wait.get_message_at(7_000, WaitingRequestor::EtaColumn, true)
+                .as_deref(),
+            Some("3s")
+        );
+
+        let wrapped: LinkConditionalSkipReason = wait.clone().into();
+        assert!(!wrapped.is_condition_reached_at(&link, 7_000));
+        assert_eq!(
+            wrapped
+                .get_message_at(7_000, WaitingRequestor::HistoryEntry, Some(&link))
+                .as_deref(),
+            Some("host wait")
+        );
+        assert_eq!(
+            wrapped
+                .get_message_at(7_000, WaitingRequestor::EtaColumn, Some(&link))
+                .as_deref(),
+            Some("3s")
+        );
+        assert_eq!(wrapped.get_cause(), WaitingCause::HostTempUnavailable);
+        assert_eq!(wrapped.get_time_out_left_at(7_000), 3_000);
+
+        // 换成另一个 WaitWhile 后旧对象 isConditionReached() 立即为 true。
+        let replacement = WaitWhileWaitingSkipReasonIsSet::for_link(reason.clone(), &link);
+        assert_ne!(replacement.get_identity(), wait.get_identity());
+        link.set_conditional_skip_reason(Some(replacement.into()));
+        assert!(wait.is_condition_reached_for(&link, 7_000));
+
+        // invalidate 只清包装 valid 位；isValid = valid && inner.isValid()。
+        let mut invalidated = wait.clone();
+        invalidated.invalidate();
+        assert!(!invalidated.is_valid());
+        assert!(ConditionalSkipReason::is_condition_reached_at(&reason, 7_000) == false);
+
+        // RetryIn 无显式消息：SelfRequestor 委托内部 WaitingSkipReason 生成 Wait 文案。
+        let retry = WaitWhileWaitingSkipReasonIsSet::new(
+            WaitingSkipReason::with_timeout_timestamp(WaitingCause::RetryIn, 10_000, None),
+            1,
+        );
+        assert_eq!(
+            retry
+                .get_message_at(7_000, WaitingRequestor::SelfRequestor, false)
+                .as_deref(),
+            Some("Wait 3s")
+        );
+        assert_eq!(
+            retry.get_message_at(7_000, WaitingRequestor::EtaColumn, false),
+            None
+        );
+        assert_eq!(
+            retry
+                .get_message_at(7_000, WaitingRequestor::EtaColumn, true)
+                .as_deref(),
+            Some("3s")
+        );
     }
 
     #[test]

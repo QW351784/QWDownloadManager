@@ -23,7 +23,7 @@ use super::priority::Priority;
 use super::skip_reason::SkipReason;
 use super::unique_alltime_id::UniqueAlltimeID;
 use super::url_protection::UrlProtection;
-use super::waiting_skip_reason::WaitingSkipReason;
+use super::waiting_skip_reason::{LinkConditionalSkipReason, WaitingSkipReason};
 
 pub const HOST_PLUGIN_INTERFACE_VERSION: i32 = 2;
 
@@ -554,8 +554,9 @@ pub struct DownloadLink {
     final_link_state: Option<FinalLinkState>,
     /// 对应 `DownloadLink.skipReason`。
     skip_reason: Option<SkipReason>,
-    /// 对应 `DownloadLink.conditionalSkipReason`。
-    conditional_skip_reason: Option<WaitingSkipReason>,
+    /// 对应 `DownloadLink.conditionalSkipReason`（上游接口可指向 WaitingSkipReason 或
+    /// WaitWhileWaitingSkipReasonIsSet）。
+    conditional_skip_reason: Option<LinkConditionalSkipReason>,
     /// 对应 `DownloadLink.history`（默认懒创建，语义等价空列表）。
     history: Vec<HistoryEntry>,
     /// 对应 `DownloadLink.linkInfo` 缓存。
@@ -954,7 +955,7 @@ impl DownloadLink {
     }
 
     /// 对应 `DownloadLink.getConditionalSkipReason()`。
-    pub fn get_conditional_skip_reason(&self) -> Option<&WaitingSkipReason> {
+    pub fn get_conditional_skip_reason(&self) -> Option<&LinkConditionalSkipReason> {
         self.conditional_skip_reason.as_ref()
     }
 
@@ -962,8 +963,8 @@ impl DownloadLink {
     /// （通知监听器未建模）。
     pub fn set_conditional_skip_reason(
         &mut self,
-        conditional_skip_reason: Option<WaitingSkipReason>,
-    ) -> Option<WaitingSkipReason> {
+        conditional_skip_reason: Option<LinkConditionalSkipReason>,
+    ) -> Option<LinkConditionalSkipReason> {
         std::mem::replace(&mut self.conditional_skip_reason, conditional_skip_reason)
     }
 
@@ -4671,15 +4672,22 @@ mod tests {
         let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
         assert_eq!(link.get_conditional_skip_reason(), None);
         let reason = WaitingSkipReason::with_timeout_timestamp(WaitingCause::RetryIn, 5_000, None);
-        assert_eq!(link.set_conditional_skip_reason(Some(reason.clone())), None);
-        assert_eq!(link.get_conditional_skip_reason(), Some(&reason));
+        let reason_value: LinkConditionalSkipReason = reason.clone().into();
+        assert_eq!(
+            link.set_conditional_skip_reason(Some(reason.clone().into())),
+            None
+        );
+        assert_eq!(link.get_conditional_skip_reason(), Some(&reason_value));
         let mut plugins: Vec<&mut dyn HostPlugin> = Vec::new();
         link.resume(&mut plugins);
         assert_eq!(link.get_conditional_skip_reason(), None);
 
-        link.set_conditional_skip_reason(Some(reason.clone()));
-        assert_eq!(link.set_conditional_skip_reason(None), Some(reason.clone()));
-        link.set_conditional_skip_reason(Some(reason));
+        link.set_conditional_skip_reason(Some(reason.clone().into()));
+        assert_eq!(
+            link.set_conditional_skip_reason(None),
+            Some(reason_value.clone())
+        );
+        link.set_conditional_skip_reason(Some(reason.into()));
         link.reset(&mut plugins);
         assert_eq!(link.get_conditional_skip_reason(), None);
     }

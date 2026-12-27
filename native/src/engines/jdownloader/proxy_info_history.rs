@@ -3,15 +3,17 @@
 //! 失效/到期清理与按 cause/代理/host 查询。
 //! 上游 Copyright (C) 2009 JD-Team support@jdownloader.org（GPL-3.0，按 AGPL-3.0-or-later 兼容移植）。
 //! 说明：上游 `AbstractProxySelectorImpl`/`Account` 引用在移植层以代理键字符串与账号逻辑键表示；
-//! `getConditionalSkipReason` 依赖 `WaitWhileWaitingSkipReasonIsSet` 与真实 `DownloadLink` 双向比较
-//! （`link.getConditionalSkipReason() != this`），暂未移植；`finalize` 等 Swing/GUI 部分未移植。
+//! `getConditionalSkipReason` 与容器 `waitWhile` 缓存已按 `WaitWhileWaitingSkipReasonIsSet` 移植，
+//! 上游 `link.getConditionalSkipReason() != this` 的引用身份用 candidate 的 `link_id` 与
+//! `current_wait_while_id` 表达；`finalize` 等 Swing/GUI 部分未移植。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::candidate_result::DownloadLinkCandidateResult;
 use super::history_entry::HistoryResultKind;
 use super::waiting_skip_reason::{
-    ValidatableConditionalSkipReason, WaitingCause, WaitingSkipReason,
+    ValidatableConditionalSkipReason, WaitWhileWaitingSkipReasonIsSet, WaitingCause,
+    WaitingSkipReason,
 };
 
 static NEXT_CONTAINER_ID: AtomicU64 = AtomicU64::new(1);
@@ -27,6 +29,12 @@ pub struct ProxyHistoryCandidate {
     pub plugin_host: String,
     pub dl_host: String,
     pub account_key: Option<String>,
+    /// 对应 `candidate.getLink().getUniqueID().getID()`，用于构造/校验
+    /// `WaitWhileWaitingSkipReasonIsSet` 的 source link 身份；默认 0（未绑定具体 link）。
+    pub link_id: i64,
+    /// 对应 source link 当前 `getConditionalSkipReason()` 若为 WaitWhile 时的对象身份；
+    /// `None` 表示当前 link 未持有 WaitWhile（因此缓存对象 `isConditionReached()` 为 true）。
+    pub current_wait_while_id: Option<i64>,
 }
 
 impl ProxyHistoryCandidate {
@@ -41,16 +49,31 @@ impl ProxyHistoryCandidate {
             plugin_host: plugin_host.into(),
             dl_host: dl_host.into(),
             account_key: account_key.map(str::to_string),
+            link_id: 0,
+            current_wait_while_id: None,
         }
+    }
+
+    /// 测试/调用方绑定 candidate.getLink() 的 UniqueAlltimeID。
+    pub fn with_link_id(mut self, link_id: i64) -> Self {
+        self.link_id = link_id;
+        self
+    }
+
+    /// 测试/调用方同步 source link 当前持有的 WaitWhile 身份（对应 `link.getConditionalSkipReason()`）。
+    pub fn with_current_wait_while_id(mut self, identity: Option<i64>) -> Self {
+        self.current_wait_while_id = identity;
+        self
     }
 }
 
 /// 对应 `ProxyInfoHistory.WaitingSkipReasonContainer`。
-/// `wait_while`（`WaitWhileWaitingSkipReasonIsSet` 缓存）未移植，因此无该字段。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyWaitingSkipReasonContainer {
     id: u64,
     skip_reason: WaitingSkipReason,
+    /// 对应上游 `WaitingSkipReasonContainer.waitWhile` 缓存。
+    wait_while: Option<WaitWhileWaitingSkipReasonIsSet>,
     acchost: String,
     dl_host: String,
     proxy_selector: Option<String>,
@@ -62,6 +85,7 @@ impl ProxyWaitingSkipReasonContainer {
         Self {
             id: NEXT_CONTAINER_ID.fetch_add(1, Ordering::Relaxed),
             skip_reason,
+            wait_while: None,
             acchost: candidate.plugin_host.clone(),
             dl_host: candidate.dl_host.clone(),
             proxy_selector: candidate.proxy_selector.clone(),
@@ -84,6 +108,11 @@ impl ProxyWaitingSkipReasonContainer {
 
     pub fn get_waiting_skip_reason(&self) -> &WaitingSkipReason {
         &self.skip_reason
+    }
+
+    /// 对应上游包私有字段 `waitWhile`（缓存最近一次生成的 WaitWhile 包装）。
+    pub fn get_wait_while(&self) -> Option<&WaitWhileWaitingSkipReasonIsSet> {
+        self.wait_while.as_ref()
     }
 
     pub fn get_proxy_selector(&self) -> Option<&str> {
@@ -365,6 +394,46 @@ impl ProxyInfoHistory {
         result.set_finish_time(now_ms);
         result.set_wait_time(remaining);
         Some(result)
+    }
+
+    /// 对应 `getConditionalSkipReason(DownloadLinkCandidate candidate)`：
+    /// proxySelector 为 null 返回 None；清理后列表非空时取首个等待原因，复用
+    /// 容器缓存的 `waitWhile`（仅当 `isValid()` 且 `isConditionReached()` 为 false 时复用，
+    /// 否则用候选 link 身份新建并写回缓存）。
+    pub fn get_conditional_skip_reason(
+        &mut self,
+        candidate: &ProxyHistoryCandidate,
+    ) -> Option<WaitWhileWaitingSkipReasonIsSet> {
+        self.get_conditional_skip_reason_at(candidate, super::contract::current_time_millis())
+    }
+
+    pub fn get_conditional_skip_reason_at(
+        &mut self,
+        candidate: &ProxyHistoryCandidate,
+        now_ms: i64,
+    ) -> Option<WaitWhileWaitingSkipReasonIsSet> {
+        candidate.proxy_selector.as_deref()?;
+        let _ = self.cleanup_for_candidate(candidate, now_ms);
+        let list = self.get_internal_waiting_list(candidate);
+        let first = list.first_mut()?;
+        let cached = first.wait_while.clone();
+        let reuse = cached.as_ref().is_some_and(|ret| {
+            ret.is_valid()
+                && !ret.is_condition_reached_for_candidate(
+                    candidate.link_id,
+                    candidate.current_wait_while_id,
+                    now_ms,
+                )
+        });
+        if let Some(ret) = cached {
+            if reuse {
+                return Some(ret);
+            }
+        }
+        let ret =
+            WaitWhileWaitingSkipReasonIsSet::new(first.skip_reason.clone(), candidate.link_id);
+        first.wait_while = Some(ret.clone());
+        Some(ret)
     }
 
     /// 对应 `validate()`：清理全部 history 中失效/到期项并移除空账号/host/代理分组。
@@ -672,5 +741,75 @@ mod tests {
         );
         assert!(history.history.is_empty());
         assert!(history.cause_mapping.is_empty());
+    }
+
+    #[test]
+    fn conditional_skip_reason_caches_wait_while_by_link_identity() {
+        let mut history = ProxyInfoHistory::new();
+        let now = 1_000;
+        let cand = candidate(Some("proxy-a"), Some("account-1")).with_link_id(42);
+        assert!(history
+            .get_conditional_skip_reason_at(&candidate(None, None), now)
+            .is_none());
+        assert!(history.get_conditional_skip_reason_at(&cand, now).is_none());
+
+        history
+            .put_into_history_at(
+                &cand,
+                reason(WaitingCause::HostTempUnavailable, 5_000, "host wait"),
+                now,
+            )
+            .unwrap();
+        let first = history.get_conditional_skip_reason_at(&cand, now).unwrap();
+        assert_eq!(first.get_cause(), WaitingCause::HostTempUnavailable);
+        assert_eq!(first.get_download_link_id(), 42);
+        assert_eq!(first.get_time_out_left_at(now), 4_000);
+        assert_eq!(
+            first
+                .get_message_at(
+                    now,
+                    crate::engines::jdownloader::WaitingRequestor::HistoryEntry,
+                    true
+                )
+                .as_deref(),
+            Some("host wait")
+        );
+        // 容器缓存已写入 waitWhile。
+        assert_eq!(
+            history.list_by_host("plugin.example").unwrap()[0]
+                .get_wait_while()
+                .unwrap()
+                .get_identity(),
+            first.get_identity()
+        );
+
+        // candidate 未把 link 当前 conditionalSkipReason 指回首个 WaitWhile：
+        // 上游 isConditionReached() 为 true -> 重新创建（新身份）并覆盖缓存。
+        let second = history
+            .get_conditional_skip_reason_at(&cand, now + 100)
+            .unwrap();
+        assert_ne!(first.get_identity(), second.get_identity());
+        assert_eq!(
+            history.list_by_host("plugin.example").unwrap()[0]
+                .get_wait_while()
+                .unwrap()
+                .get_identity(),
+            second.get_identity()
+        );
+
+        // 模拟调用方把 link.conditionalSkipReason 设为第二个 WaitWhile：缓存命中可复用。
+        let linked = cand
+            .clone()
+            .with_current_wait_while_id(Some(second.get_identity()));
+        let third = history
+            .get_conditional_skip_reason_at(&linked, now + 200)
+            .unwrap();
+        assert_eq!(third.get_identity(), second.get_identity());
+
+        // 内部原因到期：cleanup 移除条目并返回 None。
+        assert!(history
+            .get_conditional_skip_reason_at(&linked, 5_000)
+            .is_none());
+        assert_eq!(history.list_by_host("plugin.example").unwrap().len(), 0);
     }
 }

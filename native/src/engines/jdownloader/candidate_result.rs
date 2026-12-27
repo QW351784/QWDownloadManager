@@ -7,7 +7,7 @@
 use super::contract::{current_time_millis, PluginException};
 use super::history_entry::{HistoryResultKind, HistoryResultUpdate};
 use super::skip_reason::SkipReason;
-use super::waiting_skip_reason::WaitingSkipReason;
+use super::waiting_skip_reason::LinkConditionalSkipReason;
 
 /// 对应 Java `StackTraceElement` 中 `getErrorID()` 读取的两个字段。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +128,7 @@ pub struct DownloadLinkCandidateResult {
     reached_download_interface: bool,
     time_stamp: i64,
     finish_time: i64,
-    conditional_skip: Option<WaitingSkipReason>,
+    conditional_skip: Option<LinkConditionalSkipReason>,
     throwable: Option<CandidateThrowable>,
 }
 
@@ -137,7 +137,7 @@ impl DownloadLinkCandidateResult {
     /// Throwable throwable, String lastPluginHost, boolean reachedDownloadInterface)` 私有构造器。
     fn private_new(
         result: HistoryResultKind,
-        conditional_skip: Option<WaitingSkipReason>,
+        conditional_skip: Option<LinkConditionalSkipReason>,
         skip_reason: Option<SkipReason>,
         throwable: Option<CandidateThrowable>,
         last_plugin_host: Option<&str>,
@@ -161,14 +161,14 @@ impl DownloadLinkCandidateResult {
     /// 对应 `(ConditionalSkipReason, Throwable, String, boolean)`：
     /// 结果为 `CONDITIONAL_SKIPPED`。
     pub fn conditional_skipped(
-        conditional_skip: WaitingSkipReason,
+        conditional_skip: impl Into<LinkConditionalSkipReason>,
         throwable: Option<CandidateThrowable>,
         last_plugin_host: Option<&str>,
         reached_download_interface: bool,
     ) -> Self {
         Self::private_new(
             HistoryResultKind::ConditionalSkipped,
-            Some(conditional_skip),
+            Some(conditional_skip.into()),
             None,
             throwable,
             last_plugin_host,
@@ -221,7 +221,7 @@ impl DownloadLinkCandidateResult {
     }
 
     /// 对应 `getConditionalSkip()`。
-    pub fn get_conditional_skip(&self) -> Option<&WaitingSkipReason> {
+    pub fn get_conditional_skip(&self) -> Option<&LinkConditionalSkipReason> {
         self.conditional_skip.as_ref()
     }
 
@@ -404,6 +404,7 @@ impl DownloadLinkCandidateResult {
 mod tests {
     use super::*;
     use crate::engines::jdownloader::contract::link_status;
+    use crate::engines::jdownloader::waiting_skip_reason::WaitingSkipReason;
 
     #[test]
     fn candidate_result_constructors_and_time_fields_match_upstream() {

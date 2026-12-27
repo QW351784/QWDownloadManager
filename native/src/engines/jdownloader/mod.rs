@@ -213,8 +213,8 @@ pub use time_formatter::{
 pub use unique_alltime_id::UniqueAlltimeID;
 pub use url_protection::UrlProtection;
 pub use waiting_skip_reason::{
-    ConditionalSkipReason, ValidatableConditionalSkipReason, WaitingCause, WaitingRequestor,
-    WaitingSkipReason,
+    ConditionalSkipReason, LinkConditionalSkipReason, ValidatableConditionalSkipReason,
+    WaitWhileWaitingSkipReasonIsSet, WaitingCause, WaitingRequestor, WaitingSkipReason,
 };
 
 pub use contract::{
