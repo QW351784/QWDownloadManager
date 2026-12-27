@@ -43,6 +43,7 @@ pub mod ffmpeg_setup;
 pub mod ffprobe;
 pub mod file_access;
 pub mod file_bytes_cache;
+pub mod file_path_checker;
 pub mod filetype;
 pub mod final_link_state;
 pub mod formatter;
@@ -343,6 +344,11 @@ pub use download_session::{
 pub use download_speed_manager::{
     AverageSpeedMeter, DownloadSpeedManager, ManagedThrottledConnectionHandler, Resolution,
     SpeedMeterInterface, ThrottledConnection,
+};
+pub use file_path_checker::{
+    create_file_path, create_file_path_with_flags, create_folder_path, file_write_check,
+    looks_like_too_long_windows_path_or_filename, looks_like_too_long_windows_path_segment,
+    BadFilePathException, CheckFlag, PathFailureReason, DEFAULT_FILE_CHECK_FLAGS,
 };
 pub use proxy::{
     classify_reqwest_proxy_error, BanKind, ConnectionBan, FilterList, FilterType, HttpProxy,
