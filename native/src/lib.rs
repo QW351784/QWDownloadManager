@@ -8797,9 +8797,9 @@ mod tests {
         let db = dir.join("tasks.db");
         let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
         let id = eng.add(
-            "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567",
+            "unsupported-scheme://example.com/file.bin",
             dir.to_str().unwrap(),
-            "magnet.bin",
+            "unsupported.bin",
             4,
             "http",
             "ghost",
@@ -8815,7 +8815,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(status, 4, "magnet link should fail as unsupported");
+        assert_eq!(status, 4, "unsupported scheme should fail as unsupported");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
