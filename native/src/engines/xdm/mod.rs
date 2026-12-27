@@ -10,6 +10,11 @@ pub mod adts_reader;
 pub mod allocation;
 pub mod annexb_reader;
 pub mod audio_frames;
+pub mod batch_models;
+pub mod batch_retriever;
+pub mod batch_state;
+pub mod batch_task;
+pub mod binary_io;
 pub mod box_buf;
 pub mod client;
 pub mod codec_boxes;
@@ -23,6 +28,7 @@ pub mod dts_reader;
 pub mod es_common;
 pub mod es_probe;
 pub mod ffmpeg_muxer;
+pub mod file_names;
 pub mod flv_demuxer;
 pub mod h264_reader;
 pub mod h265_reader;
@@ -31,6 +37,7 @@ pub mod hls_task;
 pub mod host;
 pub mod latm_reader;
 pub mod manifest;
+pub mod mime_types;
 pub mod mkv;
 pub mod models;
 pub mod mp4_demuxer;
@@ -78,6 +85,15 @@ pub use ac3_reader::Ac3Reader;
 pub use adts_reader::AdtsReader;
 pub use allocation::PartAllocation;
 pub use annexb_reader::{AnnexBHandler, AnnexBReader, NalDecision};
+pub use batch_models::{
+    batch_part_file, batch_part_name, BatchDownloadTaskInfo, BatchFile, BatchItem, BatchTaskContext,
+};
+pub use batch_retriever::{BatchFileListener, BatchFileRetriever};
+pub use batch_state::{load_batch_state, save_batch_state, TRACKS_TAIL};
+pub use batch_task::{
+    delete_batch_files, delete_batch_part_files, delete_batch_tracks, BatchDownloaderTask,
+    BatchTaskConfig, MuxerFactory,
+};
 pub use box_buf::{BoxBuf, TableOut};
 pub use client::ReqwestXdmClient;
 pub use codec_boxes::{CodecBoxes, EsdsRates};
@@ -92,6 +108,11 @@ pub use dash_task::{
 };
 pub use dts_reader::DtsReader;
 pub use es_common::{ByteArrayBuilder, ElementaryStreamReader, FrameClock, SampleSink, Vui};
+pub use file_names::{
+    decode_file_name, get_extension, get_file_ext_from_url, get_file_name, get_file_name_auto,
+    get_file_name_keep, get_file_name_without_extension, get_name_from_content_disposition,
+    plain_download_ext, sanitize_file_name,
+};
 pub use h264_reader::H264Reader;
 pub use h265_reader::H265Reader;
 pub use hls::{
@@ -108,6 +129,7 @@ pub use manifest::{
     download_manifest_bytes, fetch_with_retry, FetchFailureFlags, FetchRetryOutcome,
     ManifestFetchResult, MAX_MANIFEST_BYTES,
 };
+pub use mime_types::fix_extension;
 pub use models::{
     AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap,
     HttpTaskContext, Refusal, RequestData,

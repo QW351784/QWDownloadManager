@@ -125,6 +125,8 @@ pub struct FinalInfo {
     pub file_size: i64,
     pub final_file_name: String,
     pub final_output_folder: String,
+    /// 仅批量任务使用：未能下载的文件数；批量任务仍会完成。
+    pub failed_files: i32,
     pub note: Option<AssemblyNote>,
     pub note_detail: Option<String>,
 }

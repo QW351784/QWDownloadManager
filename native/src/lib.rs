@@ -3258,6 +3258,168 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     });
     let client = Arc::new(ReqwestXdmClient::new(profile.user_agent));
     let config_dir = PathBuf::from(&t.dir).join(".qwget-xdm");
+    let request_options = task_request_options(&t);
+    let xdm_options = t
+        .options
+        .lock()
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get("xdm").cloned())
+        .unwrap_or(Value::Null);
+
+    // 批量下载：`xdm.batch = { items, cookies?, maxPiece?, tempDir?, origin? }`，逐行对应的
+    // `BatchDownloaderTask` 在 `<dir>/<name>/` 内并发出每个条目并把分片改名发布。
+    if let Some(batch_value) = xdm_options.get("batch").filter(|value| value.is_object()) {
+        let mut items: Vec<engines::xdm::BatchItem> = Vec::new();
+        let mut parse_error: Option<String> = None;
+        match batch_value.get("items").and_then(Value::as_array) {
+            None => parse_error = Some("batch.items 必须是数组".to_string()),
+            Some(array) => {
+                for (index, item) in array.iter().enumerate() {
+                    let Some(url) = item
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    else {
+                        parse_error = Some(format!("batch.items[{index}].url 缺失"));
+                        break;
+                    };
+                    let file_name = item
+                        .get("fileName")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| engines::xdm::get_file_name_auto(url, None, None));
+                    let cookie_group = item
+                        .get("cookieGroup")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(-1);
+                    if !(-1..=i32::MAX as i64).contains(&cookie_group) {
+                        parse_error = Some(format!("batch.items[{index}].cookieGroup 非法"));
+                        break;
+                    }
+                    items.push(engines::xdm::BatchItem {
+                        url: url.to_string(),
+                        file_name,
+                        cookie_group: cookie_group as i32,
+                        known_size: item.get("knownSize").and_then(Value::as_i64),
+                        name_from_page: item
+                            .get("nameFromPage")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        audio_url: item
+                            .get("audioUrl")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string),
+                    });
+                }
+            }
+        }
+        if let Some(error) = parse_error {
+            fail_task(&eng, &t, format!("XDM batch: {error}"));
+            return;
+        }
+        let mut cookies: Vec<String> = batch_value
+            .get("cookies")
+            .and_then(Value::as_array)
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if cookies.is_empty() {
+            if let Some(cookie) = request_options.cookie.clone() {
+                cookies.push(cookie);
+            }
+        }
+        let max_piece = batch_value
+            .get("maxPiece")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let temp_dir = batch_value
+            .get("tempDir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| config_dir.to_string_lossy().into_owned());
+        let info = engines::xdm::BatchDownloadTaskInfo {
+            id: t.id,
+            name: t.name.clone(),
+            folder: t.dir.clone(),
+            headers: request_options.headers.clone(),
+            origin: batch_value
+                .get("origin")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            max_piece,
+            cookies,
+            items,
+            temp_dir: Some(temp_dir),
+        };
+        let work_dir_str = config_dir
+            .join(t.id.to_string())
+            .to_string_lossy()
+            .into_owned();
+        let ffmpeg_path = xdm_stream_ffmpeg_path(&xdm_options);
+        let muxer_factory: engines::xdm::MuxerFactory = Arc::new(move || {
+            let work_dir = work_dir_str.clone();
+            if let Some(path) = ffmpeg_path.clone() {
+                Arc::new(engines::xdm::FFmpegMuxer::new(&work_dir).with_ffmpeg_path(path))
+                    as Arc<dyn engines::xdm::Muxer>
+            } else {
+                Arc::new(engines::xdm::TransmuxingMuxer::new(&work_dir, None))
+                    as Arc<dyn engines::xdm::Muxer>
+            }
+        });
+        let batch_host: Arc<dyn DownloadHost> = host.clone();
+        let batch_client: Arc<dyn engines::xdm::XdmHttpClient> = client.clone();
+        let batch_task = Arc::new(engines::xdm::BatchDownloaderTask::new(
+            info,
+            batch_client,
+            batch_host,
+            config_dir.to_string_lossy().into_owned(),
+            engines::xdm::BatchTaskConfig {
+                max_segments: conns,
+                max_retries: 5,
+                speed: config,
+            },
+            Some(muxer_factory),
+        ));
+        t.status.store(1, Ordering::Relaxed);
+        batch_task.start();
+        loop {
+            if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
+                batch_task.stop();
+                for _ in 0..250 {
+                    if t.status.load(Ordering::Relaxed) != 1 {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                break;
+            }
+            if t.status.load(Ordering::Relaxed) >= 3 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if t.stop.load(Ordering::Relaxed) {
+            t.status.store(5, Ordering::Relaxed);
+            t.speed.store(0, Ordering::Relaxed);
+            batch_task.delete_temp();
+        }
+        eng.save(&t);
+        return;
+    }
+
     let stream_kind = engines::xdm::detect_stream_type(&t.url);
     if stream_kind != engines::xdm::StreamKind::Http {
         use engines::xdm::dash_task::DashTaskSpec;
@@ -3268,14 +3430,6 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         };
         let work_dir = config_dir.join(t.id.to_string());
         let work_dir_str = work_dir.to_string_lossy().into_owned();
-        let request_options = task_request_options(&t);
-        let xdm_options = t
-            .options
-            .lock()
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|value| value.get("xdm").cloned())
-            .unwrap_or(Value::Null);
         if t.stop.load(Ordering::Relaxed) {
             t.status.store(5, Ordering::Relaxed);
             t.speed.store(0, Ordering::Relaxed);
@@ -9116,6 +9270,100 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn end_to_end_xdm_batch_task_downloads_folder_and_skips_no_content() {
+        use std::sync::atomic::AtomicBool;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let seen_cookie: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let seen_cookie2 = seen_cookie.clone();
+        let body: Vec<u8> = (0..70_000u32).map(|i| (i % 239) as u8).collect();
+        let body2 = body.clone();
+        let th = thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(100)) {
+                    let path = req.url().to_string();
+                    if path.starts_with("/a.bin") {
+                        if let Some(cookie) = req
+                            .headers()
+                            .iter()
+                            .find(|h| h.field.equiv("Cookie"))
+                            .map(|h| h.value.as_str().to_string())
+                        {
+                            *seen_cookie2.lock().unwrap() = Some(cookie);
+                        }
+                        let _ = req.respond(
+                            tiny_http::Response::from_data(body2.clone())
+                                .with_chunked_threshold(usize::MAX),
+                        );
+                    } else {
+                        let _ = req.respond(tiny_http::Response::empty(204));
+                    }
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!("qwget-xdm-batch-e2e-{}", now_ms()));
+        let downloads = root.join("downloads");
+        let db = root.join("tasks.db");
+        let _ = std::fs::create_dir_all(&downloads);
+        let eng = Engine::open(db.to_str().unwrap(), downloads.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/batch-root"),
+            downloads.to_str().unwrap(),
+            "BatchFolder",
+            2,
+            "http",
+            "xdm",
+        );
+        eng.set_task_options(
+            id,
+            &json!({
+                "xdm": {
+                    "batch": {
+                        "items": [
+                            {"url": format!("{addr}/a.bin"), "fileName": "a.bin", "cookieGroup": 0},
+                            {"url": format!("{addr}/b.bin"), "fileName": "b.bin"}
+                        ],
+                        "cookies": ["sid=batch"]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        eng.start(id);
+        let mut status = 0;
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(50));
+            status = eng
+                .tasks
+                .lock()
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .status
+                .load(Ordering::Relaxed);
+            if status == 3 || status == 4 {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = th.join();
+        assert_eq!(status, 3, "xdm batch failed: {:?}", eng.list());
+        assert_eq!(
+            std::fs::read(downloads.join("BatchFolder").join("a.bin")).unwrap(),
+            body
+        );
+        assert!(!downloads.join("BatchFolder").join("b.bin").exists());
+        assert_eq!(seen_cookie.lock().unwrap().as_deref(), Some("sid=batch"));
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(task.output_name(), "BatchFolder");
+        assert_eq!(task.done.load(Ordering::Relaxed) as usize, body.len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn request_option_helpers_populate_gopeed_and_ab_models() {
         let root = std::env::temp_dir().join(format!("qwget-reqopts-{}", now_ms()));

@@ -295,7 +295,7 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-fn is_out_of_space(error: Option<&str>) -> bool {
+pub(crate) fn is_out_of_space(error: Option<&str>) -> bool {
     let Some(error) = error else {
         return false;
     };
@@ -1213,6 +1213,7 @@ impl StreamingDownloaderTask {
                     file_size: size,
                     final_file_name: file_name,
                     final_output_folder: output_dir,
+                    failed_files: 0,
                     note,
                     note_detail: None,
                 });
@@ -1489,6 +1490,7 @@ impl StreamingDownloaderTask {
                     file_size: size,
                     final_file_name: file_name,
                     final_output_folder: output_dir,
+                    failed_files: 0,
                     note: Some(AssemblyNote::PlaylistFolder),
                     note_detail: None,
                 });
@@ -1592,6 +1594,7 @@ impl StreamingDownloaderTask {
                 file_size: size,
                 final_file_name: file_name,
                 final_output_folder: output_dir,
+                failed_files: 0,
                 note: Some(AssemblyNote::SeparateFiles),
                 note_detail: Some(others.join(", ")),
             });
