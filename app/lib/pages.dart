@@ -2669,6 +2669,9 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
   String _installMsg = '';
   Timer? _poll;
   final TextEditingController _folder = TextEditingController();
+  final TextEditingController _jdFfmpeg = TextEditingController();
+  final TextEditingController _jdFfprobe = TextEditingController();
+  Map<String, dynamic> _jdSetup = {};
 
   @override
   void initState() {
@@ -2680,6 +2683,8 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
   void dispose() {
     _poll?.cancel();
     _folder.dispose();
+    _jdFfmpeg.dispose();
+    _jdFfprobe.dispose();
     super.dispose();
   }
 
@@ -2692,6 +2697,12 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
     final rs = QwBridge.instance.ffmpegRuntimeStatus();
     if (rs['success'] == true) {
       _runtime = Map<String, dynamic>.from(rs);
+    }
+    final jd = QwBridge.instance.jdownloaderFfmpegSetupGet();
+    if (jd['success'] == true) {
+      _jdSetup = Map<String, dynamic>.from(jd);
+      _jdFfmpeg.text = jd['binaryPath']?.toString() ?? '';
+      _jdFfprobe.text = jd['binaryPathProbe']?.toString() ?? '';
     }
     final st = QwBridge.instance.ffmpegInstallStatus();
     if (st['success'] == true) {
@@ -2772,6 +2783,23 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
       _load();
     });
     _toast('FFmpeg 安装目录已保存');
+  }
+
+  void _saveJdFfmpegSetup() {
+    final r = QwBridge.instance.jdownloaderFfmpegSetupSet({
+      'binaryPath': _jdFfmpeg.text.trim(),
+      'binaryPathProbe': _jdFfprobe.text.trim(),
+    });
+    if (r['success'] != true) {
+      _toast(r['message']?.toString() ?? '保存 JDownloader FFmpegSetup 失败');
+      return;
+    }
+    setState(() {
+      _jdSetup = Map<String, dynamic>.from(r);
+      _jdFfmpeg.text = r['binaryPath']?.toString() ?? '';
+      _jdFfprobe.text = r['binaryPathProbe']?.toString() ?? '';
+    });
+    _toast('JDownloader FFmpegSetup 已保存');
   }
 
   @override
@@ -2868,6 +2896,64 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                   fontSize: 10.5,
+                  color: dark ? Colors.white54 : Colors.black45)),
+        ],
+        const SizedBox(height: 12),
+        Text('JDownloader FFmpegSetup（JsonConfig · 文件锁 · 热监听）',
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: dark ? Colors.white70 : Colors.black87)),
+        const SizedBox(height: 4),
+        Text(
+            _jdSetup['configPath']?.toString().isNotEmpty == true
+                ? '配置文件：${_jdSetup['configPath']}'
+                : '独立保存 ffmpeg / ffprobe 绝对路径，空值回退系统默认路径',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 10,
+                color: dark ? Colors.white38 : Colors.black38)),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _jdFfmpeg,
+                decoration: const InputDecoration(
+                  labelText: 'JDownloader ffmpeg 路径',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                style: const TextStyle(fontSize: 11.5),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: TextField(
+                controller: _jdFfprobe,
+                decoration: const InputDecoration(
+                  labelText: 'JDownloader ffprobe 路径',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                style: const TextStyle(fontSize: 11.5),
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(
+                onPressed: _saveJdFfmpegSetup, child: const Text('保存')),
+          ],
+        ),
+        if (_jdSetup['resolvedFfmpeg']?.toString().isNotEmpty == true ||
+            _jdSetup['resolvedFfprobe']?.toString().isNotEmpty == true) ...[
+          const SizedBox(height: 4),
+          Text(
+              '已解析：${_jdSetup['resolvedFfmpeg'] ?? '未找到'} · ${_jdSetup['resolvedFfprobe'] ?? '未找到'}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 10,
                   color: dark ? Colors.white54 : Colors.black45)),
         ],
       ],

@@ -33,6 +33,7 @@ pub mod download_link_downloadable;
 pub mod download_link_storable;
 pub mod download_session;
 pub mod download_speed_manager;
+pub mod download_watchdog;
 pub mod extraction_status;
 pub mod ffmpeg;
 pub mod ffmpeg_install;
@@ -60,6 +61,7 @@ pub mod linkname_cleaner;
 pub mod multi_chunk;
 pub mod multi_host_host;
 pub mod natural_order;
+pub mod ntlm;
 pub mod parsed_filename;
 pub mod plugin;
 pub mod plugin_finder;
@@ -133,6 +135,12 @@ pub use candidate_selector::{
 pub use clean_url::{browser_get_host, clean_url, is_supported_protocol};
 pub use domain_info::{domain_info_cache_id, hardcoded_domain_icon_key, DomainInfo};
 pub use domain_rules::{CompiledDomainRule, DomainRule, DomainRuleController, DomainRuleSet};
+pub use download_watchdog::{
+    find_download_link_mirrors, has_same_hash, has_same_size, is_mirror_candidate,
+    CleanAfterDownloadAction, DeleteOption, DownloadSpeedRuntime, DownloadWatchDog,
+    LocalFileCheckError, MirrorDetectionDecision, ReconnectResult, WatchDogConfig, WatchDogEvent,
+    WatchDogEventType, WatchDogJob, WatchDogJobOutcome, WatchDogState,
+};
 pub use extraction_status::ExtractionStatus;
 pub use ffmpeg::{
     check_ffmpeg_exit, classify_ffmpeg_failure, codec_to_container, fill_command,
@@ -160,8 +168,8 @@ pub use ffmpeg_runner::{Ffmpeg, FfmpegCommandRunner, FfmpegRunnerRef, SystemFfmp
 pub use ffmpeg_setup::{
     default_binary_path, default_binary_path_in, default_ffmpeg_binary_path,
     default_ffprobe_binary_path, resolve_binary_full_path, set_binary_path, validate_binary_path,
-    FfmpegSetupConfig, FfmpegSetupError, DEFAULT_BINARY_DIRS, DEFAULT_FFMPEG_BINARY_NAME,
-    DEFAULT_FFPROBE_BINARY_NAME,
+    FfmpegSetupConfig, FfmpegSetupError, FfmpegSetupEvent, FfmpegSetupStore, DEFAULT_BINARY_DIRS,
+    DEFAULT_FFMPEG_BINARY_NAME, DEFAULT_FFPROBE_BINARY_NAME,
 };
 pub use ffprobe::{
     ffprobe_command_line, is_ffprobe_binary_compatible, is_ffprobe_hash_compatible,
@@ -204,7 +212,9 @@ pub use plugin_progress::{
     SleepPluginProgress,
 };
 pub use priority::Priority;
-pub use single_download_controller::SingleDownloadSession;
+pub use single_download_controller::{
+    DownloadThrowable, SingleDownloadController, SingleDownloadReturnState, SingleDownloadSession,
+};
 pub use size_formatter::{
     format_bytes, get_best_unit, get_bigger_unit, get_size, get_size_with_kibi,
     get_size_with_options, get_smaller_unit, SizeUnit,
@@ -350,6 +360,11 @@ pub use file_path_checker::{
     looks_like_too_long_windows_path_or_filename, looks_like_too_long_windows_path_segment,
     BadFilePathException, CheckFlag, PathFailureReason, DEFAULT_FILE_CHECK_FLAGS,
 };
+pub use ntlm::{
+    create_type1_message, ntlm_hash, ntlmv2_response, parse_ntlm_challenge,
+    parse_ntlm_challenge_bytes, type1_authorization_header, NtlmChallenge, NtlmClient,
+    NtlmV2Response,
+};
 pub use proxy::{
     classify_reqwest_proxy_error, BanKind, ConnectionBan, FilterList, FilterType, HttpProxy,
     NoProxySelector, ProxyController, ProxyData, ProxyEvent, ProxyEventType, ProxyFailureKind,
@@ -362,6 +377,15 @@ pub use proxy_info_history::{
 
 /// 测试临时目录清理：对并行单测/杀毒扫描/网络盘造成的瞬时 ENOTEMPTY、共享冲突重试，
 /// 避免仅因清理失败让已通过的单测误报失败。
+
+/// 默认插件注册表：内置 DirectHTTP 兜底插件；专用 hoster 插件可通过 `register` 增补后交由
+/// `PluginFinder`/`DownloadSession::get_plugin` 分派（对应上游 `HostPluginController` 列表）。
+pub fn builtin_host_plugin_registry() -> HostPluginRegistry {
+    let mut registry = HostPluginRegistry::new();
+    registry.register(Box::new(DirectHttp::default()));
+    registry
+}
+
 #[cfg(test)]
 pub(crate) fn cleanup_test_dir(dir: &std::path::Path) {
     for _ in 0..20 {

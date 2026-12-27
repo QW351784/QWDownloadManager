@@ -4605,6 +4605,8 @@ fn run_risuko_media_task(eng: Arc<Engine>, t: Arc<Task>) {
 struct JDownloaderTaskObserver<'a> {
     task: &'a Task,
     started: Instant,
+    controller: Option<Arc<engines::jdownloader::SingleDownloadController>>,
+    last_reported_bytes: std::sync::atomic::AtomicI64,
 }
 
 impl engines::jdownloader::DownloadObserver for JDownloaderTaskObserver<'_> {
@@ -4621,6 +4623,14 @@ impl engines::jdownloader::DownloadObserver for JDownloaderTaskObserver<'_> {
             0
         };
         self.task.speed.store(speed, Ordering::Relaxed);
+        if let Some(controller) = &self.controller {
+            let current_i64 = current as i64;
+            let previous = self
+                .last_reported_bytes
+                .swap(current_i64, Ordering::Relaxed);
+            controller.add_traffic(current_i64.saturating_sub(previous));
+            controller.set_current_speed(speed as i64);
+        }
     }
 
     fn is_cancelled(&self) -> bool {
@@ -4811,9 +4821,46 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         }
     }
     let max_connections = t.conns.min(profile.max_conns).max(1) as i32;
+    // 将真实任务下载纳入 JDownloader `DownloadWatchDog`/`SingleDownloadController` 生命周期：
+    // 状态机 -> 候选附着 -> 进度/流量上报共享 DownloadSpeedManager -> 返回状态 -> 最终链接状态落盘。
+    let watchdog_session = Arc::new(engines::jdownloader::DownloadSession::new());
+    let watchdog = Arc::new(engines::jdownloader::DownloadWatchDog::new(
+        watchdog_session,
+    ));
+    let download_directory = if t.dir.is_empty() {
+        "."
+    } else {
+        t.dir.as_str()
+    };
+    let registered_link_id =
+        watchdog.add_link_with_directory(link.clone(), Some(download_directory));
+    watchdog.start_downloads();
+    watchdog.process_jobs();
+    let watchdog_controller = watchdog.get_controller_for_link(registered_link_id);
+    // FilePathChecker + FileAccessManager + DiskSpaceManager 预检接入下载控制器。
+    let mut local_check_failure: Option<String> = None;
+    if let Some(controller) = watchdog_controller.as_ref() {
+        if let Some(mut stored_link) = watchdog.get_link(registered_link_id) {
+            if let Err(error) = watchdog.local_file_check(controller, &mut stored_link, 0) {
+                let throwable = error.clone().into_throwable();
+                local_check_failure = Some(format!("JDownloader 本地文件检查失败: {error:?}"));
+                let state =
+                    controller
+                        .download_with(&stored_link, Some(link.get_host()), |_, _| Err(throwable));
+                let _ = watchdog.detach(state);
+            }
+        }
+    }
+    if let Some(message) = local_check_failure {
+        t.speed.store(0, Ordering::Relaxed);
+        fail_task(&eng, &t, message);
+        return;
+    }
     let observer = JDownloaderTaskObserver {
         task: &t,
         started: Instant::now(),
+        controller: watchdog_controller.clone(),
+        last_reported_bytes: std::sync::atomic::AtomicI64::new(0),
     };
     let mut tried: Vec<(u64, engines::jdownloader::HttpProxy)> = Vec::new();
     let mut last_error: Option<engines::jdownloader::PluginException> = None;
@@ -4873,6 +4920,39 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         }
     };
     t.speed.store(0, Ordering::Relaxed);
+    if let Some(controller) = watchdog_controller.as_ref() {
+        let paused_or_stopped = t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed);
+        let reported_bytes = match &result {
+            Ok(outcome) => outcome.total_bytes,
+            Err(_) => link.get_download_current(),
+        };
+        watchdog.update_link(registered_link_id, |stored| {
+            stored.set_download_size(link.get_download_size());
+            stored.set_download_current(reported_bytes);
+        });
+        if paused_or_stopped {
+            controller.abort();
+        }
+        let runner_outcome: Result<i64, engines::jdownloader::DownloadThrowable> = match &result {
+            Ok(outcome) => Ok(outcome.total_bytes),
+            Err(error) => {
+                if paused_or_stopped
+                    || error.link_status.error_message.as_deref() == Some("cancelled")
+                {
+                    Err(engines::jdownloader::DownloadThrowable::Interrupted)
+                } else {
+                    Err(engines::jdownloader::DownloadThrowable::Plugin(
+                        error.clone(),
+                    ))
+                }
+            }
+        };
+        if let Some(stored) = watchdog.get_link(registered_link_id) {
+            let return_state =
+                controller.download_with(&stored, Some(link.get_host()), |_, _| runner_outcome);
+            let _ = watchdog.detach(return_state);
+        }
+    }
     match result {
         Ok(outcome) => {
             t.total.store(outcome.total_bytes as u64, Ordering::Relaxed);
@@ -5283,6 +5363,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("idm_config.json"))
                 .unwrap_or_else(|| PathBuf::from("idm_config.json"));
             engines::idm::set_idm_config_store_path(idm_config_path);
+            let jd_ffmpeg_setup_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("jdownloader_ffmpeg_setup.json"))
+                .unwrap_or_else(|| PathBuf::from("jdownloader_ffmpeg_setup.json"));
+            jdownloader_ffmpeg_setup_set_store_path(jd_ffmpeg_setup_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -6905,6 +6990,103 @@ pub extern "C" fn qw_ghost_m3u8_install_status() -> *mut c_char {
         })
         .to_string(),
     )
+}
+
+// ---------------- JDownloader FFmpegSetup JsonConfig FFI ----------------
+
+static JD_FFMPEG_SETUP_PATH: OnceLock<PathBuf> = OnceLock::new();
+static JD_FFMPEG_SETUP_STORE: OnceLock<Mutex<Option<Arc<engines::jdownloader::FfmpegSetupStore>>>> =
+    OnceLock::new();
+
+fn jdownloader_ffmpeg_setup_set_store_path(path: PathBuf) {
+    let _ = JD_FFMPEG_SETUP_PATH.set(path);
+}
+
+fn jdownloader_ffmpeg_setup_store() -> Result<Arc<engines::jdownloader::FfmpegSetupStore>, String> {
+    let slot = JD_FFMPEG_SETUP_STORE.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(store) = guard.as_ref() {
+        return Ok(store.clone());
+    }
+    let path = JD_FFMPEG_SETUP_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("jdownloader_ffmpeg_setup.json"));
+    let store = engines::jdownloader::FfmpegSetupStore::open(path)?;
+    *guard = Some(store.clone());
+    Ok(store)
+}
+
+fn jdownloader_ffmpeg_setup_payload(store: &engines::jdownloader::FfmpegSetupStore) -> Value {
+    let config = store.get_config();
+    let binary_path = config.binary_path.clone();
+    let binary_path_probe = config.binary_path_probe.clone();
+    let resolved_ffmpeg = config
+        .get_binary_path()
+        .and_then(|path| engines::jdownloader::resolve_binary_full_path(&path, None));
+    let resolved_ffprobe = config
+        .get_binary_path_probe()
+        .and_then(|path| engines::jdownloader::resolve_binary_full_path(&path, None));
+    json!({
+        "success": true,
+        "config": config,
+        "binaryPath": binary_path,
+        "binaryPathProbe": binary_path_probe,
+        "resolvedFfmpeg": resolved_ffmpeg,
+        "resolvedFfprobe": resolved_ffprobe,
+        "configPath": store.config_path().to_string_lossy().to_string(),
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn qw_jdownloader_ffmpeg_setup_get() -> *mut c_char {
+    match jdownloader_ffmpeg_setup_store() {
+        Ok(store) => to_c(jdownloader_ffmpeg_setup_payload(&store).to_string()),
+        Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_jdownloader_ffmpeg_setup_set(raw: *const c_char) -> *mut c_char {
+    let text = cstr(raw);
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return to_c(json!({"success": false, "message": "配置格式错误"}).to_string());
+    };
+    let store = match jdownloader_ffmpeg_setup_store() {
+        Ok(store) => store,
+        Err(error) => return to_c(json!({"success": false, "message": error}).to_string()),
+    };
+    if let Some(value) = value.get("binaryPath") {
+        let path = value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        if let Err(error) = store.set_binary_path(path) {
+            return to_c(
+                json!({
+                    "success": false,
+                    "message": format!("ffmpeg 路径无效：{error}"),
+                })
+                .to_string(),
+            );
+        }
+    }
+    if let Some(value) = value.get("binaryPathProbe") {
+        let path = value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        if let Err(error) = store.set_binary_path_probe(path) {
+            return to_c(
+                json!({
+                    "success": false,
+                    "message": format!("ffprobe 路径无效：{error}"),
+                })
+                .to_string(),
+            );
+        }
+    }
+    to_c(jdownloader_ffmpeg_setup_payload(&store).to_string())
 }
 
 // ---------------- Ghost ffmpeg_pack 运行时安装 FFI ----------------

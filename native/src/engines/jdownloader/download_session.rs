@@ -17,12 +17,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use super::candidate_selector::DownloadLinkCandidateHistory;
+use super::account_cache::{AccountCache, AccountGroupRule, CachedAccount, CachedAccountGroup};
+use super::account_controller::AccountController;
+use super::candidate_result::DownloadLinkCandidateResult;
+use super::candidate_selector::{DownloadLinkCandidate, DownloadLinkCandidateHistory};
 use super::contract::current_time_millis;
+use super::contract::HostPlugin;
 use super::disk_space_manager::{DiskSpaceManager, DiskSpaceRequestor, DiskSpaceReservation};
 use super::file_access::FileAccessManager;
 use super::file_bytes_cache::FileBytesCache;
 use super::history_entry::HistoryResultKind;
+use super::plugin_finder::PluginFinder;
 use super::proxy_info_history::ProxyInfoHistory;
 use super::unique_alltime_id::UniqueAlltimeID;
 
@@ -621,6 +626,30 @@ impl DownloadSession {
             .clone()
     }
 
+    /// 对应 `DownloadLinkCandidateHistory.attach(candidate)` 写入会话缓存中的真实历史对象。
+    pub fn attach_history(&self, link_id: i64, candidate: DownloadLinkCandidate) -> bool {
+        self.candidate_history
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(link_id)
+            .or_default()
+            .attach(candidate)
+    }
+
+    /// 对应 `DownloadLinkCandidateHistory.dettach(candidate, result)` 写入会话缓存中的真实历史对象。
+    pub fn detach_history(
+        &self,
+        link_id: i64,
+        candidate: &DownloadLinkCandidate,
+        result: DownloadLinkCandidateResult,
+    ) -> bool {
+        self.candidate_history
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get_mut(&link_id)
+            .is_some_and(|history| history.dettach(candidate, result))
+    }
+
     /// 对应 `removeHistory(DownloadLink)`：null 清空全部并返回 null；否则移除并返回旧值。
     pub fn remove_history(&self, link_id: Option<i64>) -> Option<DownloadLinkCandidateHistory> {
         let mut histories = self
@@ -634,6 +663,71 @@ impl DownloadSession {
             }
             Some(link_id) => histories.remove(&link_id),
         }
+    }
+
+    /// 对应 `DownloadSession.getAccountCache(PluginForHost, DownloadLink)`：
+    /// 由 `PluginFinder` 重写 host 得到目标插件，再从 `AccountController` 取该插件 host 与
+    /// 支持它的多主机账号，按 ORDER 组构造 `AccountCache`。上游缓存对象的是插件/账号引用，
+    /// Rust 侧以借用 controller/registry 的零拷贝视图构造并记录 `accountCacheHosts` 键。
+    pub fn get_account_cache<'a>(
+        &'a self,
+        host: &str,
+        controller: &'a AccountController,
+        registry: &'a super::contract::HostPluginRegistry,
+    ) -> AccountCache<'a> {
+        let now = crate::engines::jdownloader::contract::current_time_millis();
+        let mut finder = PluginFinder::new(registry);
+        let plugin_host = finder
+            .assign_host(host)
+            .unwrap_or_else(|| host.to_ascii_lowercase());
+        let plugin = registry.find_exact_host(&plugin_host);
+        let mut group = CachedAccountGroup::new(AccountGroupRule::Order);
+        let accounts = if plugin.is_some() {
+            controller.get_valid_accounts(&plugin_host, now)
+        } else {
+            controller.get_valid_accounts(host, now)
+        };
+        for account in accounts {
+            group.push(CachedAccount::new(&plugin_host, Some(account), plugin));
+        }
+        if let Some(plugin) = plugin {
+            for account in controller.get_multi_host_accounts(&plugin_host) {
+                if account.is_enabled() && account.is_valid() {
+                    group.push(CachedAccount::new(
+                        &plugin_host,
+                        Some(account),
+                        Some(plugin),
+                    ));
+                }
+            }
+        }
+        self.remember_account_cache_host(host);
+        AccountCache::new(vec![group])
+    }
+
+    /// 对应 `DownloadSession.getPlugin(String host)`：经 `PluginFinder` 重写链查找插件原型。
+    pub fn get_plugin<'a>(
+        &self,
+        host: &str,
+        registry: &'a super::contract::HostPluginRegistry,
+    ) -> Option<&'a dyn HostPlugin> {
+        let mut finder = PluginFinder::new(registry);
+        let assigned = finder.assign_host(host);
+        assigned
+            .and_then(|host| registry.find_exact_host(&host))
+            .or_else(|| registry.find_exact_host(host))
+    }
+
+    /// 对应 `DownloadSession.getPlugin(DownloadLink)`：优先按链接当前 URL 匹配已注册插件，
+    /// 再回退 host 重写链。
+    pub fn get_plugin_for_link<'a>(
+        &self,
+        link: &super::contract::DownloadLink,
+        registry: &'a super::contract::HostPluginRegistry,
+    ) -> Option<&'a dyn HostPlugin> {
+        registry
+            .find_by_url(link.get_download_url())
+            .or_else(|| self.get_plugin(link.get_host(), registry))
     }
 
     /// 对应 `removeAccountCache(String host)`：置 refreshCandidates；空 host 清空全部缓存键，
@@ -1463,5 +1557,30 @@ mod tests {
         let first = DownloadSession::get_download_write_cache();
         let second = DownloadSession::get_download_write_cache();
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn account_cache_and_plugin_accessor_resolve_builtin_registry() {
+        let session = DownloadSession::new();
+        let registry = crate::engines::jdownloader::builtin_host_plugin_registry();
+        let link = crate::engines::jdownloader::DownloadLink::new(
+            "clip.bin",
+            "https://example.com/download/clip.bin",
+            "example.com",
+        );
+        let plugin = session.get_plugin_for_link(&link, &registry);
+        assert!(
+            plugin.is_some(),
+            "DirectHTTP fallback should match http links"
+        );
+        assert!(plugin.unwrap().is_direct_http_plugin());
+        assert!(session.get_plugin("example.com", &registry).is_none());
+
+        let controller = AccountController::new();
+        let cache = session.get_account_cache("example.com", &controller, &registry);
+        assert_eq!(cache.iter().count(), 0);
+        assert!(session.has_account_cache_host("example.com"));
+        session.remove_account_cache("example.com");
+        assert!(!session.has_account_cache_host("example.com"));
     }
 }

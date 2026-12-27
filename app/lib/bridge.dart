@@ -265,6 +265,8 @@ class QwBridge {
   _StrD? _ffmpegConfigGet;
   _Str1D? _ffmpegConfigSet;
   _StrD? _ffmpegRuntimeStatus;
+  _StrD? _jdFfmpegSetupGet;
+  _Str1D? _jdFfmpegSetupSet;
   _StrD? _ffmpegInstall;
   _StrD? _ffmpegInstallStatus;
   _Str3D? _m3u8InspectStart;
@@ -366,6 +368,8 @@ class QwBridge {
     _ffmpegConfigGet = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_config_get');
     _ffmpegConfigSet = lib.lookupFunction<_Str1C, _Str1D>('qw_ghost_ffmpeg_config_set');
     _ffmpegRuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_runtime_status');
+    _jdFfmpegSetupGet = lib.lookupFunction<_StrC, _StrD>('qw_jdownloader_ffmpeg_setup_get');
+    _jdFfmpegSetupSet = lib.lookupFunction<_Str1C, _Str1D>('qw_jdownloader_ffmpeg_setup_set');
     _ffmpegInstall = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install');
     _ffmpegInstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install_status');
     _m3u8InspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_m3u8_inspect_start');
@@ -809,6 +813,19 @@ class QwBridge {
 
   Map<String, dynamic> ffmpegRuntimeStatus() =>
       open() && _ffmpegRuntimeStatus != null ? _json(_ffmpegRuntimeStatus!()) : {'success': false};
+
+  Map<String, dynamic> jdownloaderFfmpegSetupGet() =>
+      open() && _jdFfmpegSetupGet != null ? _json(_jdFfmpegSetupGet!()) : {'success': false};
+
+  Map<String, dynamic> jdownloaderFfmpegSetupSet(Map<String, dynamic> config) {
+    if (!open() || _jdFfmpegSetupSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_jdFfmpegSetupSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
 
   Map<String, dynamic> ffmpegInstall() =>
       open() && _ffmpegInstall != null ? _json(_ffmpegInstall!()) : {'success': false};

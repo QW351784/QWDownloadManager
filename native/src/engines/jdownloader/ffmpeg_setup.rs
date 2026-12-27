@@ -5,11 +5,19 @@
 //! 二进制路径 Validator、空/缺失字段回退默认值）；命令数组运行期使用由 `to_commands` 转出。
 //! 已补 `AbstractFFmpegBinary.getFullPath` 的路径校验/相对路径解析/Unix 可执行位修复与 canonicalize
 //! （`resolve_binary_full_path`，`Ffmpeg`/`Ffprobe` 提供 `resolve_full_path`）。
-//! 未移植：`FFmpegBinaryValueEditor` GUI 编辑器、JsonConfig 文件锁/热监听与事件广播。
+//! 已补 `FfmpegSetupStore`：JsonConfig 文件锁（跨进程 lock 文件 + 进程内互斥）、原子保存、
+//! 热监听/重载（mtime+len 变化）与二进制路径变更事件广播；`FFmpegBinaryValueEditor` GUI 编辑器
+//! 由 Flutter 设置页承载。
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -245,6 +253,238 @@ impl FfmpegSetupConfig {
         commands.dash2_opus_audio = self.dash2_opus_audio_command.clone();
         commands.dash2_ogg_audio = self.dash2_ogg_audio_command.clone();
         commands
+    }
+}
+
+/// `FfmpegSetup` 配置事件（对应 JsonConfig 监听器回调）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FfmpegSetupEvent {
+    BinaryPathChanged(Option<String>),
+    BinaryPathProbeChanged(Option<String>),
+    ConfigReloaded,
+}
+
+type FfmpegSetupListener = Arc<dyn Fn(&FfmpegSetupEvent) + Send + Sync>;
+
+/// 对应 AppWork `JsonConfig` 的 FFmpegSetup 持久化/文件锁/热监听层。
+pub struct FfmpegSetupStore {
+    config_path: PathBuf,
+    lock_path: PathBuf,
+    config: Mutex<FfmpegSetupConfig>,
+    listeners: Mutex<HashMap<u64, FfmpegSetupListener>>,
+    next_listener_id: AtomicU64,
+    last_disk_signature: Mutex<Option<(u64, u64)>>,
+}
+
+struct ConfigFileLock {
+    lock_path: PathBuf,
+}
+
+impl Drop for ConfigFileLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+impl FfmpegSetupStore {
+    /// 打开配置：不存在时使用默认配置并在下一次保存时落盘；存在时加载。
+    pub fn open(config_path: impl Into<PathBuf>) -> Result<Arc<Self>, String> {
+        let config_path = config_path.into();
+        if let Some(parent) = config_path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("创建 FFmpegSetup 目录失败: {error}"))?;
+            }
+        }
+        let lock_path = config_path.with_extension(format!(
+            "{}lock",
+            config_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| format!("{ext}."))
+                .unwrap_or_default()
+        ));
+        let config = if config_path.exists() {
+            let text = fs::read_to_string(&config_path)
+                .map_err(|error| format!("读取 FFmpegSetup 失败: {error}"))?;
+            if text.trim().is_empty() {
+                FfmpegSetupConfig::default()
+            } else {
+                FfmpegSetupConfig::from_json(&text)?
+            }
+        } else {
+            FfmpegSetupConfig::default()
+        };
+        let store = Arc::new(Self {
+            config_path,
+            lock_path,
+            config: Mutex::new(config),
+            listeners: Mutex::new(HashMap::new()),
+            next_listener_id: AtomicU64::new(1),
+            last_disk_signature: Mutex::new(None),
+        });
+        *store.last_disk_signature.lock().unwrap() = store.disk_signature();
+        Ok(store)
+    }
+
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    /// 获取跨进程配置锁（RAII，drop 时删除 lock 文件）；超过 30 秒的遗留锁视为陈旧回收。
+    fn acquire_file_lock(&self) -> Result<ConfigFileLock, String> {
+        let deadline = SystemTime::now() + Duration::from_secs(5);
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&self.lock_path)
+            {
+                Ok(mut file) => {
+                    let _ = writeln!(file, "{}", std::process::id());
+                    return Ok(ConfigFileLock {
+                        lock_path: self.lock_path.clone(),
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let stale = fs::metadata(&self.lock_path)
+                        .and_then(|metadata| metadata.modified())
+                        .ok()
+                        .and_then(|modified| modified.elapsed().ok())
+                        .is_some_and(|elapsed| elapsed.as_secs() > 30);
+                    if stale {
+                        let _ = fs::remove_file(&self.lock_path);
+                        continue;
+                    }
+                    if SystemTime::now() >= deadline {
+                        return Err("FFmpegSetup 配置被其他进程锁定".to_string());
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => {
+                    return Err(format!("获取 FFmpegSetup 配置锁失败: {error}"));
+                }
+            }
+        }
+    }
+
+    fn disk_signature(&self) -> Option<(u64, u64)> {
+        let metadata = fs::metadata(&self.config_path).ok()?;
+        let modified = metadata
+            .modified()
+            .ok()?
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_nanos() as u64;
+        Some((modified, metadata.len()))
+    }
+
+    pub fn get_config(&self) -> FfmpegSetupConfig {
+        self.config.lock().unwrap().clone()
+    }
+
+    /// 对应 JsonConfig 写入：加锁 -> 原子写临时文件并 rename -> 更新内存 -> 广播事件。
+    pub fn save_config(&self, config: FfmpegSetupConfig) -> Result<(), String> {
+        let json = config.to_json()?;
+        let _lock = self.acquire_file_lock()?;
+        let tmp_path = self.config_path.with_extension("tmp");
+        {
+            let mut file = fs::File::create(&tmp_path)
+                .map_err(|error| format!("写入 FFmpegSetup 临时文件失败: {error}"))?;
+            file.write_all(json.as_bytes())
+                .map_err(|error| format!("写入 FFmpegSetup 失败: {error}"))?;
+            file.sync_all().ok();
+        }
+        if self.config_path.exists() {
+            let _ = fs::remove_file(&self.config_path);
+        }
+        fs::rename(&tmp_path, &self.config_path)
+            .map_err(|error| format!("替换 FFmpegSetup 配置失败: {error}"))?;
+        *self.config.lock().unwrap() = config;
+        *self.last_disk_signature.lock().unwrap() = self.disk_signature();
+        Ok(())
+    }
+
+    pub fn set_binary_path(&self, binary_path: Option<&str>) -> Result<(), FfmpegSetupError> {
+        let mut config = self.get_config();
+        config.set_binary_path(binary_path)?;
+        let value = config.binary_path.clone();
+        self.save_config(config)
+            .map_err(|error| FfmpegSetupError::Missing(error.into()))?;
+        self.fire_event(&FfmpegSetupEvent::BinaryPathChanged(value));
+        Ok(())
+    }
+
+    pub fn set_binary_path_probe(
+        &self,
+        binary_path_probe: Option<&str>,
+    ) -> Result<(), FfmpegSetupError> {
+        let mut config = self.get_config();
+        config.set_binary_path_probe(binary_path_probe)?;
+        let value = config.binary_path_probe.clone();
+        self.save_config(config)
+            .map_err(|error| FfmpegSetupError::Missing(error.into()))?;
+        self.fire_event(&FfmpegSetupEvent::BinaryPathProbeChanged(value));
+        Ok(())
+    }
+
+    /// 热监听一轮：配置文件 mtime/len 变化时重新加载并触发 `ConfigReloaded`。
+    pub fn reload_if_changed(&self) -> Result<bool, String> {
+        let current = self.disk_signature();
+        let previous = *self.last_disk_signature.lock().unwrap();
+        if current == previous {
+            return Ok(false);
+        }
+        let Some(_) = current else {
+            return Ok(false);
+        };
+        let text = fs::read_to_string(&self.config_path)
+            .map_err(|error| format!("重新加载 FFmpegSetup 失败: {error}"))?;
+        let config = if text.trim().is_empty() {
+            FfmpegSetupConfig::default()
+        } else {
+            FfmpegSetupConfig::from_json(&text)?
+        };
+        *self.config.lock().unwrap() = config;
+        *self.last_disk_signature.lock().unwrap() = current;
+        self.fire_event(&FfmpegSetupEvent::ConfigReloaded);
+        Ok(true)
+    }
+
+    pub fn add_listener(&self, listener: FfmpegSetupListener) -> u64 {
+        let id = self.next_listener_id.fetch_add(1, Ordering::SeqCst);
+        self.listeners.lock().unwrap().insert(id, listener);
+        id
+    }
+
+    pub fn remove_listener(&self, id: u64) -> bool {
+        self.listeners.lock().unwrap().remove(&id).is_some()
+    }
+
+    fn fire_event(&self, event: &FfmpegSetupEvent) {
+        let listeners: Vec<FfmpegSetupListener> =
+            self.listeners.lock().unwrap().values().cloned().collect();
+        for listener in listeners {
+            listener(event);
+        }
+    }
+
+    /// 对应 JsonConfig 热监听线程；`stop` 置 true 后线程在下一次轮询退出。
+    pub fn start_watching(
+        self: &Arc<Self>,
+        interval: Duration,
+        stop: Arc<AtomicBool>,
+    ) -> JoinHandle<()> {
+        let store = Arc::clone(self);
+        thread::Builder::new()
+            .name("FFmpegSetupWatcher".to_string())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    thread::sleep(interval);
+                    let _ = store.reload_if_changed();
+                }
+            })
+            .expect("spawn FFmpegSetupWatcher")
     }
 }
 
@@ -499,5 +739,87 @@ mod tests {
             resolve_binary_full_path(binary.file_name().unwrap().to_str().unwrap(), Some(&dir));
         assert_eq!(relative, Some(resolved));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn store_locks_saves_and_broadcasts_binary_path_events() {
+        let dir = std::env::temp_dir().join(format!(
+            "jd-ffmpeg-setup-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("FFmpegSetup.json");
+        let store = FfmpegSetupStore::open(&config_path).unwrap();
+        let events: Arc<Mutex<Vec<FfmpegSetupEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let listener_id = store.add_listener(Arc::new(move |event| {
+            sink.lock().unwrap().push(event.clone());
+        }));
+        // 无效路径拒绝且不落盘。
+        assert!(store
+            .set_binary_path(Some("/definitely/missing/ffmpeg"))
+            .is_err());
+        assert!(!config_path.exists());
+        // 空路径清除配置并落盘/广播。
+        store.set_binary_path(None).unwrap();
+        assert!(config_path.exists());
+        assert!(store.get_config().binary_path.is_none());
+        assert!(store.remove_listener(listener_id));
+        store.set_binary_path_probe(None).unwrap();
+        let recorded = events.lock().unwrap();
+        assert!(recorded
+            .iter()
+            .any(|e| matches!(e, FfmpegSetupEvent::BinaryPathChanged(None))));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_reloads_on_external_change_and_watcher_thread_stops() {
+        let dir = std::env::temp_dir().join(format!(
+            "jd-ffmpeg-watch-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("FFmpegSetup.json");
+        let store = FfmpegSetupStore::open(&config_path).unwrap();
+        let events: Arc<Mutex<Vec<FfmpegSetupEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        store.add_listener(Arc::new(move |event| {
+            sink.lock().unwrap().push(event.clone());
+        }));
+        store.save_config(FfmpegSetupConfig::default()).unwrap();
+        // 模拟外部编辑器写入不同 mtime/内容。
+        let mut external = FfmpegSetupConfig::default();
+        external.binary_path = Some("/usr/bin/ffmpeg".to_string());
+        fs::write(&config_path, external.to_json().unwrap()).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = store.start_watching(Duration::from_millis(20), Arc::clone(&stop));
+        let deadline = SystemTime::now() + Duration::from_secs(2);
+        while SystemTime::now() < deadline {
+            if store.get_config().binary_path.as_deref() == Some("/usr/bin/ffmpeg") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+        assert_eq!(
+            store.get_config().binary_path.as_deref(),
+            Some("/usr/bin/ffmpeg")
+        );
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, FfmpegSetupEvent::ConfigReloaded)));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
