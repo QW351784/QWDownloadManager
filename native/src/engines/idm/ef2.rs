@@ -94,19 +94,17 @@ pub fn sanitize_ef2_filename(name: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let base = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
     if base.is_empty() || base == "." || base == ".." {
         return String::new();
     }
     base.chars()
-        .map(|ch| if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
-            '_'
-        } else {
-            ch
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                ch
+            }
         })
         .collect::<String>()
         .trim_end_matches(['.', ' '])
@@ -338,7 +336,9 @@ fn parse_text_ef2(text: &str) -> Result<Ef2Package, String> {
             last_header = None;
         }
         match lower {
-            "url" | "address" | "download url" | "source url" | "link" => item.url = value.to_string(),
+            "url" | "address" | "download url" | "source url" | "link" => {
+                item.url = value.to_string()
+            }
             "filename" | "file name" | "name" | "saved filename" | "local filename" => {
                 item.filename = sanitize_ef2_filename(value)
             }
@@ -442,10 +442,16 @@ pub fn write_ef2_text(package: &Ef2Package) -> String {
             out.push_str(&format!("password: {}\n", item.password));
         }
         if !item.comment.is_empty() {
-            out.push_str(&format!("comment: {}\n", item.comment.replace('\n', "\n  ")));
+            out.push_str(&format!(
+                "comment: {}\n",
+                item.comment.replace('\n', "\n  ")
+            ));
         }
         if !item.description.is_empty() {
-            out.push_str(&format!("description: {}\n", item.description.replace('\n', "\n  ")));
+            out.push_str(&format!(
+                "description: {}\n",
+                item.description.replace('\n', "\n  ")
+            ));
         }
         if item.size > 0 {
             out.push_str(&format!("size: {}\n", item.size));
@@ -550,8 +556,14 @@ mod tests {
         let text = "URL: https://a.example/1.bin\nfilename: 1.bin\nheader: X-A: one\n  X-B: two\n---\nURL: https://a.example/2.bin\nfilename: 2.bin\n";
         let parsed = parse_ef2_text(text).unwrap();
         assert_eq!(parsed.items.len(), 2);
-        assert_eq!(parsed.items[0].headers.get("X-A").map(String::as_str), Some("one"));
-        assert_eq!(parsed.items[0].headers.get("X-B").map(String::as_str), Some("two"));
+        assert_eq!(
+            parsed.items[0].headers.get("X-A").map(String::as_str),
+            Some("one")
+        );
+        assert_eq!(
+            parsed.items[0].headers.get("X-B").map(String::as_str),
+            Some("two")
+        );
         assert_eq!(parsed.items[1].filename, "2.bin");
     }
 }

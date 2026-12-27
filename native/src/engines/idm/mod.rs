@@ -15,8 +15,8 @@ pub mod executor;
 
 pub use browser::{
     complete_page_request, decode_native_message, encode_native_message, extract_page_links,
-    extract_page_media, handle_browser_request, parse_browser_request, BrowserLink,
-    BrowserOutcome, BrowserRequest,
+    extract_page_media, handle_browser_request, parse_browser_request, BrowserLink, BrowserOutcome,
+    BrowserRequest,
 };
 pub use clipboard::{
     clipboard_fingerprint, expand_idm_batch_pattern, expand_wildcard_pattern, extract_links,
@@ -111,7 +111,8 @@ impl IdmTaskSpec {
         self.queue = self.queue.trim().to_string();
         self.referrer = self.referrer.trim().to_string();
         self.cookies = self.cookies.trim().to_string();
-        self.headers.retain(|key, value| !key.trim().is_empty() && !value.trim().is_empty());
+        self.headers
+            .retain(|key, value| !key.trim().is_empty() && !value.trim().is_empty());
         self
     }
 
@@ -327,7 +328,11 @@ where
             "tasks": tasks,
             "silentAdd": config.browser_silent_add,
         }),
-        BrowserOutcome::PageLinks { title, links, media_only } => json!({
+        BrowserOutcome::PageLinks {
+            title,
+            links,
+            media_only,
+        } => json!({
             "ok": true,
             "action": action,
             "title": title,
@@ -341,7 +346,11 @@ where
                 return json!({"ok": false, "action": action, "error": "页面抓取失败"});
             };
             match complete_page_request(&request, config, &html, media_only) {
-                BrowserOutcome::PageLinks { title, links, media_only } => json!({
+                BrowserOutcome::PageLinks {
+                    title,
+                    links,
+                    media_only,
+                } => json!({
                     "ok": true,
                     "action": action,
                     "title": title,
@@ -383,9 +392,20 @@ mod tests {
         assert_eq!(cmd.spec.referrer, "https://example.com/page");
         assert_eq!(cmd.spec.cookies, "SID=1; lang=zh");
         assert_eq!(cmd.spec.username, "alice");
-        assert_eq!(cmd.spec.headers.get("X-Test").map(String::as_str), Some("42"));
-        assert_eq!(cmd.spec.headers.get("User-Agent").map(String::as_str), Some("MyUA/1"));
-        assert!(cmd.spec.headers.get("Authorization").unwrap().starts_with("Basic "));
+        assert_eq!(
+            cmd.spec.headers.get("X-Test").map(String::as_str),
+            Some("42")
+        );
+        assert_eq!(
+            cmd.spec.headers.get("User-Agent").map(String::as_str),
+            Some("MyUA/1")
+        );
+        assert!(cmd
+            .spec
+            .headers
+            .get("Authorization")
+            .unwrap()
+            .starts_with("Basic "));
         assert_eq!(cmd.spec.description, "hello world");
         assert_eq!(cmd.spec.category, "video");
         assert_eq!(cmd.spec.queue, "Main");
@@ -411,7 +431,12 @@ mod tests {
         };
         let parsed = parse_idm_task_options(&spec.options_json()).unwrap();
         assert_eq!(parsed, spec);
-        assert_eq!(parse_idm_task_options(r#"{"referrer":"https://x.test/"}"#).unwrap().referrer, "https://x.test/");
+        assert_eq!(
+            parse_idm_task_options(r#"{"referrer":"https://x.test/"}"#)
+                .unwrap()
+                .referrer,
+            "https://x.test/"
+        );
         assert!(parse_idm_task_options("{}").is_none());
     }
 
@@ -446,6 +471,9 @@ mod tests {
         assert_eq!(failed["ok"], false);
         let bad = handle_browser_message("{bad", &config, "/tmp", |_| None);
         assert_eq!(bad["ok"], false);
-        assert!(parse_idm_task_options(&format!(r#"{{"idm":{{"url":"https://x.test/{BTIH}"}}}}"#)).is_some());
+        assert!(
+            parse_idm_task_options(&format!(r#"{{"idm":{{"url":"https://x.test/{BTIH}"}}}}"#))
+                .is_some()
+        );
     }
 }

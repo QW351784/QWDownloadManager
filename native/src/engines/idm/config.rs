@@ -282,9 +282,9 @@ impl IdmConfig {
         if ext.is_empty() {
             return None;
         }
-        self.categories
-            .iter()
-            .find(|category| category.enabled && category.id != "other" && category.extensions.contains(&ext))
+        self.categories.iter().find(|category| {
+            category.enabled && category.id != "other" && category.extensions.contains(&ext)
+        })
     }
 
     pub fn category_for_name(&self, name: &str) -> Option<&IdmCategory> {
@@ -349,7 +349,9 @@ impl IdmConfig {
 
 pub fn parse_idm_config_json(text: &str) -> Result<IdmConfig, String> {
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let object = value.as_object().ok_or_else(|| "配置必须是 JSON 对象".to_string())?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "配置必须是 JSON 对象".to_string())?;
     let mut base = IdmConfig::default().to_value();
     if let Some(target) = base.as_object_mut() {
         for (key, value) in object {
@@ -453,7 +455,10 @@ mod tests {
         assert_eq!(parsed.max_connections, 32);
         assert_eq!(parsed.max_simultaneous, 1);
         assert_eq!(parsed.clipboard_interval_ms, 200);
-        assert!(parsed.categories.iter().any(|item| item.id == "video" && item.folder == "Videos"));
+        assert!(parsed
+            .categories
+            .iter()
+            .any(|item| item.id == "video" && item.folder == "Videos"));
         assert!(parsed.categories.iter().any(|item| item.id == "other"));
     }
 

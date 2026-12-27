@@ -18,7 +18,9 @@ fn decode_entities(text: &str) -> String {
 fn trim_url_tail(mut url: &str) -> &str {
     loop {
         let before = url;
-        url = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？']);
+        url = url.trim_end_matches([
+            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？',
+        ]);
         for (open, close) in [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')] {
             if url.ends_with(close) && url.matches(open).count() < url.matches(close).count() {
                 url = &url[..url.len() - close.len_utf8()];
@@ -45,7 +47,9 @@ pub fn extract_links(text: &str, unwrap_links: bool) -> Vec<String> {
             continue;
         }
         if unwrap_links {
-            let scheme = url.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase());
+            let scheme = url
+                .split_once("://")
+                .map(|(scheme, _)| scheme.to_ascii_lowercase());
             if matches!(scheme.as_deref(), Some("thunder" | "flashget" | "qqdl")) {
                 if let Ok(inner) = crate::engines::ghost::to_inner_url(&url) {
                     if !inner.is_empty() {
@@ -196,7 +200,10 @@ pub fn clipboard_fingerprint(text: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     let digest = hasher.finalize();
-    digest[..12].iter().map(|byte| format!("{byte:02x}")).collect()
+    digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// 剪贴板监听状态机：记录上次成功处理的文本，只在文本变化后产出新链接。

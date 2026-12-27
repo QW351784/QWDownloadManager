@@ -7130,7 +7130,6 @@ fn urldecode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-
 // ---------------- IDM 兼容层（M）FFI ----------------
 
 static IDM_CLIPBOARD_MONITOR: OnceLock<Mutex<engines::idm::ClipboardMonitor>> = OnceLock::new();
@@ -7263,7 +7262,10 @@ fn idm_fetch_html(url: &str) -> Option<String> {
         .ok()?;
     let response = client
         .get(url)
-        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
         .header("Accept-Encoding", "identity")
         .send()
         .ok()?;
@@ -7271,7 +7273,10 @@ fn idm_fetch_html(url: &str) -> Option<String> {
         return None;
     }
     let mut bytes = Vec::new();
-    response.take(4 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    response
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
     Some(String::from_utf8_lossy(&bytes).to_string())
 }
 
@@ -7424,14 +7429,7 @@ pub extern "C" fn qw_idm_cli(command: *const c_char) -> *mut c_char {
     };
     let default_dir = idm_default_dir(&e);
     let start = !parsed.add_only;
-    let result = idm_add_spec(
-        &e,
-        &parsed.spec,
-        &default_dir,
-        None,
-        start,
-        None,
-    );
+    let result = idm_add_spec(&e, &parsed.spec, &default_dir, None, start, None);
     let mut response = result;
     if let Some(object) = response.as_object_mut() {
         object.insert("silent".into(), Value::Bool(parsed.silent));
@@ -7461,16 +7459,14 @@ pub extern "C" fn qw_idm_browser_message(raw: *const c_char) -> *mut c_char {
         Some(e) => idm_default_dir(e),
         None => config.default_folder.clone(),
     };
-    let mut response = engines::idm::handle_browser_message(
-        &raw_text,
-        &config,
-        &default_dir,
-        idm_fetch_html,
-    );
+    let mut response =
+        engines::idm::handle_browser_message(&raw_text, &config, &default_dir, idm_fetch_html);
     if let Some(e) = e {
         if response.get("ok").and_then(Value::as_bool) == Some(true) {
             if let Some(tasks_value) = response.get("tasks").cloned() {
-                if let Ok(specs) = serde_json::from_value::<Vec<engines::idm::IdmTaskSpec>>(tasks_value) {
+                if let Ok(specs) =
+                    serde_json::from_value::<Vec<engines::idm::IdmTaskSpec>>(tasks_value)
+                {
                     let (added, ids) = idm_add_specs(&e, &specs, &default_dir, None, true);
                     if let Some(object) = response.as_object_mut() {
                         object.insert("added".into(), Value::Array(added));
@@ -7495,12 +7491,17 @@ pub extern "C" fn qw_idm_browser_parse(raw: *const c_char) -> *mut c_char {
         Ok(request) => {
             let outcome = engines::idm::handle_browser_request(&request, &config, &default_dir);
             let value = match outcome {
-                engines::idm::BrowserOutcome::Pong(v)
-                | engines::idm::BrowserOutcome::Config(v) => v,
+                engines::idm::BrowserOutcome::Pong(v) | engines::idm::BrowserOutcome::Config(v) => {
+                    v
+                }
                 engines::idm::BrowserOutcome::Tasks(tasks) => {
                     json!({"ok": true, "action": request.normalized_action(), "tasks": tasks})
                 }
-                engines::idm::BrowserOutcome::PageLinks { title, links, media_only } => {
+                engines::idm::BrowserOutcome::PageLinks {
+                    title,
+                    links,
+                    media_only,
+                } => {
                     json!({"ok": true, "title": title, "links": links, "mediaOnly": media_only})
                 }
                 engines::idm::BrowserOutcome::NeedPageFetch { url, media_only } => {
@@ -7527,19 +7528,33 @@ pub extern "C" fn qw_idm_page_links(url: *const c_char, media_only: c_int) -> *m
         return to_c(json!({"ok": false, "error": "页面抓取失败"}).to_string());
     };
     let request = engines::idm::BrowserRequest {
-        action: if media_only != 0 { "media".into() } else { "grabPage".into() },
+        action: if media_only != 0 {
+            "media".into()
+        } else {
+            "grabPage".into()
+        },
         page_url: url_text.trim().to_string(),
         ..Default::default()
     };
-    let mut outcome = engines::idm::complete_page_request(&request, &config, &html, media_only != 0);
-    if let engines::idm::BrowserOutcome::PageLinks { ref mut links, media_only: ref mut only, .. } = outcome {
+    let mut outcome =
+        engines::idm::complete_page_request(&request, &config, &html, media_only != 0);
+    if let engines::idm::BrowserOutcome::PageLinks {
+        ref mut links,
+        media_only: ref mut only,
+        ..
+    } = outcome
+    {
         if config.browser_skip_html {
             *links = engines::idm::browser::filter_page_links(std::mem::take(links), true);
         }
         let _ = only;
     }
     let value = match outcome {
-        engines::idm::BrowserOutcome::PageLinks { title, links, media_only } => {
+        engines::idm::BrowserOutcome::PageLinks {
+            title,
+            links,
+            media_only,
+        } => {
             json!({"ok": true, "url": url_text.trim(), "title": title, "mediaOnly": media_only, "count": links.len(), "links": links})
         }
         engines::idm::BrowserOutcome::Ignored { reason } => {
@@ -7555,10 +7570,14 @@ pub extern "C" fn qw_idm_clipboard_scan(text: *const c_char, add_tasks: c_int) -
     let text = cstr(text);
     let config = engines::idm::current_idm_config();
     if !config.clipboard_monitor {
-        return to_c(json!({"success": true, "disabled": true, "links": [], "added": []}).to_string());
+        return to_c(
+            json!({"success": true, "disabled": true, "links": [], "added": []}).to_string(),
+        );
     }
     let links = {
-        let mut monitor = idm_clipboard_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let mut monitor = idm_clipboard_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         monitor.poll(
             &text,
             config.clipboard_unwrap_links,
@@ -7679,7 +7698,11 @@ pub extern "C" fn qw_idm_ef2_import_file(
     let path = std::path::Path::new(path_text.trim());
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) => return to_c(json!({"ok": false, "error": format!("读取 ef2 文件失败：{error}")}).to_string()),
+        Err(error) => {
+            return to_c(
+                json!({"ok": false, "error": format!("读取 ef2 文件失败：{error}")}).to_string(),
+            )
+        }
     };
     let package = match engines::idm::parse_ef2_bytes(&bytes) {
         Ok(package) => package,
@@ -7720,7 +7743,11 @@ fn idm_parse_task_ids(e: &Arc<Engine>, ids_json: &str) -> Result<Vec<i64>, Strin
 }
 
 fn idm_task_to_ef2(t: &Task) -> engines::idm::Ef2Item {
-    let options_text = t.options.lock().map(|value| value.clone()).unwrap_or_default();
+    let options_text = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
     let spec = engines::idm::parse_idm_task_options(&options_text).unwrap_or_default();
     let status = match t.status.load(Ordering::Relaxed) {
         0 => "Queued",
@@ -7738,8 +7765,16 @@ fn idm_task_to_ef2(t: &Task) -> engines::idm::Ef2Item {
         cookies: spec.cookies,
         headers: spec.headers,
         // 导出原始基准目录，重新导入时由 Engine::add 再次按分类生成子目录，避免 Video/Video 叠层。
-        directory: if spec.directory.is_empty() { t.dir.clone() } else { spec.directory.clone() },
-        category: if spec.category.is_empty() { t.category.clone() } else { spec.category },
+        directory: if spec.directory.is_empty() {
+            t.dir.clone()
+        } else {
+            spec.directory.clone()
+        },
+        category: if spec.category.is_empty() {
+            t.category.clone()
+        } else {
+            spec.category
+        },
         queue: spec.queue,
         username: spec.username,
         password: spec.password,
@@ -7799,9 +7834,13 @@ pub extern "C" fn qw_idm_ef2_export_file(
             let bytes = engines::idm::write_ef2_bytes(&package);
             match std::fs::write(path_text.trim(), bytes) {
                 Ok(_) => to_c(
-                    json!({"ok": true, "count": package.items.len(), "path": path_text.trim()}).to_string(),
+                    json!({"ok": true, "count": package.items.len(), "path": path_text.trim()})
+                        .to_string(),
                 ),
-                Err(error) => to_c(json!({"ok": false, "error": format!("写入 ef2 文件失败：{error}")}).to_string()),
+                Err(error) => to_c(
+                    json!({"ok": false, "error": format!("写入 ef2 文件失败：{error}")})
+                        .to_string(),
+                ),
             }
         }
         Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
@@ -11413,7 +11452,8 @@ mod tests {
     }
     #[test]
     fn idm_compat_helpers_add_export_import_and_parse() {
-        let dir = std::env::temp_dir().join(format!("qwget-idm-ffi-{}-{}", std::process::id(), now_ms()));
+        let dir =
+            std::env::temp_dir().join(format!("qwget-idm-ffi-{}-{}", std::process::id(), now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let engine = Engine::open(
@@ -11430,7 +11470,11 @@ mod tests {
         let id = added["id"].as_i64().unwrap();
         let task = engine.tasks.lock().unwrap().get(&id).cloned().unwrap();
         assert_eq!(task.engine, "idm");
-        assert!(task.dir.replace('\\', "/").ends_with("/Video"), "{}", task.dir);
+        assert!(
+            task.dir.replace('\\', "/").ends_with("/Video"),
+            "{}",
+            task.dir
+        );
         assert_eq!(task.category, "video");
         let queue_id = added["queueId"].as_i64().unwrap();
         assert!(engine.queues.lock().unwrap().get_queue(queue_id).is_ok());
@@ -11450,7 +11494,13 @@ mod tests {
         assert_eq!(imported["ok"], true, "{imported}");
         assert_eq!(imported["count"], 1);
         let imported_id = imported["taskIds"][0].as_i64().unwrap();
-        let imported_task = engine.tasks.lock().unwrap().get(&imported_id).cloned().unwrap();
+        let imported_task = engine
+            .tasks
+            .lock()
+            .unwrap()
+            .get(&imported_id)
+            .cloned()
+            .unwrap();
         assert_eq!(imported_task.engine, "idm");
         assert!(imported_task.name.starts_with("movie"));
         // 同名冲突生成 (1)，不覆盖已有任务/文件。
@@ -11461,7 +11511,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cli.spec.filename, "a.zip");
-        assert_eq!(cli.spec.headers.get("X-Test").map(String::as_str), Some("1"));
+        assert_eq!(
+            cli.spec.headers.get("X-Test").map(String::as_str),
+            Some("1")
+        );
         let browser = engines::idm::parse_browser_request(
             r#"{"action":"batch","links":["https://example.com/b.zip"],"pageUrl":"https://example.com/"}"#,
         )
@@ -11474,5 +11527,4 @@ mod tests {
         assert!(matches!(outcome, engines::idm::BrowserOutcome::Tasks(tasks) if tasks.len() == 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }
