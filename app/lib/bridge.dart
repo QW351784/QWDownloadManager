@@ -303,7 +303,7 @@ class QwBridge {
   _StrIntD? _idmClipboardScan;
   _StrD? _idmClipboardReset;
   _Str1D? _idmEf2Parse;
-  _Str3IntD? _idmEf2Import;
+  _Str2IntD? _idmEf2Import;
   _Str2IntD? _idmEf2ImportFile;
   _Str1D? _idmEf2Export;
   _Str2D? _idmEf2ExportFile;
@@ -404,7 +404,7 @@ class QwBridge {
     _idmClipboardScan = lib.lookupFunction<_StrIntC, _StrIntD>('qw_idm_clipboard_scan');
     _idmClipboardReset = lib.lookupFunction<_StrC, _StrD>('qw_idm_clipboard_reset');
     _idmEf2Parse = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_ef2_parse');
-    _idmEf2Import = lib.lookupFunction<_Str3IntC, _Str3IntD>('qw_idm_ef2_import');
+    _idmEf2Import = lib.lookupFunction<_Str2IntC, _Str2IntD>('qw_idm_ef2_import');
     _idmEf2ImportFile = lib.lookupFunction<_Str2IntC, _Str2IntD>('qw_idm_ef2_import_file');
     _idmEf2Export = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_ef2_export');
     _idmEf2ExportFile = lib.lookupFunction<_Str2C, _Str2D>('qw_idm_ef2_export_file');
