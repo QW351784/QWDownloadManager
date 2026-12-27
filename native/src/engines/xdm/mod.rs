@@ -13,6 +13,7 @@ pub mod audio_frames;
 pub mod box_buf;
 pub mod client;
 pub mod codec_boxes;
+pub mod codec_strings;
 pub mod container_writer;
 pub mod dash;
 pub mod dash_task;
@@ -34,6 +35,8 @@ pub mod mkv;
 pub mod models;
 pub mod mp4_demuxer;
 pub mod mp4_init_probe;
+pub mod mp4_keyframe_locator;
+pub mod mp4_preview_reader;
 pub mod mp4_writer;
 pub mod mpeg_audio_reader;
 pub mod mpeg_crc32;
@@ -112,6 +115,8 @@ pub use models::{
 pub use mp4_init_probe::{
     parse as parse_mp4_init, parse_sidx_box, segment_ranges, Mp4InitInfo, Sidx, SidxRef,
 };
+pub use mp4_keyframe_locator::{Fragment, Keyframe, Plan, VideoTrack, Walk};
+pub use mp4_preview_reader::{Frame, Mp4PreviewReader, Preview, UnavailableException};
 pub use mpeg_audio_reader::{parse_mpeg_audio_header, MpegAudioFrame, MpegAudioReader};
 pub use mpeg_video_reader::MpegVideoReader;
 pub use mux_container::MuxContainer;
