@@ -32,6 +32,7 @@ pub mod download_executor;
 pub mod download_link_downloadable;
 pub mod download_link_storable;
 pub mod download_session;
+pub mod download_speed_manager;
 pub mod extraction_status;
 pub mod ffmpeg;
 pub mod ffmpeg_install;
@@ -338,6 +339,10 @@ pub use multi_chunk::{run_multi_chunk, MultiChunkConfig, MultiChunkOutcome};
 pub use download_session::{
     CaptchaMode, DownloadSession, FilePackageHandle, IfFileExistsAction, SessionController,
     SessionNode, SessionState, StopMark, StopMarkEntry, StopMarkLinkState, StopMarkToggle,
+};
+pub use download_speed_manager::{
+    AverageSpeedMeter, DownloadSpeedManager, ManagedThrottledConnectionHandler, Resolution,
+    SpeedMeterInterface, ThrottledConnection,
 };
 pub use proxy::{
     classify_reqwest_proxy_error, BanKind, ConnectionBan, FilterList, FilterType, HttpProxy,
