@@ -3382,8 +3382,12 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                 } else {
                     Some(t.name.clone())
                 };
+                let retain_request_context = adapter
+                    .supports_direct_task_retry()
+                    .await
+                    .unwrap_or(false);
                 let params = CreateDownloadParams {
-                    retain_request_context: true,
+                    retain_request_context,
                     legacy_checkpoint_activation: None,
                     uris: vec![t.url.clone()],
                     save_dir: t.dir.clone(),
@@ -12000,6 +12004,64 @@ mod tests {
         assert_eq!(std::fs::read(&output).unwrap(), body);
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_motrix_task_real_aria2c_when_configured() {
+        let Some(binary) = std::env::var_os("QW_ARIA2C") else {
+            return;
+        };
+        if !std::path::Path::new(&binary).is_file() {
+            return;
+        }
+        let body: Vec<u8> = (0..(96 * 1024u32)).map(|i| (i % 223) as u8).collect();
+        let (origin_url, stop, handle) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-motrix-e2e-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let settings = engines::motrix::config_builder::EngineSettings {
+            rpc_port: unused_local_port(),
+            listen_port: unused_local_port(),
+            dht_listen_port: unused_local_port(),
+            rpc_secret: "qw-test-secret".into(),
+            ..Default::default()
+        };
+        engines::motrix::settings_store::set_motrix_settings_store_path(
+            root.join("motrix_settings.json"),
+        );
+        engines::motrix::settings_store::save_motrix_settings(&settings).unwrap();
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/motrix.bin"),
+            download_dir.to_str().unwrap(),
+            "motrix.bin",
+            4,
+            "http",
+            "motrix",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        run_task(eng.clone(), task.clone());
+        let mut status = 0;
+        for _ in 0..400 {
+            status = task.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 || status == 5 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let error = task.error.lock().unwrap().clone();
+        engines::motrix::host::stop_motrix_engine();
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        assert_eq!(status, 3, "Motrix task did not finish: {error}");
+        assert_eq!(std::fs::read(download_dir.join("motrix.bin")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -82,3 +82,10 @@ fn resolve_aria2_binary() -> String {
 pub fn motrix_engine_pid() -> Option<u32> {
     PROCESS_MANAGER.get().and_then(|manager| manager.get_pid())
 }
+
+/// 停止由宿主托管的 aria2 进程（测试与退出清理使用）。
+pub fn stop_motrix_engine() {
+    if let Some(manager) = PROCESS_MANAGER.get() {
+        let _ = manager.graceful_stop(3_000, None);
+    }
+}
