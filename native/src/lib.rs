@@ -5368,6 +5368,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("jdownloader_ffmpeg_setup.json"))
                 .unwrap_or_else(|| PathBuf::from("jdownloader_ffmpeg_setup.json"));
             jdownloader_ffmpeg_setup_set_store_path(jd_ffmpeg_setup_path);
+            let motrix_settings_path = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("motrix_settings.json"))
+                .unwrap_or_else(|| PathBuf::from("motrix_settings.json"));
+            engines::motrix::settings_store::set_motrix_settings_store_path(motrix_settings_path);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -7087,6 +7092,29 @@ pub extern "C" fn qw_jdownloader_ffmpeg_setup_set(raw: *const c_char) -> *mut c_
         }
     }
     to_c(jdownloader_ffmpeg_setup_payload(&store).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_settings_get() -> *mut c_char {
+    let settings = engines::motrix::settings_store::load_motrix_settings();
+    to_c(json!({"success": true, "settings": settings}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_settings_set(raw: *const c_char) -> *mut c_char {
+    let text = cstr(raw);
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return to_c(json!({"success": false, "message": "Motrix 设置格式错误"}).to_string());
+    };
+    match engines::motrix::settings_store::apply_motrix_settings_patch(&value).and_then(
+        |settings| {
+            engines::motrix::settings_store::save_motrix_settings(&settings)?;
+            Ok(settings)
+        },
+    ) {
+        Ok(settings) => to_c(json!({"success": true, "settings": settings}).to_string()),
+        Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
+    }
 }
 
 // ---------------- Ghost ffmpeg_pack 运行时安装 FFI ----------------

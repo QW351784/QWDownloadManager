@@ -267,6 +267,8 @@ class QwBridge {
   _StrD? _ffmpegRuntimeStatus;
   _StrD? _jdFfmpegSetupGet;
   _Str1D? _jdFfmpegSetupSet;
+  _StrD? _motrixSettingsGet;
+  _Str1D? _motrixSettingsSet;
   _StrD? _ffmpegInstall;
   _StrD? _ffmpegInstallStatus;
   _Str3D? _m3u8InspectStart;
@@ -370,6 +372,8 @@ class QwBridge {
     _ffmpegRuntimeStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_runtime_status');
     _jdFfmpegSetupGet = lib.lookupFunction<_StrC, _StrD>('qw_jdownloader_ffmpeg_setup_get');
     _jdFfmpegSetupSet = lib.lookupFunction<_Str1C, _Str1D>('qw_jdownloader_ffmpeg_setup_set');
+    _motrixSettingsGet = lib.lookupFunction<_StrC, _StrD>('qw_motrix_settings_get');
+    _motrixSettingsSet = lib.lookupFunction<_Str1C, _Str1D>('qw_motrix_settings_set');
     _ffmpegInstall = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install');
     _ffmpegInstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install_status');
     _m3u8InspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_m3u8_inspect_start');
@@ -822,6 +826,19 @@ class QwBridge {
     final a = jsonEncode(config).toNativeUtf8();
     try {
       return _json(_jdFfmpegSetupSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> motrixSettingsGet() =>
+      open() && _motrixSettingsGet != null ? _json(_motrixSettingsGet!()) : {'success': false};
+
+  Map<String, dynamic> motrixSettingsSet(Map<String, dynamic> config) {
+    if (!open() || _motrixSettingsSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_motrixSettingsSet!(a));
     } finally {
       malloc.free(a);
     }

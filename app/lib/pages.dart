@@ -2146,6 +2146,8 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 12),
         const _FFmpegSection(),
         const SizedBox(height: 12),
+        const _MotrixSection(),
+        const SizedBox(height: 12),
         const _M3u8Section(),
         const SizedBox(height: 12),
         const _GeneralDownloadSection(),
@@ -7414,3 +7416,219 @@ class _WindowBar extends StatelessWidget {
     );
   }
 }
+
+class _MotrixSection extends StatefulWidget {
+  const _MotrixSection();
+  @override
+  State<_MotrixSection> createState() => _MotrixSectionState();
+}
+
+class _MotrixSectionState extends State<_MotrixSection> {
+  bool _loaded = false;
+  final _rpcPort = TextEditingController(text: '16800');
+  final _rpcSecret = TextEditingController();
+  final _listenPort = TextEditingController(text: '21301');
+  final _maxConcurrent = TextEditingController(text: '10');
+  final _maxConnPerServer = TextEditingController(text: '64');
+  final _split = TextEditingController(text: '16');
+  final _minSplitMb = TextEditingController(text: '4');
+  final _btMaxPeers = TextEditingController(text: '128');
+  final _seedRatio = TextEditingController(text: '1');
+  final _seedTime = TextEditingController(text: '60');
+  bool _dhtEnabled = true;
+  bool _sqlitePersistence = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    for (final c in [
+      _rpcPort,
+      _rpcSecret,
+      _listenPort,
+      _maxConcurrent,
+      _maxConnPerServer,
+      _split,
+      _minSplitMb,
+      _btMaxPeers,
+      _seedRatio,
+      _seedTime,
+    ]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _load() {
+    final r = QwBridge.instance.motrixSettingsGet();
+    if (r['success'] == true && r['settings'] is Map) {
+      final s = Map<String, dynamic>.from(r['settings'] as Map);
+      _rpcPort.text = (s['rpcPort'] ?? 16800).toString();
+      _rpcSecret.text = s['rpcSecret']?.toString() ?? '';
+      _listenPort.text = (s['listenPort'] ?? 21301).toString();
+      _maxConcurrent.text = (s['maxConcurrentDownloads'] ?? 10).toString();
+      _maxConnPerServer.text =
+          (s['maxConnectionPerServer'] ?? 64).toString();
+      _split.text = (s['split'] ?? 16).toString();
+      final minSplit = (s['minSplitSize'] as num?)?.toInt() ?? 4194304;
+      _minSplitMb.text = (minSplit ~/ (1024 * 1024)).toString();
+      _btMaxPeers.text = (s['btMaxPeers'] ?? 128).toString();
+      _seedRatio.text = (s['seedRatio'] ?? 1).toString();
+      _seedTime.text = (s['seedTime'] ?? 60).toString();
+      _dhtEnabled = s['dhtEnabled'] != false;
+      _sqlitePersistence = s['sqlite3Persistence'] != false;
+    }
+    _loaded = true;
+  }
+
+  int? _intOf(TextEditingController c) => int.tryParse(c.text.trim());
+  double? _doubleOf(TextEditingController c) => double.tryParse(c.text.trim());
+
+  void _save() {
+    final rpcPort = _intOf(_rpcPort);
+    final listenPort = _intOf(_listenPort);
+    final maxConcurrent = _intOf(_maxConcurrent);
+    final maxConn = _intOf(_maxConnPerServer);
+    final split = _intOf(_split);
+    final minSplitMb = _intOf(_minSplitMb);
+    final btMaxPeers = _intOf(_btMaxPeers);
+    final seedRatio = _doubleOf(_seedRatio);
+    final seedTime = _intOf(_seedTime);
+    final secret = _rpcSecret.text.trim();
+    if (rpcPort == null ||
+        listenPort == null ||
+        maxConcurrent == null ||
+        maxConn == null ||
+        split == null ||
+        minSplitMb == null ||
+        btMaxPeers == null ||
+        seedRatio == null ||
+        seedTime == null) {
+      _toast('Motrix 设置中存在无效数字');
+      return;
+    }
+    final r = QwBridge.instance.motrixSettingsSet({
+      'rpcPort': rpcPort,
+      'rpcSecret': secret,
+      'listenPort': listenPort,
+      'maxConcurrentDownloads': maxConcurrent,
+      'maxConnectionPerServer': maxConn,
+      'split': split,
+      'minSplitSize': minSplitMb * 1024 * 1024,
+      'btMaxPeers': btMaxPeers,
+      'seedRatio': seedRatio,
+      'seedTime': seedTime,
+      'dhtEnabled': _dhtEnabled,
+      'sqlite3Persistence': _sqlitePersistence,
+    });
+    if (r['success'] != true) {
+      _toast(r['message']?.toString() ?? '保存 Motrix 设置失败');
+      return;
+    }
+    setState(_load);
+    _toast('Motrix 设置已保存');
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Widget _numField(String label, TextEditingController c) {
+    return Expanded(
+      child: TextField(
+        controller: c,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(
+          labelText: label,
+          isDense: true,
+          border: const OutlineInputBorder(),
+        ),
+        style: const TextStyle(fontSize: 11.5),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (!_loaded) {
+      return const _Section(
+        title: 'Motrix（aria2 引擎设置）',
+        children: [Text('正在读取 Motrix 设置...', style: TextStyle(fontSize: 11.5))],
+      );
+    }
+    return _Section(
+      title: 'Motrix（aria2 引擎设置）',
+      children: [
+        Row(children: [
+          _numField('RPC 端口', _rpcPort),
+          const SizedBox(width: 6),
+          _numField('BT 监听端口', _listenPort),
+        ]),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _rpcSecret,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'RPC 密钥（rpc-secret）',
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+          style: const TextStyle(fontSize: 11.5),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          _numField('最大并发下载数', _maxConcurrent),
+          const SizedBox(width: 6),
+          _numField('每服务器连接数', _maxConnPerServer),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          _numField('单任务分片数', _split),
+          const SizedBox(width: 6),
+          _numField('最小分片 MB', _minSplitMb),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          _numField('BT 最大连接数', _btMaxPeers),
+          const SizedBox(width: 6),
+          _numField('做种比率', _seedRatio),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          _numField('做种时间（分）', _seedTime),
+        ]),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('启用 DHT', style: TextStyle(fontSize: 12)),
+          value: _dhtEnabled,
+          onChanged: (v) => setState(() => _dhtEnabled = v),
+        ),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('SQLite 持久化', style: TextStyle(fontSize: 12)),
+          value: _sqlitePersistence,
+          onChanged: (v) => setState(() => _sqlitePersistence = v),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(onPressed: _save, child: const Text('保存 Motrix 设置')),
+        ),
+        Text(
+          'Motrix 核心引擎逐行移植中：aria2 RPC/配置/进程/恢复层已落 Rust，设置写入 motrix_settings.json。',
+          style: TextStyle(
+              fontSize: 10.5, color: dark ? Colors.white54 : Colors.black45),
+        ),
+      ],
+    );
+  }
+}
+

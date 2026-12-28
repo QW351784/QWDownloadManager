@@ -19,6 +19,7 @@ pub mod process_inspector;
 pub mod process_manager;
 pub mod process_output;
 pub mod rpc_client;
+pub mod settings_store;
 pub mod sqlite_recovery;
 pub mod startup;
 pub mod task_cookies;
