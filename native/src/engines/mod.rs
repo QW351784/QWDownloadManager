@@ -10,6 +10,7 @@ pub mod ghost;
 pub mod gopeed;
 pub mod idm;
 pub mod jdownloader;
+pub mod motrix;
 pub mod risuko;
 pub mod timeout_reader;
 pub mod xdm;
@@ -276,8 +277,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'C',
         kind: EngineKind::Ghost,
         name: "Ghost Downloader 3",
-        desc: "HTTP 逐行 1:1 · BT/eD2k/FTP 待移植",
-        status: EngineStatus::Approx,
+        desc: "Python · HTTP/解析器链/BT/eD2k/YouTube/FTP/ZIP/FFmpeg 全量逐行 1:1",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'D',
@@ -311,14 +312,14 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'H',
         kind: EngineKind::JDownloader,
         name: "JDownloader 2",
-        desc: "Java · DirectHTTP 探测/断点续传已接 · 插件待补",
-        status: EngineStatus::Approx,
+        desc: "Java · 核心引擎逐行 1:1（WatchDog/Controller/账号/代理/NTLM/DirectHTTP）",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'I',
         kind: EngineKind::Motrix,
         name: "Motrix",
-        desc: "Electron 外壳 · aria2 引擎 · 近似 HTTP",
+        desc: "Electron 外壳 + Rust aria2 RPC/配置/进程/恢复逐行移植（进行中）",
         status: EngineStatus::Approx,
     },
     EngineDef {
