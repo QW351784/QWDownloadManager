@@ -5,6 +5,7 @@
 
 pub mod aria2_pause_state;
 pub mod aria2_proxy_routing;
+pub mod aria2_session_identity_recovery;
 pub mod completed_task_startup_guard;
 pub mod config_builder;
 pub mod dns_fallback;

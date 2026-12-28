@@ -130,10 +130,28 @@ impl Aria2ProcessInspector {
         if pid == 0 {
             return false;
         }
-        let status = Command::new("kill").args(["-0", &pid.to_string()]).status();
-        match status {
-            Ok(status) => status.success(),
-            Err(_) => false,
+        #[cfg(windows)]
+        {
+            let filter = format!("PID eq {pid}");
+            return exec_for_output("tasklist.exe", &["/FI", &filter, "/NH", "/FO", "CSV"])
+                .ok()
+                .map(|out| {
+                    out.lines().any(|line| {
+                        line.split(',')
+                            .nth(1)
+                            .map(|value| value.trim().trim_matches('"') == pid.to_string())
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+        }
+        #[cfg(not(windows))]
+        {
+            let status = Command::new("kill").args(["-0", &pid.to_string()]).status();
+            match status {
+                Ok(status) => status.success(),
+                Err(_) => false,
+            }
         }
     }
 
@@ -141,14 +159,29 @@ impl Aria2ProcessInspector {
         if pid == 0 || pid == std::process::id() {
             return Err("Refusing to terminate an invalid or current process".into());
         }
-        let status = Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("Failed to terminate process {pid}"))
+        #[cfg(windows)]
+        {
+            let status = Command::new("taskkill.exe")
+                .args(["/PID", &pid.to_string(), "/F", "/T"])
+                .status()
+                .map_err(|e| e.to_string())?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(format!("Failed to terminate process {pid}"))
+            };
+        }
+        #[cfg(not(windows))]
+        {
+            let status = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("Failed to terminate process {pid}"))
+            }
         }
     }
 
