@@ -77,6 +77,24 @@ try {
   Write-Warning 'yt-dlp 下载失败，视频功能需要用户自行安装 yt-dlp'
 }
 
+# aria2c：Motrix 2.7.2 引擎开箱即用，构建时取官方 Windows 64 位发布版
+try {
+  $aria2Zip = Join-Path $env:TEMP 'aria2-1.37.0-win-64bit-build1.zip'
+  $aria2Dir = Join-Path $env:TEMP 'aria2-1.37.0-win-64bit-build1'
+  Invoke-WebRequest -Uri 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip' -OutFile $aria2Zip
+  if (Test-Path $aria2Dir) { Remove-Item $aria2Dir -Recurse -Force }
+  Expand-Archive -Path $aria2Zip -DestinationPath $aria2Dir -Force
+  $aria2Exe = Get-ChildItem $aria2Dir -Recurse -Filter 'aria2c.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($aria2Exe) {
+    Copy-Item $aria2Exe.FullName (Join-Path $Out 'aria2c.exe') -Force
+    Write-Host 'aria2c: 已随包带上'
+  } else {
+    Write-Warning 'aria2c 压缩包已下载但未找到 aria2c.exe'
+  }
+} catch {
+  Write-Warning 'aria2c 下载失败，Motrix 任务需要用户自行安装 aria2c'
+}
+
 Write-Host '== 5/6 单文件安装器（Rust SFX）==' -ForegroundColor Cyan
 # 不再套 Inno Setup：qw_setup.exe 末尾直接追加 payload.zip + 24 字节 trailer，
 # 双击后解压到临时目录，再拉起 QWDownloadManager.exe --setup。

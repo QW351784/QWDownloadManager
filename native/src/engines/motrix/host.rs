@@ -53,10 +53,29 @@ pub async fn ensure_motrix_engine(
         base_dir,
         false,
     )?;
-    let binary = std::env::var("QW_ARIA2C").unwrap_or_else(|_| "aria2c".to_string());
+    let binary = resolve_aria2_binary();
     manager.spawn(&binary, &args, None)?;
     manager.drain_startup_output();
     Ok(())
+}
+
+/// 优先 QW_ARIA2C 环境变量，其次安装包同目录的 aria2c(.exe)，最后回退 PATH。
+fn resolve_aria2_binary() -> String {
+    if let Ok(explicit) = std::env::var("QW_ARIA2C") {
+        if !explicit.trim().is_empty() {
+            return explicit;
+        }
+    }
+    let bundled_name = if cfg!(windows) { "aria2c.exe" } else { "aria2c" };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join(bundled_name);
+            if bundled.is_file() {
+                return bundled.to_string_lossy().into_owned();
+            }
+        }
+    }
+    bundled_name.to_string()
 }
 
 /// 当前宿主托管的 aria2 进程 PID。

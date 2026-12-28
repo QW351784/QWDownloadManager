@@ -65,3 +65,8 @@
   - Copyright © 2018-present Dr_rOot
   - 许可证：MIT
   - 移植与引用文件：`native/src/engines/motrix/*.rs`（含 `aria2_adapter.rs`、`aria2_session_identity_recovery.rs`、`host.rs` 等 31 个模块）、`native/assets/motrix-aria2.conf`（上游 `extra/aria2.conf` 模板）；宿主启动链 `host::ensure_motrix_engine` + `run_motrix_task` 已接入统一任务分派，FFI 设置读取与 Flutter 入口保留上游版权声明。
+
+- **aria2（随 Windows 安装包分发的 aria2c.exe）** — https://github.com/aria2/aria2
+  - Copyright © Tatsuhiro Tsujikawa 与 aria2 贡献者
+  - 许可证：GPL-2.0-or-later
+  - 构建脚本 `scripts/build_windows.ps1` 从官方 release `release-1.37.0` 下载 `aria2-1.37.0-win-64bit-build1.zip`，仅提取 `aria2c.exe` 放入安装包目录，供 Motrix 2.7.2 引擎的 `host::ensure_motrix_engine` 启动；对应源码见上述仓库 `release-1.37.0` 标签。
