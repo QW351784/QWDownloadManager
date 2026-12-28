@@ -316,7 +316,11 @@ pub async fn pin_legacy_http_options(
     };
     let save_dir_canonical = Path::new(&params.save_dir)
         .canonicalize()
-        .map(|p| p.to_string_lossy() == params.save_dir)
+        .map(|p| {
+            let text = p.to_string_lossy().into_owned();
+            let normalized = text.strip_prefix(r"\\?\").unwrap_or(&text);
+            normalized == params.save_dir
+        })
         .unwrap_or(false);
     if !gid_ok
         || params.uris.len() != 1
@@ -459,7 +463,13 @@ pub async fn verify_legacy_http_binding(
         == Some(input.expected_piece_bytes);
     raw.gid == input.engine_task_id
         && raw.bittorrent.is_none()
-        && canonical.to_string_lossy() == input.target_path
+        && {
+            let canonical_text = canonical.to_string_lossy().into_owned();
+            let normalized = canonical_text
+                .strip_prefix(r"\\?\")
+                .unwrap_or(&canonical_text);
+            normalized == input.target_path
+        }
         && stat_ok
         && files_ok
         && raw_total_ok
@@ -551,6 +561,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qw-legacy-http-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let save_dir = dir.canonicalize().unwrap();
+        let save_dir_text = save_dir.to_string_lossy().into_owned();
+        let save_dir = std::path::PathBuf::from(
+            save_dir_text
+                .strip_prefix(r"\\?\")
+                .unwrap_or(&save_dir_text),
+        );
         let filename = "a.iso".to_string();
         let target = save_dir.join(&filename).to_string_lossy().into_owned();
         let gid = "0123456789abcdef".to_string();
@@ -591,10 +607,8 @@ mod tests {
             .unwrap();
         assert_eq!(options.get("split"), Some("1"));
         assert_eq!(options.get("pause"), Some("true"));
-        assert_eq!(
-            options.get("dir"),
-            Some(save_dir.to_string_lossy().as_ref())
-        );
+        let expected_wire_dir = legacy_wire_path(&params.save_dir, platform_name()).unwrap();
+        assert_eq!(options.get("dir"), Some(expected_wire_dir.as_str()));
         assert_eq!(options.header.last().map(String::as_str), Some("Cookie: "));
         assert_eq!(options.get("always-resume"), Some("true"));
 

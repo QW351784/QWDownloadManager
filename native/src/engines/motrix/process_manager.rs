@@ -142,6 +142,15 @@ fn io_error_code(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::TimedOut {
         return "ETIMEDOUT".into();
     }
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return "ENOENT".into();
+    }
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        return "EACCES".into();
+    }
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return "EAGAIN".into();
+    }
     #[cfg(unix)]
     if let Some(code) = error.raw_os_error() {
         return match code {

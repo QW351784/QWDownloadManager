@@ -678,7 +678,7 @@ mod tests {
         )
         .unwrap();
         let path = b.ensure_user_config().await.unwrap();
-        assert_eq!(path, dir.join("cfg/aria2.runtime.conf").to_string_lossy());
+        assert_eq!(Path::new(&path), dir.join("cfg/aria2.runtime.conf"));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "# seed-time=10\r\nseed-ratio=2\n"
@@ -707,7 +707,7 @@ mod tests {
 
         std::fs::write(dir.join("cfg/aria2.conf"), "# seed-time=10\nseed-ratio=2\n").unwrap();
         let path = b.ensure_user_config().await.unwrap();
-        assert_eq!(path, dir.join("cfg/aria2.conf").to_string_lossy());
+        assert_eq!(Path::new(&path), dir.join("cfg/aria2.conf"));
     }
 
     #[tokio::test]
@@ -715,7 +715,7 @@ mod tests {
         let dir = temp_dir("inputfile");
         let mut b = builder(&dir, Aria2ConfigBuilderOptions::default());
         let path = b.ensure_user_config().await.unwrap();
-        assert_eq!(path, dir.join("cfg/aria2.conf").to_string_lossy());
+        assert_eq!(Path::new(&path), dir.join("cfg/aria2.conf"));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "bt-detach-seed-only=true\n"
@@ -889,8 +889,8 @@ mod tests {
         let dir = temp_dir("sqlite");
         let b = builder(&dir, Aria2ConfigBuilderOptions::default());
         assert_eq!(
-            b.resolve_sqlite_db_path(""),
-            dir.join("cfg/aria2.db").to_string_lossy()
+            Path::new(&b.resolve_sqlite_db_path("")),
+            dir.join("cfg/aria2.db")
         );
         assert_eq!(
             b.resolve_sqlite_db_path("/custom/tasks.db"),

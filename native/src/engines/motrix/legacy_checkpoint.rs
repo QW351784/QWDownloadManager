@@ -653,23 +653,30 @@ mod tests {
 
     #[test]
     fn parses_wire_receipt_strictly() {
+        let (target_path, other_path) = if cfg!(windows) {
+            ("C:\\tmp\\a.iso", "C:\\tmp\\b.iso")
+        } else {
+            ("/tmp/a.iso", "/tmp/b.iso")
+        };
+        let wire_target = legacy_wire_path(target_path, platform_name()).unwrap();
+        let wire_other = legacy_wire_path(other_path, platform_name()).unwrap();
         let expected = LegacyCheckpointReconcileInput {
             token: "a".repeat(16),
-            target_path: "/tmp/a.iso".into(),
+            target_path: target_path.into(),
         };
         let value = serde_json::json!({
             "version": "1",
             "status": "created",
             "token": expected.token,
             "gid": "0123456789abcdef",
-            "targetPath": "/tmp/a.iso",
+            "targetPath": wire_target,
             "controlDigest": "0".repeat(64),
         });
         let receipt = parse_wire_receipt(&value, &expected).unwrap();
         assert_eq!(receipt.status, "created");
         assert_eq!(receipt.engine_task_id, "0123456789abcdef");
         let mut wrong = value.clone();
-        wrong["targetPath"] = serde_json::json!("/tmp/b.iso");
+        wrong["targetPath"] = serde_json::json!(wire_other);
         assert_eq!(
             parse_wire_receipt(&wrong, &expected).unwrap_err(),
             "Legacy checkpoint receipt path mismatch"
