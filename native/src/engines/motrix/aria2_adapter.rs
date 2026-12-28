@@ -1993,11 +1993,17 @@ pub async fn connect_motrix_adapter(
         )
         .map_err(|error| error.message)?,
     );
+    let protocol_for_messages = Arc::clone(&protocol);
+    transport.on_message(Arc::new(move |text| {
+        protocol_for_messages.handle_message(&text);
+    }));
     let rpc = Aria2RpcClient::new(transport.clone(), protocol, secret.to_string(), None);
     rpc.connect(port)
         .await
         .map_err(|error| format!("Motrix RPC connect failed: {}", error.message))?;
-    Ok(Aria2Adapter::new(rpc))
+    let adapter = Aria2Adapter::new(rpc);
+    adapter.connect().await?;
+    Ok(adapter)
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -2070,6 +2076,175 @@ mod tests {
         assert!(assert_safe_output_filename("/tmp", "../a.bin").is_err());
         assert!(assert_safe_output_filename("/tmp", "a/b").is_err());
         assert_eq!(format_file_selection(&[2, 0, 1, 4], 1), "1-3,5");
+    }
+
+    fn start_mock_aria2_rpc() -> (u16, Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        fn read_frame(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
+            let mut head = [0u8; 2];
+            stream.read_exact(&mut head).ok()?;
+            let opcode = head[0] & 0x0f;
+            let masked = head[1] & 0x80 != 0;
+            let mut len = (head[1] & 0x7f) as usize;
+            if len == 126 {
+                let mut ext = [0u8; 2];
+                stream.read_exact(&mut ext).ok()?;
+                len = u16::from_be_bytes(ext) as usize;
+            } else if len == 127 {
+                let mut ext = [0u8; 8];
+                stream.read_exact(&mut ext).ok()?;
+                len = u64::from_be_bytes(ext) as usize;
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                stream.read_exact(&mut mask).ok()?;
+            }
+            let mut payload = vec![0u8; len];
+            stream.read_exact(&mut payload).ok()?;
+            if masked {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mask[i % 4];
+                }
+            }
+            if opcode == 0x8 {
+                return None;
+            }
+            Some(payload)
+        }
+        fn write_text(stream: &mut std::net::TcpStream, text: &str) {
+            let bytes = text.as_bytes();
+            let mut frame = vec![0x81u8];
+            if bytes.len() < 126 {
+                frame.push(bytes.len() as u8);
+            } else if bytes.len() <= 0xffff {
+                frame.push(126);
+                frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            } else {
+                frame.push(127);
+                frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            }
+            frame.extend_from_slice(bytes);
+            let _ = stream.write_all(&frame);
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut handshake = Vec::new();
+            let mut byte = [0u8; 1];
+            while !handshake.ends_with(b"\r\n\r\n") {
+                if stream.read_exact(&mut byte).is_err() {
+                    return;
+                }
+                handshake.push(byte[0]);
+                if handshake.len() > 8192 {
+                    return;
+                }
+            }
+            let head = String::from_utf8_lossy(&handshake);
+            let key = head
+                .lines()
+                .find_map(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    lower
+                        .strip_prefix("sec-websocket-key:")
+                        .map(|_| line["sec-websocket-key:".len()..].trim().to_string())
+                })
+                .unwrap_or_default();
+            let mut hasher = <sha1::Sha1 as sha1::Digest>::new();
+            sha1::Digest::update(
+                &mut hasher,
+                format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+            );
+            let accept = base64::engine::general_purpose::STANDARD
+                .encode(sha1::Digest::finalize(hasher));
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            let _ = stream.write_all(response.as_bytes());
+            while !stop2.load(Ordering::Relaxed) {
+                let Some(payload) = read_frame(&mut stream) else { break };
+                let Ok(value) = serde_json::from_slice::<Value>(&payload) else { continue };
+                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                let result = match method {
+                    "aria2.getVersion" => json!({
+                        "version": "1.37.0-motrix.3",
+                        "enabledFeatures": ["BitTorrent", "SQLite3-Persistence"]
+                    }),
+                    "system.listMethods" => json!([
+                        "aria2.getHttpRetryStatusV1",
+                        "aria2.retryHttpDownloadV1"
+                    ]),
+                    "aria2.addUri" => json!("0123456789abcdef"),
+                    "aria2.tellStatus" => json!({
+                        "gid": "0123456789abcdef",
+                        "status": "active",
+                        "totalLength": "4096",
+                        "completedLength": "2048",
+                        "downloadSpeed": "1024",
+                        "uploadSpeed": "0",
+                        "connections": "4",
+                        "files": [{
+                            "index": "1",
+                            "path": "mock.bin",
+                            "length": "4096",
+                            "completedLength": "2048",
+                            "selected": "true",
+                            "uris": [{"uri": "http://example.com/mock.bin", "status": "used"}]
+                        }]
+                    }),
+                    _ => json!("ok"),
+                };
+                let reply = json!({"jsonrpc": "2.0", "id": value.get("id").cloned().unwrap_or(Value::Null), "result": result});
+                write_text(&mut stream, &reply.to_string());
+            }
+        });
+        (port, stop, handle)
+    }
+
+    #[test]
+    fn connect_helper_create_download_and_status_roundtrip() {
+        let (port, stop, handle) = start_mock_aria2_rpc();
+        let save_dir = std::env::temp_dir().join(format!(
+            "qw-motrix-adapter-e2e-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let mut params = CreateDownloadParams::default();
+        params.retain_request_context = true;
+        params.uris = vec!["http://example.com/mock.bin".into()];
+        params.save_dir = save_dir.to_string_lossy().into_owned();
+        params.filename = Some("mock.bin".into());
+        params.connections = Some(4);
+        params.user_agent = Some("aria2/1.37.0".into());
+        let (gid, status) = tokio_test_block_on(async {
+            let adapter = connect_motrix_adapter(port, "secret")
+                .await
+                .expect("mock RPC adapter should connect");
+            let gid = adapter
+                .create_download(params)
+                .await
+                .expect("create_download should succeed");
+            let status = adapter
+                .get_task_status(&gid)
+                .await
+                .expect("tellStatus should succeed")
+                .expect("task should exist");
+            (gid, status)
+        });
+        assert_eq!(gid, "0123456789abcdef");
+        assert_eq!(status.total_bytes, 4096);
+        assert_eq!(status.downloaded_bytes, 2048);
+        assert_eq!(status.download_speed, 1024);
+        assert_eq!(status.status, TaskStatus::Downloading);
+        stop.store(true, Ordering::Relaxed);
+        // 仅一次连接的 mock 线程可能仍阻塞在 read_frame；不 join，随测试进程回收。
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&save_dir);
     }
 
     fn tokio_test_block_on<F: std::future::Future>(future: F) -> F::Output {
