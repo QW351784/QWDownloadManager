@@ -3,6 +3,7 @@
 //! 上游：<https://github.com/agalwood/Motrix>，v2.7.2，MIT License，
 //! Copyright (c) 2018-present Dr_rOot。保留上游版权与逐模块对应关系。
 
+pub mod aria2_adapter;
 pub mod aria2_pause_state;
 pub mod aria2_proxy_routing;
 pub mod aria2_session_identity_recovery;
@@ -11,6 +12,7 @@ pub mod config_builder;
 pub mod dns_fallback;
 pub mod error_utils;
 pub mod feature_report;
+pub mod host;
 pub mod json_rpc_protocol;
 pub mod legacy_checkpoint;
 pub mod legacy_http;

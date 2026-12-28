@@ -15,6 +15,7 @@ pub async fn start_standalone(
     enable_rpc: bool,
     rpc_port: Option<u16>,
 ) -> Result<StandaloneEngine, String> {
+    crate::install_rustls_default_provider();
     StandaloneEngine::start(StandaloneConfig {
         config_dir,
         rpc_port,

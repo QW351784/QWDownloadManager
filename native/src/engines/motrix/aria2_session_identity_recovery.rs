@@ -1029,14 +1029,16 @@ mod tests {
     #[test]
     fn parse_entry_matches_upstream_shape() {
         let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
-        let text = session_entry(magnet, &gid(1), "/tmp/data", true);
+        let absolute = std::env::temp_dir().join("mdm-recovery-data");
+        let absolute = absolute.to_string_lossy();
+        let text = session_entry(magnet, &gid(1), &absolute, true);
         let entry = parse_entry(&text).unwrap();
         assert_eq!(entry.source, magnet);
         assert_eq!(entry.gid, gid(1));
         assert!(entry.paused);
         assert_eq!(entry.options.len(), 4);
-        assert!(parse_entry("http://example.com\n gid=0000000000000001\ndir=/tmp").is_none());
-        assert!(parse_entry(&text.replace("/tmp/data", "relative")).is_none());
+        assert!(parse_entry(&format!("http://example.com\n gid=0000000000000001\ndir={absolute}")).is_none());
+        assert!(parse_entry(&text.replace(&*absolute, "relative")).is_none());
         let dup = format!("{magnet}\n gid={}\n gid={}\n dir=/tmp\n", gid(1), gid(2));
         assert!(parse_entry(&dup).is_none());
     }
@@ -1263,7 +1265,12 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let db_path = base.join("aria2.db");
         let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
-        let serialized = session_entry(magnet, &gid(7), "/tmp", false);
+        let serialized = session_entry(
+            magnet,
+            &gid(7),
+            &std::env::temp_dir().to_string_lossy(),
+            false,
+        );
         create_db(&db_path, 5, &[(gid(8), "waiting".into(), serialized)]);
         let error = recover_aria2_session_identity(&db_path, &|| false, None, None).unwrap_err();
         assert!(error.contains("stopped engine"));

@@ -69,6 +69,8 @@ risuko-http = { path = "vendor/risuko-http" }
 risuko-bt = { path = "vendor/risuko-bt" }
 risuko-ed2k = { path = "vendor/risuko-ed2k" }
 risuko-engine = { path = "vendor/risuko-engine" }
+# MDM（Mister Download Manager，GPL-3.0-or-later，原样 vendored 保留上游版权）
+mdm-engine = { path = "vendor/mdm-engine", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

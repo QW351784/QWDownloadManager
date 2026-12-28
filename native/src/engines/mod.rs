@@ -10,6 +10,7 @@ pub mod ghost;
 pub mod gopeed;
 pub mod idm;
 pub mod jdownloader;
+pub mod mdm;
 pub mod motrix;
 pub mod risuko;
 pub mod timeout_reader;
@@ -108,7 +109,7 @@ pub static PROFILES: &[EngineProfile] = &[
         user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) QWDownloadManager-MDM/1.0",
         max_conns: 32,
         ghost_record: false,
-        approximate: true,
+        approximate: false,
     },
     EngineProfile {
         id: "ghost",
@@ -164,7 +165,7 @@ pub static PROFILES: &[EngineProfile] = &[
         user_agent: "aria2/1.37.0",
         max_conns: 16,
         ghost_record: false,
-        approximate: true,
+        approximate: false,
     },
     EngineProfile {
         id: "persepolis",

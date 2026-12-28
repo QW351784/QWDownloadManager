@@ -172,8 +172,18 @@ fn delete_ghost_record(t: &Task) {
     step.delete_record();
 }
 
+/// 由于同时引入 MDM 的 aws-lc-rs 与 QW/Risuko 的 ring，rustls 无法自动选定进程级
+/// CryptoProvider；在进程入口统一安装 ring 默认提供者（MDM 自身仍显式使用 aws-lc-rs）。
+fn install_rustls_default_provider() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 impl Engine {
     pub fn open(db_path: &str, download_dir: &str) -> rusqlite::Result<Arc<Engine>> {
+        install_rustls_default_provider();
         let conn = rusqlite::Connection::open(db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -3292,6 +3302,200 @@ fn monitor_xdm_stream_task(
 }
 
 /// XDM 执行层接入：上游 `HttpDownloaderTask` 的分片拆分、尾块抢占、暂停恢复与发布。
+/// 把 QW 任务交给 Motrix 适配层：连接本地 aria2 JSON-RPC，
+/// 通过 `Aria2Adapter::create_download` 创建任务并轮询状态。
+fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
+    use engines::motrix::aria2_adapter::{
+        connect_motrix_adapter, CreateDownloadParams, ResumePolicy,
+    };
+    use engines::motrix::settings_store::load_motrix_settings;
+    use engines::motrix::types::TaskStatus;
+
+    let _ = std::thread::Builder::new()
+        .name("qw-motrix-task".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    *t.error.lock().unwrap() = format!("Motrix runtime init failed: {e}");
+                    t.status.store(4, Ordering::Relaxed);
+                    eng.save(&t);
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let settings = load_motrix_settings();
+                let mut connected =
+                    connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await;
+                if connected.is_err() {
+                    if let Err(start_error) =
+                        engines::motrix::host::ensure_motrix_engine(&t.dir, &settings).await
+                    {
+                        *t.error.lock().unwrap() =
+                            format!("Motrix aria2c start failed: {start_error}");
+                        t.status.store(4, Ordering::Relaxed);
+                        eng.save(&t);
+                        return;
+                    }
+                    for _ in 0..20 {
+                        connected =
+                            connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await;
+                        if connected.is_ok() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                }
+                let adapter = match connected {
+                    Ok(adapter) => adapter,
+                    Err(e) => {
+                        *t.error.lock().unwrap() = format!(
+                            "{e}（aria2c 未安装或 Motrix RPC 端口 {} 不可用）",
+                            settings.rpc_port
+                        );
+                        t.status.store(4, Ordering::Relaxed);
+                        eng.save(&t);
+                        return;
+                    }
+                };
+                let request_options = task_request_options(&t);
+                let mut headers: Vec<(String, String)> = request_options
+                    .headers
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                if let Some(cookie) = request_options.cookie {
+                    headers.push(("Cookie".to_string(), cookie));
+                }
+                let mut extra = serde_json::Map::new();
+                if let Some(user) = request_options.username {
+                    extra.insert("http-user".into(), serde_json::json!(user));
+                }
+                if let Some(password) = request_options.password {
+                    extra.insert("http-passwd".into(), serde_json::json!(password));
+                }
+                let filename = if t.name.trim().is_empty() {
+                    None
+                } else {
+                    Some(t.name.clone())
+                };
+                let params = CreateDownloadParams {
+                    retain_request_context: true,
+                    legacy_checkpoint_activation: None,
+                    uris: vec![t.url.clone()],
+                    save_dir: t.dir.clone(),
+                    gid: None,
+                    filename,
+                    headers,
+                    cookies: None,
+                    user_agent: Some(settings.user_agent.clone()),
+                    direct_resource_metadata_profile: None,
+                    connections: Some(t.conns.max(1) as u32),
+                    proxy: None,
+                    no_proxy: None,
+                    extra_engine_options: extra,
+                    priority: None,
+                    category: Some(t.category.clone()).filter(|c| !c.is_empty()),
+                    dl_limit: None,
+                    ul_limit: None,
+                    pause: false,
+                    resume_policy: ResumePolicy::None,
+                    performance_profile: Some(settings.performance_profile.clone()),
+                    total_size_bytes: if t.total.load(Ordering::Relaxed) > 0 {
+                        Some(t.total.load(Ordering::Relaxed))
+                    } else {
+                        None
+                    },
+                    protocol: None,
+                    is_multi_file: None,
+                    file_allocation: Some(settings.file_allocation.clone()),
+                    split: Some(settings.split),
+                    min_split_size: Some(settings.min_split_size),
+                };
+                let gid = match adapter.create_download(params).await {
+                    Ok(gid) => gid,
+                    Err(e) => {
+                        *t.error.lock().unwrap() = format!("Motrix addUri failed: {e}");
+                        t.status.store(4, Ordering::Relaxed);
+                        eng.save(&t);
+                        return;
+                    }
+                };
+                loop {
+                    if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
+                        let _ = adapter.force_remove_task(&gid).await;
+                        t.speed.store(0, Ordering::Relaxed);
+                        t.status.store(
+                            if t.stop.load(Ordering::Relaxed) { 5 } else { 2 },
+                            Ordering::Relaxed,
+                        );
+                        break;
+                    }
+                    match adapter.get_task_status(&gid).await {
+                        Ok(Some(task)) => {
+                            t.total.store(task.total_bytes, Ordering::Relaxed);
+                            t.done.store(task.downloaded_bytes, Ordering::Relaxed);
+                            t.speed.store(task.download_speed, Ordering::Relaxed);
+                            if !task.filename.is_empty() && t.resolved_name.lock().map(|n| n.is_none()).unwrap_or(false) {
+                                t.set_output_name(task.filename.clone());
+                            }
+                            match task.status {
+                                TaskStatus::Completed => {
+                                    t.speed.store(0, Ordering::Relaxed);
+                                    t.status.store(3, Ordering::Relaxed);
+                                    break;
+                                }
+                                TaskStatus::Error => {
+                                    t.speed.store(0, Ordering::Relaxed);
+                                    *t.error.lock().unwrap() = task
+                                        .error_message
+                                        .clone()
+                                        .unwrap_or_else(|| "aria2 download failed".into());
+                                    t.status.store(4, Ordering::Relaxed);
+                                    break;
+                                }
+                                TaskStatus::Paused => {
+                                    t.speed.store(0, Ordering::Relaxed);
+                                    t.status.store(2, Ordering::Relaxed);
+                                    break;
+                                }
+                                TaskStatus::Removed => {
+                                    t.speed.store(0, Ordering::Relaxed);
+                                    t.status.store(5, Ordering::Relaxed);
+                                    break;
+                                }
+                                TaskStatus::Downloading
+                                | TaskStatus::FetchingMetadata
+                                | TaskStatus::MetadataReady
+                                | TaskStatus::Finalizing
+                                | TaskStatus::Seeding
+                                | TaskStatus::Queued => {
+                                    t.status.store(1, Ordering::Relaxed);
+                                }
+                            }
+                            eng.save(&t);
+                        }
+                        Ok(None) => {
+                            *t.error.lock().unwrap() = "aria2 task not found".into();
+                            t.status.store(4, Ordering::Relaxed);
+                            break;
+                        }
+                        Err(e) => {
+                            *t.error.lock().unwrap() = format!("Motrix RPC error: {e}");
+                            t.status.store(4, Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                eng.save(&t);
+            });
+        });
+}
+
 fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::xdm::downloader::HttpDownloaderTask;
     use engines::xdm::host::{
@@ -4999,6 +5203,28 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     }
     if t.engine == "risuko" && t.kind != "video" {
         run_risuko_task(eng, t);
+        return;
+    }
+    if t.engine == "motrix" && t.kind != "video" {
+        run_motrix_task(eng, t);
+        return;
+    }
+    if t.engine == "mdm" && t.kind != "video" {
+        let opts = task_request_options(&t);
+        let mut headers: Vec<(String, String)> =
+            opts.headers.unwrap_or_default().into_iter().collect();
+        if let Some(cookie) = opts.cookie {
+            headers.push(("Cookie".to_string(), cookie));
+        }
+        engines::mdm::runner::run_mdm_task(
+            eng,
+            t.clone(),
+            engines::mdm::runner::MdmRunConfig {
+                max_connections: t.conns.max(1) as u32,
+                user_agent: None,
+                headers,
+            },
+        );
         return;
     }
     if t.engine == "risuko" && t.kind == "video" {
@@ -11737,4 +11963,44 @@ mod tests {
         assert!(matches!(outcome, engines::idm::BrowserOutcome::Tasks(tasks) if tasks.len() == 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn end_to_end_mdm_core_downloads_file() {
+        let body: Vec<u8> = (0..(48 * 1024u32)).map(|i| (i % 197) as u8).collect();
+        let (origin_url, stop, handle) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-mdm-e2e-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/mdm.bin"),
+            download_dir.to_str().unwrap(),
+            "mdm.bin",
+            4,
+            "http",
+            "mdm",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        run_task(eng.clone(), task.clone());
+        let mut status = 0;
+        for _ in 0..200 {
+            status = task.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 || status == 5 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(status, 3, "MDM task did not finish: {}", task.error.lock().unwrap());
+        let output = download_dir.join("mdm.bin");
+        assert_eq!(std::fs::read(&output).unwrap(), body);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }
