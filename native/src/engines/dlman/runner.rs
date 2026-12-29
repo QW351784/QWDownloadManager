@@ -38,7 +38,8 @@ fn cores() -> &'static AsyncMutex<HashMap<PathBuf, DlmanCore>> {
 /// 避免不同资料库/测试实例共用状态。
 fn data_dir_for(eng: &Engine, t: &Task) -> PathBuf {
     if let Ok(conn) = eng.db.lock() {
-        if let Ok(path) = conn.query_row("PRAGMA database_list", [], |row| row.get::<_, String>(2)) {
+        if let Ok(path) = conn.query_row("PRAGMA database_list", [], |row| row.get::<_, String>(2))
+        {
             if !path.is_empty() {
                 let p = PathBuf::from(path);
                 if let Some(parent) = p.parent() {
@@ -83,11 +84,7 @@ fn is_terminal(status: DownloadStatus) -> bool {
 }
 
 /// 查找可续传的同一下载：同一 URL、同一目标目录，优先返回同名 / 未完成记录。
-async fn find_existing(
-    core: &DlmanCore,
-    t: &Task,
-    destination: &PathBuf,
-) -> Option<Download> {
+async fn find_existing(core: &DlmanCore, t: &Task, destination: &PathBuf) -> Option<Download> {
     let all = core.get_all_downloads().await.ok()?;
     let mut candidates: Vec<Download> = all
         .into_iter()
@@ -134,9 +131,7 @@ async fn run_inner(eng: Arc<Engine>, t: Arc<Task>) -> Result<u8, String> {
         core.resume_download(existing.id)
             .await
             .map_err(|e| format!("DLMan resume failed: {e}"))?;
-        core.get_download(existing.id)
-            .await
-            .unwrap_or(existing)
+        core.get_download(existing.id).await.unwrap_or(existing)
     } else {
         let mut created = core
             .add_download(
@@ -217,6 +212,15 @@ async fn run_inner(eng: Arc<Engine>, t: Arc<Task>) -> Result<u8, String> {
                     }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
+                // 上游 pause 只置原子标志并立即返回；等旧任务真正退出 active_tasks，
+                // 避免紧接着 resume 时出现“看到旧 handle 于是只解除 paused，而旧任务
+                // 恰在此刻退出”导致没有任何任务在跑的竞态。
+                for _ in 0..80 {
+                    if !core.download_manager.is_active(id).await {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
                 let _ = core
                     .download_manager
                     .db()
@@ -239,6 +243,15 @@ async fn run_inner(eng: Arc<Engine>, t: Arc<Task>) -> Result<u8, String> {
         t.done.fetch_max(snapshot.downloaded, Ordering::Relaxed);
         if !snapshot.filename.is_empty() && snapshot.filename != t.output_name() {
             t.set_output_name(snapshot.filename.clone());
+        }
+        // 防御上游 resume 竞态：暂停后旧任务刚退出时，resume 可能误以为旧 handle
+        // 仍在而只清 paused 标志；此时 active_tasks 为空且状态仍为 Paused，重新
+        // 调 resume_download 会按数据库断点启动新任务。
+        if snapshot.status == DownloadStatus::Paused
+            && !t.pause.load(Ordering::Relaxed)
+            && !core.download_manager.is_active(id).await
+        {
+            let _ = core.resume_download(id).await;
         }
         if snapshot.status != DownloadStatus::Downloading {
             t.speed.store(0, Ordering::Relaxed);
