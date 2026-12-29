@@ -5213,6 +5213,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         run_motrix_task(eng, t);
         return;
     }
+    if t.engine == "persepolis" && t.kind != "video" {
+        engines::persepolis::runner::run_persepolis_task(eng, t);
+        return;
+    }
     if t.engine == "dlman" && t.kind != "video" {
         engines::dlman::runner::run_dlman_task(eng, t);
         return;
@@ -12172,6 +12176,129 @@ mod tests {
         let _ = handle.join();
         assert_eq!(status, 3, "Motrix task did not finish: {error}");
         assert_eq!(std::fs::read(download_dir.join("motrix.bin")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_persepolis_downloads_file() {
+        let body: Vec<u8> = (0..(96 * 1024u32)).map(|i| ((i * 7) % 251) as u8).collect();
+        let (origin_url, stop, handle) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-persepolis-e2e-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/persepolis.bin"),
+            download_dir.to_str().unwrap(),
+            "persepolis-custom.bin",
+            4,
+            "http",
+            "persepolis",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        run_task(eng.clone(), task.clone());
+        let mut status = 0;
+        for _ in 0..400 {
+            status = task.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 || status == 5 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            status,
+            3,
+            "Persepolis task did not finish: {}",
+            task.error.lock().unwrap()
+        );
+        let output = download_dir.join("persepolis-custom.bin");
+        assert_eq!(std::fs::read(&output).unwrap(), body);
+        assert_eq!(task.output_name(), "persepolis-custom.bin");
+        assert!(!download_dir.join("persepolis-custom.bin.persepolis").exists());
+        assert_eq!(task.total.load(Ordering::Relaxed), body.len() as u64);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_persepolis_pause_and_resume_continues_task() {
+        let body: Vec<u8> = (0..(384 * 1024u32)).map(|i| ((i * 5) % 239) as u8).collect();
+        let (origin_url, stop, handle) =
+            spawn_range_test_server(body.clone(), Some((512, Duration::from_millis(20))));
+        let root = std::env::temp_dir().join(format!("qwget-persepolis-resume-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/resume.bin"),
+            download_dir.to_str().unwrap(),
+            "resume.bin",
+            4,
+            "http",
+            "persepolis",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        task.status.store(1, Ordering::Relaxed);
+        let first_eng = eng.clone();
+        let first_task = task.clone();
+        let first_run = thread::spawn(move || run_task(first_eng, first_task));
+        thread::sleep(Duration::from_millis(350));
+        assert_eq!(task.status.load(Ordering::Relaxed), 1);
+        eng.set_pause_flag(id);
+        let mut paused = false;
+        for _ in 0..120 {
+            if task.status.load(Ordering::Relaxed) == 2 {
+                paused = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            paused,
+            "Persepolis task did not enter paused state: {}",
+            task.error.lock().unwrap()
+        );
+        let paused_bytes = task.done.load(Ordering::Relaxed);
+        assert!(paused_bytes > 0);
+        assert!(paused_bytes < body.len() as u64);
+        let _ = first_run.join();
+        let control = download_dir.join("resume.bin.persepolis");
+        assert!(control.is_file(), "control file should be kept for resume");
+        task.stop.store(false, Ordering::Relaxed);
+        task.pause.store(false, Ordering::Relaxed);
+        task.status.store(1, Ordering::Relaxed);
+        run_task(eng.clone(), task.clone());
+        let mut status = 0;
+        for _ in 0..600 {
+            status = task.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 || status == 5 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            status,
+            3,
+            "Persepolis resume did not finish: {}",
+            task.error.lock().unwrap()
+        );
+        assert_eq!(std::fs::read(download_dir.join("resume.bin")).unwrap(), body);
+        assert!(!control.exists());
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -13,6 +13,7 @@ pub mod idm;
 pub mod jdownloader;
 pub mod mdm;
 pub mod motrix;
+pub mod persepolis;
 pub mod risuko;
 pub mod timeout_reader;
 pub mod xdm;
@@ -174,7 +175,7 @@ pub static PROFILES: &[EngineProfile] = &[
         user_agent: "Persepolis/1.0",
         max_conns: 16,
         ghost_record: false,
-        approximate: true,
+        approximate: false,
     },
     EngineProfile {
         id: "dlman",
