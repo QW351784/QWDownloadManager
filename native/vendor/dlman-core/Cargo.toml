@@ -1,0 +1,43 @@
+[package]
+name = "dlman-core"
+version = "1.11.1"
+edition = "2021"
+authors = ["DLMan Contributors"]
+license = "MIT"
+description = "Core download engine for DLMan"
+
+[dependencies]
+dlman-types = { path = "../dlman-types" }
+
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "process", "time", "sync", "macros", "fs", "net", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tokio-stream = "0.1"
+
+reqwest = { version = "0.12", default-features = false, features = ["stream", "json"] }
+
+governor = "0.6"
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+
+thiserror = "1.0"
+anyhow = "1.0"
+
+tracing = "0.1"
+
+uuid = { version = "1.7", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = "2.5"
+urlencoding = "2.1"
+futures = "0.3"
+parking_lot = "0.12"
+directories = "5.0"
+fs2 = "0.4"
+async-trait = "0.1"
+
+quick-xml = "=0.36.2"
+
+[dev-dependencies]
+tokio-test = "0.4"

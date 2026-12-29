@@ -5213,6 +5213,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         run_motrix_task(eng, t);
         return;
     }
+    if t.engine == "dlman" && t.kind != "video" {
+        engines::dlman::runner::run_dlman_task(eng, t);
+        return;
+    }
     if t.engine == "mdm" && t.kind != "video" {
         let opts = task_request_options(&t);
         let mut headers: Vec<(String, String)> =
@@ -12002,6 +12006,112 @@ mod tests {
         assert_eq!(status, 3, "MDM task did not finish: {}", task.error.lock().unwrap());
         let output = download_dir.join("mdm.bin");
         assert_eq!(std::fs::read(&output).unwrap(), body);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_dlman_core_downloads_file() {
+        let body: Vec<u8> = (0..(96 * 1024u32)).map(|i| (i % 193) as u8).collect();
+        let (origin_url, stop, handle) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-dlman-e2e-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/dlman.bin"),
+            download_dir.to_str().unwrap(),
+            "dlman-custom.bin",
+            4,
+            "http",
+            "dlman",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        run_task(eng.clone(), task.clone());
+        let mut status = 0;
+        for _ in 0..300 {
+            status = task.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 || status == 5 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(status, 3, "DLMan task did not finish: {}", task.error.lock().unwrap());
+        // 自定义任务名经上游 sanitize_filename + unique_filename 落盘。
+        let output = download_dir.join("dlman-custom.bin");
+        assert_eq!(std::fs::read(&output).unwrap(), body);
+        assert_eq!(task.output_name(), "dlman-custom.bin");
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_dlman_pause_and_resume_continues_task() {
+        let body: Vec<u8> = (0..(384 * 1024u32)).map(|i| (i % 211) as u8).collect();
+        let (origin_url, stop, handle) =
+            spawn_range_test_server(body.clone(), Some((2048, Duration::from_millis(15))));
+        let root = std::env::temp_dir().join(format!("qwget-dlman-resume-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/resume.bin"),
+            download_dir.to_str().unwrap(),
+            "resume.bin",
+            4,
+            "http",
+            "dlman",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        task.status.store(1, Ordering::Relaxed);
+        let first_eng = eng.clone();
+        let first_task = task.clone();
+        let first_run = thread::spawn(move || run_task(first_eng, first_task));
+        // 下载持续约数秒，250ms 后暂停；适配器应调用上游 pause_download 并保留断点。
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(task.status.load(Ordering::Relaxed), 1);
+        eng.set_pause_flag(id);
+        let mut paused = false;
+        for _ in 0..100 {
+            if task.status.load(Ordering::Relaxed) == 2 {
+                paused = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(paused, "DLMan task did not enter paused state: {}", task.error.lock().unwrap());
+        let paused_bytes = task.done.load(Ordering::Relaxed);
+        assert!(paused_bytes < body.len() as u64);
+        let _ = first_run.join();
+        // 再次启动走 resume：按同一 URL/目录找回暂停记录继续下载。
+        task.stop.store(false, Ordering::Relaxed);
+        task.pause.store(false, Ordering::Relaxed);
+        task.status.store(1, Ordering::Relaxed);
+        run_task(eng.clone(), task.clone());
+        let mut status = 0;
+        for _ in 0..400 {
+            status = task.status.load(Ordering::Relaxed);
+            if status == 3 || status == 4 || status == 5 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(status, 3, "DLMan resume did not finish: {}", task.error.lock().unwrap());
+        assert_eq!(std::fs::read(download_dir.join("resume.bin")).unwrap(), body);
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&root);

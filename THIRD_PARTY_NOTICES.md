@@ -70,3 +70,9 @@
   - Copyright © Tatsuhiro Tsujikawa、Dr_rOot 与 aria2/Motrix 贡献者
   - 许可证：GPL-2.0-or-later
   - 构建脚本 `scripts/build_windows.ps1` 从 `motrixapp/aria2` release `v1.37.0-motrix.29` 下载 `aria2c-1.37.0-motrix.29-win32-x64.zip`，按上游 `scripts/engine.lock.json` 的 `archiveSha256`（`0cd309a8...3337e9`）校验后仅提取 `aria2c.exe` 放入安装包目录，供 Motrix 2.7.2 引擎的 `host::ensure_motrix_engine` 启动；对应源码见上述仓库 `v1.37.0-motrix.29` 标签。
+
+- **DLMan** — https://github.com/novincode/dlman
+  - Copyright (c) 2025-present Novin Code
+  - 许可证：MIT
+  - vendored 上游 `crates/dlman-core` 与 `crates/dlman-types` 至 `native/vendor/dlman-core/`、`native/vendor/dlman-types/`（v1.11.1，commit `8300e1f91490cc02b689208475f00faf936d247d`，全部 `.rs` 源文件与 LICENSE 原样保留；仅将 Cargo.toml 从 workspace 继承改为独立路径依赖，并将 sqlx 升级为 0.8 以与 QW 的 bundled SQLite 链接版本统一、quick-xml 固定为上游 0.36.2）；`native/src/engines/dlman/{mod.rs,runner.rs}` 提供 QW `Task` 到 `DlmanCore::add_download`/`resume_download`/`pause_download`/`cancel_download` 与 `CoreEvent::DownloadProgress` 的宿主桥接，接入 `run_task` 分派、目录状态 `Ready` 与 Flutter 引擎卡；Tauri 桌面壳由 Flutter 界面替代。
+  - 说明：按 MIT 与 AGPL-3.0 兼容方式并入本项目，保留上游版权与许可证声明。

@@ -6,6 +6,7 @@
 use serde_json::json;
 
 pub mod ab;
+pub mod dlman;
 pub mod ghost;
 pub mod gopeed;
 pub mod idm;
@@ -181,7 +182,7 @@ pub static PROFILES: &[EngineProfile] = &[
         user_agent: "DLMan/1.0",
         max_conns: 32,
         ghost_record: false,
-        approximate: true,
+        approximate: false,
     },
     EngineProfile {
         id: "risuko",

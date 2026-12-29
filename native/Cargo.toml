@@ -71,6 +71,9 @@ risuko-ed2k = { path = "vendor/risuko-ed2k" }
 risuko-engine = { path = "vendor/risuko-engine" }
 # MDM（Mister Download Manager，GPL-3.0-or-later，原样 vendored 保留上游版权）
 mdm-engine = { path = "vendor/mdm-engine", default-features = false }
+# DLMan（novincode/dlman 核心下载引擎，MIT，原样 vendored 保留上游版权）
+dlman-core = { path = "vendor/dlman-core" }
+dlman-types = { path = "vendor/dlman-types" }
 
 [dev-dependencies]
 tempfile = "3"
