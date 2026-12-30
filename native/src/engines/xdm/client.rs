@@ -18,7 +18,7 @@ pub struct ReqwestXdmClient {
 
 impl Default for ReqwestXdmClient {
     fn default() -> Self {
-        Self::new("XDM/9.0.12")
+        Self::new("XDM/9.0.13")
     }
 }
 

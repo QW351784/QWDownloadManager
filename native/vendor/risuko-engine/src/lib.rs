@@ -5,6 +5,7 @@ pub mod engine;
 pub mod standalone;
 pub mod traits;
 
-pub use traits::{ConfigDirProvider, EventSink, StorageBackend};
+pub use engine::{is_part_claimed, is_part_claimed_within};
+pub use traits::{EventSink, StorageBackend};
 #[cfg(test)]
 pub use traits::{FileStorage, NoopEventSink};

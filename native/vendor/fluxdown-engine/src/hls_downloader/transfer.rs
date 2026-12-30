@@ -35,7 +35,8 @@ pub(super) fn hls_runtime(
         total_bytes: 0,
         segments: Vec::new(),
         hls_fragments: fragments,
-        source_bytes: None,
+        recording: fragments.is_none().then_some("hls"),
+        ..Default::default()
     }
 }
 
@@ -329,7 +330,9 @@ impl ProgressSource {
         match self {
             Self::Vod(progress) => progress.snapshot(),
             Self::Live { video, audio } => (
-                video.load(Ordering::Relaxed) + audio.load(Ordering::Relaxed),
+                video
+                    .load(Ordering::Relaxed)
+                    .saturating_add(audio.load(Ordering::Relaxed)),
                 0,
             ),
         }

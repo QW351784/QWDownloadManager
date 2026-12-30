@@ -230,26 +230,45 @@ pub fn parse_logs(output: &str) -> Vec<(String, String)> {
     entries
 }
 
-pub fn parse_diagnostic(output: &str) -> String {
-    let mut last = String::new();
-    for (level, body) in parse_logs(output) {
-        if level == "WARN" || level == "ERROR" {
-            last = body;
-        }
-    }
-    if let Some(cut) = last.find("Unhandled exception:") {
+pub fn to_diagnostic_line(raw: &str) -> String {
+    let mut text = raw;
+    if let Some(cut) = text.find("Unhandled exception:") {
         if cut > 0 {
-            last = last[..cut].trim().to_string();
+            text = text[..cut].trim();
         }
     }
-    if !last.is_empty() {
-        return last.lines().next().unwrap_or("").trim().to_string();
+    text.lines().next().unwrap_or("").trim().to_string()
+}
+
+pub fn parse_diagnostic(output: &str) -> String {
+    // 上游 4.7.3：ERROR 优先，其次非 "failed" 的 unhandled exception，
+    // 再次 WARN；避免后续无关日志覆盖真正的错误行。
+    let mut last_error = String::new();
+    let mut last_warn = String::new();
+    for (level, body) in parse_logs(output) {
+        if level == "ERROR" {
+            last_error = body;
+        } else if level == "WARN" {
+            last_warn = body;
+        }
     }
-    UNHANDLED_RE
+    let detail = to_diagnostic_line(&last_error);
+    if !detail.is_empty() {
+        return detail;
+    }
+    let unhandled = UNHANDLED_RE
         .captures(output)
         .and_then(|caps| caps.get(1))
         .map(|m| m.as_str().trim().to_string())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !unhandled.is_empty() && unhandled.to_lowercase() != "failed" {
+        return unhandled;
+    }
+    let detail = to_diagnostic_line(&last_warn);
+    if !detail.is_empty() {
+        return detail;
+    }
+    unhandled
 }
 
 pub fn parse_error(output: &str, returncode: i32, has_decryption_key: bool) -> Option<TaskError> {
@@ -564,6 +583,7 @@ pub struct M3U8TaskStep {
     pub decryption_key_file: String,
     pub mux_imports: Vec<String>,
     pub record_limit: String,
+    pub should_append_url_params: bool,
     pub live_status: String,
     pub live_elapsed: String,
     pub task_is_live: bool,
@@ -589,6 +609,7 @@ impl M3U8TaskStep {
             decryption_key_file: String::new(),
             mux_imports: Vec::new(),
             record_limit: String::new(),
+            should_append_url_params: false,
             live_status: String::new(),
             live_elapsed: String::new(),
             task_is_live: false,
@@ -666,7 +687,7 @@ impl M3U8TaskStep {
             ),
             format!(
                 "--append-url-params={}",
-                to_bool(config.should_append_url_params)
+                to_bool(self.should_append_url_params || config.should_append_url_params)
             ),
             format!(
                 "--check-segments-count={}",

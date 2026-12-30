@@ -1,6 +1,6 @@
-//! Motrix 2.7.2 核心引擎移植（`native/src/engines/motrix/`）。
+//! Motrix 2.7.3 核心引擎移植（`native/src/engines/motrix/`）。
 //!
-//! 上游：<https://github.com/agalwood/Motrix>，v2.7.2，MIT License，
+//! 上游：<https://github.com/agalwood/Motrix>，v2.7.3，MIT License，
 //! Copyright (c) 2018-present Dr_rOot。保留上游版权与逐模块对应关系。
 
 pub mod aria2_adapter;
@@ -28,6 +28,7 @@ pub mod startup;
 pub mod task_cookies;
 pub mod task_file_metadata;
 pub mod task_status_fields;
+pub mod tracker_selector;
 pub mod translate;
 pub mod trust_store;
 pub mod tuning;

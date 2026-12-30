@@ -1,41 +1,74 @@
-use std::collections::HashSet;
+mod used;
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use risuko_util::sync::Mutex;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-const PART_SUFFIX: &str = ".part";
+use super::part_file::PART_SUFFIX;
+
+pub use used::{DeletedDownload, DeletedTasks, PathClaims, UsedPaths};
+
 const PART_CLAIM_WAIT: Duration = Duration::from_secs(5);
-const PART_CLAIM_POLL: Duration = Duration::from_millis(50);
 const MAX_NUMBERED_NAMES: u32 = 1000;
-pub(crate) const RESERVED_PARTS_OPTION: &str = "risuko-reserved-parts";
 
 pub(crate) struct PartClaim(PathBuf);
 
-static ACTIVE_PARTS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
-
-pub fn is_part_claimed(path: &Path) -> bool {
-    let key = claim_key(path);
-    ACTIVE_PARTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(&key)
+// Adc, Gnutella, G2 and Soulseek name the partial after the link, whatever the file is called
+pub(crate) fn swarm_partial_path(uri: &str, dir: &str) -> Option<PathBuf> {
+    if super::adc::is_adc_uri(uri) {
+        super::adc::download::partial_path_for_uri(uri, dir)
+    } else if super::slsk::is_slsk_uri(uri) {
+        super::slsk::partial_path_for_uri(uri, dir)
+    } else {
+        super::gnutella::download::partial_path_for_uri(uri, dir)
+    }
 }
 
-fn fold_component(name: &std::ffi::OsStr) -> std::ffi::OsString {
-    #[cfg(any(target_os = "macos", windows))]
+fn strip_part(s: &str) -> Option<&str> {
+    #[cfg(any(target_os = "macos", target_os = "android", windows))]
+    let stem = {
+        let cut = s.len().checked_sub(PART_SUFFIX.len())?;
+        s.get(cut..)
+            .filter(|tail| tail.eq_ignore_ascii_case(PART_SUFFIX))
+            .map(|_| &s[..cut])
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "android", windows)))]
+    let stem = s.strip_suffix(PART_SUFFIX);
+    stem.filter(|stem| !stem.is_empty() && !stem.ends_with(['/', '\\']))
+}
+
+static ACTIVE_PARTS: LazyLock<Mutex<HashMap<PathBuf, CancellationToken>>> =
+    LazyLock::new(Default::default);
+static RELEASED: Notify = Notify::const_new();
+
+pub fn is_part_claimed(path: &Path) -> bool {
+    let key = normalized_path_key(path);
+    ACTIVE_PARTS.lock().contains_key(&key)
+}
+
+pub fn is_part_claimed_within(folder: &Path) -> bool {
+    let key = normalized_path_key(folder);
+    ACTIVE_PARTS.lock().keys().any(|p| p.starts_with(&key))
+}
+
+pub(crate) fn fold_component(name: &OsStr) -> OsString {
+    #[cfg(any(target_os = "macos", target_os = "android", windows))]
     {
-        std::ffi::OsString::from(name.to_string_lossy().to_lowercase())
+        OsString::from(name.to_string_lossy().to_lowercase())
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "android", windows)))]
     {
         name.to_os_string()
     }
 }
 
-fn lexically_normalize(path: &Path) -> PathBuf {
+pub(crate) fn lexically_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -77,32 +110,52 @@ pub(crate) fn normalized_path_key(path: &Path) -> PathBuf {
     lexically_normalize(&full)
 }
 
-fn claim_key(path: &Path) -> PathBuf {
-    normalized_path_key(path)
+enum ClaimConflict {
+    Running(String),
+    Stopping(String),
+}
+
+impl ClaimConflict {
+    fn into_message(self) -> String {
+        match self {
+            Self::Running(msg) | Self::Stopping(msg) => msg,
+        }
+    }
 }
 
 impl PartClaim {
+    #[cfg(test)]
     pub(crate) fn acquire(path: &Path) -> Result<Self, String> {
-        let key = claim_key(path);
-        let mut active = ACTIVE_PARTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !active.insert(key.clone()) {
-            return Err(format!(
+        Self::acquire_for(path, &CancellationToken::new())
+    }
+
+    fn try_acquire_for(path: &Path, holder: &CancellationToken) -> Result<Self, ClaimConflict> {
+        let key = normalized_path_key(path);
+        let mut active = ACTIVE_PARTS.lock();
+        if let Some(existing) = active.get(&key) {
+            let msg = format!(
                 "Another active download is already writing {}",
                 path.display()
-            ));
+            );
+            return Err(if existing.is_cancelled() {
+                ClaimConflict::Stopping(msg)
+            } else {
+                ClaimConflict::Running(msg)
+            });
         }
+        active.insert(key.clone(), holder.clone());
         Ok(Self(key))
+    }
+
+    fn acquire_for(path: &Path, holder: &CancellationToken) -> Result<Self, String> {
+        Self::try_acquire_for(path, holder).map_err(ClaimConflict::into_message)
     }
 }
 
 impl Drop for PartClaim {
     fn drop(&mut self) {
-        ACTIVE_PARTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.0);
+        ACTIVE_PARTS.lock().remove(&self.0);
+        RELEASED.notify_waiters();
     }
 }
 
@@ -111,43 +164,53 @@ pub(crate) struct RenamedPart {
     pub part_path: PathBuf,
 }
 
-fn part_reserved_elsewhere(options: &Map<String, Value>, part_path: &Path) -> bool {
-    let target = normalized_path_key(part_path);
-    part_path.exists()
-        && options
-            .get(RESERVED_PARTS_OPTION)
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|reserved| normalized_path_key(Path::new(reserved)) == target)
-            })
+pub(crate) fn is_reserved(reserved: &[String], path: &Path) -> bool {
+    let target = normalized_path_key(path);
+    let mut keys = reserved
+        .iter()
+        .map(|part| normalized_path_key(Path::new(part)));
+    keys.any(|key| key == target)
 }
 
-async fn claim_part(
+async fn claim_part_inner(
     part_path: &Path,
     cancel_token: &CancellationToken,
+    wait_for_running: bool,
 ) -> Result<PartClaim, String> {
     let deadline = tokio::time::Instant::now() + PART_CLAIM_WAIT;
     loop {
-        match PartClaim::acquire(part_path) {
+        let released = RELEASED.notified();
+        tokio::pin!(released);
+        // Registered before looking, so that a release in between is not missed
+        released.as_mut().enable();
+        let conflict = match PartClaim::try_acquire_for(part_path, cancel_token) {
             Ok(claim) => return Ok(claim),
-            Err(e) => {
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(e);
-                }
-                tokio::select! {
-                    _ = cancel_token.cancelled() => return Err(e),
-                    _ = tokio::time::sleep(PART_CLAIM_POLL) => {}
-                }
-            }
+            Err(ClaimConflict::Running(e)) if !wait_for_running => return Err(e),
+            Err(conflict) => conflict.into_message(),
+        };
+        let released = tokio::time::timeout_at(deadline, released);
+        if !matches!(
+            cancel_token.run_until_cancelled(released).await,
+            Some(Ok(()))
+        ) {
+            return Err(conflict);
         }
     }
 }
 
-fn claim_numbered_part(dir_path: &Path, filename: &str) -> Option<(RenamedPart, PartClaim)> {
-    let name = filename.strip_suffix(PART_SUFFIX).unwrap_or(filename);
+pub(crate) async fn claim_part(
+    part_path: &Path,
+    cancel_token: &CancellationToken,
+) -> Result<PartClaim, String> {
+    claim_part_inner(part_path, cancel_token, true).await
+}
+
+fn claim_numbered_part(
+    dir_path: &Path,
+    filename: &str,
+    holder: &CancellationToken,
+) -> Option<(RenamedPart, PartClaim)> {
+    let name = strip_part(filename).unwrap_or(filename);
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, ""),
@@ -158,7 +221,7 @@ fn claim_numbered_part(dir_path: &Path, filename: &str) -> Option<(RenamedPart, 
         if part_path.exists() || dir_path.join(&numbered).exists() {
             return None;
         }
-        let claim = PartClaim::acquire(&part_path).ok()?;
+        let claim = PartClaim::acquire_for(&part_path, holder).ok()?;
         Some((
             RenamedPart {
                 filename: numbered,
@@ -173,23 +236,24 @@ pub(crate) async fn claim_or_rename(
     dir_path: &Path,
     filename: &str,
     part_path: &Path,
-    options: &Map<String, Value>,
+    reserved: &[String],
     auto_rename: bool,
     cancel_token: &CancellationToken,
 ) -> Result<(PartClaim, Option<RenamedPart>), String> {
-    let claimed = if part_reserved_elsewhere(options, part_path) {
+    let claimed = if part_path.exists() && is_reserved(reserved, part_path) {
         Err(format!(
             "{} belongs to another unfinished download",
             part_path.display()
         ))
     } else {
-        claim_part(part_path, cancel_token).await
+        claim_part_inner(part_path, cancel_token, !auto_rename).await
     };
     match claimed {
         Ok(claim) => Ok((claim, None)),
         Err(e) if !auto_rename || cancel_token.is_cancelled() => Err(e),
         Err(e) => {
-            let (renamed, claim) = claim_numbered_part(dir_path, filename).ok_or(e)?;
+            let (renamed, claim) =
+                claim_numbered_part(dir_path, filename, cancel_token).ok_or(e)?;
             tracing::info!(
                 "{filename:?} is being written by another download, saving as {:?}",
                 renamed.filename
@@ -200,134 +264,4 @@ pub(crate) async fn claim_or_rename(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn part_claim_refuses_a_second_writer_until_released() {
-        let path = PathBuf::from("/claim-test/file.bin.part");
-        let first = PartClaim::acquire(&path).unwrap();
-        assert!(PartClaim::acquire(&path).is_err());
-        assert!(PartClaim::acquire(&PathBuf::from("/claim-test/other.part")).is_ok());
-        drop(first);
-        assert!(PartClaim::acquire(&path).is_ok());
-    }
-
-    #[test]
-    fn part_claim_treats_equivalent_paths_as_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("downloads");
-        std::fs::create_dir(&sub).unwrap();
-        let direct = sub.join("file.bin.part");
-        let dotted = sub.join("..").join("downloads").join("file.bin.part");
-        let first = PartClaim::acquire(&direct).unwrap();
-        assert!(PartClaim::acquire(&dotted).is_err());
-        drop(first);
-        let second = PartClaim::acquire(&dotted).unwrap();
-        assert!(PartClaim::acquire(&direct).is_err());
-        drop(second);
-        assert!(PartClaim::acquire(&direct).is_ok());
-    }
-
-    #[test]
-    fn part_claim_folds_name_case_where_the_filesystem_does() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = PartClaim::acquire(&dir.path().join("Setup.exe.part")).unwrap();
-        let second = PartClaim::acquire(&dir.path().join("setup.exe.part"));
-        assert_eq!(second.is_err(), cfg!(any(target_os = "macos", windows)));
-        drop(first);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_claimed_part_is_waited_for_then_given_up_on() {
-        let dir = tempfile::tempdir().unwrap();
-        let part = dir.path().join("file.bin.part");
-        let cancel = CancellationToken::new();
-
-        let held = PartClaim::acquire(&part).unwrap();
-        let waiter = tokio::spawn({
-            let (part, cancel) = (part.clone(), cancel.clone());
-            async move { claim_part(&part, &cancel).await.is_ok() }
-        });
-        tokio::time::sleep(PART_CLAIM_WAIT / 2).await;
-        drop(held);
-        assert!(waiter.await.unwrap());
-
-        let _held = PartClaim::acquire(&part).unwrap();
-        assert!(claim_part(&part, &cancel).await.is_err());
-    }
-
-    #[test]
-    fn a_part_is_reserved_only_while_it_exists_and_is_listed() {
-        let dir = tempfile::tempdir().unwrap();
-        let part = dir.path().join("file.bin.part");
-        let mut options = Map::new();
-        options.insert(
-            RESERVED_PARTS_OPTION.into(),
-            serde_json::json!([part.to_string_lossy()]),
-        );
-        assert!(!part_reserved_elsewhere(&options, &part));
-        std::fs::write(&part, b"theirs").unwrap();
-        assert!(part_reserved_elsewhere(&options, &part));
-        assert!(!part_reserved_elsewhere(&Map::new(), &part));
-    }
-
-    #[test]
-    fn a_numbered_name_skips_names_that_are_taken() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir_path = dir.path();
-        std::fs::write(dir_path.join("file.1.bin"), b"done").unwrap();
-        std::fs::write(dir_path.join("file.2.bin.part"), b"paused").unwrap();
-        let _active = PartClaim::acquire(&dir_path.join("file.3.bin.part")).unwrap();
-
-        let (renamed, _claim) = claim_numbered_part(dir_path, "file.bin").unwrap();
-        assert_eq!(renamed.filename, "file.4.bin");
-        assert_eq!(renamed.part_path, dir_path.join("file.4.bin.part"));
-        assert!(PartClaim::acquire(&renamed.part_path).is_err());
-
-        let (bare, _claim) = claim_numbered_part(dir_path, "download").unwrap();
-        assert_eq!(bare.filename, "download.1");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_reserved_or_busy_part_is_renamed_or_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir_path = dir.path();
-        let part = dir_path.join("file.bin.part");
-        let cancel = CancellationToken::new();
-        let none = Map::new();
-
-        let (claim, renamed) = claim_or_rename(dir_path, "file.bin", &part, &none, true, &cancel)
-            .await
-            .unwrap();
-        assert!(renamed.is_none());
-
-        let (_second, renamed) = claim_or_rename(dir_path, "file.bin", &part, &none, true, &cancel)
-            .await
-            .unwrap();
-        assert_eq!(renamed.unwrap().filename, "file.1.bin");
-        assert!(
-            claim_or_rename(dir_path, "file.bin", &part, &none, false, &cancel)
-                .await
-                .is_err()
-        );
-        drop(claim);
-
-        std::fs::write(&part, b"paused").unwrap();
-        let mut reserved = Map::new();
-        reserved.insert(
-            RESERVED_PARTS_OPTION.into(),
-            serde_json::json!([part.to_string_lossy()]),
-        );
-        let (_third, renamed) =
-            claim_or_rename(dir_path, "file.bin", &part, &reserved, true, &cancel)
-                .await
-                .unwrap();
-        assert_eq!(renamed.unwrap().filename, "file.2.bin");
-        assert!(
-            claim_or_rename(dir_path, "file.bin", &part, &reserved, false, &cancel)
-                .await
-                .is_err()
-        );
-    }
-}
+mod tests;

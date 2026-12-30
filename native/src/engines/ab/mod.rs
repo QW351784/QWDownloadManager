@@ -8,6 +8,7 @@
 
 pub mod client;
 pub mod connection;
+pub mod default_categories;
 pub mod destination;
 pub mod download_item;
 pub mod download_job;
@@ -25,6 +26,7 @@ pub use client::ReqwestAbClient;
 pub use connection::{
     AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient, SpeedLimiter,
 };
+pub use default_categories::{category_of_file_name, default_categories, Category};
 pub use destination::FileDestination;
 pub use download_item::{
     DownloadJobStatus, DownloadStatus, HttpCredentialsData, HttpDownloadItem, LENGTH_UNKNOWN,

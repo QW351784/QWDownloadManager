@@ -1,9 +1,12 @@
 //! 一次下载请求的规格：方法、请求体、附加头与来源头。
 
+mod session_cookies;
 use crate::logger::log_info;
 use crate::model::OfflineDeliverySource;
 use crate::site_request_headers::BLOCKED_REQUEST_HEADERS;
 use crate::site_request_headers::OriginHeaders;
+#[doc(hidden)]
+pub use session_cookies::SessionCookies;
 
 /// 将浏览器扩展捕获的额外 HTTP 头应用到请求构建器上。
 ///
@@ -69,6 +72,38 @@ pub(crate) fn apply_extra_headers_where(
     req.headers(map)
 }
 
+/// 浏览器对任何人都会发送的请求头；不在此列的一律按可能含凭据处理。
+const PUBLIC_REQUEST_HEADERS: &[&str] = &[
+    "accept",
+    "accept-language",
+    "cache-control",
+    "dnt",
+    "origin",
+    "pragma",
+    "priority",
+    "referer",
+    "te",
+    "upgrade-insecure-requests",
+    "user-agent",
+];
+
+impl RequestSpec {
+    /// 请求是否可能带有账号身份：这样取得的内容不能当作公开文件。
+    #[must_use]
+    pub fn carries_credentials(&self) -> bool {
+        !self.is_get_like()
+            || self.body.is_some()
+            || !self.cookies.trim().is_empty()
+            || self.site_request_headers.is_some()
+            || !self.origin_headers.is_empty()
+            || self.offline_delivery.is_some()
+            || self.extra_headers.keys().any(|name| {
+                let name = name.trim().to_ascii_lowercase();
+                !name.starts_with("sec-") && !PUBLIC_REQUEST_HEADERS.contains(&name.as_str())
+            })
+    }
+}
+
 /// 插件显式指定、引擎自适应逻辑不得改动的请求身份字段。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RequestPins {
@@ -103,6 +138,12 @@ pub enum RequestBodyDecoded {
 pub struct RequestSpec {
     pub method: reqwest::Method,
     pub cookies: String,
+    /// HLS 任务的会话，和捕获的请求身份一起换代，不进入持久化快照。
+    #[doc(hidden)]
+    pub session_cookies: Option<SessionCookies>,
+    /// 同一任务上次运行留下的 HLS 会话；只有 HLS 下载会取用，其他协议忽略。
+    #[doc(hidden)]
+    pub retained_session: Option<SessionCookies>,
     pub referrer: String,
     pub extra_headers: std::collections::HashMap<String, String>,
     pub body: Option<RequestBodyDecoded>,
@@ -125,6 +166,12 @@ pub struct RequestSpec {
         Option<std::sync::Arc<crate::site_request_headers::SiteRequestHeaders>>,
     /// A per-task UA stored separately from the captured headers takes precedence over site defaults.
     pub explicit_user_agent: bool,
+    /// On the first download of an extension capture, its header may also be
+    /// the client default. Unlike a task override or restored identity it can
+    /// be replaced after transport-only probe failures. Never persisted.
+    pub initial_captured_user_agent: bool,
+    /// Queue/global UA behind the initial captured client identity. Runtime only.
+    pub initial_capture_fallback_ua: Option<String>,
     /// 站点代理规则的逐请求路由器。任务「跟随全局」且存在启用规则时由 manager / RSS
     /// 设置；`DownloadSpec` 的刷新是克隆后修补，会保留该字段。`None` = 规则不参与。
     pub egress: Option<std::sync::Arc<crate::egress_router::EgressRouter>>,

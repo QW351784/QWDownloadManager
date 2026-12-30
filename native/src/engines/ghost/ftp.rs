@@ -1691,7 +1691,7 @@ fn reassign_subworker(shared: &Arc<FtpShared>) {
         let mut slowest_remaining = i64::MIN;
         for (index, cell) in subs.iter().enumerate() {
             let subworker = cell.inner.lock().unwrap();
-            let remaining = subworker.end - subworker.position() + 1;
+            let remaining = subworker.end.saturating_sub(subworker.position()).saturating_add(1);
             if remaining > slowest_remaining {
                 slowest_remaining = remaining;
                 slowest_index = index;

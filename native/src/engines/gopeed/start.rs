@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use reqwest::blocking::Response;
+use crate::engines::gopeed::response::HttpResponse;
 
 use crate::engines::gopeed::checksum::verify_checksum;
 use crate::engines::gopeed::fetcher::{CONN_READ_BUFFER_SIZE, READ_TIMEOUT};
@@ -296,7 +296,7 @@ pub(crate) fn apply_server_ctime(config: &Config, meta: &ResolveMeta, path: &Pat
 
 fn start_inner(
     meta: ResolveMeta,
-    response: Option<reqwest::blocking::Response>,
+    response: Option<HttpResponse>,
     prefetch: Option<crate::engines::gopeed::prefetch::Prefetch>,
     config: &Config,
     target: &Path,
@@ -405,16 +405,26 @@ fn start_inner(
             },
         };
 
+        let expected_body_size = match validate_sequential_response(&body, size) {
+            Ok(expected) => expected,
+            Err(error) => return Err(StartError::retryable(error)),
+        };
         match read_full_body(
             body,
             &mut file,
             &progress,
             stats_connection,
             &cancelled,
-            size,
+            expected_body_size,
         ) {
             Ok(downloaded) => {
-                let final_size = if size > 0 { size } else { downloaded };
+                let final_size = if size > 0 {
+                    size
+                } else if expected_body_size > 0 {
+                    expected_body_size
+                } else {
+                    downloaded
+                };
                 progress.total.store(final_size, Ordering::SeqCst);
                 progress.downloaded.store(downloaded, Ordering::SeqCst);
                 if let Err(error) = file.flush() {
@@ -453,7 +463,7 @@ fn truncate_file(file: &mut File) -> Result<(), StartError> {
     Ok(())
 }
 
-fn request_full(meta: &ResolveMeta, config: &Config) -> Result<Response, String> {
+fn request_full(meta: &ResolveMeta, config: &Config) -> Result<HttpResponse, String> {
     // 上游重试沿用 `meta.Req` 的方法/头/体，不能退化成裸 GET。
     let mut req = meta.req.clone();
     req.url = if meta.redirect_url.is_empty() {
@@ -463,7 +473,7 @@ fn request_full(meta: &ResolveMeta, config: &Config) -> Result<Response, String>
     };
     req.raw_url = req.url.clone();
     let client = build_client(&req).map_err(|error| error.message)?;
-    let (_request, response) = send_once(&client, &req, &config.user_agent)?;
+    let (_request, response) = send_once(&client, &req, &config.user_agent).map_err(|error| error.message)?;
     let status = response.status().as_u16();
     if status != 200 && status != 206 {
         return Err(format!("http request fail, code:{status}"));
@@ -471,8 +481,47 @@ fn request_full(meta: &ResolveMeta, config: &Config) -> Result<Response, String>
     Ok(response)
 }
 
+fn validate_sequential_response(response: &HttpResponse, known_size: i64) -> Result<i64, String> {
+    let status = response.status().as_u16();
+    if status == 206 {
+        // 上游 #1889：顺序重试从字节 0 重写整份文件，未经请求的 206 只有
+        // Content-Range 覆盖整个资源时才可接受，避免把后缀写进零填充尾部。
+        let content_range = response
+            .headers()
+            .get("content-range")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let content_length = response.content_length().map(|value| value as i64);
+        let (_, total) = crate::engines::gopeed::helper::validate_range_response(
+            &content_range,
+            content_length,
+            0,
+            None,
+            known_size,
+        )?;
+        return Ok(total);
+    }
+    if status == 200 {
+        if known_size > 0 {
+            if let Some(length) = response.content_length() {
+                let length = length as i64;
+                if length != known_size {
+                    return Err(format!(
+                        "{}: Content-Length {length} does not match resource size {known_size}",
+                        crate::engines::gopeed::helper::ERR_INVALID_RANGE_RESPONSE
+                    ));
+                }
+            }
+            return Ok(known_size);
+        }
+        return Ok(0);
+    }
+    Err(format!("http request fail, code:{status}"))
+}
+
 fn read_full_body(
-    response: Response,
+    response: HttpResponse,
     file: &mut File,
     progress: &Progress,
     stats_connection: usize,
@@ -504,9 +553,15 @@ fn read_full_body(
 }
 
 fn ensure_complete(downloaded: i64, expected_size: i64) -> Result<(), StartError> {
-    if expected_size > 0 && downloaded < expected_size {
+    if expected_size > 0 && downloaded != expected_size {
+        if downloaded < expected_size {
+            return Err(StartError::retryable(format!(
+                "{ERR_INCOMPLETE_RESPONSE}: downloaded {downloaded} of {expected_size}"
+            )));
+        }
         return Err(StartError::retryable(format!(
-            "{ERR_INCOMPLETE_RESPONSE}: downloaded {downloaded} of {expected_size}"
+            "{}: response body length {downloaded}, expected {expected_size}",
+            crate::engines::gopeed::helper::ERR_INVALID_RANGE_RESPONSE
         )));
     }
     Ok(())

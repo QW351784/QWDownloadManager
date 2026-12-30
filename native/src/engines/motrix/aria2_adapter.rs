@@ -12,8 +12,8 @@ use crate::engines::motrix::error_utils::{
     is_connection_limit_range_error, is_not_found_error,
 };
 use crate::engines::motrix::feature_report::{
-    build_feature_report, has_durable_remove_semantics, is_motrix_fork,
-    EngineFeatureReport, STANDARD_ARIA2_CONNECTION_LIMIT,
+    build_feature_report, has_durable_remove_semantics, has_http_retry_proxy_refresh,
+    is_motrix_fork, EngineFeatureReport, STANDARD_ARIA2_CONNECTION_LIMIT,
 };
 use crate::engines::motrix::json_rpc_protocol::{
     JsonRpcError, JsonRpcProtocol, JsonRpcProtocolOptions, SettledResult,
@@ -64,6 +64,22 @@ static HEADER_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$").unwrap());
 static WINDOWS_DRIVE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z]:[\\/]").unwrap());
 
+/// 上游 2.7.3 将 HTTP 代理选项单独列出：刷新全局代理前必须逐项核对任务
+/// 保存的路由与当前全局选项，FTP 代理不参与 HTTP 续传判定。
+const HTTP_PROXY_OPTIONS: &[&str] = &[
+    "all-proxy",
+    "all-proxy-user",
+    "all-proxy-passwd",
+    "http-proxy",
+    "http-proxy-user",
+    "http-proxy-passwd",
+    "https-proxy",
+    "https-proxy-user",
+    "https-proxy-passwd",
+    "no-proxy",
+    "proxy-method",
+];
+
 const RESERVED_TASK_PROXY_OPTIONS: &[&str] = &[
     "all-proxy",
     "all-proxy-user",
@@ -80,6 +96,26 @@ const RESERVED_TASK_PROXY_OPTIONS: &[&str] = &[
     "no-proxy",
     "proxy-method",
 ];
+
+/// 上游 `HttpRetryProxyMode`：直接任务 HTTP 续传时采用的代理路由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpRetryProxyMode {
+    Current,
+    Saved,
+    Blocked,
+    Unsupported,
+}
+
+impl HttpRetryProxyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Saved => "saved",
+            Self::Blocked => "blocked",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
 
 const RESERVED_ENGINE_SECURITY_OPTIONS: &[&str] = &[
     "dir",
@@ -1431,18 +1467,101 @@ impl Aria2Adapter {
         Ok(result.get("available").and_then(|v| v.as_str()) == Some("true"))
     }
 
+    /// 上游 2.7.3 `getHttpRetryProxyMode`：判断续传时应刷新到当前全局代理
+    /// （`current`）、保持任务保存的旧路由（`saved`），或因为版本不足、
+    /// 请求头含代理凭据、选项不可读/被并发修改而拒绝（`blocked`/`unsupported`）。
+    pub async fn get_http_retry_proxy_mode(
+        &self,
+        gid: &str,
+        has_request_headers: bool,
+    ) -> HttpRetryProxyMode {
+        let refresh = {
+            let report = self.feature_report.read().unwrap();
+            has_http_retry_proxy_refresh(&report.version)
+        };
+        if refresh && !has_request_headers {
+            return HttpRetryProxyMode::Current;
+        }
+        let generation = self.http_retry_generation.load(Ordering::SeqCst);
+        // 与上游一样永不把 RPC 错误或选项值写进诊断。
+        let saved = match self.rpc.get_option(gid).await {
+            Ok(saved) => saved,
+            Err(_) => return HttpRetryProxyMode::Blocked,
+        };
+        if generation != self.http_retry_generation.load(Ordering::SeqCst) {
+            return HttpRetryProxyMode::Blocked;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut invalid_header_line = false;
+        match saved.get("header") {
+            Some(Value::String(line)) => lines.push(line.clone()),
+            Some(Value::Array(items)) => {
+                for item in items {
+                    match item.as_str() {
+                        Some(line) => lines.push(line.to_string()),
+                        None => invalid_header_line = true,
+                    }
+                }
+            }
+            Some(Value::Null) | None => {}
+            Some(_) => invalid_header_line = true,
+        }
+        if has_request_headers
+            && (invalid_header_line
+                || lines.is_empty()
+                || lines.iter().any(|line| line.trim().is_empty()))
+        {
+            return HttpRetryProxyMode::Blocked;
+        }
+        let proxy_authorization_re =
+            Regex::new(r"(?im)^\s*proxy-authorization\s*:").unwrap();
+        if refresh && !lines.iter().any(|line| proxy_authorization_re.is_match(line)) {
+            return HttpRetryProxyMode::Current;
+        }
+        let active = match self.rpc.get_global_option().await {
+            Ok(active) => active,
+            Err(_) => return HttpRetryProxyMode::Blocked,
+        };
+        if generation != self.http_retry_generation.load(Ordering::SeqCst) {
+            return HttpRetryProxyMode::Blocked;
+        }
+        let same_route = HTTP_PROXY_OPTIONS.iter().all(|key| {
+            matches!(
+                (saved.get(*key), active.get(*key)),
+                (Some(Value::String(saved_value)), Some(Value::String(active_value)))
+                    if saved_value == active_value
+            )
+        });
+        if same_route {
+            HttpRetryProxyMode::Saved
+        } else if refresh {
+            HttpRetryProxyMode::Blocked
+        } else {
+            HttpRetryProxyMode::Unsupported
+        }
+    }
+
     pub async fn retry_direct_task(
         &self,
         engine_task_id: &str,
         uri: &str,
         output_path: &str,
+        use_global_proxy: bool,
     ) -> Result<(), String> {
-        if !self.supports_direct_task_retry().await? {
+        let generation = self.http_retry_generation.load(Ordering::SeqCst);
+        let refresh_supported = {
+            let report = self.feature_report.read().unwrap();
+            has_http_retry_proxy_refresh(&report.version)
+        };
+        if !self.supports_direct_task_retry().await?
+            || generation != self.http_retry_generation.load(Ordering::SeqCst)
+            || (use_global_proxy && !refresh_supported)
+        {
             return Err("HTTP continuation is unavailable".into());
         }
         let gid = self
             .rpc
-            .retry_http_download_v1(engine_task_id, uri, output_path)
+            .retry_http_download_v1(engine_task_id, uri, output_path, use_global_proxy)
             .await
             .map_err(rpc_error_message)?;
         if gid != engine_task_id {

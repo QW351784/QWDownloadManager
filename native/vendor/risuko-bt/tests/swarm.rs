@@ -37,7 +37,7 @@ fn build_meta(payload: &[u8]) -> TorrentMeta {
     let info = ValidatedTorrentMetaV1Info {
         name: "payload.bin".to_string(),
         piece_length: PIECE_LEN,
-        pieces,
+        pieces: pieces.into(),
         private: false,
         files: vec![TorrentMetaInfo {
             path: vec!["payload.bin".to_string()],
@@ -67,7 +67,7 @@ fn build_meta(payload: &[u8]) -> TorrentMeta {
         info_hash_v2: None,
         meta_version: risuko_bt::core::MetaVersion::V1,
         piece_layers: std::collections::BTreeMap::new(),
-        info_bytes: Vec::new(),
+        info_bytes: bytes::Bytes::new(),
     }
 }
 
@@ -149,9 +149,7 @@ async fn leecher_downloads_from_seeder() {
         if std::time::Instant::now() > deadline {
             panic!(
                 "timed out: progress={} / {} bytes (peers={})",
-                s.progress_bytes,
-                s.total_bytes,
-                s.live.map(|l| l.snapshot.peer_stats.live).unwrap_or(0),
+                s.progress_bytes, s.total_bytes, s.peer_count,
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -240,9 +238,7 @@ async fn pause_if_halted_leaves_a_healthy_torrent_running() {
         if std::time::Instant::now() > deadline {
             panic!(
                 "timed out: progress={} / {} bytes (peers={})",
-                s.progress_bytes,
-                s.total_bytes,
-                s.live.map(|l| l.snapshot.peer_stats.live).unwrap_or(0),
+                s.progress_bytes, s.total_bytes, s.peer_count,
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -367,10 +363,7 @@ async fn session_connection_budget_caps_live_peers() {
     let mut max_live = 0;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
-        let live = leech_handle
-            .stats()
-            .live
-            .map_or(0, |live| live.snapshot.peer_stats.live);
+        let live = leech_handle.stats().peer_count;
         max_live = max_live.max(live);
         assert!(live <= 1, "budget of 1 exceeded: {live} live peers");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -785,6 +778,10 @@ async fn wait_until_a_piece_from_fails_its_hash(
             .map_or(0, |peer| peer.downloaded);
         if delivered > stats.total_bytes {
             assert!(!stats.finished, "finished from the corrupt seed alone");
+            assert!(
+                delivered <= stats.total_bytes + 3 * PIECE_LEN as u64,
+                "the corrupt piece was fetched without a pause: {delivered} bytes"
+            );
             assert_eq!(
                 stats.progress_bytes,
                 stats.total_bytes - PIECE_LEN as u64,
@@ -890,6 +887,84 @@ async fn a_paused_download_resumes_and_completes() {
     let got = std::fs::read(leech_dir.path().join(&meta.info.name)).unwrap();
     assert_eq!(got.len(), payload.len(), "length mismatch");
     assert_eq!(got, payload, "payload mismatch");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_continues_after_a_clean_stop_without_reading_its_data_again() {
+    let payload = make_payload();
+    let meta = build_meta(&payload);
+    let (_seed_dir, _seed, seed_addr) = finished_seed(&meta, &payload).await;
+    let leech_dir = tempfile::tempdir().unwrap();
+    let file = leech_dir.path().join(&meta.info.name);
+
+    let leech = loopback_session(leech_dir.path(), false).await;
+    let AddTorrentResponse::Added(id, handle) = leech
+        .add_from_meta(
+            meta.clone(),
+            AddTorrentOptions {
+                download_limit: 64 * 1024,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Added");
+    };
+    leech.add_peer(meta.info_hash, seed_addr).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while handle.stats().progress_bytes == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the transfer never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut records = leech.shutdown_with_records(|_| true).await;
+    let (recorded, record) = records.pop().expect("a clean stop leaves a record");
+    assert_eq!(recorded, id);
+    let done = handle.stats().progress_bytes;
+    assert!(done > 0 && done < TOTAL, "stopped at {done}");
+    let have: Vec<u32> = (0..4)
+        .filter(|i| record.pieces[0] & (0x80 >> i) != 0)
+        .collect();
+    assert_eq!(have.len() as u64 * u64::from(PIECE_LEN), done);
+
+    let stopped = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let mut on_disk = std::fs::read(&file).unwrap();
+    let marked = have[0] as usize * PIECE_LEN as usize;
+    on_disk[marked] ^= 1;
+    std::fs::write(&file, &on_disk).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(stopped)
+        .unwrap();
+
+    let leech = loopback_session(leech_dir.path(), false).await;
+    let AddTorrentResponse::Added(_, handle) = leech
+        .add_from_meta(
+            meta.clone(),
+            AddTorrentOptions {
+                known_files: risuko_bt::KnownFiles::Resumed(record),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Added");
+    };
+    leech.add_peer(meta.info_hash, seed_addr).await.unwrap();
+    wait_until_finished(&handle, Duration::from_secs(30)).await;
+
+    let mut expected = payload;
+    expected[marked] ^= 1;
+    assert!(
+        std::fs::read(&file).unwrap() == expected,
+        "the finished pieces were read again, or the rest is wrong"
+    );
 }
 
 mod v2 {
@@ -1045,9 +1120,7 @@ mod v2 {
             if std::time::Instant::now() > deadline {
                 panic!(
                     "pure-v2 timed out: progress={} / {} bytes (peers={})",
-                    s.progress_bytes,
-                    s.total_bytes,
-                    s.live.map(|l| l.snapshot.peer_stats.live).unwrap_or(0),
+                    s.progress_bytes, s.total_bytes, s.peer_count,
                 );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1097,13 +1170,14 @@ mod v2 {
         let seed_addr: SocketAddr = format!("127.0.0.1:{}", seed.listen_port()).parse().unwrap();
         let magnet_uri = format!("magnet:?xt=urn:btmh:1220{}", hex::encode(v2_hash.0));
 
-        let resolved = risuko_bt::magnet::resolve_with_peers(
-            &magnet_uri,
-            &[],
-            &[seed_addr],
-            Duration::from_secs(30),
-            risuko_bt::peer::EncryptionPolicy::PlaintextOnly,
-        )
+        let resolved = risuko_bt::magnet::resolve(risuko_bt::magnet::Lookup {
+            extra_peers: &[seed_addr],
+            ..risuko_bt::magnet::Lookup::new(
+                &magnet_uri,
+                Duration::from_secs(30),
+                risuko_bt::peer::EncryptionPolicy::PlaintextOnly,
+            )
+        })
         .await
         .expect("magnet resolves");
         assert_eq!(resolved.info_hash_v2, Some(v2_hash));
@@ -1158,9 +1232,7 @@ mod v2 {
             if std::time::Instant::now() > deadline {
                 panic!(
                     "pure-v2 magnet timed out: progress={} / {} bytes (peers={})",
-                    s.progress_bytes,
-                    s.total_bytes,
-                    s.live.map(|l| l.snapshot.peer_stats.live).unwrap_or(0),
+                    s.progress_bytes, s.total_bytes, s.peer_count,
                 );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1205,7 +1277,6 @@ mod v2 {
             info_hash: meta.info_hash,
             our_peer_id: Id20::new([0x77; 20]),
             connect_timeout: Duration::from_secs(5),
-            read_timeout: Duration::from_secs(5),
             encryption: EncryptionPolicy::PlaintextOnly,
             advertise_v2: true,
             advertise_dht: false,

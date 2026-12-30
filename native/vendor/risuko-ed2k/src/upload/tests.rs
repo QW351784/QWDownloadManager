@@ -3,17 +3,45 @@ use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Mutex;
 
-use super::session::{packet_spans, Mode};
+use super::session::Mode;
+use super::slot::packet_spans;
 use super::*;
-use crate::chunks::ChunkManager;
-use crate::download::{peer_session, PeerOutcome, PeerTimeouts};
+use crate::download::testing::{fetch, PeerError, PeerOutcome, PeerTimeouts};
 use crate::md4::md4;
 use crate::protocol::*;
 use crate::share::{hash_file, PartMap, ShareRegistry, SharedFile};
+use crate::storage::{ChunkManager, Store};
 use crate::types::*;
 use risuko_util::limiter::Throttle;
+
+const OP_LOGIN: u8 = 0x01;
+const OP_OFFER_FILES: u8 = 0x15;
+const OP_ID_CHANGE: u8 = 0x40;
+
+fn user_hash(seed: u8) -> [u8; 16] {
+    let mut hash = [seed; 16];
+    hash[5] = 14;
+    hash[14] = 111;
+    hash
+}
+
+fn hello_from(user: &[u8; 16], answer: bool, port: u16) -> Ed2kPacket {
+    Hello {
+        user_hash: user,
+        client_id: 0,
+        port,
+        server: None,
+    }
+    .build(answer)
+}
+
+fn data_start(packet: &Ed2kPacket) -> u64 {
+    match PeerMessage::parse(packet) {
+        Some(PeerMessage::Data { start, .. }) => start,
+        _ => panic!("not a data packet"),
+    }
+}
 
 fn fixture(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8).collect()
@@ -42,30 +70,17 @@ async fn download(
     size: u64,
     client: u8,
     timeouts: PeerTimeouts,
-) -> (Result<PeerOutcome, String>, Arc<Mutex<ChunkManager>>) {
-    let path = dir.join(name);
-    let mut cm = ChunkManager::new(path, size).with_file_hash(hash);
-    cm.init_file().await.unwrap();
-    let chunks = Arc::new(Mutex::new(cm));
-    let user = mark_user_hash([client; 16]);
-    let result = peer_session(
+) -> (Result<PeerOutcome, PeerError>, Arc<Store>) {
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, up.port());
+    fetch(
+        addr,
+        user_hash(client),
+        dir.join(name),
+        size,
+        hash,
         timeouts,
-        u64::from(client),
-        SocketAddrV4::new(Ipv4Addr::LOCALHOST, up.port()),
-        user,
-        0,
-        0,
-        0,
-        0,
-        &hash,
-        &chunks,
-        &Arc::new(AtomicU64::new(0)),
-        &CancellationToken::new(),
-        risuko_http::ProxyConnector::direct(),
-        &Throttle::unlimited(),
     )
-    .await;
-    (result, chunks)
+    .await
 }
 
 async fn wait_for_free_slots(up: &Ed2kUploader, why: &str) {
@@ -78,8 +93,8 @@ async fn wait_for_free_slots(up: &Ed2kUploader, why: &str) {
     .expect(why);
 }
 
-async fn assert_downloaded(chunks: &Arc<Mutex<ChunkManager>>, dir: &Path, name: &str, data: &[u8]) {
-    assert!(chunks.lock().await.is_complete());
+fn assert_downloaded(store: &Store, dir: &Path, name: &str, data: &[u8]) {
+    assert!(store.lock().is_complete());
     assert_eq!(std::fs::read(dir.join(name)).unwrap(), data);
 }
 
@@ -100,7 +115,7 @@ async fn risuko_downloads_a_two_part_file_from_the_listener() {
     )
     .await;
     assert_eq!(result, Ok(PeerOutcome::Finished));
-    assert_downloaded(&chunks, dir.path(), "got.bin", &data).await;
+    assert_downloaded(&chunks, dir.path(), "got.bin", &data);
     assert_eq!(handle.file().stats().uploaded(), data.len() as u64);
     up.shutdown().await;
 }
@@ -123,7 +138,7 @@ async fn exact_chunk_multiple_serves_the_trailing_empty_part_hash() {
     )
     .await;
     assert_eq!(result, Ok(PeerOutcome::Finished));
-    assert_downloaded(&chunks, dir.path(), "got.bin", &data).await;
+    assert_downloaded(&chunks, dir.path(), "got.bin", &data);
     up.shutdown().await;
 }
 
@@ -159,13 +174,11 @@ async fn partial_share_serves_only_verified_parts() {
         timeouts,
     )
     .await;
-    let cm = chunks.lock().await;
-    assert!(!cm.is_complete());
-    assert_eq!(cm.completed_length(), ED2K_CHUNK_SIZE);
+    assert!(!chunks.lock().is_complete());
+    assert_eq!(chunks.lock().completed_length(), ED2K_CHUNK_SIZE);
     let got = std::fs::read(dir.path().join("got.bin")).unwrap();
     let part = ED2K_CHUNK_SIZE as usize..ED2K_CHUNK_SIZE as usize * 2;
     assert_eq!(got[part.clone()], data[part]);
-    drop(cm);
     up.shutdown().await;
 }
 
@@ -198,8 +211,8 @@ async fn a_queued_client_gets_the_slot_when_the_holder_leaves() {
     );
     assert_eq!(first.0, Ok(PeerOutcome::Finished));
     assert_eq!(second.0, Ok(PeerOutcome::Finished));
-    assert_downloaded(&first.1, dir.path(), "a.bin", &data).await;
-    assert_downloaded(&second.1, dir.path(), "b.bin", &data).await;
+    assert_downloaded(&first.1, dir.path(), "a.bin", &data);
+    assert_downloaded(&second.1, dir.path(), "b.bin", &data);
     wait_for_free_slots(&up, "slot released after the client left").await;
     up.shutdown().await;
 }
@@ -208,7 +221,7 @@ async fn raw_client(up: &Ed2kUploader, user: [u8; 16]) -> tokio::net::TcpStream 
     let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, up.port()))
         .await
         .unwrap();
-    let hello = build_hello(false, &user, 0, 0, 0, 0);
+    let hello = hello_from(&user, false, 0);
     stream.write_all(&hello.encode()).await.unwrap();
     stream
 }
@@ -248,8 +261,8 @@ async fn hello_is_answered_and_unknown_files_get_no_file() {
         .unwrap();
     let reply = next_packet(&mut stream, &mut buf).await.unwrap();
     assert_eq!(
-        (reply.opcode, reply.payload),
-        (OP_FILE_REQ_ANS_NOFILE, vec![9; 16])
+        (reply.opcode, &reply.payload[..]),
+        (OP_FILE_REQ_ANS_NOFILE, &[9u8; 16][..])
     );
     up.shutdown().await;
 }
@@ -293,71 +306,6 @@ fn packets_follow_the_emule_split() {
     assert_eq!(spans, vec![(5, 10_245), (10_245, 25_000)]);
 }
 
-#[test]
-fn wide_offsets_use_the_i64_part_packet() {
-    let small = build_sending_part(&[1; 16], 10, &[0; 4]);
-    assert_eq!(
-        (small.protocol, small.opcode, small.payload.len()),
-        (PROTO_EDONKEY, OP_SENDING_PART, 28)
-    );
-    let big = 5_000_000_000u64;
-    let wide = build_sending_part(&[1; 16], big, &[0; 4]);
-    assert_eq!(
-        (wide.protocol, wide.opcode),
-        (PROTO_EMULE, OP_SENDING_PART_I64)
-    );
-    assert_eq!(
-        parse_sending_part_header_i64(&wide.payload).unwrap(),
-        ([1; 16], big, big + 4)
-    );
-    let req = build_request_parts(&[2; 16], &[(big, big + 9), (1, 2)], true).unwrap();
-    assert_eq!(
-        parse_request_parts(&req.payload, true),
-        Some(([2; 16], [(big, big + 9), (1, 2), (0, 0)]))
-    );
-    let req = build_request_parts(&[2; 16], &[(3, 4)], false).unwrap();
-    assert_eq!(
-        parse_request_parts(&req.payload, false),
-        Some(([2; 16], [(3, 4), (0, 0), (0, 0)]))
-    );
-}
-
-#[test]
-fn offer_packet_carries_name_size_and_high_size_tags() {
-    let entries = [OfferEntry {
-        file_hash: [4; 16],
-        client_id: FILE_TEST_ID,
-        client_port: 4662,
-        name: "a",
-        size: (5u64 << 32) | 7,
-    }];
-    let packet = build_offer_files(&entries);
-    assert_eq!(packet.opcode, OP_OFFER_FILES);
-    let p = &packet.payload;
-    assert_eq!(&p[..4], &1u32.to_le_bytes());
-    assert_eq!(&p[4..20], &[4; 16]);
-    assert_eq!(&p[20..24], &FILE_TEST_ID.to_le_bytes());
-    assert_eq!(&p[26..30], &3u32.to_le_bytes());
-    assert!(p
-        .windows(8)
-        .any(|w| w == [0x03, 1, 0, FT_FILESIZE, 7, 0, 0, 0]));
-    assert!(p
-        .windows(8)
-        .any(|w| w == [0x03, 1, 0, FT_FILESIZE_HI, 5, 0, 0, 0]));
-}
-
-const FILE_TEST_ID: u32 = 0x0a0b_0c0d;
-
-#[test]
-fn callback_requests_parse_the_requester_address() {
-    assert_eq!(
-        parse_callback_requested(&[1, 2, 3, 4, 0x36, 0x12]),
-        Some(SocketAddrV4::new(Ipv4Addr::new(1, 2, 3, 4), 0x1236))
-    );
-    assert_eq!(parse_callback_requested(&[1, 2, 3, 4, 0, 0]), None);
-    assert_eq!(parse_callback_requested(&[1, 2]), None);
-}
-
 #[tokio::test]
 async fn a_download_shares_its_partial_and_returns_the_hashset() {
     use crate::share::{ShareContext, UploadStats};
@@ -372,16 +320,12 @@ async fn a_download_shares_its_partial_and_returns_the_hashset() {
     let link = crate::types::Ed2kFileLink {
         file_name: "dl.bin".into(),
         file_size: data.len() as u64,
-        file_hash: hex::encode(hash),
         file_hash_bytes: hash,
-        sources: vec![crate::types::Ed2kSource {
-            ip: "127.0.0.1".into(),
-            port: source.port(),
-        }],
+        sources: vec![SocketAddrV4::new(Ipv4Addr::LOCALHOST, source.port())],
     };
     let registry = ShareRegistry::new();
     let changes = registry.subscribe();
-    let user_hash = mark_user_hash([5; 16]);
+    let user_hash = user_hash(5);
     let share = ShareContext {
         registry: registry.clone(),
         user_hash,
@@ -420,9 +364,8 @@ async fn a_download_shares_its_partial_and_returns_the_hashset() {
 fn verified_parts_reach_the_share_map() {
     let size = ED2K_CHUNK_SIZE * 2;
     let parts = PartMap::new(size);
-    let mut cm = ChunkManager::new(std::path::PathBuf::from("unused"), size)
-        .with_file_hash([1; 16])
-        .with_part_map(parts.clone());
+    let path = std::path::PathBuf::from("unused");
+    let mut cm = ChunkManager::new(path, size, [1; 16], parts.clone());
     let file = SharedFile::partial([1; 16], "f", size, std::path::PathBuf::new(), parts.clone());
     assert!(!file.is_offerable());
     cm.restore_verified(1);
@@ -469,7 +412,7 @@ async fn repeated_part_requests_are_served_once() {
     let second = build_request_parts(&hash, &[(1000, 1500)], false).unwrap();
     stream.write_all(&second.encode()).await.unwrap();
     let part = expect_op(&mut stream, &mut buf, OP_SENDING_PART).await;
-    assert_eq!(parse_sending_part_header(&part.payload).unwrap().1, 1000);
+    assert_eq!(data_start(&part), 1000);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(handle.file().stats().uploaded(), 1500);
     up.shutdown().await;
@@ -621,7 +564,7 @@ async fn a_busy_host_does_not_hold_up_dials_to_other_waiters() {
         .unwrap();
     let (mut stream, mut buf, _) = accept_dial(&listener).await;
     stream
-        .write_all(&build_hello(true, &[6; 16], 0, 4662, 0, 0).encode())
+        .write_all(&hello_from(&[6; 16], true, 4662).encode())
         .await
         .unwrap();
     expect_op(&mut stream, &mut buf, OP_SLOT_GIVEN).await;
@@ -637,7 +580,7 @@ async fn accept_dial(
         .expect("dial in time")
         .unwrap();
     let mut buf = bytes::BytesMut::new();
-    let hello = expect_op(&mut stream, &mut buf, OP_HELLO_CLIENT).await;
+    let hello = expect_op(&mut stream, &mut buf, OP_HELLO).await;
     let info = parse_hello(&hello.payload, false).expect("hello with hash size prefix");
     (stream, buf, info)
 }
@@ -665,7 +608,7 @@ async fn server_callbacks_dial_out_and_serve_the_requester() {
         (up.shared.user_hash, up.port())
     );
     stream
-        .write_all(&build_hello(true, &[4; 16], 0, 4662, 0, 0).encode())
+        .write_all(&hello_from(&[4; 16], true, 4662).encode())
         .await
         .unwrap();
     stream
@@ -673,7 +616,7 @@ async fn server_callbacks_dial_out_and_serve_the_requester() {
         .await
         .unwrap();
     let status = expect_op(&mut stream, &mut buf, OP_FILE_STATUS).await;
-    assert_eq!(status.payload, [hash.as_slice(), &[0, 0]].concat());
+    assert_eq!(&status.payload[..], [hash.as_slice(), &[0, 0]].concat());
     up.shutdown().await;
 }
 
@@ -711,7 +654,7 @@ async fn dial_back_grants_the_slot_only_to_the_queued_user() {
         .is_ok());
     let (mut stream, mut buf, _) = accept_dial(&listener).await;
     stream
-        .write_all(&build_hello(true, &[6; 16], 0, 4662, 0, 0).encode())
+        .write_all(&hello_from(&[6; 16], true, 4662).encode())
         .await
         .unwrap();
     expect_op(&mut stream, &mut buf, OP_SLOT_GIVEN).await;
@@ -732,7 +675,7 @@ async fn dial_back_grants_the_slot_only_to_the_queued_user() {
         .is_ok());
     let (mut stream, _, _) = accept_dial(&listener).await;
     stream
-        .write_all(&build_hello(true, &[7; 16], 0, 4662, 0, 0).encode())
+        .write_all(&hello_from(&[7; 16], true, 4662).encode())
         .await
         .unwrap();
     let mut rest = Vec::new();
@@ -742,6 +685,204 @@ async fn dial_back_grants_the_slot_only_to_the_queued_user() {
         .unwrap()
         .is_none_or(|p| p.opcode != OP_SLOT_GIVEN));
     wait_for_free_slots(&up, "slot released after a hash mismatch").await;
+    up.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_slot_request_for_a_withdrawn_file_gets_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let up = uploader(4).await;
+    let (handle, hash) = share_complete(&up, dir.path(), &fixture(5000));
+    let mut stream = raw_client(&up, [3; 16]).await;
+    let mut buf = bytes::BytesMut::new();
+    expect_op(&mut stream, &mut buf, OP_HELLO_ANSWER).await;
+    drop(handle);
+    stream
+        .write_all(&build_slot_request(&hash).encode())
+        .await
+        .unwrap();
+    let reply = expect_op(&mut stream, &mut buf, OP_FILE_REQ_ANS_NOFILE).await;
+    assert_eq!(&reply.payload[..], hash);
+    up.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_queued_client_is_told_when_its_file_was_withdrawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let up = uploader(1).await;
+    let (_held, held_hash) = share_complete(&up, dir.path(), &fixture(5000));
+    let (wanted, wanted_hash) = share_complete(&up, other.path(), &fixture(6000));
+    let mut holder = raw_client(&up, [3; 16]).await;
+    let mut holder_buf = bytes::BytesMut::new();
+    expect_op(&mut holder, &mut holder_buf, OP_HELLO_ANSWER).await;
+    holder
+        .write_all(&build_slot_request(&held_hash).encode())
+        .await
+        .unwrap();
+    expect_op(&mut holder, &mut holder_buf, OP_SLOT_GIVEN).await;
+    let mut waiting = raw_client(&up, [4; 16]).await;
+    let mut waiting_buf = bytes::BytesMut::new();
+    expect_op(&mut waiting, &mut waiting_buf, OP_HELLO_ANSWER).await;
+    waiting
+        .write_all(&build_slot_request(&wanted_hash).encode())
+        .await
+        .unwrap();
+    expect_op(&mut waiting, &mut waiting_buf, OP_EMULE_QUEUE_RANKING).await;
+
+    drop(wanted);
+    holder
+        .write_all(&Ed2kPacket::new(PROTO_EDONKEY, OP_CANCEL_TRANSFER, Vec::new()).encode())
+        .await
+        .unwrap();
+    let reply = expect_op(&mut waiting, &mut waiting_buf, OP_FILE_REQ_ANS_NOFILE).await;
+    assert_eq!(&reply.payload[..], wanted_hash);
+    wait_for_free_slots(&up, "slot released after the grant was refused").await;
+    up.shutdown().await;
+}
+
+async fn announcing_uploader(server: &tokio::net::TcpListener) -> Arc<Ed2kUploader> {
+    let mut config = UploadConfig::new(new_user_hash(), 0);
+    config.bind_addr = Ipv4Addr::LOCALHOST;
+    config.servers = crate::server_list::server_list(&[local_addr(server).to_string()]);
+    Ed2kUploader::bind(config).await.unwrap()
+}
+
+async fn next_connection(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("connection in time")
+        .unwrap()
+        .0
+}
+
+async fn advance(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_part_verified_after_sharing_is_still_offered_to_the_server() {
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = announcing_uploader(&server).await;
+    let size = ED2K_CHUNK_SIZE * 2;
+    let parts = PartMap::new(size);
+    let _handle = up.share(SharedFile::partial(
+        [7; 16],
+        "partial.bin",
+        size,
+        "partial.bin".into(),
+        parts.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    parts.mark_verified(0);
+    advance(Duration::from_secs(61)).await;
+
+    let mut stream = next_connection(&server).await;
+    let mut buf = bytes::BytesMut::new();
+    let id_change = Ed2kPacket::new(PROTO_EDONKEY, OP_ID_CHANGE, 1234u32.to_le_bytes().to_vec());
+    stream.write_all(&id_change.encode()).await.unwrap();
+    let offer = loop {
+        let packet = expect_op(&mut stream, &mut buf, OP_OFFER_FILES).await;
+        if packet.payload[..4] != [0; 4] {
+            break packet;
+        }
+    };
+    assert_eq!(&offer.payload[4..20], &[7; 16]);
+    up.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_part_verified_after_sharing_is_still_published_to_kad() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let std::net::SocketAddr::V4(seed_addr) = seed.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let up = uploader(4).await;
+    up.shared.set_identity(Identity {
+        client_id: 0x0100_0000,
+        server: None,
+    });
+    let free_port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let kad = crate::kad::KadService::bind_with_seed_for_test(dir.path(), free_port, seed_addr)
+        .await
+        .unwrap();
+    let publisher = tokio::spawn(announce::run_kad_publisher(up.shared.clone(), kad.clone()));
+    let size = ED2K_CHUNK_SIZE * 2;
+    let parts = PartMap::new(size);
+    let _handle = up.share(SharedFile::partial(
+        [7; 16],
+        "partial.bin",
+        size,
+        "partial.bin".into(),
+        parts.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    parts.mark_verified(0);
+    for _ in 0..2 {
+        advance(Duration::from_secs(31)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let mut datagram = [0u8; 1500];
+    tokio::time::timeout(Duration::from_secs(5), seed.recv_from(&mut datagram))
+        .await
+        .expect("publishing starts with a Kad bootstrap")
+        .unwrap();
+    up.shutdown().await;
+    kad.shutdown().await;
+    publisher.abort();
+}
+
+#[tokio::test]
+async fn a_server_that_never_logs_us_in_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = announcing_uploader(&server).await;
+    let (_handle, _) = share_complete(&up, dir.path(), &fixture(5000));
+    let _silent = next_connection(&server).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    advance(Duration::from_secs(31)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    advance(Duration::from_secs(31)).await;
+    next_connection(&server).await;
+    up.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_file_deleted_while_seeding_is_withdrawn_when_next_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let up = uploader(4).await;
+    let data = fixture(5000);
+    let (handle, hash) = share_complete(&up, dir.path(), &data);
+    let (result, _) = download(
+        &up,
+        dir.path(),
+        "a.bin",
+        hash,
+        5000,
+        1,
+        PeerTimeouts::default(),
+    )
+    .await;
+    assert_eq!(result, Ok(PeerOutcome::Finished));
+    wait_for_free_slots(&up, "slot released after the client left").await;
+
+    std::fs::remove_file(dir.path().join("shared.bin")).unwrap();
+    let timeouts = PeerTimeouts {
+        queue: Duration::from_secs(5),
+        transfer: Duration::from_millis(500),
+        ..PeerTimeouts::default()
+    };
+    let (_, chunks) = download(&up, dir.path(), "b.bin", hash, 5000, 2, timeouts).await;
+    assert!(!chunks.lock().is_complete());
+    assert!(handle.file().is_withdrawn());
     up.shutdown().await;
 }
 
@@ -760,7 +901,7 @@ async fn withdrawing_the_last_share_drops_the_server_login_at_once() {
         .expect("login in time")
         .unwrap();
     let mut buf = bytes::BytesMut::new();
-    expect_op(&mut stream, &mut buf, OP_HELLO_SERVER).await;
+    expect_op(&mut stream, &mut buf, OP_LOGIN).await;
     let id_change = Ed2kPacket::new(PROTO_EDONKEY, OP_ID_CHANGE, 1234u32.to_le_bytes().to_vec());
     stream.write_all(&id_change.encode()).await.unwrap();
     let offer = loop {

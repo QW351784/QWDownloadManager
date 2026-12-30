@@ -44,7 +44,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 /// Active workers own a reserved name. Paused workers need proof that the
 /// object at that name is still the one left by their previous run.
@@ -624,10 +623,10 @@ pub(super) async fn finalize_start_file_name(
     let save_path = std::path::PathBuf::from(&params.save_dir);
     // Overwrite authorizes the primary output, not an existing audio companion.
     // A manifest can declare separate audio even when audio_url is absent.
-    let companion_audio = !ctx.html_only && (params.audio_url.is_some() || is_hls || is_dash);
+    let companion_audio = !ctx.dedup_only && (params.audio_url.is_some() || is_hls || is_dash);
     let support = ask_support(ctx.protocol, params);
     let mut clear_skip = false;
-    if !ctx.html_only
+    if !ctx.dedup_only
         && let Some(candidate) = task_target_path(&params.save_dir, &params.file_name)
     {
         let existing = match tokio::fs::metadata(&candidate).await {
@@ -990,8 +989,9 @@ pub(super) struct HttpFamilyRun {
     pub(super) active_identity: Option<Arc<ActiveRequestIdentity>>,
     pub(super) protocol: DownloadProtocol,
     pub(super) verify_hls_source: bool,
-    pub(super) hls_discard: Option<CancellationToken>,
+    pub(super) recording: Option<crate::recording::Control>,
     pub(super) html_only: bool,
+    pub(super) record_flv: bool,
     pub(super) fresh_download: bool,
     /// `Some` = 从未起跑过：先跑启动序幕（探测/命名/文件已存在决策/dedup 预订）；
     /// `None` = 续传，名字已定，直接交给下载器。
@@ -1066,6 +1066,7 @@ pub(super) async fn prepare_request(
         let task_ctx = crate::intercept::ctx::task_ctx(params, kind);
         let notes = crate::intercept::ActivityNotes::of(params);
         let is_resume = params.is_resume;
+        let source_url = params.url.clone();
         let mut target = crate::intercept::RequestTarget {
             url: &mut params.url,
             spec: &mut params.spec,
@@ -1101,6 +1102,10 @@ pub(super) async fn prepare_request(
             }
         }
         params.sync_request_mirrors();
+        // 插件改写过的地址可能带有账号或时效信息，不能拿去查询对端。
+        if resolver_patch.is_some() || params.url != source_url {
+            params.peer_source = None;
+        }
         // 续传声明 ephemeral 却未给大小：沿用库中已知大小，避免以「大小未知」续传。
         if params.is_resume && params.hint_file_size == -1 {
             match params.db.load_task_by_id(&params.task_id).await {
@@ -1226,8 +1231,9 @@ pub(super) async fn run_http_family(run: HttpFamilyRun) -> TaskDonePhase {
         active_identity,
         protocol,
         verify_hls_source,
-        mut hls_discard,
+        mut recording,
         html_only,
+        record_flv,
         fresh_download,
         mut prelude,
         reserved_set,
@@ -1258,7 +1264,7 @@ pub(super) async fn run_http_family(run: HttpFamilyRun) -> TaskDonePhase {
     }
     // 拦截阶段的插件请求跟随任务出口（Prepare 用起跑出口；改道 / PAC 后再同步一次）。
     crate::intercept::sync_egress(&params);
-    if !html_only && !use_ed2k {
+    if !html_only && !record_flv && !use_ed2k {
         match crate::landed_output::find(&params).await {
             Ok(Some(landed)) => {
                 return TaskDonePhase::Finished(finish_landed(params, protocol, landed).await);
@@ -1271,6 +1277,7 @@ pub(super) async fn run_http_family(run: HttpFamilyRun) -> TaskDonePhase {
     }
     // HTML saves replay the stored request, without resolver or Prepare patches.
     if !html_only
+        && !record_flv
         && !use_ed2k
         && let Err(message) = prepare_request(
             &mut params,
@@ -1322,7 +1329,7 @@ pub(super) async fn run_http_family(run: HttpFamilyRun) -> TaskDonePhase {
             {
                 Ok(Some(root)) => hls_root = root,
                 Ok(None) => {
-                    hls_discard = None;
+                    recording = None;
                     if let Some(ctx) = &mut prelude {
                         ctx.protocol = DownloadProtocol::Http;
                     }
@@ -1404,9 +1411,16 @@ pub(super) async fn run_http_family(run: HttpFamilyRun) -> TaskDonePhase {
                 claim_worker_reservation(checksum_prelude.as_ref(), reservation, hls_http_fallback)
             });
             let outcome = if protocol == DownloadProtocol::Ftp {
-                ftp_downloader::run_ftp_download(params).await
-            } else if let Some(discard) = &hls_discard {
-                match hls_downloader::run_hls_download_with_root(params, discard, hls_root).await {
+                run_ftp_family(params).await
+            } else if record_flv {
+                match &recording {
+                    Some(control) => crate::flv_downloader::run(params, control).await,
+                    None => WorkerOutcome::failed("missing FLV recording control"),
+                }
+            } else if protocol == DownloadProtocol::Hls
+                && let Some(control) = &recording
+            {
+                match hls_downloader::run_hls_download_with_root(params, control, hls_root).await {
                     Ok(outcome) => outcome,
                     Err(mut fallback_params) => {
                         if let Some(identity) = active_identity.as_deref() {
@@ -1434,8 +1448,12 @@ pub(super) async fn run_http_family(run: HttpFamilyRun) -> TaskDonePhase {
                     }
                 }
             } else if protocol == DownloadProtocol::Dash && !hls_http_fallback {
-                dash_downloader::run_dash_download_with_identity(params, active_identity.as_ref())
-                    .await
+                dash_downloader::run_dash_download_with_identity(
+                    params,
+                    active_identity.as_ref(),
+                    recording.as_ref(),
+                )
+                .await
             } else if use_ed2k {
                 #[cfg(feature = "ed2k")]
                 {
@@ -1458,4 +1476,13 @@ pub(super) async fn run_http_family(run: HttpFamilyRun) -> TaskDonePhase {
         }
     };
     TaskDonePhase::Finished(outcome)
+}
+
+/// FTP 类任务：目录来源的 SFTP / WebDAV / FTPS 走各自的传输，其余走 FTP 下载器。
+async fn run_ftp_family(params: DownloadParams) -> WorkerOutcome {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if crate::url_kind::remote_url(&params.url) {
+        return crate::subscription_local::remote::output::run(params).await;
+    }
+    ftp_downloader::run_ftp_download(params).await
 }

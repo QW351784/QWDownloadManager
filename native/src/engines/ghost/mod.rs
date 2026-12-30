@@ -155,7 +155,8 @@ pub use github::{is_github_file_url, GitHubHttpTaskStep, GitHubParser, GitHubTas
 pub use headers::{
     base_headers, correct_headers_presets, current_headers, current_headers_preset_index,
     current_headers_presets_config, default_headers_presets, headers_presets_to_json,
-    is_valid_headers, is_valid_headers_preset, parse_headers_presets_json,
+    is_valid_headers, is_valid_headers_preset, parse_curl, parse_header_line, parse_headers,
+    parse_headers_presets_json,
     read_headers_presets_file, set_headers_presets_store_path, update_headers_presets_config,
     write_headers_presets_file, HeadersPreset, HeadersPresetsConfig,
 };

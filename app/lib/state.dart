@@ -81,7 +81,7 @@ class Ui {
         caps: ['HTTP', 'HLS', 'DASH', '画质选择'], ready: true),
     EngineDef('H', 'jdownloader', 'JDownloader 2', 'Java · 核心引擎逐行 1:1（WatchDog/Controller/账号/代理/NTLM/DirectHTTP）',
         caps: ['网盘', '插件', '队列', '账号', '代理'], ready: true),
-    EngineDef('I', 'motrix', 'Motrix 2.7.2', 'Electron · aria2 · 核心适配层逐行 1:1',
+    EngineDef('I', 'motrix', 'Motrix 2.7.3', 'Electron · aria2 · 核心适配层逐行 1:1',
         caps: ['aria2', 'BT', '磁力', 'RPC'], ready: true),
     EngineDef('J', 'persepolis', 'Persepolis', 'Python · 多线程分段/控制文件续传 · 上游 1:1',
         caps: ['HTTP', '分段', '续传'], ready: true),

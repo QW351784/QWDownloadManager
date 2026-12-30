@@ -643,9 +643,67 @@ fn distinct_audio_attr(remaining: &[&AudioCandidate], attr: &str) -> usize {
     values.len()
 }
 
+/// 上游 4.7.3 `BW_SELECTOR_RE`：去掉 `bwMin=N:bwMax=M` 带宽区间选择器。
+fn strip_bw_range_selector(selector: &str) -> String {
+    let parts: Vec<&str> = selector.split(':').collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(parts.len());
+    let mut index = 0usize;
+    while index < parts.len() {
+        let is_range = index + 1 < parts.len()
+            && parts[index]
+                .strip_prefix("bwMin=")
+                .map(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .unwrap_or(false)
+            && parts[index + 1]
+                .strip_prefix("bwMax=")
+                .map(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .unwrap_or(false);
+        if is_range {
+            index += 2;
+            continue;
+        }
+        kept.push(parts[index]);
+        index += 1;
+    }
+    kept.join(":")
+}
+
+/// 上游 `toUniqueTracks`：按 selector 去重并保持顺序；空 selector 按需丢弃。
+fn to_unique_tracks(tracks: Vec<MediaTrack>, should_drop_empty: bool) -> Vec<MediaTrack> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut result = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        if track.selector.is_empty() {
+            if !should_drop_empty {
+                result.push(track);
+            }
+            continue;
+        }
+        if !seen.insert(track.selector.clone()) {
+            continue;
+        }
+        result.push(track);
+    }
+    result
+}
+
+/// 上游 `toLiveTracks`：直播清单移除带宽区间选择器后去重、去空。
+fn to_live_tracks(tracks: &[MediaTrack]) -> Vec<MediaTrack> {
+    let cleaned: Vec<MediaTrack> = tracks
+        .iter()
+        .cloned()
+        .map(|mut track| {
+            track.selector = strip_bw_range_selector(&track.selector);
+            track
+        })
+        .collect();
+    to_unique_tracks(cleaned, true)
+}
+
 fn build_res_video_tracks(
     candidates: &[VideoCandidate],
     disambiguate_fields: &[(&str, &str)],
+    is_live: bool,
 ) -> Vec<MediaTrack> {
     let mut ordered: Vec<&VideoCandidate> = candidates.iter().collect();
     ordered.sort_by(|a, b| {
@@ -700,12 +758,18 @@ fn build_res_video_tracks(
                         .collect();
                 }
             }
-            if remaining.len() > 1 && candidate.bandwidth > 0 {
+            let distinct_bandwidths: HashSet<i64> =
+                remaining.iter().map(|item| item.bandwidth).collect();
+            if !is_live
+                && remaining.len() > 1
+                && candidate.bandwidth > 0
+                && distinct_bandwidths.len() > 1
+            {
                 parts.push(bw_selector(candidate.bandwidth));
             }
         }
         if parts.is_empty() {
-            if candidate.bandwidth > 0 {
+            if !is_live && candidate.bandwidth > 0 {
                 parts.push(bw_selector(candidate.bandwidth));
             } else if !candidate.rep_id.is_empty() {
                 parts.push(eq_selector("id", &candidate.rep_id));
@@ -717,7 +781,7 @@ fn build_res_video_tracks(
             bandwidth: candidate.bandwidth,
         });
     }
-    tracks
+    to_unique_tracks(tracks, is_live)
 }
 
 fn pick_audio_selector(
@@ -746,7 +810,12 @@ fn pick_audio_selector(
             }
         }
     }
-    if remaining.len() > 1 && allow_bandwidth && candidate.bandwidth > 0 {
+    let distinct_bandwidths: HashSet<i64> = remaining.iter().map(|item| item.bandwidth).collect();
+    if remaining.len() > 1
+        && allow_bandwidth
+        && candidate.bandwidth > 0
+        && distinct_bandwidths.len() > 1
+    {
         parts.push(bw_selector(candidate.bandwidth));
     }
     if parts.is_empty() {
@@ -807,7 +876,7 @@ fn build_hls_audio_tracks(candidates: &[AudioCandidate]) -> Vec<MediaTrack> {
             bandwidth: candidate.bandwidth,
         });
     }
-    tracks
+    to_unique_tracks(tracks, false)
 }
 
 pub fn is_hls_text(text: &str) -> bool {
@@ -857,8 +926,16 @@ pub fn update_manifest(manifest: &Manifest, media_body: &str) -> Result<Manifest
     Ok(Manifest {
         is_live: media.is_live,
         duration: if media.is_live { 0 } else { media.duration },
-        videos: manifest.videos.clone(),
-        audios: manifest.audios.clone(),
+        videos: if media.is_live {
+            to_live_tracks(&manifest.videos)
+        } else {
+            manifest.videos.clone()
+        },
+        audios: if media.is_live {
+            to_live_tracks(&manifest.audios)
+        } else {
+            manifest.audios.clone()
+        },
         subtitles: manifest.subtitles.clone(),
         drm: DrmInfo { systems, kids },
         variant_uri: manifest.variant_uri.clone(),
@@ -1078,7 +1155,11 @@ fn parse_hls(body: &str, uri: &str) -> Manifest {
     Manifest {
         is_live,
         duration,
-        videos: build_res_video_tracks(&videos, &[("codecs", "codecs"), ("range", "range")]),
+        videos: build_res_video_tracks(
+            &videos,
+            &[("codecs", "codecs"), ("range", "range")],
+            is_live,
+        ),
         audios: build_hls_audio_tracks(&audios),
         subtitles,
         drm: DrmInfo {
@@ -1436,6 +1517,7 @@ fn build_dash_video_selector(
     candidate: &VideoCandidate,
     all_videos: &[VideoCandidate],
     is_multi_period: bool,
+    is_live: bool,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut remaining: Vec<&VideoCandidate>;
@@ -1479,7 +1561,13 @@ fn build_dash_video_selector(
                     .collect();
             }
         }
-        if remaining.len() > 1 && candidate.bandwidth > 0 {
+        let distinct_bandwidths: HashSet<i64> =
+            remaining.iter().map(|item| item.bandwidth).collect();
+        if !is_live
+            && remaining.len() > 1
+            && candidate.bandwidth > 0
+            && distinct_bandwidths.len() > 1
+        {
             parts.push(bw_selector(candidate.bandwidth));
         }
     }
@@ -1490,6 +1578,7 @@ fn build_dash_audio_selector(
     candidate: &AudioCandidate,
     all_audios: &[AudioCandidate],
     is_multi_period: bool,
+    is_live: bool,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut remaining: Vec<&AudioCandidate>;
@@ -1505,7 +1594,7 @@ fn build_dash_audio_selector(
             .iter()
             .filter(|item| item.language == candidate.language)
             .collect();
-    } else if candidate.bandwidth > 0 {
+    } else if !is_live && candidate.bandwidth > 0 {
         let bw = bw_selector(candidate.bandwidth);
         parts.push(bw.clone());
         remaining = all_audios
@@ -1567,7 +1656,14 @@ fn build_dash_audio_selector(
                     .collect();
             }
         }
-        if remaining.len() > 1 && candidate.bandwidth > 0 && !parts[0].starts_with("bwMin=") {
+        let distinct_bandwidths: HashSet<i64> =
+            remaining.iter().map(|item| item.bandwidth).collect();
+        if !is_live
+            && remaining.len() > 1
+            && candidate.bandwidth > 0
+            && !parts[0].starts_with("bwMin=")
+            && distinct_bandwidths.len() > 1
+        {
             parts.push(bw_selector(candidate.bandwidth));
         }
     }
@@ -1924,14 +2020,22 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
             .then_with(|| kb.2.cmp(&ka.2))
             .then_with(|| kb.3.partial_cmp(&ka.3).unwrap_or(std::cmp::Ordering::Equal))
     });
-    let video_tracks: Vec<MediaTrack> = ordered_videos
-        .iter()
-        .map(|video| MediaTrack {
-            selector: build_dash_video_selector(video, &videos, is_multi_video_period),
-            label: format_video_label(video, is_multi_video_period),
-            bandwidth: video.bandwidth,
-        })
-        .collect();
+    let video_tracks = to_unique_tracks(
+        ordered_videos
+            .iter()
+            .map(|video| MediaTrack {
+                selector: build_dash_video_selector(
+                    video,
+                    &videos,
+                    is_multi_video_period,
+                    is_live,
+                ),
+                label: format_video_label(video, is_multi_video_period),
+                bandwidth: video.bandwidth,
+            })
+            .collect(),
+        is_live,
+    );
 
     let mut ordered_audios: Vec<&AudioCandidate> = audios.iter().collect();
     ordered_audios.sort_by(|a, b| {
@@ -1953,14 +2057,22 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
             .then_with(|| kb.2 .1.cmp(&ka.2 .1))
             .then_with(|| kb.3.cmp(&ka.3))
     });
-    let audio_tracks: Vec<MediaTrack> = ordered_audios
-        .iter()
-        .map(|audio| MediaTrack {
-            selector: build_dash_audio_selector(audio, &audios, is_multi_audio_period),
-            label: format_audio_label(audio, is_multi_audio_period),
-            bandwidth: audio.bandwidth,
-        })
-        .collect();
+    let audio_tracks = to_unique_tracks(
+        ordered_audios
+            .iter()
+            .map(|audio| MediaTrack {
+                selector: build_dash_audio_selector(
+                    audio,
+                    &audios,
+                    is_multi_audio_period,
+                    is_live,
+                ),
+                label: format_audio_label(audio, is_multi_audio_period),
+                bandwidth: audio.bandwidth,
+            })
+            .collect(),
+        is_live,
+    );
 
     let mut subtitle_tracks: Vec<SubtitleTrack> = Vec::new();
     for (language, name, rep_id, role, period_id, _) in raw_subtitles {
@@ -2171,19 +2283,27 @@ fn parse_smooth_root(root: &XmlElement) -> Result<Manifest, TaskError> {
             .then_with(|| kb.0 .1.cmp(&ka.0 .1))
             .then_with(|| kb.1.cmp(&ka.1))
     });
-    let audio_tracks: Vec<MediaTrack> = ordered_audios
-        .iter()
-        .map(|audio| MediaTrack {
-            selector: pick_audio_selector(audio, &ordered_audios, SMOOTH_AUDIO_FIELDS, true),
-            label: format_audio_label(audio, false),
-            bandwidth: audio.bandwidth,
-        })
-        .collect();
+    let audio_tracks = to_unique_tracks(
+        ordered_audios
+            .iter()
+            .map(|audio| MediaTrack {
+                selector: pick_audio_selector(
+                    audio,
+                    &ordered_audios,
+                    SMOOTH_AUDIO_FIELDS,
+                    !is_live,
+                ),
+                label: format_audio_label(audio, false),
+                bandwidth: audio.bandwidth,
+            })
+            .collect(),
+        is_live,
+    );
 
     Ok(Manifest {
         is_live,
         duration,
-        videos: build_res_video_tracks(&videos, &[("id", "id")]),
+        videos: build_res_video_tracks(&videos, &[("id", "id")], is_live),
         audios: audio_tracks,
         subtitles,
         drm: DrmInfo {

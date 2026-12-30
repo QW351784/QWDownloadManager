@@ -2,6 +2,90 @@
 
 use super::*;
 
+#[cfg(feature = "bt")]
+async fn saturated_deletion_manager(ids: &[&'static str]) -> DownloadManager {
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let mut manager = sched_manager(&db, ids.len());
+    let (tx, rx) = mpsc::channel(1);
+    manager.receipts = Receipts::new(rx);
+    manager.done_tx = tx;
+    for &id in ids {
+        insert_task_at_status(&db, id, "/tmp", id, 1).await;
+        insert_placeholder_active(&mut manager, id, "");
+        let run = manager.runs.active_mut(id).expect("registered worker");
+        run.is_bt = id == "bt";
+        let token = run.token.clone();
+        let generation = run.generation;
+        let tx = manager.done_tx.clone();
+        run.handle = Some(tokio::spawn(async move {
+            token.cancelled().await;
+            let done = TaskDone::finished(id.to_owned(), generation, WorkerOutcome::Cancelled);
+            assert!(send_task_done(&tx, done).await);
+        }));
+    }
+    manager
+        .receipts
+        .push(TaskDone::committed("older".into(), 1));
+    manager
+        .done_tx
+        .try_send(TaskDone {
+            task_id: "bt".into(),
+            generation: 1,
+            phase: TaskDonePhase::BtRuleDecision(crate::download_manager::bt_rules::test_decision()),
+        })
+        .expect("decision takes the last slot");
+    manager
+}
+
+#[cfg(feature = "bt")]
+fn assert_stopped_receipts(manager: &mut DownloadManager, ids: &[&str]) {
+    assert_eq!(manager.receipts.try_next().expect("older").task_id, "older");
+    let decision = manager.receipts.try_next().expect("decision");
+    assert!(matches!(decision.phase, TaskDonePhase::BtRuleDecision(_)));
+    let mut finished = Vec::new();
+    while let Some(done) = manager.receipts.try_next() {
+        assert!(matches!(
+            done.phase,
+            TaskDonePhase::Finished(WorkerOutcome::Cancelled)
+        ));
+        finished.push(done.task_id);
+    }
+    finished.sort();
+    assert_eq!(finished, ids);
+}
+
+#[cfg(feature = "bt")]
+#[tokio::test]
+async fn single_delete_collects_saturated_worker_receipts() {
+    let mut manager = saturated_deletion_manager(&["bt"]).await;
+    manager.delete_task("bt", false).await.expect("delete");
+    assert!(manager.db.load_task_by_id("bt").await.unwrap().is_none());
+    assert_stopped_receipts(&mut manager, &["bt"]);
+}
+
+#[cfg(feature = "bt")]
+#[tokio::test]
+async fn batch_delete_collects_saturated_mixed_worker_receipts() {
+    let mut manager = saturated_deletion_manager(&["bt", "http"]).await;
+    let result = manager
+        .delete_tasks_batch(&["bt".into(), "http".into()], false)
+        .await
+        .expect("batch delete");
+    assert_eq!(result.deleted, 2);
+    for id in ["bt", "http"] {
+        assert!(manager.db.load_task_by_id(id).await.unwrap().is_none());
+    }
+    assert_stopped_receipts(&mut manager, &["bt", "http"]);
+}
+
+#[cfg(feature = "bt")]
+#[tokio::test]
+async fn shutdown_collects_saturated_mixed_worker_receipts() {
+    let mut manager = saturated_deletion_manager(&["bt", "http"]).await;
+    manager.shutdown().await;
+    assert_stopped_receipts(&mut manager, &["bt", "http"]);
+}
+
 #[cfg(feature = "plugins")]
 #[tokio::test]
 async fn download_failure_diagnostics_flush_unreported_failures_and_forget_deleted_tasks() {
@@ -512,6 +596,51 @@ async fn a_torrent_folder_used_by_another_task_is_not_deleted()
         assert_eq!((outcome.deleted, outcome.failed), (2, 0));
         assert!(!folder.try_exists()?);
     }
+    Ok(())
+}
+
+/// 同批里种子目录内的任务没删成：它的记录还在，种子目录也不能连它的文件一起删掉。
+#[tokio::test]
+async fn a_torrent_folder_is_kept_when_a_task_inside_it_fails_to_delete()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let save_dir = dir.path().to_string_lossy().into_owned();
+    let folder = dir.path().join("Show");
+    // 产物路径上是一个目录：按文件删除必定失败。
+    let blocked = folder.join("other.bin");
+    std::fs::create_dir_all(&blocked)?;
+    std::fs::write(blocked.join("kept"), b"kept")?;
+    std::fs::write(folder.join("episode.mkv"), b"torrent")?;
+    let db = Db::connect("sqlite::memory:").await?;
+    db.insert_task(
+        "bt",
+        "torrent-file://show",
+        "Show",
+        &save_dir,
+        1,
+        7,
+        "",
+        "",
+        "",
+        0,
+    )
+    .await?;
+    db.update_task_status("bt", 3, "").await?;
+    insert_task_at_status(&db, "http", &folder.to_string_lossy(), "other.bin", 3).await;
+
+    let mut manager = sched_manager(&db, 1);
+    let ids = ["bt".to_owned(), "http".to_owned()];
+    let outcome = manager.delete_tasks_batch(&ids, true).await?;
+    assert_eq!((outcome.deleted, outcome.failed), (0, 2));
+    assert_eq!(std::fs::read(blocked.join("kept"))?, b"kept");
+    assert_eq!(std::fs::read(folder.join("episode.mkv"))?, b"torrent");
+
+    // 障碍清除后同一批可以全部删掉。
+    std::fs::remove_dir_all(&blocked)?;
+    std::fs::write(&blocked, b"another task")?;
+    let outcome = manager.delete_tasks_batch(&ids, true).await?;
+    assert_eq!((outcome.deleted, outcome.failed), (2, 0));
+    assert!(!folder.try_exists()?);
     Ok(())
 }
 

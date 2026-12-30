@@ -1,6 +1,6 @@
 //! DLMan 核心下载引擎。
 //!
-//! 上游：<https://github.com/novincode/dlman>（v1.11.1，commit
+//! 上游：<https://github.com/novincode/dlman>（v1.12.0，commit
 //! `8300e1f91490cc02b689208475f00faf936d247d`），MIT License，
 //! Copyright (c) 2025-present Novin Code。
 //! 上游 `dlman-core` 与 `dlman-types` 原样 vendored 至

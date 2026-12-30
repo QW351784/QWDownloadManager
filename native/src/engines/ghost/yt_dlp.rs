@@ -822,39 +822,70 @@ pub fn build_audio_language_choices(info: &Value) -> Vec<(String, String)> {
 }
 
 /// 把 yt-dlp 错误信息映射为上游中文提示（`buildExtractError` 的纯文本结果）。
+pub const ERROR_HINTS: &[(&str, &str)] = &[
+    (
+        "is not available in your country",
+        "该视频在您所在地区不可用，请尝试配置代理（{detail}）",
+    ),
+    (
+        "video unavailable",
+        "视频不可用，可能已被删除或设为私密（{detail}）",
+    ),
+    (
+        "private video",
+        "私密视频，需要已授权账号的 Cookie。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
+    ),
+    (
+        "members-only",
+        "会员专属视频，需要会员账号的 Cookie。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
+    ),
+    (
+        "confirm your age",
+        "年龄限制视频，需要登录。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
+    ),
+    (
+        "confirm you're not a bot",
+        "YouTube 需要人机验证。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
+    ),
+    (
+        "http error 403",
+        "下载被拒绝（403），链接可能已失效（{detail}）",
+    ),
+];
+
+const AUTH_ERROR_NEEDLES: &[&str] = &[
+    "private video",
+    "members-only",
+    "confirm your age",
+    "confirm you're not a bot",
+];
+const COOKIE_INVALID_NEEDLE: &str = "cookies are no longer valid";
+const COOKIE_INVALID_HINT: &str =
+    "YouTube Cookie 已失效或受限，请在设置中清除或重新导入 Cookie（{detail}）";
+
+/// 上游 `probeFormats` 判断错误是否已有明确中文提示（命中 ERROR_HINTS），
+/// 命中时不再尝试无 Cookie 重试。
+pub fn has_error_hint(detail: &str) -> bool {
+    let lowered = detail.to_lowercase().replace('\u{2019}', "'");
+    ERROR_HINTS
+        .iter()
+        .any(|(needle, _)| lowered.contains(needle))
+}
+
 pub fn extract_error_message(detail: &str, warnings: &[String]) -> String {
-    let lowered = detail.to_lowercase();
-    let hints: &[(&str, &str)] = &[
-        (
-            "is not available in your country",
-            "该视频在您所在地区不可用，请尝试配置代理（{detail}）",
-        ),
-        (
-            "video unavailable",
-            "视频不可用，可能已被删除或设为私密（{detail}）",
-        ),
-        (
-            "private video",
-            "私密视频，需要已授权账号的 Cookie。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
-        ),
-        (
-            "members-only",
-            "会员专属视频，需要会员账号的 Cookie。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
-        ),
-        (
-            "confirm your age",
-            "年龄限制视频，需要登录。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
-        ),
-        (
-            "confirm you're not a bot",
-            "YouTube 需要人机验证。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
-        ),
-        (
-            "http error 403",
-            "下载被拒绝（403），链接可能已失效（{detail}）",
-        ),
-    ];
-    if let Some((_, hint)) = hints.iter().find(|(needle, _)| lowered.contains(needle)) {
+    // 上游 4.7.3：规范化弯引号，避免 "confirm you’re not a bot" 匹配失败。
+    let lowered = detail.to_lowercase().replace('\u{2019}', "'");
+    let joined_warnings = warnings.join("\n").to_lowercase();
+    if let Some((needle, hint)) = ERROR_HINTS
+        .iter()
+        .find(|(needle, _)| lowered.contains(needle))
+        .copied()
+    {
+        if AUTH_ERROR_NEEDLES.contains(&needle)
+            && joined_warnings.contains(COOKIE_INVALID_NEEDLE)
+        {
+            return COOKIE_INVALID_HINT.replace("{detail}", detail);
+        }
         return hint.replace("{detail}", detail);
     }
     if lowered.contains("requested format is not available") {

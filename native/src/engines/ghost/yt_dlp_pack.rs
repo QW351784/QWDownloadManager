@@ -37,6 +37,126 @@ pub const AUTH_COOKIE_NAMES: &[&str] = &[
     "__Secure-1PAPISID",
     "__Secure-3PAPISID",
 ];
+/// 上游 4.7.3：Cookie 仅接受 YouTube 域；SID 系列名字用于判断登录态。
+pub const YOUTUBE_COOKIE_HOSTS: &[&str] = &["youtube.com", "www.youtube.com"];
+pub const AUTH_SID_COOKIE_NAMES: &[&str] =
+    &["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
+
+/// 上游 4.7.3 `parseCookies`：解析 Netscape cookie 文件或 `Cookie:` 请求头，
+/// 过滤非 YouTube 域、过期和非法行；同名 Cookie 保留首次出现值并保持顺序。
+pub fn parse_cookies(raw: &str) -> Vec<(String, String)> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut netscape: Vec<(String, String)> = Vec::new();
+    let mut is_netscape = text.starts_with("# Netscape HTTP Cookie File")
+        || text.starts_with("# HTTP Cookie File");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let line = if let Some(stripped) = line.strip_prefix("#HttpOnly_") {
+            stripped
+        } else if line.starts_with('#') {
+            continue;
+        } else {
+            line
+        };
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() != 7 {
+            continue;
+        }
+        let domain = parts[0];
+        let include_subdomains = parts[1];
+        let path = parts[2];
+        let secure = parts[3];
+        let expires_text = parts[4];
+        let name = parts[5].trim();
+        let value = parts[6].trim();
+        if !include_subdomains.eq_ignore_ascii_case("TRUE")
+            && !include_subdomains.eq_ignore_ascii_case("FALSE")
+        {
+            continue;
+        }
+        if !secure.eq_ignore_ascii_case("TRUE") && !secure.eq_ignore_ascii_case("FALSE") {
+            continue;
+        }
+        let Ok(expires) = expires_text.parse::<i64>() else {
+            continue;
+        };
+        is_netscape = true;
+        if expires > 0 && expires <= now {
+            continue;
+        }
+        let host = domain.strip_prefix('.').unwrap_or(domain).to_lowercase();
+        let host_match = if include_subdomains.eq_ignore_ascii_case("TRUE") {
+            YOUTUBE_COOKIE_HOSTS.contains(&host.as_str())
+        } else {
+            host == "www.youtube.com"
+        };
+        if !host_match || (path != "/" && !path.is_empty()) {
+            continue;
+        }
+        if !name.is_empty() && !netscape.iter().any(|(existing, _)| existing == name) {
+            netscape.push((name.to_string(), value.to_string()));
+        }
+    }
+    if is_netscape {
+        return netscape;
+    }
+
+    let cleaned = text
+        .replace('\t', " ")
+        .lines()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut cleaned = cleaned.trim().to_string();
+    if cleaned.to_lowercase().starts_with("cookie:") {
+        cleaned = cleaned
+            .split_once(':')
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_default();
+    }
+    let mut cookies: Vec<(String, String)> = Vec::new();
+    for pair in cleaned.split(';') {
+        let Some((name, value)) = pair.trim().split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if !name.is_empty() && !cookies.iter().any(|(existing, _)| existing == name) {
+            cookies.push((name.to_string(), value.to_string()));
+        }
+    }
+    cookies
+}
+
+/// 上游 `hasAuthCookies`：必须同时存在非空 LOGIN_INFO 与至少一个 SID。
+pub fn has_auth_cookies(cookies: &[(String, String)]) -> bool {
+    let has_login = cookies
+        .iter()
+        .any(|(name, value)| name == "LOGIN_INFO" && !value.is_empty());
+    let has_sid = cookies.iter().any(|(name, value)| {
+        AUTH_SID_COOKIE_NAMES.contains(&name.as_str()) && !value.is_empty()
+    });
+    has_login && has_sid
+}
+
+/// 上游 `toCookieHeader`：按解析顺序输出 `name=value; ...`。
+pub fn to_cookie_header(cookies: &[(String, String)]) -> String {
+    cookies
+        .iter()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 pub const YTDLP_REPO: &str = "https://github.com/yt-dlp/yt-dlp";
 pub const QUALITY_VALUES: &[i64] = &[0, 2160, 1440, 1080, 720, 480, 360];
 pub const QUALITY_LABELS: &[&str] = &["最高", "4K", "2K", "1080P", "720P", "480P", "360P"];
@@ -287,24 +407,13 @@ impl YtDlpRuntime {
     }
 
     fn write_cookie_file(cookie: &str) -> Option<PathBuf> {
-        let cleaned = cookie.replace('\t', " ");
-        let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-        if cleaned.is_empty() {
+        let cookies = parse_cookies(cookie);
+        if cookies.is_empty() {
             return None;
         }
         let mut lines = vec!["# Netscape HTTP Cookie File".to_string()];
-        for pair in cleaned.split(';') {
-            let Some((name, value)) = pair.trim().split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            let value = value.trim();
-            if !name.is_empty() {
-                lines.push(format!(".youtube.com\tTRUE\t/\tTRUE\t0\t{name}\t{value}"));
-            }
-        }
-        if lines.len() <= 1 {
-            return None;
+        for (name, value) in &cookies {
+            lines.push(format!(".youtube.com\tTRUE\t/\tTRUE\t0\t{name}\t{value}"));
         }
         let path = std::env::temp_dir().join(format!(
             "ghost-ytdlp-cookies-{}-{}.txt",
@@ -380,12 +489,11 @@ impl YtDlpRuntime {
         match self.run_json(url, false, true, config) {
             Ok(info) => Ok(info),
             Err(first_error) => {
-                let lower = first_error.to_lowercase();
+                let lower = first_error.to_lowercase().replace('\u{2019}', "'");
                 let has_cookie = !config.user_cookie.trim().is_empty();
                 let should_retry_without_cookies = has_cookie
                     && lower.contains(FORMAT_UNAVAILABLE_NEEDLE)
-                    && !super::yt_dlp::extract_error_message(&first_error, &[])
-                        .starts_with("该视频在您所在地区");
+                    && !super::yt_dlp::has_error_hint(&lower);
                 if should_retry_without_cookies {
                     return match self.run_json(url, false, false, config) {
                         Ok(info) => Ok(info),
@@ -452,25 +560,12 @@ pub fn header_cookie(headers: &std::collections::HashMap<String, String>) -> Str
         .unwrap_or_default()
 }
 
-/// 对应 `pack.py` 中清理换行并拆分认证 Cookie 的判定。
+/// 对应 `pack.py` 中解析认证 Cookie：4.7.3 起统一走 Netscape/Cookie 头解析，
+/// 仅在同时存在 LOGIN_INFO 与至少一个 SID 时写回，输出规范化的 Cookie 头。
 pub fn extract_auth_cookie(raw_cookie: &str) -> Option<String> {
-    let cleaned = raw_cookie
-        .lines()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string();
-    if cleaned.is_empty() {
-        return None;
-    }
-    let has_auth = cleaned.split(';').any(|pair| {
-        let Some((name, value)) = pair.trim().split_once('=') else {
-            return false;
-        };
-        AUTH_COOKIE_NAMES.contains(&name.trim()) && !value.trim().is_empty()
-    });
-    if has_auth {
-        Some(cleaned)
+    let cookies = parse_cookies(raw_cookie);
+    if has_auth_cookies(&cookies) {
+        Some(to_cookie_header(&cookies))
     } else {
         None
     }
@@ -1394,11 +1489,7 @@ where
                     build_subtitle_step(task, file_index, 10 + sub_index as i32, language);
                 if let Some(subtitle) = subtitle {
                     step.url = field_str(subtitle, "url").to_string();
-                    let cookie = config
-                        .user_cookie
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ");
+                    let cookie = to_cookie_header(&parse_cookies(&config.user_cookie));
                     if !cookie.is_empty() {
                         step.headers.insert("cookie".to_string(), cookie);
                     }
@@ -1837,15 +1928,24 @@ mod tests {
         assert_eq!(parsed.default_quality, 0);
 
         assert_eq!(
-            extract_auth_cookie("a=1; LOGIN_INFO=2 ; b=3").as_deref(),
-            Some("a=1; LOGIN_INFO=2 ; b=3")
+            extract_auth_cookie("a=1; LOGIN_INFO=2; SAPISID=3 ; b=4").as_deref(),
+            Some("a=1; LOGIN_INFO=2; SAPISID=3; b=4")
         );
         assert_eq!(
-            extract_auth_cookie("a=1;\nLOGIN_INFO=2").as_deref(),
-            Some("a=1; LOGIN_INFO=2")
+            extract_auth_cookie("a=1;\nLOGIN_INFO=2; SAPISID=3").as_deref(),
+            Some("a=1; LOGIN_INFO=2; SAPISID=3")
         );
         assert!(extract_auth_cookie("a=1; b=2").is_none());
-        assert!(extract_auth_cookie("SAPISID=; __Secure-1PAPISID=").is_none());
+        assert!(extract_auth_cookie("LOGIN_INFO=2; SAPISID=").is_none());
+
+        // Netcape 文件：仅接受 YouTube 域（含子域标记）、未过期、路径为 / 的行。
+        let netscape = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tabc\n.other.com\tTRUE\t/\tTRUE\t0\tSAPISID\tbad\n.www.youtube.com\tFALSE\t/\tTRUE\t0\tSAPISID\txyz\n";
+        let parsed = parse_cookies(netscape);
+        assert!(has_auth_cookies(&parsed));
+        assert_eq!(
+            to_cookie_header(&parsed),
+            "LOGIN_INFO=abc; SAPISID=xyz"
+        );
     }
 
     #[test]

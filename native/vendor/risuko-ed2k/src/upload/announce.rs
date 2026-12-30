@@ -7,10 +7,12 @@ use tokio::time::{interval_at, sleep, Duration, Instant};
 
 use super::session::Mode;
 use super::{Identity, Shared};
-use crate::kad::routing::is_public_ipv4;
+use crate::kad::is_public_ipv4;
 use crate::kad::KadService;
-use crate::protocol::{build_offer_files, OfferEntry};
-use crate::server::{ServerConnection, ServerEvent};
+use crate::protocol::{
+    build_offer_files, OfferEntry, ServerEvent, SRV_TCPFLG_COMPRESSION, SRV_TCPFLG_LARGEFILES,
+};
+use crate::server::{ServerConnection, SERVER_LOGIN_TIMEOUT};
 use crate::share::SharedFile;
 use crate::types::*;
 
@@ -35,7 +37,7 @@ pub(super) async fn run_server_announcer(shared: Arc<Shared>, kad_udp_port: Opti
     loop {
         let entry = {
             let servers = shared.servers.read();
-            (!servers.is_empty()).then(|| servers[next % servers.len()].clone())
+            (!servers.is_empty()).then(|| servers[next % servers.len()])
         };
         if !shared.registry.has_offerable() {
             tokio::select! {
@@ -45,6 +47,8 @@ pub(super) async fn run_server_announcer(shared: Arc<Shared>, kad_udp_port: Opti
                         return;
                     }
                 }
+                // a part being verified does not count as a change
+                _ = sleep(OFFER_INTERVAL), if !shared.registry.is_empty() => {}
             }
             continue;
         }
@@ -61,12 +65,10 @@ pub(super) async fn run_server_announcer(shared: Arc<Shared>, kad_udp_port: Opti
             continue;
         };
         next += 1;
-        if let Some(addr) = entry.to_socket_addr() {
-            if let Err(e) = announce_to(&shared, addr, kad_udp_port, &mut changes).await {
-                tracing::debug!("[ed2k] Upload announce on {} ended: {e}", entry.name);
-            }
-            shared.set_identity(Identity::default());
+        if let Err(e) = announce_to(&shared, entry.addr, kad_udp_port, &mut changes).await {
+            tracing::debug!("[ed2k] Upload announce on {} ended: {e}", entry.name);
         }
+        shared.set_identity(Identity::default());
         tokio::select! {
             _ = shared.shutdown.cancelled() => return,
             _ = sleep(RECONNECT_DELAY) => {}
@@ -80,36 +82,41 @@ async fn announce_to(
     kad_udp_port: Option<u16>,
     changes: &mut watch::Receiver<u64>,
 ) -> Result<(), String> {
-    let mut conn = ServerConnection::new_with_proxy(
+    let login = ServerConnection::login(
         addr,
         shared.user_hash,
         shared.port,
         kad_udp_port,
-        shared.proxy.clone(),
+        &shared.proxy,
     );
-    let (mut events, _tx) = tokio::select! {
+    let mut conn = tokio::select! {
         _ = shared.shutdown.cancelled() => return Ok(()),
-        result = conn.connect() => result?,
+        result = login => result?,
     };
     let mut offered: HashMap<[u8; 16], bool> = HashMap::new();
     let mut login: Option<(u32, u32)> = None;
     let mut callbacks = CallbackBudget::new(Instant::now());
     let mut offer_tick = interval_at(Instant::now() + OFFER_INTERVAL, OFFER_INTERVAL);
     let mut keepalive = interval_at(Instant::now() + KEEPALIVE_INTERVAL, KEEPALIVE_INTERVAL);
+    let login_deadline = sleep(SERVER_LOGIN_TIMEOUT);
+    tokio::pin!(login_deadline);
     loop {
         tokio::select! {
             _ = shared.shutdown.cancelled() => return Ok(()),
-            event = events.recv() => match event {
-                Some(ServerEvent::Connected { client_id, flags }) => {
+            _ = &mut login_deadline, if login.is_none() => {
+                return Err("Server login timed out".into());
+            }
+            event = conn.recv() => match event? {
+                ServerEvent::Connected { client_id, flags } => {
                     tracing::info!(
                         "[ed2k] Sharing via server {addr} with {} ID",
                         if is_high_id(client_id) { "a high" } else { "a low" }
                     );
                     login = Some((client_id, flags));
                     shared.set_identity(Identity { client_id, server: Some(addr) });
-                    offer(&conn, shared, &mut offered, client_id, flags).await?;
+                    offer(&mut conn, shared, &mut offered, client_id, flags).await?;
                 }
-                Some(ServerEvent::CallbackRequested(target)) => {
+                ServerEvent::CallbackRequested(target) => {
                     if login.is_some()
                         && shared.registry.has_offerable()
                         && callback_target_allowed(addr, target)
@@ -118,18 +125,16 @@ async fn announce_to(
                         let _ = shared.spawn_dial(target, Mode::Callback);
                     }
                 }
-                Some(ServerEvent::Disconnected(reason)) => {
-                    return Err(format!("disconnected: {}", reason.unwrap_or_default()));
-                }
-                None => return Err("server connection closed".into()),
-                Some(_) => {}
+                ServerEvent::Message(_)
+                | ServerEvent::Status { .. }
+                | ServerEvent::FoundSources { .. } => {}
             },
             changed = changes.changed() => {
                 if changed.is_err() || !shared.registry.has_offerable() {
                     return Ok(());
                 }
                 if let Some((client_id, flags)) = login {
-                    offer(&conn, shared, &mut offered, client_id, flags).await?;
+                    offer(&mut conn, shared, &mut offered, client_id, flags).await?;
                 }
             }
             _ = offer_tick.tick() => {
@@ -137,12 +142,12 @@ async fn announce_to(
                     return Ok(());
                 }
                 if let Some((client_id, flags)) = login {
-                    offer(&conn, shared, &mut offered, client_id, flags).await?;
+                    offer(&mut conn, shared, &mut offered, client_id, flags).await?;
                 }
             }
             _ = keepalive.tick() => {
                 if login.is_some() {
-                    conn.send(build_offer_files(&[])).await?;
+                    conn.send(&build_offer_files(&[])).await?;
                 }
             }
         }
@@ -213,7 +218,7 @@ fn pending_offers(
 }
 
 async fn offer(
-    conn: &ServerConnection,
+    conn: &mut ServerConnection,
     shared: &Shared,
     offered: &mut HashMap<[u8; 16], bool>,
     client_id: u32,
@@ -236,7 +241,7 @@ async fn offer(
             }
         })
         .collect();
-    conn.send(build_offer_files(&entries)).await?;
+    conn.send(&build_offer_files(&entries)).await?;
     for file in &files {
         offered.insert(file.hash(), file.is_complete());
     }
@@ -260,6 +265,7 @@ pub(super) async fn run_kad_publisher(shared: Arc<Shared>, kad: Arc<KadService>)
                         return;
                     }
                 }
+                _ = sleep(KAD_PUBLISH_TICK), if !shared.registry.is_empty() => {}
             }
             continue;
         }
@@ -273,10 +279,7 @@ pub(super) async fn run_kad_publisher(shared: Arc<Shared>, kad: Arc<KadService>)
         let now = Instant::now();
         let files = shared.registry.files();
         due.retain(|hash, _| files.iter().any(|file| file.hash() == *hash));
-        let Some(file) = files
-            .into_iter()
-            .find(|file| file.is_offerable() && due.get(&file.hash()).is_none_or(|at| *at <= now))
-        else {
+        let Some(file) = next_to_publish(files, &due, now) else {
             continue;
         };
         let cancel = shared.shutdown.child_token();
@@ -302,6 +305,17 @@ pub(super) async fn run_kad_publisher(shared: Arc<Shared>, kad: Arc<KadService>)
         };
         due.insert(file.hash(), Instant::now() + wait);
     }
+}
+
+fn next_to_publish(
+    files: Vec<Arc<SharedFile>>,
+    due: &HashMap<[u8; 16], Instant>,
+    now: Instant,
+) -> Option<Arc<SharedFile>> {
+    files
+        .into_iter()
+        .filter(|file| file.is_offerable() && due.get(&file.hash()).is_none_or(|at| *at <= now))
+        .min_by_key(|file| due.get(&file.hash()).copied())
 }
 
 #[cfg(test)]
@@ -373,9 +387,26 @@ mod tests {
     }
 
     #[test]
+    fn kad_publishing_takes_new_files_first_and_then_the_longest_overdue() {
+        let [old, older, new, waiting] = [1, 2, 3, 4].map(|hash| complete(hash, 10));
+        let now = Instant::now() + Duration::from_secs(100);
+        let due = HashMap::from([
+            (old.hash(), now - Duration::from_secs(1)),
+            (older.hash(), now - Duration::from_secs(50)),
+            (waiting.hash(), now + Duration::from_secs(1)),
+        ]);
+        let pick = |files: Vec<&Arc<SharedFile>>| {
+            next_to_publish(files.into_iter().cloned().collect(), &due, now).map(|f| f.hash())
+        };
+        assert_eq!(pick(vec![&old, &older, &new, &waiting]), Some(new.hash()));
+        assert_eq!(pick(vec![&old, &older, &waiting]), Some(older.hash()));
+        assert_eq!(pick(vec![&waiting]), None);
+    }
+
+    #[test]
     fn pending_offers_skip_published_and_unsupported_large_files() {
         let small = complete(1, 10);
-        let large = complete(2, OLD_MAX_FILE_SIZE + 1);
+        let large = complete(2, crate::types::OLD_MAX_FILE_SIZE + 1);
         let mut offered = HashMap::new();
         let files = vec![small.clone(), large.clone()];
         assert_eq!(pending_offers(files.clone(), &offered, 0).len(), 1);

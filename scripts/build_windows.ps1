@@ -77,13 +77,13 @@ try {
   Write-Warning 'yt-dlp 下载失败，视频功能需要用户自行安装 yt-dlp'
 }
 
-# aria2c：Motrix 2.7.2 引擎开箱即用，取上游 motrixapp/aria2 fork（1.37.0-motrix.29）
+# aria2c：Motrix 2.7.3 引擎开箱即用，取上游 motrixapp/aria2 fork（1.37.0-motrix.30）
 # 与上游 scripts/engine.lock.json 的 win32-x64 archiveSha256 对齐。
 try {
-  $aria2Zip = Join-Path $env:TEMP 'aria2c-1.37.0-motrix.29-win32-x64.zip'
-  $aria2Dir = Join-Path $env:TEMP 'aria2c-motrix-1.37.0-motrix.29'
-  $aria2Sha = '0cd309a886db7bd1193888ef77ba6be2864f9f346af27b1895345278483337e9'
-  Invoke-WebRequest -Uri 'https://github.com/motrixapp/aria2/releases/download/v1.37.0-motrix.29/aria2c-1.37.0-motrix.29-win32-x64.zip' -OutFile $aria2Zip
+  $aria2Zip = Join-Path $env:TEMP 'aria2c-1.37.0-motrix.30-win32-x64.zip'
+  $aria2Dir = Join-Path $env:TEMP 'aria2c-motrix-1.37.0-motrix.30'
+  $aria2Sha = '50c075d2c222e7d27bd3a6b48fcd8ac6cb057a1c3ddf51790c20858f33a0f5ab'
+  Invoke-WebRequest -Uri 'https://github.com/motrixapp/aria2/releases/download/v1.37.0-motrix.30/aria2c-1.37.0-motrix.30-win32-x64.zip' -OutFile $aria2Zip
   $actualSha = (Get-FileHash $aria2Zip -Algorithm SHA256).Hash.ToLower()
   if ($actualSha -ne $aria2Sha) { throw "aria2c 压缩包 SHA256 不匹配: $actualSha" }
   if (Test-Path $aria2Dir) { Remove-Item $aria2Dir -Recurse -Force }
@@ -91,7 +91,7 @@ try {
   $aria2Exe = Get-ChildItem $aria2Dir -Recurse -Filter 'aria2c.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($aria2Exe) {
     Copy-Item $aria2Exe.FullName (Join-Path $Out 'aria2c.exe') -Force
-    Write-Host 'aria2c: 已随包带上（Motrix fork 1.37.0-motrix.29）'
+    Write-Host 'aria2c: 已随包带上（Motrix fork 1.37.0-motrix.30）'
   } else {
     Write-Warning 'aria2c 压缩包已下载但未找到 aria2c.exe'
   }

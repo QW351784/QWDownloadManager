@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use risuko_bt::bencode::{encode_to_vec, Value};
-use risuko_bt::session::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
+use risuko_bt::core::metainfo::parse_torrent;
+use risuko_bt::session::{AddTorrentOptions, AddTorrentResponse, Session};
 use risuko_bt::TorrentIdOrHash;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -91,7 +92,7 @@ async fn add(
     opts: AddTorrentOptions,
 ) -> (usize, std::sync::Arc<risuko_bt::ManagedTorrent>) {
     match session
-        .add_torrent(AddTorrent::TorrentFileBytes(bytes.into()), Some(opts))
+        .add_from_meta(parse_torrent(&bytes).unwrap(), opts)
         .await
         .expect("add")
     {
@@ -127,7 +128,7 @@ async fn reconfiguring_the_p2p_route_keeps_the_tracker_pollers_running() {
 
     tokio::time::timeout(
         Duration::from_secs(20),
-        session.delete(TorrentIdOrHash::Id(id), false),
+        session.delete(TorrentIdOrHash::Id(id)),
     )
     .await
     .expect("delete did not finish")
@@ -190,12 +191,7 @@ async fn extra_trackers_do_not_replace_the_torrents_own_announce_url() {
     .await;
     let started = next_announce(&mut lines, "announce to the torrent's own tracker").await;
     assert!(started.contains("event=started"), "{started}");
-    let announced = handle
-        .metadata
-        .load()
-        .as_ref()
-        .map(|meta| meta.announce_list.clone())
-        .unwrap_or_default();
+    let announced = &handle.meta.announce_list;
     assert_eq!(announced.len(), 2, "{announced:?}");
     assert_eq!(announced[0], [url]);
     server.abort();
@@ -273,6 +269,86 @@ async fn resuming_does_not_wait_for_a_tracker_that_stopped_answering() {
     tokio::time::timeout(Duration::from_secs(20), session.shutdown())
         .await
         .expect("shutdown did not finish");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_does_not_wait_for_a_tracker_but_adding_it_again_does() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = Session::new_with_opts(PathBuf::from(tmp.path()), quiet_session_opts())
+        .await
+        .unwrap();
+    let (url, mut lines, server) = fake_tracker(|served| {
+        if served == 1 {
+            Reply::Hang
+        } else {
+            Reply::Answer
+        }
+    })
+    .await;
+    let bytes = torrent_with_announce("remove-ignores-hung-tracker", &url, None);
+    let (id, _handle) = add(&session, bytes.clone(), AddTorrentOptions::default()).await;
+    let started = next_announce(&mut lines, "started announce").await;
+    assert!(started.contains("event=started"), "{started}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        session.delete(TorrentIdOrHash::Id(id)),
+    )
+    .await
+    .expect("remove waited for the unresponsive tracker")
+    .expect("delete");
+    let stopped = next_announce(&mut lines, "stopped announce").await;
+    assert!(stopped.contains("event=stopped"), "{stopped}");
+
+    let _again = add(&session, bytes, AddTorrentOptions::default()).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), lines.recv())
+            .await
+            .is_err(),
+        "announced while the removed torrent was still saying goodbye"
+    );
+    let restarted = next_announce(&mut lines, "announce after re-adding").await;
+    assert!(restarted.contains("event=started"), "{restarted}");
+    server.abort();
+    session.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_waits_for_the_stop_announce_of_a_removed_torrent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = Session::new_with_opts(PathBuf::from(tmp.path()), quiet_session_opts())
+        .await
+        .unwrap();
+    let (url, mut lines, server) = fake_tracker(|served| {
+        if served == 0 {
+            Reply::Answer
+        } else {
+            Reply::Hang
+        }
+    })
+    .await;
+    let (id, _handle) = add(
+        &session,
+        torrent_with_announce("shutdown-waits-for-removed", &url, None),
+        AddTorrentOptions::default(),
+    )
+    .await;
+    let started = next_announce(&mut lines, "started announce").await;
+    assert!(started.contains("event=started"), "{started}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    session
+        .delete(TorrentIdOrHash::Id(id))
+        .await
+        .expect("delete");
+
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), session.shutdown())
+            .await
+            .is_err(),
+        "shutdown gave up on the stop announce"
+    );
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

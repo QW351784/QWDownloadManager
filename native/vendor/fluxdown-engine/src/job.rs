@@ -10,6 +10,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::SendError;
+#[cfg(feature = "bt")]
+use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
 
 /// 进度帧来自哪里。
@@ -49,6 +51,24 @@ impl ProgressSender {
     pub async fn send(&self, mut frame: ProgressUpdate) -> Result<(), SendError<()>> {
         frame.source = self.source;
         self.tx.send(frame).await.map_err(|_| SendError(()))
+    }
+
+    /// 尽力发送一帧：通道已满或接收方已退出时丢弃，不等待。
+    ///
+    /// # Errors
+    /// 该帧未送出。
+    #[cfg(feature = "bt")]
+    pub(crate) fn try_send(&self, mut frame: ProgressUpdate) -> Result<(), TrySendError<()>> {
+        frame.source = self.source;
+        self.tx.try_send(frame).map_err(|error| match error {
+            TrySendError::Full(_) => TrySendError::Full(()),
+            TrySendError::Closed(_) => TrySendError::Closed(()),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn channel(&self) -> &mpsc::Sender<ProgressUpdate> {
+        &self.tx
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -261,6 +281,9 @@ pub struct DownloadParams {
     /// [`crate::multi_nic::MultiNicInput`]）。`None` = 功能关闭，多段路径零
     /// 行为变化。
     pub multi_nic: Option<std::sync::Arc<crate::multi_nic::MultiNicInput>>,
+    /// 对端数据源（见 [`crate::peer_source`]）。`None` = 宿主未装配，或任务的出口、
+    /// 来源不适合使用对端；只有多段 HTTP 下载读取它。
+    pub peer_source: Option<std::sync::Arc<dyn crate::peer_source::PeerSource>>,
     /// 无人值守任务（`tasks.unattended`，RSS/免打扰接管创建）：HLS/DASH
     /// 画质选择跳过 `HostSelection` 弹窗，直接取最高码率（与超时默认值
     /// 一致）。仅 HLS/DASH 路径读取；BT 文件选择在创建时已落库，不经此。

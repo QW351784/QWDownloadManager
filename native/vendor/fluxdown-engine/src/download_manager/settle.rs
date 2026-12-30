@@ -115,6 +115,10 @@ impl DownloadManager {
                     .await;
                 candidate.respond(committed);
             }
+            #[cfg(feature = "bt")]
+            TaskDonePhase::BtRuleDecision(decision) => {
+                self.commit_bt_rule(task_id, generation, &decision).await;
+            }
             TaskDonePhase::RetryCommit => self.retry_commit(task_id, generation).await,
             TaskDonePhase::Finished(outcome) => self.settle(task_id, generation, outcome).await,
         }
@@ -144,7 +148,15 @@ impl DownloadManager {
             _ => None,
         };
         if current {
-            self.limits.release_task(task_id);
+            self.release_limiter(task_id);
+            #[cfg(feature = "bt")]
+            if self
+                .bt_selection_ready
+                .get(task_id)
+                .is_some_and(|(owner, _)| *owner == generation)
+            {
+                self.bt_selection_ready.remove(task_id);
+            }
             if let Some(run) = &stopping {
                 self.commit_stopped(task_id, run, outcome).await;
             } else {
@@ -518,7 +530,16 @@ impl DownloadManager {
 
     /// 终态已落库：发布终态帧，再开始清理。
     async fn publish_outcome(&mut self, task_id: &str, generation: u64, outcome: WorkerOutcome) {
-        let (frame, after_commit) = outcome.into_frame(&self.db, task_id).await;
+        let (frame, mut after_commit) = outcome.into_frame(&self.db, task_id).await;
+        // 录制的交付核对要求成品身份原样：来源标记、插件 onDone 都在本函数返回后启动，
+        // 必须等它做完，不能放到后台。
+        if after_commit
+            .as_ref()
+            .is_some_and(AfterCommit::runs_before_notify)
+            && let Some(cleanup) = after_commit.take()
+        {
+            cleanup.run().await;
+        }
         if let Some(mut frame) = frame {
             // 回执排队期间做种可能已被限制停下：以库为准。
             if frame.seeding_status != 0
@@ -777,7 +798,7 @@ impl DownloadManager {
     }
 
     /// 状态 3 之后的清理在后台做；同一任务重新起跑、归档或搬移前会等它结束。
-    fn spawn_after_commit(&mut self, task_id: &str, mut cleanup: AfterCommit) {
+    pub(super) fn spawn_after_commit(&mut self, task_id: &str, mut cleanup: AfterCommit) {
         // 自动哈希、插件与改名紧接着就会访问成品，不能等后台清理才放开。
         cleanup.release_outputs();
         self.after_commits.retain(|_, done| !done.is_cancelled());
@@ -975,6 +996,14 @@ impl DownloadManager {
                 .await;
         }
 
+        if task.status == 3
+            && !adopted
+            && let Some(source) = &self.peer_source
+        {
+            let path = std::path::Path::new(&task.save_dir).join(&task.file_name);
+            source.finished(task_id, &path);
+        }
+
         // Webhook 语义生命周期事件——与插件通知平面同点位。`task.failed`
         // 只在自动重试**彻底放弃**后发出（重试期间保持静默），否则一次
         // 网络抖动会给用户连发四条失败通知。
@@ -999,7 +1028,7 @@ impl DownloadManager {
     /// Auto 代理：传输失败归因到具体路径，并尝试一次备用链路。返回是否已排程。
     async fn schedule_route_failover(&mut self, task: &TaskInfo) -> bool {
         let task_id = task.task_id.as_str();
-        let manual_resume = requires_manual_resume(&task.error_message);
+        let manual_resume = task.record_flv || requires_manual_resume(&task.error_message);
         if task.status == 4
                 && !manual_resume
                 && task.request_method.is_empty()
@@ -1106,6 +1135,7 @@ impl DownloadManager {
         // 通用自动重试只在备用链路没有接管本轮时参与。备用链路始终有
         // 一次机会，即使用户把 max_auto_retries 设为 0 或配额已耗尽。
         if task.status != 4
+            || task.record_flv
             || !task.request_method.is_empty()
             || !is_retriable_error(&task.error_message)
         {
@@ -1130,6 +1160,7 @@ impl DownloadManager {
         let task_id = task.task_id.as_str();
         // Completed transactions must not retain request bodies that may carry credentials.
         self.replayable_requests.remove(task_id);
+        self.hls_sessions.remove(task_id);
         self.retry.forget(task_id);
         self.report_retry_pending();
         // 来源标记：插件 onDone 可能移动/改写文件，须在通知前打上。后台执行，
@@ -1167,7 +1198,7 @@ impl DownloadManager {
     ) -> bool {
         let task_id = task.task_id.clone();
         let task_id = task_id.as_str();
-        let manual_resume = requires_manual_resume(&task.error_message);
+        let manual_resume = task.record_flv || requires_manual_resume(&task.error_message);
         let mut terminal_failure =
             task.status == 4 && task.error_message != CANCELLED_ERROR_MESSAGE;
         if let Some(pm) = &self.plugin_manager {

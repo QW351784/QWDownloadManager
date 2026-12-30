@@ -123,12 +123,26 @@ impl Drop for ActiveGuard {
 
 struct Cell {
     inner: Mutex<HttpSubworker>,
+    /// 串行化“检查归属 + 写入 + 推进 received_bytes”，与接管/并入操作互斥。
+    io: Mutex<()>,
+    runtime: Mutex<CellRuntime>,
+}
+
+#[derive(Default)]
+struct CellRuntime {
+    /// 当前负责该分片的 worker token；0 表示没有活跃任务。
+    owner: u64,
+    speed: f64,
+    last_sample_bytes: i64,
+    stalled_seconds: i64,
 }
 
 impl Cell {
     fn new(subworker: HttpSubworker) -> Self {
         Self {
             inner: Mutex::new(subworker),
+            io: Mutex::new(()),
+            runtime: Mutex::new(CellRuntime::default()),
         }
     }
 
@@ -143,6 +157,81 @@ impl Cell {
     fn received(&self) -> i64 {
         self.inner.lock().unwrap().received_bytes
     }
+
+    fn remaining(&self) -> i64 {
+        self.inner.lock().unwrap().remaining()
+    }
+
+    fn is_owned_by(&self, token: u64) -> bool {
+        self.runtime.lock().unwrap().owner == token
+    }
+
+    fn is_active(&self) -> bool {
+        self.runtime.lock().unwrap().owner != 0
+    }
+
+    fn claim(&self, token: u64) {
+        let _io = self.io.lock().unwrap();
+        self.runtime.lock().unwrap().owner = token;
+    }
+
+    /// 接管：在 IO 锁内把归属切到新 worker，旧 worker 无法再提交写入。
+    fn take_over(&self, token: u64) -> bool {
+        let _io = self.io.lock().unwrap();
+        let mut runtime = self.runtime.lock().unwrap();
+        if runtime.owner == 0 || runtime.owner == token {
+            return false;
+        }
+        runtime.owner = token;
+        runtime.speed = 0.0;
+        runtime.stalled_seconds = 0;
+        runtime.last_sample_bytes = self.inner.lock().unwrap().received_bytes;
+        true
+    }
+
+    fn clear_owner(&self, token: u64) {
+        let _io = self.io.lock().unwrap();
+        let mut runtime = self.runtime.lock().unwrap();
+        if runtime.owner == token {
+            runtime.owner = 0;
+        }
+    }
+
+    /// 左侧并入/移除右侧分片时取消其挂起任务。
+    fn cancel(&self) {
+        let _io = self.io.lock().unwrap();
+        self.runtime.lock().unwrap().owner = 0;
+    }
+
+    fn speed(&self) -> f64 {
+        self.runtime.lock().unwrap().speed
+    }
+
+    fn stalled_seconds(&self) -> i64 {
+        self.runtime.lock().unwrap().stalled_seconds
+    }
+
+    fn update_sample(&self, received: i64, remaining: i64, limited: bool) {
+        let mut runtime = self.runtime.lock().unwrap();
+        let delta = received - runtime.last_sample_bytes;
+        runtime.last_sample_bytes = received;
+        runtime.speed = if runtime.speed == 0.0 {
+            delta as f64
+        } else {
+            (runtime.speed + delta as f64) / 2.0
+        };
+        runtime.stalled_seconds = if limited || delta > 0 || remaining == 0 {
+            0
+        } else {
+            runtime.stalled_seconds + 1
+        };
+    }
+}
+
+static NEXT_WORKER_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_worker_token() -> u64 {
+    NEXT_WORKER_TOKEN.fetch_add(1, Ordering::SeqCst)
 }
 
 enum Failure {
@@ -224,6 +313,15 @@ impl Ctx {
             .sum()
     }
 
+    fn active_workers(&self) -> usize {
+        self.subs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|cell| cell.is_active())
+            .count()
+    }
+
     fn contains(&self, cell: &Arc<Cell>) -> bool {
         self.subs
             .lock()
@@ -240,6 +338,30 @@ impl Ctx {
             Some(right.clone())
         } else {
             None
+        }
+    }
+
+    /// 上游 `_mergeRight`：右侧分片尚未收到任何数据时顺流并入，并立即取消
+    /// 其挂起任务；循环直到覆盖到 `until` 或右侧已有进度。
+    fn merge_right(&self, cell: &Arc<Cell>, until: i64) {
+        loop {
+            if cell.inner.lock().unwrap().end >= until {
+                break;
+            }
+            let mut list = self.subs.lock().unwrap();
+            let Some(index) = list.iter().position(|item| Arc::ptr_eq(item, cell)) else {
+                break;
+            };
+            let Some(right) = list.get(index + 1).cloned() else {
+                break;
+            };
+            if right.received() != 0 {
+                break;
+            }
+            list.remove(index + 1);
+            let right_end = right.snapshot().end;
+            right.cancel();
+            cell.inner.lock().unwrap().end = right_end;
         }
     }
 
@@ -506,7 +628,7 @@ fn run_stream(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
 }
 
 /// 分支 3：Range 已知长度（含首次 200 响应确认长度并拆分）。
-fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
+fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>, token: u64) -> Result<(), Failure> {
     let mut bad_range = 0i32;
     loop {
         if ctx.abort.load(Ordering::SeqCst) {
@@ -515,28 +637,11 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
         if (ctx.hooks.cancelled)() || ctx.finishing.load(Ordering::SeqCst) {
             return Err(Failure::Cancelled);
         }
-        if !ctx.contains(cell) {
+        if !ctx.contains(cell) || !cell.is_owned_by(token) {
             return Ok(());
         }
-        // 左侧分片已追平末尾：并入右侧还没收到数据的分片。
-        loop {
-            let needs_merge = {
-                let inner = cell.inner.lock().unwrap();
-                inner.end < inner.position()
-            };
-            if !needs_merge {
-                break;
-            }
-            let Some(right) = ctx.empty_right_of(cell) else {
-                break;
-            };
-            let right_end = right.snapshot().end;
-            {
-                let mut inner = cell.inner.lock().unwrap();
-                inner.end = right_end;
-            }
-            ctx.remove(&right);
-        }
+        // 左侧分片已追平末尾：并入右侧还没收到数据的分片（并取消其任务）。
+        ctx.merge_right(cell, cell.position());
         if cell.position() > cell.inner.lock().unwrap().end {
             return Ok(());
         }
@@ -556,11 +661,14 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
             );
         }
 
-        let mut response = match ctx.request(&headers) {
+        let response = match ctx.request(&headers) {
             Ok(response) => response,
             Err(error) => {
                 if (ctx.hooks.cancelled)() {
                     return Err(Failure::Cancelled);
+                }
+                if !ctx.contains(cell) || !cell.is_owned_by(token) {
+                    return Ok(());
                 }
                 if cell.received() == 0 && !sole {
                     // 服务器限流时仅拒绝新连接，留待左侧分片并入。
@@ -571,7 +679,8 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
                 continue;
             }
         };
-        if !ctx.contains(cell) {
+        // 请求在途时可能已被左侧并入或接管，先于状态码检查直接丢弃响应。
+        if !ctx.contains(cell) || !cell.is_owned_by(token) {
             return Ok(());
         }
         let status = show_status(&response);
@@ -615,18 +724,14 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
             if status == 206 && confirmed {
                 ctx.range_confirmed.store(true, Ordering::SeqCst);
             } else if status == 200 || status == 206 {
-                let first_self = !ctx.contains(cell)
-                    || ctx
-                        .subs
-                        .lock()
-                        .unwrap()
-                        .first()
-                        .map(|item| Arc::ptr_eq(item, cell))
-                        .unwrap_or(false);
+                let first_self = {
+                    let list = ctx.subs.lock().unwrap();
+                    list.len() == 1 && Arc::ptr_eq(&list[0], cell)
+                };
                 let any_received = ctx.received() > 0;
                 if cell.received() == 0 && !first_self {
-                    thread::sleep(RETRY_DELAY);
-                    continue;
+                    // 未收到数据的非首分片留待左侧并入。
+                    return Ok(());
                 }
                 if ctx.range_confirmed.load(Ordering::SeqCst)
                     || ctx.offset > 0
@@ -663,27 +768,17 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
             match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if !ctx.contains(cell) {
+                    if !ctx.contains(cell) || !cell.is_owned_by(token) {
                         return Ok(());
                     }
                     // 数据块可能跨过当前末尾，先把右侧空分片并进来。
-                    loop {
-                        let (pos, ends) = {
-                            let inner = cell.inner.lock().unwrap();
-                            (inner.position(), inner.end)
-                        };
-                        if ends >= pos + n as i64 {
-                            break;
-                        }
-                        let Some(right) = ctx.empty_right_of(cell) else {
-                            break;
-                        };
-                        let right_end = right.snapshot().end;
-                        {
-                            let mut inner = cell.inner.lock().unwrap();
-                            inner.end = right_end;
-                        }
-                        ctx.remove(&right);
+                    let target = cell.position() + n as i64;
+                    ctx.merge_right(cell, target);
+                    // 落盘与 receivedBytes 推进必须在 Cell.io 锁内完成，
+                    // 确保被接管/并入的旧 worker 不能再提交进度。
+                    let _io = cell.io.lock().unwrap();
+                    if !cell.is_owned_by(token) {
+                        return Ok(());
                     }
                     let (pos, ends) = {
                         let inner = cell.inner.lock().unwrap();
@@ -699,21 +794,18 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
                         break;
                     }
                     let take = (n as i64).min(remaining) as usize;
-                    let write_at = pos;
-                    if let Err(error) = ctx.writer.write(write_at, &buffer[..take]) {
+                    if let Err(error) = ctx.writer.write(pos, &buffer[..take]) {
                         return Err(if is_fatal_io(&error) {
                             Failure::Task(TaskError::new("磁盘空间不足"))
                         } else {
                             Failure::Io(error)
                         });
                     }
-                    if !ctx.contains(cell) {
-                        return Ok(());
-                    }
                     {
                         let mut inner = cell.inner.lock().unwrap();
                         inner.received_bytes += take as i64;
                     }
+                    drop(_io);
                     (ctx.hooks.report_speed)(take as u64);
                     (ctx.hooks.wait_speed_limit)();
                     let done = {
@@ -739,6 +831,10 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
             ctx.writer.truncate(position).map_err(Failure::Io)?;
             return Ok(());
         }
+        let _io = cell.io.lock().unwrap();
+        if !cell.is_owned_by(token) {
+            return Ok(());
+        }
         let done = {
             let mut inner = cell.inner.lock().unwrap();
             if inner.position() > inner.end {
@@ -748,8 +844,9 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
                 false
             }
         };
+        drop(_io);
         if done {
-            reassign(ctx);
+            // 外层 worker 循环会调用 `_reassignSubworker` 接着下新分片/接管 victim。
             return Ok(());
         }
         // 响应提前收尾但分片还没下完：继续外层重试。
@@ -762,29 +859,90 @@ fn run_subworker(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
     } else if !ctx.can_range.load(Ordering::SeqCst) {
         run_stream(ctx, cell)
     } else {
-        run_range(ctx, cell)
+        // 上游 `_runSubworker` 的 Range 分支：一个 worker 完成当前分片后
+        // 先拆最慢分片或接管停滞 victim，再继续下载下一个分片。
+        let token = next_worker_token();
+        let mut current = Some(cell.clone());
+        let mut caller_speed = 0.0f64;
+        while let Some(cell) = current {
+            if !ctx.contains(&cell) {
+                break;
+            }
+            cell.claim(token);
+            let initial = cell.received();
+            let result = run_range(ctx, &cell, token);
+            let still_owned = cell.is_owned_by(token);
+            if still_owned {
+                cell.clear_owner(token);
+            }
+            if !still_owned {
+                // 被并入或原 worker 已失去分片归属：本 worker 静默退出。
+                return Ok(());
+            }
+            result?;
+            if !ctx.contains(&cell) {
+                break;
+            }
+            if cell.received() > initial {
+                let speed = cell.speed();
+                let delta = (cell.received() - initial) as f64;
+                caller_speed = if speed > 0.0 {
+                    speed
+                } else {
+                    caller_speed.max(delta)
+                };
+            }
+            current = reassign_subworker(ctx, token, caller_speed);
+        }
+        Ok(())
     }
 }
 
 /// `_splitSlowest`
 fn split_slowest(ctx: &Arc<Ctx>, count: usize) -> Vec<Arc<Cell>> {
+    split_slowest_with_min(ctx, count, 2)
+}
+
+/// 上游 4.7.3 `_splitSlowest(count, minSize)`：只从剩余量不少于 minSize 的
+/// 分片里挑最慢者（停滞优先，其次剩余/速度，最后剩余量）。
+fn split_slowest_with_min(ctx: &Arc<Ctx>, count: usize, min_size: i64) -> Vec<Arc<Cell>> {
     let mut list = ctx.subs.lock().unwrap();
-    let slowest_index = match list
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, cell)| {
-            let inner = cell.inner.lock().unwrap();
-            (inner.end - inner.position() + 1).max(0)
-        })
-        .map(|(index, _)| index)
-    {
-        Some(index) => index,
-        None => return Vec::new(),
+    let mut slowest_index: Option<usize> = None;
+    let mut slowest_key: (bool, f64, i64) = (false, 0.0, 0);
+    for (index, cell) in list.iter().enumerate() {
+        let inner = cell.inner.lock().unwrap();
+        let remaining = inner.remaining();
+        // 未知长度单流用 `i64::MAX` 表示无上限；上游该分片 end=0、remaining=0，
+        // 不参与拆片。
+        if inner.end == i64::MAX || remaining < min_size {
+            continue;
+        }
+        drop(inner);
+        let speed = cell.speed();
+        let key = (
+            cell.stalled_seconds() >= 2,
+            if speed > 0.0 {
+                remaining as f64 / speed
+            } else {
+                0.0
+            },
+            remaining,
+        );
+        let better = slowest_index.is_none()
+            || key.0 > slowest_key.0
+            || (key.0 == slowest_key.0
+                && (key.1.total_cmp(&slowest_key.1) == std::cmp::Ordering::Greater
+                    || (key.1.total_cmp(&slowest_key.1) == std::cmp::Ordering::Equal
+                        && key.2 > slowest_key.2)));
+        if better {
+            slowest_index = Some(index);
+            slowest_key = key;
+        }
+    }
+    let Some(slowest_index) = slowest_index else {
+        return Vec::new();
     };
-    let remaining = {
-        let inner = list[slowest_index].inner.lock().unwrap();
-        (inner.end - inner.position() + 1).max(0)
-    };
+    let remaining = list[slowest_index].remaining();
     let count = (count as i64).min(remaining).max(0) as usize;
     if count < 2 {
         return Vec::new();
@@ -823,26 +981,68 @@ fn split_slowest(ctx: &Arc<Ctx>, count: usize) -> Vec<Arc<Cell>> {
     created
 }
 
-/// `_reassignSubworker`
-fn reassign(ctx: &Arc<Ctx>) {
+/// 上游 4.7.3 `_reassignSubworker`：分片剩余足够大时先拆最慢分片并把新分片
+/// 交给当前 worker 接着下；否则在未限速时从停滞/过慢分片中挑选 victim 接管。
+fn reassign_subworker(
+    ctx: &Arc<Ctx>,
+    token: u64,
+    caller_speed: f64,
+) -> Option<Arc<Cell>> {
     if ctx.file_size.load(Ordering::SeqCst) <= 0 {
-        return;
+        return None;
     }
-    let slowest_remaining = {
+    let min_size = ctx.max_reassign_size_kb * 1024;
+    let split = split_slowest_with_min(ctx, 2, min_size);
+    if let Some(cell) = split.into_iter().next() {
+        return Some(cell);
+    }
+    // 上游 `cfg.isSpeedLimitEnabled`：限速时速度不能代表链路能力，不接管。
+    if crate::engines::ghost::current_general_config().speed_limit_enabled || caller_speed <= 0.0 {
+        return None;
+    }
+    const STALL_TAKEOVER_SECONDS: i64 = 5;
+    let mut candidates: Vec<Arc<Cell>> = Vec::new();
+    {
         let list = ctx.subs.lock().unwrap();
-        list.iter()
-            .map(|cell| {
-                let inner = cell.inner.lock().unwrap();
-                (inner.end - inner.position() + 1).max(0)
-            })
-            .max()
-            .unwrap_or(0)
-    };
-    if slowest_remaining < ctx.max_reassign_size_kb * 1024 {
-        return;
+        for cell in list.iter() {
+            let remaining = cell.remaining();
+            if remaining <= 0 || !cell.is_active() {
+                continue;
+            }
+            let stalled = cell.stalled_seconds();
+            let speed = cell.speed();
+            if stalled >= STALL_TAKEOVER_SECONDS
+                || (speed > 0.0
+                    && (remaining as f64 / speed) >= STALL_TAKEOVER_SECONDS as f64
+                    && caller_speed >= speed * 4.0)
+            {
+                candidates.push(cell.clone());
+            }
+        }
     }
-    for cell in split_slowest(ctx, 2) {
-        ctx.spawn(cell);
+    // 上游 max key=(stalledSeconds, remaining / max(speed, 1.0))，并列取先者。
+    let mut victim: Option<(Arc<Cell>, i64, f64)> = None;
+    for cell in candidates {
+        let remaining = cell.remaining() as f64;
+        let stalled = cell.stalled_seconds();
+        let score = remaining / cell.speed().max(1.0);
+        let better = match &victim {
+            None => true,
+            Some((_, best_stalled, best_score)) => {
+                stalled > *best_stalled
+                    || (stalled == *best_stalled
+                        && score.total_cmp(best_score) == std::cmp::Ordering::Greater)
+            }
+        };
+        if better {
+            victim = Some((cell, stalled, score));
+        }
+    }
+    let (cell, _, _) = victim?;
+    if cell.take_over(token) {
+        Some(cell)
+    } else {
+        None
     }
 }
 
@@ -878,30 +1078,40 @@ fn auto_speed_up(ctx: &Arc<Ctx>) {
     let mut start = ctx.accel_start.lock().unwrap();
     match *start {
         None => {
-            let workers = ctx.subs.lock().unwrap().len();
+            let workers = ctx.active_workers();
+            if workers == 0 {
+                return;
+            }
             ctx.accel_workers.store(workers, Ordering::SeqCst);
-            ctx.accel_speed.store(avg as u64, Ordering::SeqCst);
+            ctx.accel_speed.store(avg.round() as u64, Ordering::SeqCst);
             *start = Some(Instant::now());
             drop(start);
+            let min_size = ctx.max_reassign_size_kb * 1024;
             for _ in 0..4 {
-                reassign(ctx);
+                if let Some(new_cell) = split_slowest_with_min(ctx, 2, min_size).into_iter().next()
+                {
+                    ctx.spawn(new_cell);
+                }
             }
         }
         Some(at) => {
             if at.elapsed() <= Duration::from_secs(5) {
                 return;
             }
-            let initial_workers = ctx.accel_workers.load(Ordering::SeqCst).max(1) as f64;
-            let current_workers = ctx.subs.lock().unwrap().len() as f64;
+            let initial_workers = ctx.accel_workers.load(Ordering::SeqCst) as f64;
+            if initial_workers <= 0.0 {
+                *start = None;
+                return;
+            }
+            let current_workers = ctx.active_workers() as f64;
             let initial_speed = ctx.accel_speed.load(Ordering::SeqCst).max(1) as f64;
             let worker_ratio = (current_workers - initial_workers) / initial_workers;
             let speed_ratio = (avg - initial_speed) / initial_speed;
             if worker_ratio <= 0.0 || speed_ratio < 0.8 * worker_ratio {
                 ctx.accelerated.store(true, Ordering::SeqCst);
-                *start = None;
-            } else {
-                *start = None;
             }
+            // 加速有效或无效都重置检查点，下一轮重新评估（与上游一致）。
+            *start = None;
         }
     }
 }
@@ -917,6 +1127,11 @@ fn start_supervise(ctx: Arc<Ctx>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
                 .write(true)
                 .open(&ctx.record_path)
                 .ok();
+            // 上游 `_supervise` 开始前把 lastSampleBytes 对齐到当前进度。
+            for cell in ctx.subs.lock().unwrap().iter() {
+                let received = cell.received();
+                cell.runtime.lock().unwrap().last_sample_bytes = received;
+            }
             loop {
                 if stop.load(Ordering::SeqCst) || ctx.finishing.load(Ordering::SeqCst) {
                     break;
@@ -936,6 +1151,17 @@ fn start_supervise(ctx: Arc<Ctx>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
                         let _ = file.set_len(bytes.len() as u64);
                         let _ = file.flush();
                     }
+                }
+                // 上游逐分片采样：speed 为滑动平均，停滞秒数仅在不限速、
+                // 本秒无进展且分片未完成时累计。
+                let limited = crate::engines::ghost::current_general_config().speed_limit_enabled;
+                let cells = ctx.subs.lock().unwrap().clone();
+                for cell in cells {
+                    let (received, remaining) = {
+                        let inner = cell.inner.lock().unwrap();
+                        (inner.received_bytes, inner.remaining())
+                    };
+                    cell.update_sample(received, remaining, limited);
                 }
                 let received = ctx.received().max(0) as u64;
                 let last = ctx.last_total.swap(received, Ordering::SeqCst);
@@ -1056,9 +1282,19 @@ impl HttpTaskStep {
                 record_path: self.record_path(),
             });
 
+            // 上游 run()：续传时按 subworkerCount 把剩余最大的分片再拆分，
+            // 让并发数尽快回到配置值；新分片与已有分片一起启动。
+            if is_resuming {
+                let existing = ctx.subs.lock().unwrap().len() as i64;
+                let count = self.subworker_count as i64 - existing + 1;
+                if count >= 2 {
+                    split_slowest(&ctx, count as usize);
+                }
+            }
             let stop = Arc::new(AtomicBool::new(false));
             let supervisor = start_supervise(ctx.clone(), stop.clone());
-            for cell in cells {
+            let to_spawn = ctx.subs.lock().unwrap().clone();
+            for cell in to_spawn {
                 ctx.spawn(cell);
             }
             while ctx.active.load(Ordering::SeqCst) > 0 {

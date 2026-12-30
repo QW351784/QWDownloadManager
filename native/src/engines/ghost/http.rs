@@ -104,7 +104,12 @@ impl HttpSubworker {
     }
 
     pub fn remaining(&self) -> i64 {
-        (self.end - self.position() + 1).max(0)
+        // 未知长度流在运行期用 `i64::MAX` 作哨兵（上游 Python 为任意精度整数），
+        // 这里饱和运算避免 `end - position + 1` 溢出。
+        self.end
+            .saturating_sub(self.position())
+            .saturating_add(1)
+            .max(0)
     }
 }
 

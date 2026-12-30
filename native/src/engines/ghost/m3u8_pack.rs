@@ -69,6 +69,65 @@ fn url_lower_path(url: &str) -> String {
     clean.to_lowercase()
 }
 
+/// 上游 4.7.3 `toUrlWithQuery`：同源 manifest 的 variant URL 若鉴权失败，
+/// 把 manifest URL 中 variant 缺少的 query 参数补过去（不覆盖已有键）。
+pub fn to_url_with_query(target_url: &str, source_url: &str) -> String {
+    let Ok(source) = Url::parse(source_url) else {
+        return target_url.to_string();
+    };
+    if source.query().unwrap_or("").is_empty() {
+        return target_url.to_string();
+    }
+    let Ok(mut target) = Url::parse(target_url) else {
+        return target_url.to_string();
+    };
+    fn origin(url: &Url) -> (String, String, Option<u16>) {
+        let scheme = url.scheme().to_lowercase();
+        let port = url.port().or_else(|| match scheme.as_str() {
+            "http" => Some(80),
+            "https" => Some(443),
+            _ => None,
+        });
+        (
+            scheme,
+            url.host_str().unwrap_or("").to_lowercase(),
+            port,
+        )
+    }
+    if origin(&source) != origin(&target) {
+        return target_url.to_string();
+    }
+    let source_query = source.query().unwrap_or("");
+    if target.query().unwrap_or("").is_empty() {
+        target.set_query(Some(source_query));
+        return target.to_string();
+    }
+    let existing_keys: std::collections::HashSet<String> = target
+        .query_pairs()
+        .map(|(key, _)| key.into_owned())
+        .collect();
+    let extra: Vec<&str> = source_query
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .filter(|part| {
+            let key = url::form_urlencoded::parse(part.as_bytes())
+                .next()
+                .map(|(key, _)| key.into_owned());
+            key.map(|key| !existing_keys.contains(&key)).unwrap_or(false)
+        })
+        .collect();
+    if extra.is_empty() {
+        return target_url.to_string();
+    }
+    let query = format!(
+        "{}&{}",
+        target.query().unwrap_or(""),
+        extra.join("&")
+    );
+    target.set_query(Some(&query));
+    target.to_string()
+}
+
 /// 对应 `M3U8Parser.match(options)`。
 pub fn match_options(options: &TaskOptions, is_probed: bool) -> bool {
     let url = options.url.trim();
@@ -82,6 +141,17 @@ pub fn match_options(options: &TaskOptions, is_probed: bool) -> bool {
         || lowered.contains(".ismc")
     {
         return true;
+    }
+    // 上游 4.7.3：ResourceTaskOptions.name 的后缀属于清单后缀时直接命中，
+    // 不再要求先完成 probe。
+    if let Some(file) = options.file.as_ref() {
+        let suffix = Path::new(&file.name)
+            .extension()
+            .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
+            .unwrap_or_default();
+        if MANIFEST_SUFFIXES.contains(&suffix.as_str()) {
+            return true;
+        }
     }
     let Some(file) = options.file.as_ref() else {
         return false;
@@ -273,6 +343,7 @@ pub fn parse_options(
     let local_path = local_manifest_path(&original_url);
     let mut response_headers: HashMap<String, String> = HashMap::new();
     let mut manifest_url = original_url.clone();
+    let mut needs_url_params = false;
     let manifest: Manifest;
     let inline_task: Option<M3U8Task>;
 
@@ -313,9 +384,22 @@ pub fn parse_options(
             if variant.to_lowercase().starts_with("http://")
                 || variant.to_lowercase().starts_with("https://")
             {
-                if let Ok((variant_body, _, _)) = fetch_text(&client, &variant) {
-                    if let Ok(updated) = update_manifest(&parsed, &variant_body) {
-                        parsed = updated;
+                if let Ok(mut response) = client.get(&variant).send() {
+                    if matches!(response.status().as_u16(), 401 | 403) {
+                        let with_query = to_url_with_query(&variant, &manifest_url);
+                        if with_query != variant {
+                            if let Ok(retried) = client.get(&with_query).send() {
+                                needs_url_params = retried.status().as_u16() < 400;
+                                response = retried;
+                            }
+                        }
+                    }
+                    if response.status().as_u16() < 400 {
+                        if let Ok(variant_body) = response.text() {
+                            if let Ok(updated) = update_manifest(&parsed, &variant_body) {
+                                parsed = updated;
+                            }
+                        }
                     }
                 }
             }
@@ -375,6 +459,7 @@ pub fn parse_options(
         step.select_video = "best".to_string();
         step.select_audio = config.default_audio_selection.clone();
         step.decryption_key_file = config.decryption_key_file.to_string_lossy().to_string();
+        step.should_append_url_params = needs_url_params;
     };
     step_options(&mut task.main_step);
     if !manifest.is_live {

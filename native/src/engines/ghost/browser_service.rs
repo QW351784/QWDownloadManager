@@ -20,8 +20,8 @@ use super::task::TaskStatus;
 
 pub const PROTOCOL_VERSION: i64 = 2;
 pub const CANDIDATE_PORTS: &[u16] = &[14370, 24370, 34370, 44370, 38370];
-pub const VERSION: &str = "4.6.6";
-pub const LATEST_EXTENSION_VERSION: &str = "2.4.1";
+pub const VERSION: &str = "4.7.3";
+pub const LATEST_EXTENSION_VERSION: &str = "3.0.3";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserClientSession {
@@ -829,7 +829,7 @@ impl BrowserService {
             &mut events,
         );
         if install_type == "development"
-            && version_is_newer(&extension_version, LATEST_EXTENSION_VERSION)
+            && version_is_newer(LATEST_EXTENSION_VERSION, &extension_version)
             && !self.is_updating_extension
         {
             self.is_updating_extension = true;
@@ -1453,7 +1453,7 @@ mod tests {
         let s2 = service.on_connected("127.0.0.1:1001");
         let events = service.handle_message(
             s1,
-            &json!({"type":"pair_request","requestId":"r1","extensionVersion":"2.4.1","clientKind":"chrome"}).to_string(),
+            &json!({"type":"pair_request","requestId":"r1","extensionVersion":"3.0.3","clientKind":"chrome"}).to_string(),
         );
         assert!(matches!(
             events.events.last(),
@@ -1531,7 +1531,7 @@ mod tests {
             &events.events[1],
             BrowserEvent::Send { payload, .. } if payload["type"] == "hello_ack"
                 && payload["protocolVersion"] == 2
-                && payload["appVersion"] == "4.6.6"
+                && payload["appVersion"] == "4.7.3"
                 && payload["capabilities"]["taskSnapshots"] == true
                 && payload["capabilities"]["taskActions"].as_array().unwrap().len() == 6
         ));
@@ -1554,7 +1554,7 @@ mod tests {
             &events[0],
             BrowserEvent::Send { payload, .. } if payload["type"] == "reload"
         ));
-        assert_eq!(events[1], BrowserEvent::ExtensionUpdated("2.4.1".into()));
+        assert_eq!(events[1], BrowserEvent::ExtensionUpdated("3.0.3".into()));
         assert!(!service.is_updating_extension);
     }
 
@@ -1598,7 +1598,7 @@ mod tests {
             service.handle_hello(
                 s,
                 &object(json!({
-                    "protocolVersion": 2, "token": "token", "extensionVersion": "2.4.1"
+                    "protocolVersion": 2, "token": "token", "extensionVersion": "3.0.3"
                 })),
             );
         }
@@ -1669,7 +1669,7 @@ mod tests {
         let s = service.on_connected("p");
         service.handle_hello(
             s,
-            &object(json!({"protocolVersion":2,"token":"token","extensionVersion":"2.4.1"})),
+            &object(json!({"protocolVersion":2,"token":"token","extensionVersion":"3.0.3"})),
         );
         let result = service.handle_message(
             s,
@@ -1823,9 +1823,9 @@ mod tests {
             create_task_status_for_parse(false, false, false),
             CreateTaskStatus::Drafted
         );
-        assert!(version_is_newer("2.5.0", "2.4.1"));
-        assert!(!version_is_newer("2.4.1", "2.4.1"));
-        assert!(!version_is_newer("2.4.0", "2.4.1"));
+        assert!(version_is_newer("3.1.0", "3.0.3"));
+        assert!(!version_is_newer("3.0.3", "3.0.3"));
+        assert!(!version_is_newer("3.0.2", "3.0.3"));
     }
 
     #[test]

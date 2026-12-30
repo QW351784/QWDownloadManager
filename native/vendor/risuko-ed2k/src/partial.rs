@@ -204,7 +204,7 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let written = (|| {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(data)?;
-        file.sync_all()?;
+        risuko_util::sync_all(&file)?;
         drop(file);
         std::fs::rename(&tmp, path)
     })();
@@ -219,7 +219,7 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
             dir
         };
         if let Ok(dir) = std::fs::File::open(dir) {
-            let _ = dir.sync_all();
+            let _ = risuko_util::sync_all(&dir);
         }
     }
     Ok(())
@@ -236,12 +236,42 @@ pub(crate) fn remove_quiet(path: &Path) {
 pub fn remove_partial_files(final_path: &Path) {
     remove_quiet(&part_path(final_path));
     remove_quiet(&met_path(final_path));
-    remove_quiet(&with_suffix(&met_path(final_path), ".tmp"));
+    remove_stale_temps(&met_path(final_path));
+}
+
+// temp files a save left behind when the process died, `<met>.<pid>.<sequence>.tmp`
+fn remove_stale_temps(target: &Path) {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let is_temp = |file: &str| {
+        let numbers = file
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('.')?.strip_suffix(".tmp"));
+        numbers.is_some_and(|n| {
+            n.split('.').count() == 2 && n.split('.').all(|p| p.parse::<u64>().is_ok())
+        })
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(is_temp) {
+            remove_quiet(&entry.path());
+        }
+    }
 }
 
 pub fn finalize(claim: PathClaim, auto_rename: bool) -> Result<PathClaim, String> {
     let original = claim.path().to_path_buf();
     let part = part_path(&original);
+    risuko_util::sync_path(&part).map_err(|e| format!("Failed to flush completed file: {e}"))?;
     let target = if auto_rename {
         let target = place_final(claim)?;
         std::fs::rename(&part, target.path()).map_err(|e| {
@@ -292,7 +322,6 @@ mod tests {
         Ed2kFileLink {
             file_name: "f.bin".into(),
             file_size: size,
-            file_hash: hex::encode(hash),
             file_hash_bytes: hash,
             sources: Vec::new(),
         }
@@ -382,16 +411,33 @@ mod tests {
     }
 
     #[test]
+    fn finalize_flushes_the_data_before_it_is_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fin = dir.path().join("f.bin");
+        // a directory cannot be opened for flushing, though renaming it would work
+        std::fs::create_dir(part_path(&fin)).unwrap();
+        std::fs::write(met_path(&fin), b"x").unwrap();
+        assert!(finalize(PathClaim::acquire(&fin).unwrap(), false).is_err());
+        assert!(!fin.exists());
+        assert!(part_path(&fin).exists() && met_path(&fin).exists());
+    }
+
+    #[test]
     fn remove_partial_files_deletes_part_and_sidecar_only() {
         let dir = tempfile::tempdir().unwrap();
         let fin = dir.path().join("f.bin");
         std::fs::write(part_path(&fin), b"x").unwrap();
         std::fs::write(met_path(&fin), b"x").unwrap();
         std::fs::write(&fin, b"keep").unwrap();
+        let stale = dir.path().join("f.bin.part.met.41.3.tmp");
+        let foreign = dir.path().join("f.bin.part.met.notes.tmp");
+        std::fs::write(&stale, b"x").unwrap();
+        std::fs::write(&foreign, b"keep").unwrap();
         remove_partial_files(&fin);
         assert!(!part_path(&fin).exists());
         assert!(!met_path(&fin).exists());
-        assert!(fin.exists());
+        assert!(!stale.exists());
+        assert!(fin.exists() && foreign.exists());
     }
 
     #[test]

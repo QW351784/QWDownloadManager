@@ -1,4 +1,4 @@
-//! Motrix（<https://github.com/agalwood/Motrix>，v2.7.2，MIT License）aria2 引擎数据模型。
+//! Motrix（<https://github.com/agalwood/Motrix>，v2.7.3，MIT License）aria2 引擎数据模型。
 //!
 //! 逐行对应上游 `src/core/engine/aria2/types.ts`、`src/shared/types/task.ts`、
 //! `src/shared/types/peer.ts`、`src/shared/types/stats.ts` 与 `src/shared/errors.ts`

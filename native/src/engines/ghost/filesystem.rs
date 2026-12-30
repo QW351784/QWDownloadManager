@@ -31,64 +31,69 @@ pub fn to_safe_filename(name: &str, fallback: &str, max_length: usize) -> String
         candidate = format!("_{candidate}");
     }
 
-    if max_length > 0 && candidate.chars().count() > max_length {
-        let (stem, suffix) = split_stem_ext(&candidate);
-        if !stem.is_empty() && !suffix.is_empty() {
-            let keep = max_length.saturating_sub(suffix.chars().count());
-            if keep > 0 {
-                candidate = format!("{}{}", truncate_chars(&stem, keep), suffix);
-            } else {
-                candidate = truncate_chars(&candidate, max_length);
+    if max_length > 0 && candidate.len() * 4 > max_length {
+        let encoded = candidate.as_bytes();
+        if encoded.len() > max_length {
+            let (_, ext) = split_stem_ext(&candidate);
+            let mut kept = String::new();
+            if !ext.is_empty() {
+                let ext_bytes = ext.len();
+                if ext_bytes < max_length {
+                    kept = truncate_utf8_bytes(&candidate, max_length - ext_bytes)
+                        .trim_end_matches(['.', ' '])
+                        .to_string();
+                }
             }
-        } else {
-            candidate = truncate_chars(&candidate, max_length);
+            candidate = if !kept.is_empty() {
+                format!("{kept}{ext}")
+            } else {
+                truncate_utf8_bytes(&candidate, max_length)
+                    .trim_end_matches(['.', ' '])
+                    .to_string()
+            };
         }
     }
-    candidate
+    if candidate.is_empty() {
+        fallback.to_string()
+    } else {
+        candidate
+    }
+}
+
+/// 与 Python `encoded[:n].decode("utf-8", "ignore")` 一致：按字节上限截断，
+/// 丢弃末尾不完整的 UTF-8 序列，保证不切坏多字节字符。
+fn truncate_utf8_bytes(value: &str, max_bytes: usize) -> &str {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !value.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &value[..cut]
 }
 
 /// 与 Ghost 一样识别 `.001.gz`、`.tar.gz` 这类复合后缀。
 pub fn split_stem_ext(name: &str) -> (String, String) {
-    let lower = name.to_lowercase();
-    const COMPOUND: &[&str] = &[
-        ".tar.bz2",
-        ".tar.gz",
-        ".tar.lzma",
-        ".tar.lzo",
-        ".tar.xz",
-        ".tar.z",
-        ".tar.zst",
-        ".bz2",
-        ".gz",
-        ".lzma",
-        ".lzo",
-        ".xz",
-        ".z",
-        ".zst",
-    ];
-    for suffix in COMPOUND {
-        if lower.ends_with(suffix) {
-            let head = &name[..name.len() - suffix.len()];
-            if let Some(dot) = head.rfind('.') {
-                let mid = &head[dot + 1..];
-                if !mid.is_empty()
-                    && mid.len() <= 4
-                    && mid.chars().all(|c| c.is_ascii_alphanumeric())
-                {
-                    return (name[..dot].to_string(), name[dot..].to_string());
+    let Some(dot) = name.rfind('.') else {
+        return (name.to_string(), String::new());
+    };
+    if dot == 0 {
+        return (name.to_string(), String::new());
+    }
+    const COMPOUND_EXT_TAILS: &[&str] = &["bz", "bz2", "gz", "lzma", "lzo", "xz", "z", "zst"];
+    let tail = name[dot + 1..].to_ascii_lowercase();
+    if COMPOUND_EXT_TAILS.contains(&tail.as_str()) {
+        if let Some(prev) = name[..dot].rfind('.') {
+            if prev > 0 && (1..=4).contains(&(dot - prev - 1)) {
+                let mid = &name[prev + 1..dot];
+                if mid.is_ascii() && mid.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return (name[..prev].to_string(), name[prev..].to_string());
                 }
             }
-            return (head.to_string(), name[head.len()..].to_string());
         }
     }
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => (name[..dot].to_string(), name[dot..].to_string()),
-        _ => (name.to_string(), String::new()),
-    }
-}
-
-fn truncate_chars(value: &str, count: usize) -> String {
-    value.chars().take(count).collect()
+    (name[..dot].to_string(), name[dot..].to_string())
 }
 
 /// 删除文件或目录；目录递归删除，忽略不存在和权限错误。

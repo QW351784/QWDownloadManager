@@ -1,6 +1,6 @@
 [package]
 name = "risuko-ed2k"
-version = "2.0.4"
+version = "2.2.0"
 description = "eD2k and Kademlia download engine used by Risuko"
 authors = ["YueMiyuki"]
 edition = "2021"
@@ -24,7 +24,7 @@ risuko-util = { path = "../risuko-util" }
 risuko-http = { path = "../risuko-http" }
 futures-util = "0.3"
 rand = "0.10"
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 bytes = "1"
 flate2 = "1.1"
 md-5 = "0.11"

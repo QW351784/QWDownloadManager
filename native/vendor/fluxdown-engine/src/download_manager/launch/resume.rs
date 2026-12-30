@@ -65,6 +65,9 @@ impl DownloadManager {
     }
 
     async fn resume_run(&mut self, task_id: &str) {
+        if !self.recording_resume_allowed(task_id).await {
+            return;
+        }
         if self.browser_hosted_tasks.contains_key(task_id) {
             log_info!(
                 "[manager] do_resume_task {}: task is actively hosted by browser",
@@ -101,6 +104,14 @@ impl DownloadManager {
         #[cfg(feature = "plugins")]
         let plugin_applied: Option<crate::plugin::ResolveResult> = {
             let mut resolver = self.db.get_task_resolver(task_id).await.unwrap_or_default();
+            if self
+                .db
+                .load_task_by_id(task_id)
+                .await
+                .is_ok_and(|row| row.is_some_and(|task| task.record_flv))
+            {
+                resolver.clear();
+            }
             let reentered = self.resume_applied.remove(task_id);
             if resolver.is_empty() {
                 // 二段解析任务（任务组成员）的链接是分享页，绝不能按原始链接下载：绑定为空
@@ -157,6 +168,20 @@ impl DownloadManager {
         #[cfg(feature = "bt")]
         if is_bt_url(&task.url) && self.bt_move_pending(task_id).await {
             return;
+        }
+        if is_bt_url(&task.url) {
+            match self.may_resume_drop(task_id).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    crate::logger::report_error(
+                        "download-manager",
+                        "check folder capacity",
+                        &error,
+                    );
+                    return;
+                }
+            }
         }
         if !task.checksum.is_empty() {
             // An interrupted discard can make the in-memory checksum claim
@@ -468,15 +493,21 @@ impl DownloadManager {
         task: TaskInfo,
     ) -> Result<LaunchPlan, String> {
         let task_id = slot.task_id.as_str();
+        let mut admission = self.bt_admission(task_id).await?;
         let bt_ref = self.open_bt_session(slot, "session_resume").await?;
         // Try to resume from a cached handle (pause→resume within the
         // same app session).  If the handle is found, unpause it and
         // pass it to the download loop so it skips add_torrent entirely.
-        let mut existing = match bt_ref.resume_task(task_id).await {
-            Ok(h) => h,
-            Err(e) => {
-                log_warn!("[manager] BT resume_task error (will re-add): {}", e);
-                None
+        // 规则尚未决定时不得复用会话里的句柄：它可能已在写数据。
+        let mut existing = if admission.needs_decision() {
+            None
+        } else {
+            match bt_ref.resume_task(task_id).await {
+                Ok(h) => h,
+                Err(e) => {
+                    log_warn!("[manager] BT resume_task error (will re-add): {}", e);
+                    None
+                }
             }
         };
 
@@ -549,12 +580,6 @@ impl DownloadManager {
             TorrentSource::Magnet(task.url.clone())
         };
 
-        // 复用同会话句柄时 librqbit 已有正确的文件选择，不再读库。
-        let (pre_selected_indices, skip_file_selection) = if existing.is_none() {
-            self.persisted_bt_selection(task_id).await
-        } else {
-            (Vec::new(), false)
-        };
         // Load user-specified custom name from DB for BT rename on completion.
         // 存量防护:修复前创建的任务可能把 magnet `dn` 回显误存成了
         // custom_name(见 do_start_task 的 dn_echo 规则)——恢复时同样按
@@ -575,11 +600,10 @@ impl DownloadManager {
             .upload_limit_bps;
         Ok(LaunchPlan::Bt(Box::new(BtPlan {
             session: bt_ref,
-            torrent_source,
+            torrent_source: admission.source(torrent_source),
             save_dir: task.save_dir,
             existing_handle: existing,
-            pre_selected_indices,
-            skip_file_selection,
+            admission,
             custom_name,
             upload_limit_bps,
         })))
@@ -607,7 +631,7 @@ impl DownloadManager {
         } = facts;
         let task_id = slot.task_id.as_str();
         let html_only = task.html_only;
-        let protocol = if html_only {
+        let protocol = if html_only || task.record_flv {
             DownloadProtocol::Http
         } else if is_ed2k_url(&task.url) {
             DownloadProtocol::Ed2k
@@ -626,7 +650,8 @@ impl DownloadManager {
             DownloadProtocol::for_source(&task.url, audio_url.is_some(), task.hls_hint)
         };
         // 保留原 HLS 请求身份和出口，必须在命名、占用临时文件或结算文件大小之前验证新响应。
-        let verify_hls_source = source_change == SourceChange::Hls
+        let verify_hls_source = !task.record_flv
+            && source_change == SourceChange::Hls
             && !html_only
             && !request_replaced
             && audio_url.is_none()
@@ -739,9 +764,15 @@ impl DownloadManager {
         };
         // 重放非 GET 请求事务：探测发出的就是那唯一一次提交（单请求探测，响应即数据
         // 连接），库里的大小属于上一次响应，不能当 hint 跳过它。
-        let resume_hint = if replay.is_some() { 0 } else { resume_hint };
+        let resume_hint = if task.record_flv {
+            -1
+        } else if replay.is_some() {
+            0
+        } else {
+            resume_hint
+        };
 
-        let overwrite = if html_only || decision == ExistsDecision::Rename {
+        let overwrite = if html_only || task.record_flv || decision == ExistsDecision::Rename {
             crate::file_exists::OverwritePolicy::Never
         } else if matches!(self.file_exists_behavior, FileExistsBehavior::Overwrite) {
             crate::file_exists::OverwritePolicy::Any
@@ -752,13 +783,9 @@ impl DownloadManager {
         };
 
         // 恢复时优先沿用任务快照里的显式 User-Agent；否则重新解析队列/全局默认值。
-        let user_agent = extra_headers
-            .iter()
-            .find_map(|(name, value)| {
-                name.eq_ignore_ascii_case("user-agent")
-                    .then(|| value.clone())
-            })
-            .unwrap_or_default();
+        let user_agent = crate::http_request::selected_user_agent(&extra_headers)
+            .unwrap_or_default()
+            .to_owned();
         // 请求体不落库：非 GET 任务只有在内存仍有请求事务（`replay`）时走到这里，其余已在
         // 体首以 POST_ONLY_RESUME_MESSAGE 失败。重放的事务从 0 重下（截断临时文件、不复用
         // 上一次响应的大小与 validator），理由见 [`ReplayableRequest`]。
@@ -779,6 +806,7 @@ impl DownloadManager {
             referrer,
             extra_headers,
             user_agent,
+            initial_captured_user_agent: false,
             proxy_url: task.proxy_url,
             ignore_tls_errors: task.ignore_tls_errors,
             claim: ClaimPlan {
@@ -793,6 +821,7 @@ impl DownloadManager {
             overwrite,
             protocol,
             html_only,
+            record_flv: task.record_flv,
             verify_hls_source,
             hls_http_fallback,
             fresh_download: restart_missing || task.properties.fresh_download,

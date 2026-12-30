@@ -116,8 +116,16 @@ pub fn parse_ed2k(uri: &str) -> Result<Ed2kLinkSummary, String> {
     Ok(Ed2kLinkSummary {
         file_name: link.file_name,
         file_size: link.file_size,
-        file_hash: link.file_hash,
-        sources: link.sources.into_iter().map(|s| (s.ip, s.port)).collect(),
+        file_hash: link
+            .file_hash_bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+        sources: link
+            .sources
+            .into_iter()
+            .map(|s| (s.ip().to_string(), s.port()))
+            .collect(),
     })
 }
 
@@ -270,11 +278,10 @@ where
             initial_tracker_peers: opts.initial_tracker_peers.clone(),
             ..Default::default()
         };
+        let meta = bt::parse_torrent(&torrent_data)
+            .map_err(|e| format!("BT parse torrent failed: {e}"))?;
         let response = session
-            .add_torrent(
-                bt::AddTorrent::TorrentFileBytes(bytes::Bytes::from(torrent_data)),
-                Some(add_opts),
-            )
+            .add_from_meta(meta, add_opts)
             .await
             .map_err(|e| format!("BT add torrent failed: {e}"))?;
         let handle = match response {
@@ -326,14 +333,12 @@ where
                         let progress = bt_progress(&stats);
                         on_progress(&progress);
                         let files = handle
-                            .with_metadata(|meta| {
-                                meta.info
-                                    .files
-                                    .iter()
-                                    .map(torrent_file_summary)
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
+                            .meta
+                            .info
+                            .files
+                            .iter()
+                            .map(torrent_file_summary)
+                            .collect::<Vec<_>>();
                         return Ok(BtRunResult {
                             info_hash: summary.info_hash.clone(),
                             name: summary.name.clone(),
@@ -369,18 +374,17 @@ pub fn resolve_magnet_blocking(
         .map_err(|e| format!("BT runtime build failed: {e}"))?;
     runtime.block_on(async move {
         let timeout = Duration::from_secs(timeout_secs.max(1));
-        let resolve = bt::magnet::resolve_with_conn_budget(
-            magnet_uri,
+        let resolve = bt::magnet::resolve(bt::magnet::Lookup {
+            magnet: magnet_uri,
             extra_trackers,
-            &[],
+            extra_peers: &[],
             listen_port,
-            timeout,
-            bt::EncryptionPolicy::Prefer,
-            None,
-            None,
-            None,
-            None,
-        );
+            budget: timeout,
+            encryption: bt::EncryptionPolicy::Prefer,
+            utp: None,
+            proxy: None,
+            conn_budget: None,
+        });
         tokio::pin!(resolve);
         let resolved = loop {
             tokio::select! {
@@ -617,14 +621,15 @@ mod tests {
             )
             .await
             .unwrap();
+            let meta = bt::parse_torrent(&sample_torrent()).unwrap();
             let response = session
-                .add_torrent(
-                    bt::AddTorrent::TorrentFileBytes(bytes::Bytes::from(sample_torrent())),
-                    Some(bt::AddTorrentOptions {
+                .add_from_meta(
+                    meta,
+                    bt::AddTorrentOptions {
                         output_folder: Some(dir.to_string_lossy().into_owned()),
                         create_subfolder: false,
                         ..Default::default()
-                    }),
+                    },
                 )
                 .await
                 .unwrap();
@@ -638,7 +643,7 @@ mod tests {
             assert!(!stats.finished);
             session.pause(&handle).await.unwrap();
             session
-                .delete(bt::TorrentIdOrHash::Hash(handle.info_hash()), false)
+                .delete(bt::TorrentIdOrHash::Hash(handle.info_hash))
                 .await
                 .unwrap();
             session.shutdown().await;

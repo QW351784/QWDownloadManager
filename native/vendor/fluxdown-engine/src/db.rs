@@ -2,7 +2,10 @@ macro_rules! select_cleanup_tasks {
     ($where_clause:literal) => {
         concat!(
             "SELECT id, save_dir, file_name, url, status, downloaded_bytes,
-                    exists_decision, file_missing, http_partial_name, audio_partial_name, audio_output_name, ",
+                    exists_decision, file_missing, http_partial_name, audio_partial_name, audio_output_name,
+                    record_flv,
+                    (SELECT value FROM config WHERE key = 'hls_resume_' || tasks.id) AS main_resume,
+                    (SELECT value FROM config WHERE key = 'hls_audio_resume_' || tasks.id) AS audio_resume, ",
             resume_checkpoint_sql!("tasks.id"),
             " AS has_checkpoint FROM tasks ",
             $where_clause
@@ -54,15 +57,19 @@ mod delete;
 mod devices;
 mod ed2k;
 mod hls;
+pub(crate) mod import_receipt;
 mod open;
 #[cfg(feature = "plugins")]
 mod plugins;
 mod progress;
 mod query;
 mod queues;
+mod recording;
 mod rss;
 mod schema;
 mod segments;
+pub(crate) mod subscription_scope;
+pub(crate) mod subscriptions;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
@@ -90,6 +97,7 @@ use query::TASK_COLUMNS;
 pub use queues::FissionSpec;
 pub use queues::GroupDirFacts;
 pub use queues::GroupSiblingSpec;
+pub(crate) use recording::RecordingChange;
 pub use segments::SegmentInfo;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -215,6 +223,7 @@ pub struct Db {
     activity_lock: Arc<tokio::sync::Mutex<()>>,
     // Serializes a verified link with download finalizers that replace existing files.
     pub(crate) reuse_publication: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) recording_claims: crate::recording_state::Claims,
     pub(crate) intermediate_outputs: Arc<crate::path_guard::IntermediateOutputs>,
     pub(crate) moving_outputs: Arc<crate::path_guard::IntermediateOutputs>,
     /// 引擎开始停机：可省的长收尾（转封装）立即放弃，让已发布的成品赶在退出前记成完成。
@@ -227,6 +236,7 @@ pub struct Db {
     event_order_gate: Arc<tokio::sync::Mutex<()>>,
     /// 下载中任务的速度历史（进度报告器与 daemon 查询共享），见 [`crate::speed_history`]。
     speed_history_live: Arc<crate::model::SpeedHistoryLive>,
+    pub(crate) subscriptions: Arc<subscriptions::Store>,
 }
 
 /// 批量建任务幂等记录的保留期（秒）。过期记录在写入新记录的同一事务中清理，
@@ -344,6 +354,7 @@ impl Db {
             activity_lock: Arc::new(tokio::sync::Mutex::new(())),
             event_order_gate: Arc::new(tokio::sync::Mutex::new(())),
             reuse_publication: Arc::default(),
+            recording_claims: Default::default(),
             intermediate_outputs: Arc::default(),
             moving_outputs: Arc::default(),
             closing: tokio_util::sync::CancellationToken::new(),
@@ -351,6 +362,7 @@ impl Db {
             completion_hook_outputs: Default::default(),
             cdn_lease_known_empty: Arc::new(AtomicBool::new(false)),
             speed_history_live: Arc::default(),
+            subscriptions: Arc::default(),
         })
     }
 
@@ -522,7 +534,7 @@ impl Db {
     /// 若写锁被占或读快照已过期会立即返回 SQLITE_BUSY（不走 busy_timeout）；
     /// `BEGIN IMMEDIATE` 在开始时就拿写锁，冲突时按 busy_timeout 等待。
     /// PostgreSQL 的 READ COMMITTED 无此问题，沿用普通事务。
-    async fn begin_write(&self) -> Result<sqlx::Transaction<'static, Any>, sqlx::Error> {
+    pub(crate) async fn begin_write(&self) -> Result<sqlx::Transaction<'static, Any>, sqlx::Error> {
         match self.backend {
             Backend::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await,
             Backend::Postgres => self.pool.begin().await,

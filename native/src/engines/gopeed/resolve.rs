@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::Client;
 use reqwest::header::{
     HeaderMap, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, HOST,
 };
@@ -21,6 +21,7 @@ use crate::engines::gopeed::helper::{
     append_filename_extension, may_confirm_range, parse_filename, parse_range_response,
 };
 use crate::engines::gopeed::http::{build_request_parts, extract_if_range_validator, Config};
+use crate::engines::gopeed::response::HttpResponse;
 use crate::engines::gopeed::retry::{RetryOutcome, RetryPolicy};
 
 pub const ERR_REQUEST_FAIL: &str = "http request fail";
@@ -78,14 +79,14 @@ pub struct ResolveMeta {
 pub struct ResolveOutcome {
     pub meta: ResolveMeta,
     /// 非 Range 路径保留的响应体；Range 路径已交给后台预取。
-    pub response: Option<Response>,
+    pub response: Option<HttpResponse>,
     /// 上游 `asyncPrefetch`：Resolve 响应体的后台预取句柄。
     pub prefetch: Option<crate::engines::gopeed::prefetch::Prefetch>,
 }
 
 /// 上游 Resolve 尾段：支持 Range 且响应体可当前缀复用（200 或 206 从 0 开始）
 /// 时启动后台预取，否则把响应体留给 Start。
-fn finish_resolve(meta: ResolveMeta, response: Response) -> ResolveOutcome {
+fn finish_resolve(meta: ResolveMeta, response: HttpResponse) -> ResolveOutcome {
     if meta.resource.range && meta.reuse_resolve_body {
         match crate::engines::gopeed::prefetch::Prefetch::try_start(response) {
             Ok(prefetch) => ResolveOutcome {
@@ -167,8 +168,11 @@ pub fn resolve(
                     return Ok(finish_resolve(meta, response));
                 }
             }
-            Err(message) => {
-                last_error = Some(ResolveError::retryable(message));
+            Err(error) => {
+                if error.terminal {
+                    return Err(ResolveError::terminal(error.message));
+                }
+                last_error = Some(ResolveError::retryable(error.message));
             }
         }
 
@@ -197,6 +201,12 @@ pub(crate) fn build_client(req: &Request) -> Result<Client, ResolveError> {
     let mut builder = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(10))
+        // 上游 4.7.3/Gopeed b1c5681：由 response::HttpResponse 统一处理内容编码，
+        // 避免 reqwest 自动解压把 206 压缩区间误当普通内容接受。
+        .no_gzip()
+        .no_deflate()
+        .no_brotli()
+        .no_zstd()
         .danger_accept_invalid_certs(req.skip_verify_cert);
     if let Some(proxy) = &req.proxy {
         match proxy.mode {
@@ -225,21 +235,44 @@ pub(crate) fn build_client(req: &Request) -> Result<Client, ResolveError> {
         .map_err(|error| ResolveError::terminal(format!("build HTTP client: {error}")))
 }
 
+#[derive(Debug)]
+pub(crate) struct SendError {
+    pub message: String,
+    pub terminal: bool,
+}
+
 pub(crate) fn send_once(
     client: &Client,
     req: &Request,
     user_agent: &str,
-) -> Result<(PreparedRequest, Response), String> {
+) -> Result<(PreparedRequest, HttpResponse), SendError> {
     // 上游 `buildRequestWithURL` 取配置里的 UserAgent；缺省时再回落到默认 UA。
     let user_agent = if user_agent.is_empty() {
         crate::engines::gopeed::http::DEFAULT_USER_AGENT
     } else {
         user_agent
     };
-    let parts = build_request_parts(req, None, user_agent)
-        .map_err(|error| format!("build request: {error}"))?;
+    let mut parts = build_request_parts(req, None, user_agent)
+        .map_err(|error| SendError { message: format!("build request: {error}"), terminal: false })?;
+    // 上游 doRequest：优先要可直接按字节寻址的表示；没有 Accept-Encoding
+    // 或携带 Range 时强制 identity，绝不请求压缩偏移量。
+    let has_range_header = parts.headers.contains_key(reqwest::header::RANGE);
+    let accept_encoding = parts
+        .headers
+        .get(reqwest::header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if accept_encoding.is_empty() || has_range_header {
+        parts.headers.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            reqwest::header::HeaderValue::from_static("identity"),
+        );
+    }
     let method = Method::from_bytes(parts.method.as_bytes())
-        .map_err(|error| format!("invalid HTTP method {}: {error}", parts.method))?;
+        .map_err(|error| SendError {
+            message: format!("invalid HTTP method {}: {error}", parts.method),
+            terminal: false,
+        })?;
 
     let mut builder = client.request(method.clone(), &parts.url);
     for (name, value) in parts.headers.iter() {
@@ -255,8 +288,7 @@ pub(crate) fn send_once(
         builder = builder.body(body);
     }
 
-    let has_range_header = parts.headers.contains_key(reqwest::header::RANGE);
-    let request = builder.build().map_err(|error| error.to_string())?;
+    let request = builder.build().map_err(|error| SendError { message: error.to_string(), terminal: false })?;
     let client = client.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -264,9 +296,18 @@ pub(crate) fn send_once(
     });
     let response = match receiver.recv_timeout(RESPONSE_HEADER_TIMEOUT) {
         Ok(Ok(response)) => response,
-        Ok(Err(error)) => return Err(error.to_string()),
-        Err(_) => return Err(ERR_RESPONSE_HEADER_TIMEOUT.to_string()),
+        Ok(Err(error)) => return Err(SendError { message: error.to_string(), terminal: false }),
+        Err(_) => {
+            return Err(SendError {
+                message: ERR_RESPONSE_HEADER_TIMEOUT.to_string(),
+                terminal: false,
+            })
+        }
     };
+    let response = HttpResponse::from_reqwest(response).map_err(|error| SendError {
+        message: error.message,
+        terminal: error.terminal,
+    })?;
     Ok((
         PreparedRequest {
             method: method.as_str().to_string(),
@@ -286,7 +327,7 @@ pub(crate) struct PreparedRequest {
 pub(crate) fn build_resolve_meta(
     req: &Request,
     request: &PreparedRequest,
-    response: &Response,
+    response: &HttpResponse,
     final_url: &str,
 ) -> Result<ResolveMeta, ResolveError> {
     let headers = response.headers();

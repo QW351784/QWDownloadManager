@@ -250,10 +250,216 @@ pub fn update_headers_presets_config(
     Ok(normalized)
 }
 
+/// 上游 4.7.3 新增 `app/headers.py`：把请求头输入框里的多行 `Name: value`
+/// 与浏览器“复制为 cURL”命令统一解析为请求头列表；保留上游顺序。
+const CURL_HEADER_FLAGS: &[&str] = &["-H", "--header"];
+const CURL_COMMAND_SEPARATORS: &[&str] = &[";", "&", "&&", "|", "||"];
+
+fn curl_value_flag(token: &str) -> Option<&'static str> {
+    match token {
+        "-b" | "--cookie" => Some("cookie"),
+        "-A" | "--user-agent" => Some("user-agent"),
+        "-e" | "--referer" => Some("referer"),
+        _ => None,
+    }
+}
+
+fn to_logical_lines(text: &str) -> Vec<String> {
+    let merged = text
+        .replace("\r\n", "\n")
+        .replace("\\\n", " ")
+        .replace("^\n", " ");
+    merged
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 对应 `parseHeaderLine`：伪头（无名称）和请求行（名称含空白）直接丢弃。
+pub fn parse_header_line(line: &str) -> Option<(String, String)> {
+    let (name, value) = line.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((name.to_string(), value.trim().to_string()))
+}
+
+/// 近似 Python `shlex.split(posix=True)` 的令牌切分：支持单/双引号与反斜杠转义，
+/// 未闭合引号或末尾悬空转义返回 None（与上游捕获 ValueError 返回空列一致）。
+fn split_shell_tokens(input: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        while index < chars.len() && chars[index].is_whitespace() {
+            index += 1;
+        }
+        if index >= chars.len() {
+            break;
+        }
+        let mut token = String::new();
+        while index < chars.len() && !chars[index].is_whitespace() {
+            match chars[index] {
+                '\'' => {
+                    index += 1;
+                    let mut closed = false;
+                    while index < chars.len() {
+                        if chars[index] == '\'' {
+                            index += 1;
+                            closed = true;
+                            break;
+                        }
+                        token.push(chars[index]);
+                        index += 1;
+                    }
+                    if !closed {
+                        return None;
+                    }
+                }
+                '"' => {
+                    index += 1;
+                    let mut closed = false;
+                    while index < chars.len() {
+                        if chars[index] == '"' {
+                            index += 1;
+                            closed = true;
+                            break;
+                        }
+                        if chars[index] == '\\' {
+                            index += 1;
+                            if index >= chars.len() {
+                                return None;
+                            }
+                            let escaped = chars[index];
+                            if matches!(escaped, '"' | '\\' | '$' | '`') {
+                                token.push(escaped);
+                            } else if escaped == '\n' {
+                                // 反斜杠续行不产生字符。
+                            } else {
+                                token.push('\\');
+                                token.push(escaped);
+                            }
+                            index += 1;
+                        } else {
+                            token.push(chars[index]);
+                            index += 1;
+                        }
+                    }
+                    if !closed {
+                        return None;
+                    }
+                }
+                '\\' => {
+                    index += 1;
+                    if index >= chars.len() {
+                        return None;
+                    }
+                    if chars[index] != '\n' {
+                        token.push(chars[index]);
+                    }
+                    index += 1;
+                }
+                other => {
+                    token.push(other);
+                    index += 1;
+                }
+            }
+        }
+        tokens.push(token);
+    }
+    Some(tokens)
+}
+
+/// 对应 `parseCurl`：从首条 cURL 命令提取 -H/--header 与 -b/-A/-e 对应头；
+/// Windows“复制全部为 cURL”中的 `&`/`&&` 等分隔符之后不再读取。
+pub fn parse_curl(line: &str) -> Vec<(String, String)> {
+    let Some(tokens) = split_shell_tokens(&line.replace("$'", "'")) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let mut index = 1;
+    while index + 1 < tokens.len() {
+        let token = tokens[index].as_str();
+        if CURL_COMMAND_SEPARATORS.contains(&token) {
+            break;
+        }
+        if CURL_HEADER_FLAGS.contains(&token) {
+            if let Some(row) = parse_header_line(&tokens[index + 1]) {
+                rows.push(row);
+            }
+        } else if let Some(name) = curl_value_flag(token) {
+            rows.push((name.to_string(), tokens[index + 1].trim().to_string()));
+        } else {
+            index += 1;
+            continue;
+        }
+        index += 2;
+    }
+    rows
+}
+
+/// 对应 `parseHeaders`：逐行分派，cURL 行与后续手写裸头可以混用；
+/// 一份标头只属于一个请求，因此仅解析第一条 cURL 命令。
+pub fn parse_headers(text: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let mut has_curl = false;
+    for line in to_logical_lines(text) {
+        if line
+            .get(..5)
+            .map(|prefix| prefix.eq_ignore_ascii_case("curl "))
+            .unwrap_or(false)
+        {
+            if has_curl {
+                continue;
+            }
+            has_curl = true;
+            rows.extend(parse_curl(&line));
+            continue;
+        }
+        if let Some(row) = parse_header_line(&line) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parses_curl_and_raw_headers_like_upstream_4_7_3() {
+        let text = "curl 'https://example.com/a' -H 'Accept: text/html' -A 'Demo UA' -b 'a=1; b=2' -e 'https://ref.example/' --header 'X-Test:  spaced ' & curl 'https://other.example' -H 'Other: 1'\nX-Manual: yes\r\n: pseudo\nbad name: x\n";
+        let rows = parse_headers(text);
+        assert_eq!(
+            rows,
+            vec![
+                ("Accept".to_string(), "text/html".to_string()),
+                ("user-agent".to_string(), "Demo UA".to_string()),
+                ("cookie".to_string(), "a=1; b=2".to_string()),
+                ("referer".to_string(), "https://ref.example/".to_string()),
+                ("X-Test".to_string(), "spaced".to_string()),
+                ("X-Manual".to_string(), "yes".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn handles_line_continuations_quotes_and_invalid_curl() {
+        assert_eq!(
+            parse_headers("curl \\\n 'https://example.com' -H 'A: 1'"),
+            vec![("A".to_string(), "1".to_string())]
+        );
+        assert!(parse_curl("curl 'unterminated -H 'A: 1'").is_empty());
+        assert_eq!(
+            parse_header_line("Cookie: a=1:2"),
+            Some(("Cookie".to_string(), "a=1:2".to_string()))
+        );
+    }
 
     #[test]
     fn base_headers_match_upstream_constants() {

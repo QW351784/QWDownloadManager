@@ -865,14 +865,15 @@ impl Aria2RpcClient {
         gid: &str,
         uri: &str,
         output_path: &str,
+        use_global_proxy: bool,
     ) -> Result<String, JsonRpcError> {
-        string_result(
-            self.call(
-                "aria2.retryHttpDownloadV1",
-                vec![json!(gid), json!(uri), json!(output_path)],
-            )
-            .await?,
-        )
+        // 上游 2.7.3：motrix.30 起第四参数 `current-global-proxy` 让继承全局
+        // 代理的 HTTP 任务按当前代理（含切回直连）重启；任务级代理不传该参数。
+        let mut params = vec![json!(gid), json!(uri), json!(output_path)];
+        if use_global_proxy {
+            params.push(json!("current-global-proxy"));
+        }
+        string_result(self.call("aria2.retryHttpDownloadV1", params).await?)
     }
 
     pub async fn inspect_legacy_checkpoint_v1(&self, input: Value) -> Result<Value, JsonRpcError> {

@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use reqwest::blocking::Response;
+use crate::engines::gopeed::response::HttpResponse;
 use reqwest::header::CONTENT_RANGE;
 
 use crate::engines::gopeed::base::Request;
@@ -49,12 +49,15 @@ struct ChunkState {
     /// `None` 表示开放式区间，总长度尚未由 Content-Range 揭示。
     end: Option<i64>,
     downloaded: i64,
+    /// 已从响应读出并交给 WriteAt、但尚未落盘完成的字节；`remain` 必须排除
+    /// 这些在途字节，避免并发切分/接管把同一段再分给另一条连接。
+    pending: i64,
 }
 
 impl ChunkState {
     fn remain(&self) -> i64 {
         match self.end {
-            Some(end) => end - self.begin + 1 - self.downloaded,
+            Some(end) => end - self.begin + 1 - self.downloaded - self.pending,
             None => i64::MAX,
         }
     }
@@ -388,6 +391,7 @@ fn start_ranges_inner(
                     begin: span.begin,
                     end: Some(span.end),
                     downloaded: 0,
+                    pending: 0,
                 }),
                 done: AtomicBool::new(false),
             });
@@ -568,12 +572,14 @@ fn allocate_connections(job: &Job, batch: usize) -> Vec<Arc<Conn>> {
                 begin,
                 end: Some(total - 1),
                 downloaded: 0,
+                pending: 0,
             }
         } else {
             ChunkState {
                 begin,
                 end: None,
                 downloaded: 0,
+                pending: 0,
             }
         };
         let conn = Arc::new(Conn {
@@ -625,6 +631,7 @@ fn allocate_connections(job: &Job, batch: usize) -> Vec<Arc<Conn>> {
                 begin: split_point + 1,
                 end: Some(end),
                 downloaded: 0,
+                pending: 0,
             }),
             done: AtomicBool::new(false),
         });
@@ -670,6 +677,7 @@ fn try_steal(job: &Job, self_conn: &Arc<Conn>) -> bool {
         begin: split_point + 1,
         end: Some(end),
         downloaded: 0,
+        pending: 0,
     };
     true
 }
@@ -739,7 +747,7 @@ fn run_worker(
                 retries += 1;
                 job.progress.record_retry(conn.id);
                 if retries > max_retries {
-                    job.fail(error);
+                    job.fail(error.message);
                     break;
                 }
                 if !wait_backoff(retries, &job) {
@@ -916,7 +924,7 @@ fn build_range_request(job: &Job, start: i64, end: Option<i64>) -> Request {
 fn read_chunk_body(
     job: &Job,
     file: &mut File,
-    response: Response,
+    response: HttpResponse,
     conn: &Arc<Conn>,
     buffer: &mut [u8],
 ) -> Result<(), StartError> {
@@ -925,29 +933,44 @@ fn read_chunk_body(
         if job.stopped() {
             return Err(StartError::cancelled());
         }
-        let chunk = conn.snapshot();
-        let position = chunk.begin + chunk.downloaded;
-        let want = match chunk.end {
-            Some(end) => {
-                let limit = end + 1 - position;
-                if limit <= 0 {
-                    return Ok(());
-                }
-                (limit as usize).min(buffer.len())
-            }
-            None => buffer.len(),
-        };
+        let snapshot = conn.snapshot();
+        let remain = snapshot.remain();
+        if remain <= 0 {
+            return Ok(());
+        }
+        let want = (remain as usize).min(buffer.len());
         let read = reader
             .read(&mut buffer[..want])
             .map_err(|error| StartError::retryable(error.to_string()))?;
         if read == 0 {
             return Ok(());
         }
-        write_at(file, position, &buffer[..read])?;
-        conn.chunk.lock().unwrap().downloaded += read as i64;
-        job.progress.add(read as i64);
-        job.progress.record_downloaded(conn.id, read as i64);
-        job.progress.pace(read as u64);
+        // 上游 pending：写盘前先把在途字节登记到分片，使并发切分/接管按
+        // `remain` 计算时可分配空间时排除这些字节。写入期间分片可能被缩小，
+        // 因此落盘长度还要按锁内最新 remain 截断。
+        let (position, write_len) = {
+            let mut chunk = conn.chunk.lock().unwrap();
+            let remain = chunk.remain();
+            if remain <= 0 {
+                return Ok(());
+            }
+            let write_len = (read as i64).min(remain) as usize;
+            let position = chunk.begin + chunk.downloaded;
+            chunk.pending += write_len as i64;
+            (position, write_len)
+        };
+        if let Err(error) = write_at(file, position, &buffer[..write_len]) {
+            conn.chunk.lock().unwrap().pending -= write_len as i64;
+            return Err(error);
+        }
+        {
+            let mut chunk = conn.chunk.lock().unwrap();
+            chunk.pending -= write_len as i64;
+            chunk.downloaded += write_len as i64;
+        }
+        job.progress.add(write_len as i64);
+        job.progress.record_downloaded(conn.id, write_len as i64);
+        job.progress.pace(write_len as u64);
     }
 }
 
@@ -955,7 +978,7 @@ fn read_chunk_body(
 fn read_sequential_fallback(
     job: &Job,
     file: &mut File,
-    response: Response,
+    response: HttpResponse,
     conn: &Arc<Conn>,
     buffer: &mut [u8],
 ) -> Result<(), StartError> {
@@ -970,6 +993,7 @@ fn read_sequential_fallback(
             begin: 0,
             end: content_length.map(|length| length as i64 - 1),
             downloaded: 0,
+            pending: 0,
         };
     }
     if let Some(length) = content_length {

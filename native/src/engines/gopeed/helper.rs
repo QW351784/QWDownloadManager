@@ -143,9 +143,14 @@ pub fn may_confirm_range(
 }
 
 fn parse_filename_extended(content_disposition: &str) -> String {
-    let value = disposition_param(content_disposition, "filename*");
+    let mut value = disposition_param(content_disposition, "filename*");
     if value.is_empty() {
         return String::new();
+    }
+    // 上游 20ef9ed：规范要求 filename* 不带引号，但部分服务器会加，
+    // 浏览器普遍接受，解析前去掉最外层双引号。
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        value = value[1..value.len() - 1].to_string();
     }
 
     // 上游 1.2.x：只接受 `charset'language'value` 三段式；先用 PathUnescape
@@ -158,10 +163,29 @@ fn parse_filename_extended(content_disposition: &str) -> String {
     let Some(bytes) = path_unescape_bytes(parts[2]) else {
         return String::new();
     };
-    if parts[0].eq_ignore_ascii_case("ISO-8859-1") {
+    if parts[0].eq_ignore_ascii_case("iso-8859-1") {
         return bytes.iter().map(|byte| char::from(*byte)).collect();
     }
+    if let Some(encoding) = charset_encoding(parts[0]) {
+        let (decoded, _, _) = encoding.decode(&bytes);
+        return decoded.into_owned();
+    }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// 上游 `htmlindex.Get` 的常用字符集映射：UTF-8 直接返回原文；其他标签交给
+/// encoding_rs 按 HTML 标准解码。未知标签回落到 UTF-8。
+fn charset_encoding(label: &str) -> Option<&'static encoding_rs::Encoding> {
+    let label = label.trim();
+    if label.is_empty() || label.eq_ignore_ascii_case("utf-8") || label.eq_ignore_ascii_case("utf8") {
+        return None;
+    }
+    if label.eq_ignore_ascii_case("iso-8859-1") {
+        // WHATWG htmlindex 把 ISO-8859-1 映射为 windows-1252；保留原有 Latin-1
+        // 单字节语义可避免 0x80..0x9F 控制字符差异。
+        return None;
+    }
+    encoding_rs::Encoding::for_label(label.as_bytes())
 }
 
 /// `url.PathUnescape` 的字节版：保留原始字节，供 Latin-1 等非 UTF-8 字符集解码。
@@ -207,6 +231,15 @@ fn parse_filename_fallback(content_disposition: &str) -> String {
 /// 上游 `decodeFilenameParam`：HTML 实体、百分号解码，非 UTF-8 再尝试 GBK。
 fn decode_filename_param(filename: &str) -> String {
     let unescaped = unescape_html_entities(filename);
+    // 上游 decodeFilenameParam：RFC 2047 encoded-word 优先于百分号解码。
+    if unescaped.starts_with("=?") {
+        let normalized = unescaped.replace("=?UTF8?", "=?UTF-8?");
+        if let Some(decoded) = decode_rfc2047_words(&normalized) {
+            if decoded != normalized {
+                return decoded;
+            }
+        }
+    }
     let decoded = decode_path_unescape(&unescaped).unwrap_or(unescaped);
     if decoded.is_empty() {
         return decoded;
@@ -220,6 +253,88 @@ fn decode_filename_param(filename: &str) -> String {
     } else {
         gbk.into_owned()
     }
+}
+
+/// 解码 MIME RFC 2047 头（`=?charset?B?...?=` / `=?charset?Q?...?=`）。
+/// 对应上游 `mime.WordDecoder.DecodeHeader` 的常用子集：支持相邻 encoded-word
+/// 间空白折叠，B 与 Q 编码，字符集走 encoding_rs（UTF-8/ASCII 直接解码）。
+fn decode_rfc2047_words(input: &str) -> Option<String> {
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    let mut saw_word = false;
+    while !rest.is_empty() {
+        if let Some(after_start) = rest.strip_prefix("=?") {
+            let Some(end_marker) = after_start.find("?=") else {
+                return None;
+            };
+            let body = &after_start[..end_marker];
+            let mut fields = body.splitn(3, '?');
+            let charset = fields.next()?;
+            let encoding = fields.next()?;
+            let text = fields.next()?;
+            let bytes = match encoding {
+                "B" | "b" => base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    text.replace([' ', '\t'], ""),
+                )
+                .ok()?,
+                "Q" | "q" => {
+                    let mut out = Vec::with_capacity(text.len());
+                    let raw = text.as_bytes();
+                    let mut index = 0;
+                    while index < raw.len() {
+                        match raw[index] {
+                            b'_' => {
+                                out.push(b' ');
+                                index += 1;
+                            }
+                            b'=' if index + 2 < raw.len() => {
+                                let high = hex_digit(raw[index + 1])?;
+                                let low = hex_digit(raw[index + 2])?;
+                                out.push((high << 4) | low);
+                                index += 3;
+                            }
+                            byte => {
+                                out.push(byte);
+                                index += 1;
+                            }
+                        }
+                    }
+                    out
+                }
+                _ => return None,
+            };
+            let decoded = if charset.eq_ignore_ascii_case("utf-8")
+                || charset.eq_ignore_ascii_case("utf8")
+                || charset.eq_ignore_ascii_case("us-ascii")
+                || charset.eq_ignore_ascii_case("ascii")
+            {
+                String::from_utf8(bytes).ok()?
+            } else if charset.eq_ignore_ascii_case("iso-8859-1") {
+                bytes.iter().map(|byte| char::from(*byte)).collect()
+            } else {
+                let encoding = encoding_rs::Encoding::for_label(charset.as_bytes())?;
+                encoding.decode(&bytes).0.into_owned()
+            };
+            output.push_str(&decoded);
+            saw_word = true;
+            rest = &after_start[end_marker + 2..];
+            // 相邻 encoded-word 之间的空白按 RFC 2047 折叠掉。
+            let trimmed = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+            if trimmed.starts_with("=?") {
+                rest = trimmed;
+            }
+            continue;
+        }
+        let (_, first) = rest.char_indices().next()?;
+        let next = rest[first.len_utf8()..]
+            .find("=?")
+            .map(|index| first.len_utf8() + index)
+            .unwrap_or(rest.len());
+        output.push_str(&rest[..next]);
+        rest = &rest[next..];
+    }
+    saw_word.then_some(output)
 }
 
 fn decode_path_unescape(value: &str) -> Option<String> {

@@ -16,7 +16,7 @@ pub const STANDARD_ARIA2_CONNECTION_LIMIT: usize = 16;
 pub const FEATURE_SQLITE3_PERSISTENCE: &str = "SQLite3-Persistence";
 
 static MOTRIX_VERSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d+\.\d+\.\d+)-motrix\.(\d+)(?:-dev(?:\.[a-z0-9-]+)*)?$").unwrap()
+    Regex::new(r"(?i)^(\d+\.\d+\.\d+)-motrix\.(\d+)(?:-dev(?:\.[a-z0-9-]+)*)?$").unwrap()
 });
 
 /// 对应上游 `EngineFeatureReport`（`@shared/types/engine`）。
@@ -91,6 +91,17 @@ pub fn is_motrix_fork(report: &EngineFeatureReport) -> bool {
 /// 该版本引擎的 `removeDownloadResult` 语义是否足以把 not-found 视为“持久化缺席”。
 /// 仅 `1.37.0-motrix.3` 及之后（含 `-dev` 候选构建）可信。
 pub fn has_durable_remove_semantics(version: &str) -> bool {
+    has_motrix_revision(version, 3)
+}
+
+/// 上游 2.7.3：只有 `1.37.0-motrix.30` 及以上才识别
+/// `retryHttpDownloadV1` 第四参数 `current-global-proxy`；
+/// 旧版虽暴露同名方法但会静默忽略，因此不能发送刷新请求。
+pub fn has_http_retry_proxy_refresh(version: &str) -> bool {
+    has_motrix_revision(version, 30)
+}
+
+fn has_motrix_revision(version: &str, minimum: u32) -> bool {
     let Some(caps) = MOTRIX_VERSION.captures(version) else {
         return false;
     };
@@ -103,7 +114,7 @@ pub fn has_durable_remove_semantics(version: &str) -> bool {
         return false;
     }
     if base == BT_FEATURES_MIN_VERSION {
-        return patch >= 3;
+        return patch >= minimum;
     }
     true
 }

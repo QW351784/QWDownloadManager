@@ -3,6 +3,7 @@ mod deletion;
 mod failover;
 mod forget;
 mod hls_naming;
+mod hls_session;
 mod hls_source_change;
 mod launch;
 mod naming;
@@ -77,9 +78,11 @@ mod resolve_apply {
             referrer: String::new(),
             hint_file_size: 0,
             hls_hint: false,
+            record_flv: false,
             torrent_file_bytes: Vec::new(),
             proxy_url: String::new(),
             user_agent: String::new(),
+            initial_captured_user_agent: false,
             queue_id: String::new(),
             checksum: String::new(),
             ignore_tls_errors: false,
@@ -350,7 +353,7 @@ async fn manager_with_retry_pending(ids: &[&str]) -> (DownloadManager, mpsc::Rec
             id.to_string(),
             ActiveRun {
                 awaiting_decision: false,
-                hls_discard: None,
+                recording: None,
                 token: CancellationToken::new(),
                 generation,
                 handle: None,
@@ -527,7 +530,7 @@ async fn completion_hashes_single_files_without_a_hash_record() {
             id.to_string(),
             ActiveRun {
                 awaiting_decision: false,
-                hls_discard: None,
+                recording: None,
                 token: CancellationToken::new(),
                 generation,
                 handle: None,
@@ -1011,18 +1014,18 @@ async fn probe_artifact_reports_existing_directory_as_present() {
 
 /// 文件跟踪 e2e 测试用的记录型 sink：原样收集每个 `emit` 的事件，供测试
 /// 断言 `scan_missing_files` 触发的 `FileMissingChanged` 的内容与次数。
-struct RecordingSink {
+pub(super) struct RecordingSink {
     events: std::sync::Mutex<Vec<EngineEvent>>,
 }
 
 impl RecordingSink {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             events: std::sync::Mutex::new(Vec::new()),
         }
     }
 
-    fn events(&self) -> Vec<EngineEvent> {
+    pub(super) fn events(&self) -> Vec<EngineEvent> {
         self.events.lock().expect("sink mutex poisoned").clone()
     }
 }
@@ -1087,6 +1090,52 @@ async fn insert_flat_delete_test_task(
     .await
     .unwrap();
     db.update_task_status(id, status, "").await.unwrap();
+}
+
+#[tokio::test]
+async fn paused_remote_revision_does_not_consume_new_version() -> Result<(), crate::error::DbError>
+{
+    use crate::model::{RssItemInfo, RssSourceInfo};
+    use crate::rss::RssDownloadPlan;
+    let db = Db::connect("sqlite::memory:").await?;
+    db.set_config("dedup_same_url", "true").await?;
+    let save_dir = std::env::temp_dir().to_string_lossy().into_owned();
+    let mut manager = retention_test_manager(db.clone(), &save_dir);
+    let source = RssSourceInfo {
+        source_id: "ftp".into(),
+        provider_id: crate::subscription_local::FTP.into(),
+        provider_config: "{}".into(),
+        url: "ftp://example.org/files/".into(),
+        save_dir: save_dir.clone(),
+        ..Default::default()
+    };
+    db.insert_rss_source(&source).await?;
+    let mut ids = std::collections::HashSet::new();
+    for guid in ["revision-one", "revision-two"] {
+        let plan = RssDownloadPlan {
+            source_id: source.source_id.clone(),
+            guid: guid.into(),
+            url: "ftp://example.org/files/report.txt".into(),
+            save_dir: save_dir.clone(),
+            start_paused: true,
+            ..Default::default()
+        };
+        db.insert_rss_items(&[RssItemInfo {
+            source_id: source.source_id.clone(),
+            guid: guid.into(),
+            enclosure_url: plan.url.clone(),
+            ..Default::default()
+        }])
+        .await?;
+        assert!(manager.commit_subscription(&source, &plan, None).await);
+        let id: String =
+            sqlx::query_scalar("SELECT task_id FROM subscription_tasks WHERE version_id=$1")
+                .bind(guid)
+                .fetch_one(db.pool())
+                .await?;
+        assert!(ids.insert(id));
+    }
+    Ok(())
 }
 
 fn retention_test_manager(db: Db, save_dir: &str) -> DownloadManager {
@@ -1175,7 +1224,7 @@ async fn without_ed2k_backend_rejects_ed2k_tasks() {
 
 /// 重建进行中时等旧会话关停并收尾，相当于事件循环处理一次回流。
 #[cfg(feature = "bt")]
-async fn settle_bt_rebuild(mgr: &mut DownloadManager) {
+pub(in crate::download_manager) async fn settle_bt_rebuild(mgr: &mut DownloadManager) {
     if mgr.bt_rebuild.is_none() {
         return;
     }
@@ -1190,7 +1239,7 @@ async fn settle_bt_rebuild(mgr: &mut DownloadManager) {
 }
 
 #[cfg(feature = "bt")]
-fn bt_test_config(port: u16) -> BtConfig {
+pub(super) fn bt_test_config(port: u16) -> BtConfig {
     BtConfig {
         enabled: true,
         enable_dht: false,
@@ -1203,7 +1252,7 @@ fn bt_test_config(port: u16) -> BtConfig {
 }
 
 #[cfg(feature = "bt")]
-fn bt_test_manager(db: Db, work: &std::path::Path, config: BtConfig) -> DownloadManager {
+pub(super) fn bt_test_manager(db: Db, work: &std::path::Path, config: BtConfig) -> DownloadManager {
     DownloadManager::new(
         db,
         DownloadManagerConfig {
@@ -1221,6 +1270,44 @@ fn bt_test_manager(db: Db, work: &std::path::Path, config: BtConfig) -> Download
         Arc::new(crate::NoopSelection),
     )
     .expect("construct manager")
+}
+
+#[cfg(feature = "bt")]
+#[tokio::test]
+async fn live_bt_download_cap_invalidates_only_download_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    db.insert_task(
+        "bt",
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+        "a",
+        ".",
+        1,
+        0,
+        "",
+        "",
+        "",
+        0,
+    )
+    .await
+    .unwrap();
+    let manager = bt_test_manager(db.clone(), dir.path(), bt_test_config(0));
+    let observe = || crate::speed_history::observe(&db, "bt", true, 12, std::time::Instant::now());
+    let initial = observe().await;
+    assert!(
+        manager
+            .set_task_bt_limits("bt", None, Some(100))
+            .await
+            .unwrap()
+    );
+    assert_eq!(initial, observe().await);
+    assert!(
+        manager
+            .set_task_bt_limits("bt", Some(200), None)
+            .await
+            .unwrap()
+    );
+    assert_ne!(initial, observe().await);
 }
 
 #[cfg(feature = "bt")]
@@ -1788,7 +1875,7 @@ async fn started_completed_and_failed_trigger_points_emit_task_notice() {
                 awaiting_decision: false,
                 site_user_agent_rules: None,
                 active_identity: None,
-                hls_discard: None,
+                recording: None,
                 token: CancellationToken::new(),
                 generation: 3,
                 handle: None,
@@ -1832,7 +1919,7 @@ fn insert_placeholder_active(mgr: &mut DownloadManager, task_id: &str, queue_id:
             awaiting_decision: false,
             site_user_agent_rules: None,
             active_identity: None,
-            hls_discard: None,
+            recording: None,
             token: CancellationToken::new(),
             generation: 1,
             handle: None,
@@ -1874,7 +1961,7 @@ fn occupy_slot(mgr: &mut DownloadManager, id: &str, generation: u64, queue_id: &
             awaiting_decision: false,
             site_user_agent_rules: None,
             active_identity: None,
-            hls_discard: None,
+            recording: None,
             token,
             generation,
             handle: Some(handle),
@@ -1935,7 +2022,7 @@ async fn assert_rss_duplicate_cleanup(at_startup: bool) {
             "placeholder".into(),
             ActiveRun {
                 awaiting_decision: false,
-                hls_discard: None,
+                recording: None,
                 token: CancellationToken::new(),
                 generation: 7,
                 handle: None,
@@ -2028,7 +2115,7 @@ async fn create_task_emits_complete_fact_before_progress() {
             awaiting_decision: false,
             site_user_agent_rules: None,
             active_identity: None,
-            hls_discard: None,
+            recording: None,
             token: CancellationToken::new(),
             generation: 0,
             handle: None,
@@ -2208,6 +2295,120 @@ async fn redownload_test_server(
         }
     });
     (base, server)
+}
+
+#[tokio::test]
+async fn first_captured_ua_rejection_uses_configured_global_and_queue_ua() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    const CAPTURED: &str = crate::http_client::DEFAULT_BROWSER_UA;
+    const GLOBAL: &str = "Global-UA/1.0";
+    const QUEUE: &str = "Queue-UA/1.0";
+    for expected in [GLOBAL, QUEUE] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(socket);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let head = line.starts_with("HEAD ");
+                let mut ua = String::new();
+                loop {
+                    line.clear();
+                    let n = stream.read_line(&mut line).await.unwrap();
+                    if n == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("user-agent")
+                    {
+                        ua = value.trim().to_owned();
+                    }
+                }
+                let accepted = ua == expected;
+                log.lock().unwrap().push(ua);
+                let response = if accepted {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{}",
+                        if head { "" } else { "data" }
+                    )
+                } else {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                if let Err(error) = stream.get_mut().write_all(response.as_bytes()).await {
+                    tracing::debug!(%error, "UA test probe closed");
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        db.seed_builtin_queues().await.unwrap();
+        let mut manager = sched_manager(&db, 1);
+        manager.load_queues().await;
+        manager.set_user_agent(GLOBAL.to_owned()).unwrap();
+        if expected == QUEUE {
+            manager
+                .update_queue(
+                    MAIN_QUEUE_ID.to_owned(),
+                    "main".into(),
+                    0,
+                    0,
+                    1,
+                    String::new(),
+                    1,
+                    QUEUE.to_owned(),
+                )
+                .await;
+        }
+        assert_eq!(manager.resolved_task_ua("", MAIN_QUEUE_ID), expected);
+        let id = manager
+            .create_task(NewTaskSpec {
+                url: format!("http://{addr}/file.bin"),
+                file_name: "file.bin".into(),
+                save_dir: dir.path().to_string_lossy().into_owned(),
+                segments: 1,
+                extra_headers: [("User-Agent".into(), CAPTURED.into())].into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut done_rx = manager.take_done_rx().unwrap();
+        let done = tokio::time::timeout(Duration::from_secs(15), done_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.task_id, id);
+        manager.on_task_done(done).await;
+        let task = db.load_task_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(
+            task.status,
+            3,
+            "{}; UA requests: {:?}",
+            task.error_message,
+            seen.lock().unwrap()
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(&task.file_name)).unwrap(),
+            b"data"
+        );
+        let (_, _, persisted) = db.load_task_request_context(&id).await.unwrap().unwrap();
+        let headers: std::collections::HashMap<String, String> =
+            serde_json::from_str(&persisted).unwrap();
+        assert!(crate::http_request::selected_user_agent(&headers).is_none());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.first().map(String::as_str), Some(CAPTURED));
+        assert!(seen.iter().any(|ua| ua == expected), "{seen:?}");
+        assert!(
+            seen.iter().all(|ua| ua == CAPTURED || ua == expected),
+            "{seen:?}"
+        );
+        server.abort();
+    }
 }
 
 #[tokio::test]
@@ -3082,7 +3283,9 @@ async fn progress_reporter_terminal_clears_only_observed_activity_and_keeps_rang
             total_bytes: 100,
             segments: vec![segment],
             source_bytes: None,
+            recording: None,
             hls_fragments: None,
+            ..Default::default()
         }),
         ..Default::default()
     })

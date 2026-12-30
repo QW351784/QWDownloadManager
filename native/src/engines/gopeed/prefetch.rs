@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use reqwest::blocking::Response;
+use crate::engines::gopeed::response::HttpResponse;
 
 use crate::engines::gopeed::fetcher::{CONN_READ_BUFFER_SIZE, READ_TIMEOUT};
 use crate::engines::timeout_reader::TimeoutReader;
@@ -33,7 +33,7 @@ pub struct Prefetch {
 impl Prefetch {
     /// 起一条后台线程读响应体。创建临时文件失败时把响应体原样退回，
     /// 调用方仍可走普通下载路径（对应上游 `prefetchErr` 的降级）。
-    pub fn try_start(response: Response) -> Result<Self, (String, Response)> {
+    pub fn try_start(response: HttpResponse) -> Result<Self, (String, HttpResponse)> {
         let path = std::env::temp_dir().join(format!(
             "gopeed-prefetch-{}-{}",
             std::process::id(),
@@ -125,14 +125,31 @@ impl Prefetch {
             .truncate(true)
             .open(target)
             .map_err(|error| format!("open target file: {error}"))?;
-        let copied = std::io::copy(
-            &mut std::io::Read::take(&mut source, prefetched as u64),
-            &mut destination,
-        )
-        .map_err(|error| format!("copy prefetch data: {error}"))?;
-        let _ = destination.flush();
+        // 上游 copyPrefetchData：必须精确复制 prefetched 字节；读错误、提前 EOF、
+        // 短写或无进展都要中止，不能悄悄把不完整前缀当作已落盘数据。
+        let mut buffer = vec![0u8; 32 * 1024];
+        let mut copied = 0i64;
+        while copied < prefetched {
+            let remaining = (prefetched - copied) as usize;
+            let want = remaining.min(buffer.len());
+            let read = source
+                .read(&mut buffer[..want])
+                .map_err(|error| format!("read prefetch data: {error}"))?;
+            if read == 0 {
+                return Err(format!(
+                    "read prefetch data: unexpected EOF after {copied} of {prefetched} bytes"
+                ));
+            }
+            destination
+                .write_all(&buffer[..read])
+                .map_err(|error| format!("write target file: {error}"))?;
+            copied += read as i64;
+        }
+        destination
+            .flush()
+            .map_err(|error| format!("flush target file: {error}"))?;
         let _ = std::fs::remove_file(&self.path);
-        Ok(copied as i64)
+        Ok(copied)
     }
 }
 

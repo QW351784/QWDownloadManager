@@ -7,7 +7,7 @@
 //! `Arc`，根证书库与校验器全进程一份。
 //!
 //! 装配与 reqwest 0.12 rustls 分支逐项一致，ClientHello 不变（回归
-//! `tests/engine/tls_client_hello.rs`）：进程已安装的默认 `CryptoProvider`（否则 ring）、全部协议
+//! `tests/engine/tls_client_hello.rs`）：进程已安装的默认 `CryptoProvider`（否则 aws-lc-rs）、全部协议
 //! 版本、内置 WebPKI 根 + 系统根、SNI 开启、ALPN 按 HTTP 版本；忽略证书错误时用与 reqwest 相同
 //! 签名方案表的放行校验器。会话恢复缓存每个 client 各自一份（与 reqwest 相同），不跨 client 共享。
 

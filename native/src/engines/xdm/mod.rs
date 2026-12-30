@@ -1,4 +1,4 @@
-//! XDM 9.0.12 的 Rust 逐行移植。
+//! XDM 9.0.13 的 Rust 逐行移植。
 //!
 //! 上游：https://github.com/subhra74/xdm （GPL-3.0-or-later，附 XDM 官方商店
 //! 构建例外）；本项目按 AGPL-3.0-or-later 兼容方式并入，保留上游版权。

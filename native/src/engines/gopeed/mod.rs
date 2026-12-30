@@ -16,6 +16,7 @@ pub mod prefetch;
 pub mod range;
 pub mod resolve;
 pub mod resume;
+pub mod response;
 pub mod retry;
 pub mod start;
 
