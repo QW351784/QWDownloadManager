@@ -5221,6 +5221,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         engines::dlman::runner::run_dlman_task(eng, t);
         return;
     }
+    if t.engine == "fluxdown" && t.kind != "video" {
+        engines::fluxdown::runner::run_fluxdown_task(eng, t);
+        return;
+    }
     if t.engine == "mdm" && t.kind != "video" {
         let opts = task_request_options(&t);
         let mut headers: Vec<(String, String)> =
@@ -12297,6 +12301,118 @@ mod tests {
         );
         assert_eq!(std::fs::read(download_dir.join("resume.bin")).unwrap(), body);
         assert!(!control.exists());
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_fluxdown_downloads_file() {
+        let body: Vec<u8> = (0..(160 * 1024u32)).map(|i| ((i * 11) % 251) as u8).collect();
+        let (origin_url, stop, handle) = spawn_range_test_server(body.clone(), None);
+        let root = std::env::temp_dir().join(format!("qwget-fluxdown-e2e-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/fluxdown.bin"),
+            download_dir.to_str().unwrap(),
+            "fluxdown-custom.bin",
+            4,
+            "http",
+            "fluxdown",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        task.status.store(1, Ordering::Relaxed);
+        run_task(eng.clone(), task.clone());
+        assert_eq!(
+            task.status.load(Ordering::Relaxed),
+            3,
+            "FluxDown task did not finish: {}",
+            task.error.lock().unwrap()
+        );
+        let output = download_dir.join(task.output_name());
+        assert_eq!(std::fs::read(&output).unwrap(), body);
+        assert_eq!(task.output_name(), "fluxdown-custom.bin");
+        assert_eq!(task.total.load(Ordering::Relaxed), body.len() as u64);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn end_to_end_fluxdown_pause_and_resume_continues_task() {
+        let body: Vec<u8> = (0..(384 * 1024u32)).map(|i| ((i * 5) % 239) as u8).collect();
+        let (origin_url, stop, handle) =
+            spawn_range_test_server(body.clone(), Some((512, Duration::from_millis(30))));
+        let root = std::env::temp_dir().join(format!("qwget-fluxdown-resume-{}", now_ms()));
+        let download_dir = root.join("downloads");
+        let db_dir = root.join("db");
+        let _ = std::fs::create_dir_all(&download_dir);
+        let _ = std::fs::create_dir_all(&db_dir);
+        let eng = Engine::open(
+            db_dir.join("tasks.db").to_str().unwrap(),
+            download_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let id = eng.add(
+            &format!("{origin_url}/resume.bin"),
+            download_dir.to_str().unwrap(),
+            "resume.bin",
+            4,
+            "http",
+            "fluxdown",
+        );
+        let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        task.status.store(1, Ordering::Relaxed);
+        let first_eng = eng.clone();
+        let first_task = task.clone();
+        let first_run = thread::spawn(move || run_task(first_eng, first_task));
+        let mut seen_running = false;
+        for _ in 0..600 {
+            if task.done.load(Ordering::Relaxed) > 0 {
+                seen_running = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen_running, "FluxDown task did not report progress");
+        eng.set_pause_flag(id);
+        let mut paused = false;
+        for _ in 0..400 {
+            if task.status.load(Ordering::Relaxed) == 2 {
+                paused = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            paused,
+            "FluxDown task did not enter paused state: {}",
+            task.error.lock().unwrap()
+        );
+        let paused_bytes = task.done.load(Ordering::Relaxed);
+        assert!(paused_bytes > 0);
+        assert!(paused_bytes < body.len() as u64);
+        let _ = first_run.join();
+        task.stop.store(false, Ordering::Relaxed);
+        task.pause.store(false, Ordering::Relaxed);
+        task.status.store(1, Ordering::Relaxed);
+        run_task(eng.clone(), task.clone());
+        assert_eq!(
+            task.status.load(Ordering::Relaxed),
+            3,
+            "FluxDown resume did not finish: {}",
+            task.error.lock().unwrap()
+        );
+        let output = download_dir.join(task.output_name());
+        assert_eq!(std::fs::read(&output).unwrap(), body);
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&root);

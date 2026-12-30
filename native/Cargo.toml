@@ -76,6 +76,8 @@ mdm-engine = { path = "vendor/mdm-engine", default-features = false }
 # DLMan（novincode/dlman 核心下载引擎，MIT，原样 vendored 保留上游版权）
 dlman-core = { path = "vendor/dlman-core" }
 dlman-types = { path = "vendor/dlman-types" }
+# FluxDown 下载引擎（AGPL-3.0，原样 vendored 保留上游版权；默认特性 BT+eD2K 启用）
+fluxdown_engine = { path = "vendor/fluxdown-engine", features = ["bt", "ed2k"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -99,3 +101,10 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "unwind"
+
+[patch.crates-io]
+# FluxDown 上游 BT/eD2K 依赖固定到 zerx-lab/rqbit 同一 rev（见上游 Cargo.toml）。
+librqbit = { git = "https://github.com/zerx-lab/rqbit", rev = "d6ae77e573609fe0e4155fb04f3b34a2f81fec01" }
+librqbit-upnp = { git = "https://github.com/zerx-lab/rqbit", rev = "d6ae77e573609fe0e4155fb04f3b34a2f81fec01" }
+librqbit-utp = { git = "https://github.com/zerx-lab/librqbit-utp", rev = "f6d50980a637957e0084c6f1a21f86d531c01b76" }
+librqbit-dualstack-sockets = { path = "vendor/librqbit-dualstack-sockets" }

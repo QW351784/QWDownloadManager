@@ -2,7 +2,7 @@
 
 本项目包含对下列项目的**源码逐行移植**。移植部分按 AGPL-3.0-or-later 发布，并保留上游版权与许可证；未移植部分仍为独立实现。
 
-- FluxDown（AGPL-3.0）— Rust 引擎、工作窃取分段、MCP 思路
+- FluxDown（AGPL-3.0）— Rust 引擎全量 vendored（HTTP/FTP/HLS/DASH/队列/工作窃取分段）
 - Ghost Downloader 3（GPL-3.0）— 抗劣化连接、免合并写盘思路
 - Gopeed（GPL-3.0）— 跨平台任务抽象
 - AB Download Manager（Apache-2.0）— 队列与卡片信息设计
@@ -15,6 +15,14 @@ Persepolis 移植详情（GPL-3.0，Copyright © 2017-2025 Persepolis contributo
 上游 commit `109e95261fa2827bf7bf1b24173328d90235a53e`，版本 5.2.0）：`native/src/engines/persepolis/`
 下的 `download.rs`、`utils.rs`、`queue.rs`、`runner.rs` 逐行对应 `persepolis/scripts/persepolis_lib_prime.py`、
 `useful_tools.py` 与 `queue.py` 的下载/队列核心逻辑；Qt 界面未移植，由 Flutter 界面承载。
+
+FluxDown 移植详情（AGPL-3.0，Copyright © FluxDown contributors，上游 <https://github.com/zerx-lab/FluxDown>，
+commit `eea1c9d297872e27507ab0903f52d881025b6521`）：`native/vendor/fluxdown-engine/`、`native/vendor/fluxdown-logfile/`
+（以及同目录 `file_name.rs`、`ios_documents.rs`）原样 vendored 上游 `native/engine`、`native/logfile`、`native/file_name.rs`、
+`native/ios_documents.rs`，保留上游 LICENSE；`native/src/engines/fluxdown/runner.rs` 将 QW 任务接入上游 `Engine`
+（独立 SQLite 任务库/写入者租约、事件循环、创建去重与 `resume_task` 续传、暂停/停止/进度镜像）。宿主编译适配仅两处：
+`sqlx` 固定 `=0.9.1` 以与 QW 的 `libsqlite3-sys 0.30.1` 统一；去掉上游私有 reqwest fork 的 `fluxdown-legacy-tls` 特性
+（QW 统一使用 crates.io reqwest 0.12 + rustls，不引入 OpenSSL 构建链）。BT/eD2K 已按上游默认特性启用：`[patch.crates-io]` 将 `librqbit`/`librqbit-upnp` 固定到 zerx-lab/rqbit `d6ae77e…`、`librqbit-utp` 固定到 `f6d5098…`，`third_party/librqbit-dualstack-sockets` 原样 vendored 至 `native/vendor/librqbit-dualstack-sockets/`；HTTP/FTP/BT/eD2K/HLS/DASH/队列等核心引擎路径完整编入。
 
 运行时依赖：
 

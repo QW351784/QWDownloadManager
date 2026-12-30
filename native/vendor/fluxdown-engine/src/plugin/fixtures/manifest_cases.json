@@ -1,0 +1,4620 @@
+[
+ {
+  "name": "localized settings reject null map",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "localizations": null}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "localized settings allow null optional text",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string",
+    "localizations": {"en": {"title": null, "description": null, "helperLabel": null}}}]
+  },
+  "files": [], "ok": true, "risk": "standard", "networkHosts": []
+ },
+ {
+  "name": "localized settings preserve option values",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{
+    "key": "quality", "title": "清晰度", "type": "string", "widget": "select",
+    "options": [{"value": "best", "label": "最高画质"}], "default": "best",
+    "localizations": {
+     "en": {"title": "Quality", "description": "Choose quality", "options": {"best": "Best"}},
+     "zh-Hant": {"title": "清晰度"}
+    }
+   }]
+  },
+  "files": [], "ok": true, "risk": "standard", "networkHosts": []
+ },
+ {
+  "name": "localized settings reject invalid locale",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "localizations": {"en_US": {"title": "Q"}}}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "localized settings reject duplicate normalized locale",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "localizations": {"en-US": {"title": "Q"}, "EN-us": {"title": "Q"}}}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "localized settings reject unknown option value",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "widget": "select",
+    "options": [{"value": "best", "label": "Best"}],
+    "localizations": {"en": {"options": {"renamed": "Best"}}}}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "localized settings reject technical fields",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "localizations": {"en": {"default": "changed"}}}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "localized settings reject nonstring text",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "localizations": {"en": {"title": 42}}}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "localized helper label requires helper script",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "localizations": {"en": {"helperLabel": "Copy"}}}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "localized helper label and empty partial text",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "q", "title": "Q", "type": "string", "helperScript": "copy(document.cookie)",
+    "localizations": {"en": {"helperLabel": "Copy cookie script", "description": " "}}}]
+  },
+  "files": [], "ok": true, "risk": "standard", "networkHosts": []
+ },
+ {
+  "name": "minimal ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0"
+  },
+  "files": [],
+  "ok": true,
+  "risk": "standard",
+  "networkHosts": []
+ },
+ {
+  "name": "main imageHosts consent union",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js", "imageHosts": ["img.example.com", "cdn.example.com"] }
+  },
+  "files": ["main.js"],
+  "ok": true,
+  "risk": "standard",
+  "networkHosts": ["cdn.example.com", "img.example.com"]
+ },
+ {
+  "name": "imageHosts union desktop hosts",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["desktop"],
+   "main": { "entry": "main.js", "imageHosts": ["img.example.com", "same.example.com"] },
+   "contributes": {
+    "views": [
+     { "id": "window", "title": "T", "location": "window", "desktop": { "entry": "window.js", "networkHosts": ["same.example.com", "ui.example.com"] } }
+    ]
+   }
+  },
+  "files": ["main.js", "window.js"],
+  "ok": true,
+  "risk": "full",
+  "networkHosts": ["img.example.com", "same.example.com", "ui.example.com"]
+ },
+ {
+  "name": "main imageHosts invalid uppercase",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js", "imageHosts": ["Img.example.com"] }
+  },
+  "files": ["main.js"],
+  "ok": false
+ },
+ {
+  "name": "main imageHosts duplicate",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js", "imageHosts": ["img.example.com", "img.example.com"] }
+  },
+  "files": ["main.js"],
+  "ok": false
+ },
+ {
+  "name": "main imageHosts too many",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js", "imageHosts": ["h0.example.com", "h1.example.com", "h2.example.com", "h3.example.com", "h4.example.com", "h5.example.com", "h6.example.com", "h7.example.com", "h8.example.com", "h9.example.com", "h10.example.com", "h11.example.com", "h12.example.com", "h13.example.com", "h14.example.com", "h15.example.com", "h16.example.com", "h17.example.com", "h18.example.com", "h19.example.com", "h20.example.com", "h21.example.com", "h22.example.com", "h23.example.com", "h24.example.com", "h25.example.com", "h26.example.com", "h27.example.com", "h28.example.com", "h29.example.com", "h30.example.com", "h31.example.com", "h32.example.com", "h33.example.com", "h34.example.com", "h35.example.com", "h36.example.com", "h37.example.com", "h38.example.com", "h39.example.com", "h40.example.com", "h41.example.com", "h42.example.com", "h43.example.com", "h44.example.com", "h45.example.com", "h46.example.com", "h47.example.com", "h48.example.com", "h49.example.com", "h50.example.com", "h51.example.com", "h52.example.com", "h53.example.com", "h54.example.com", "h55.example.com", "h56.example.com", "h57.example.com", "h58.example.com", "h59.example.com", "h60.example.com", "h61.example.com", "h62.example.com", "h63.example.com", "h64.example.com"] }
+  },
+  "files": ["main.js"],
+  "ok": false
+ },
+ {
+  "name": "bad identity",
+  "manifest": {
+   "identity": "Bad.id@x",
+   "name": "N",
+   "version": "1.0.0"
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "ytdlp is elevated",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "ytdlp"
+   ]
+  },
+  "files": [],
+  "ok": true,
+  "risk": "elevated"
+ },
+ {
+  "name": "tasks and browserRules are elevated",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "tasks",
+    "browserRules"
+   ]
+  },
+  "files": [],
+  "ok": true,
+  "risk": "elevated"
+ },
+ {
+  "name": "desktop is full",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "ffmpeg",
+    "desktop"
+   ]
+  },
+  "files": [],
+  "ok": true,
+  "risk": "full"
+ },
+ {
+  "name": "background permission is elevated",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "background"
+   ]
+  },
+  "files": [],
+  "ok": true,
+  "risk": "elevated"
+ },
+ {
+  "name": "archive permission elevated",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["archive"],
+   "contributes": { "archive": "archive.js" }
+  },
+  "files": ["archive.js"],
+  "ok": true,
+  "risk": "elevated"
+ },
+ {
+  "name": "archive requires permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": { "archive": "archive.js" }
+  },
+  "files": ["archive.js"],
+  "ok": false
+ },
+ {
+  "name": "archive requires js extension",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["archive"],
+   "contributes": { "archive": "archive.mjs" }
+  },
+  "files": ["archive.mjs"],
+  "ok": false
+ },
+ {
+  "name": "archive path must stay inside package",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["archive"],
+   "contributes": { "archive": "../archive.js" }
+  },
+  "files": ["../archive.js"],
+  "ok": false
+ },
+ {
+  "name": "archive file missing",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["archive"],
+   "contributes": { "archive": "archive.js" }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "unknown permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "root"
+   ]
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "main ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js",
+    "events": [
+     "onDone",
+     "onStart"
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "main entry file missing",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "main entry not js",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.ts"
+   }
+  },
+  "files": [
+   "main.ts"
+  ],
+  "ok": false
+ },
+ {
+  "name": "main entry traversal",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "../main.js"
+   }
+  },
+  "files": [
+   "../main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "main entry absolute",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "/main.js"
+   }
+  },
+  "files": [
+   "/main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "main unknown event",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js",
+    "events": [
+     "onBogus"
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "main background without permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js",
+    "background": true
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "main background with permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js",
+    "background": true
+   },
+   "permissions": [
+    "background"
+   ]
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true,
+  "risk": "elevated"
+ },
+ {
+  "name": "main unknown field",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js",
+    "extra": 1
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "portable view ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "v1",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true,
+  "risk": "standard"
+ },
+ {
+  "name": "portable view without main",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "views": [
+     {
+      "id": "v1",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "view id uppercase",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "Bad",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view id starts with digit",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "1a",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view id 32 chars ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "view id 33 chars",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view duplicate id",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "a",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view empty title",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view title 40 unicode chars ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看看",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "view title 41 chars",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view bad location",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "T",
+      "location": "sidebar"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view unknown field",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "v1",
+      "title": "T",
+      "location": "activity",
+      "extra": 1
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "two settings views",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "T",
+      "location": "settings"
+     },
+     {
+      "id": "b",
+      "title": "T",
+      "location": "settings"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "settings plus taskDetail ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "T",
+      "location": "settings"
+     },
+     {
+      "id": "b",
+      "title": "T",
+      "location": "taskDetail"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "16 views ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "v0",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v1",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v2",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v3",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v4",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v5",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v6",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v7",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v8",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v9",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v10",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v11",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v12",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v13",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v14",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v15",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "17 views",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "views": [
+     {
+      "id": "v0",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v1",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v2",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v3",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v4",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v5",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v6",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v7",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v8",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v9",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v10",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v11",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v12",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v13",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v14",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v15",
+      "title": "T",
+      "location": "activity"
+     },
+     {
+      "id": "v16",
+      "title": "T",
+      "location": "activity"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "empty views and commands ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "views": [],
+    "commands": []
+   }
+  },
+  "files": [],
+  "ok": true,
+  "risk": "standard"
+ },
+ {
+  "name": "empty contributes ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {}
+  },
+  "files": [],
+  "ok": true
+ },
+ {
+  "name": "desktop-only window view ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "ui/w.mjs",
+       "width": 960,
+       "height": 640
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "ui/w.mjs"
+  ],
+  "ok": true,
+  "risk": "full"
+ },
+ {
+  "name": "desktop view portable with main ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["desktop"],
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [
+     { "id": "p", "title": "T", "location": "activity", "portable": true, "desktop": { "entry": "ui/p.js" } }
+    ]
+   }
+  },
+  "files": ["main.js", "ui/p.js"],
+  "ok": true,
+  "risk": "full"
+ },
+ {
+  "name": "desktop view portable without main",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["desktop"],
+   "contributes": {
+    "views": [
+     { "id": "p", "title": "T", "location": "activity", "portable": true, "desktop": { "entry": "ui/p.js" } }
+    ]
+   }
+  },
+  "files": ["ui/p.js"],
+  "ok": false
+ },
+ {
+  "name": "portable without desktop",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "p", "title": "T", "location": "activity", "portable": true }]
+   }
+  },
+  "files": ["main.js"],
+  "ok": false
+ },
+ {
+  "name": "portable not boolean",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["desktop"],
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [
+     { "id": "p", "title": "T", "location": "activity", "portable": "yes", "desktop": { "entry": "ui/p.js" } }
+    ]
+   }
+  },
+  "files": ["main.js", "ui/p.js"],
+  "ok": false
+ },
+ {
+  "name": "desktop without desktop permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "ui/w.js"
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "ui/w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "desktop entry not js",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "ui/w.ts"
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "ui/w.ts"
+  ],
+  "ok": false
+ },
+ {
+  "name": "desktop entry traversal",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "../w.js"
+      }
+     }
+    ]
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "desktop entry file missing",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "ui/w.js"
+      }
+     }
+    ]
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "desktop unknown field",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "extra": 1
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "width on activity view",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "activity",
+      "desktop": {
+       "entry": "w.js",
+       "width": 500
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "width below min",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "width": 239
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "height above max",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "height": 4097
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "size bounds ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "width": 240,
+       "height": 4096
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "networkHosts union sorted deduped",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "a",
+      "title": "T",
+      "location": "activity",
+      "desktop": {
+       "entry": "a.js",
+       "networkHosts": [
+        "b.example.com",
+        "127.0.0.1",
+        "::1"
+       ]
+      }
+     },
+     {
+      "id": "b",
+      "title": "T",
+      "location": "activity",
+      "desktop": {
+       "entry": "b.js",
+       "networkHosts": [
+        "a.example.com",
+        "b.example.com"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "a.js",
+   "b.js"
+  ],
+  "ok": true,
+  "risk": "full",
+  "networkHosts": [
+   "127.0.0.1",
+   "::1",
+   "a.example.com",
+   "b.example.com"
+  ]
+ },
+ {
+  "name": "networkHosts duplicate in one view",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "networkHosts": [
+        "a.com",
+        "a.com"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "networkHosts with port",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "networkHosts": [
+        "a.com:80"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "networkHosts with scheme",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "networkHosts": [
+        "https://a.com"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "networkHosts wildcard",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "networkHosts": [
+        "*.a.com"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "networkHosts uppercase",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "networkHosts": [
+        "A.com"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "networkHosts 64 ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "networkHosts": [
+        "h0.example.com",
+        "h1.example.com",
+        "h2.example.com",
+        "h3.example.com",
+        "h4.example.com",
+        "h5.example.com",
+        "h6.example.com",
+        "h7.example.com",
+        "h8.example.com",
+        "h9.example.com",
+        "h10.example.com",
+        "h11.example.com",
+        "h12.example.com",
+        "h13.example.com",
+        "h14.example.com",
+        "h15.example.com",
+        "h16.example.com",
+        "h17.example.com",
+        "h18.example.com",
+        "h19.example.com",
+        "h20.example.com",
+        "h21.example.com",
+        "h22.example.com",
+        "h23.example.com",
+        "h24.example.com",
+        "h25.example.com",
+        "h26.example.com",
+        "h27.example.com",
+        "h28.example.com",
+        "h29.example.com",
+        "h30.example.com",
+        "h31.example.com",
+        "h32.example.com",
+        "h33.example.com",
+        "h34.example.com",
+        "h35.example.com",
+        "h36.example.com",
+        "h37.example.com",
+        "h38.example.com",
+        "h39.example.com",
+        "h40.example.com",
+        "h41.example.com",
+        "h42.example.com",
+        "h43.example.com",
+        "h44.example.com",
+        "h45.example.com",
+        "h46.example.com",
+        "h47.example.com",
+        "h48.example.com",
+        "h49.example.com",
+        "h50.example.com",
+        "h51.example.com",
+        "h52.example.com",
+        "h53.example.com",
+        "h54.example.com",
+        "h55.example.com",
+        "h56.example.com",
+        "h57.example.com",
+        "h58.example.com",
+        "h59.example.com",
+        "h60.example.com",
+        "h61.example.com",
+        "h62.example.com",
+        "h63.example.com"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "networkHosts 65",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "desktop"
+   ],
+   "contributes": {
+    "views": [
+     {
+      "id": "w",
+      "title": "T",
+      "location": "window",
+      "desktop": {
+       "entry": "w.js",
+       "networkHosts": [
+        "h0.example.com",
+        "h1.example.com",
+        "h2.example.com",
+        "h3.example.com",
+        "h4.example.com",
+        "h5.example.com",
+        "h6.example.com",
+        "h7.example.com",
+        "h8.example.com",
+        "h9.example.com",
+        "h10.example.com",
+        "h11.example.com",
+        "h12.example.com",
+        "h13.example.com",
+        "h14.example.com",
+        "h15.example.com",
+        "h16.example.com",
+        "h17.example.com",
+        "h18.example.com",
+        "h19.example.com",
+        "h20.example.com",
+        "h21.example.com",
+        "h22.example.com",
+        "h23.example.com",
+        "h24.example.com",
+        "h25.example.com",
+        "h26.example.com",
+        "h27.example.com",
+        "h28.example.com",
+        "h29.example.com",
+        "h30.example.com",
+        "h31.example.com",
+        "h32.example.com",
+        "h33.example.com",
+        "h34.example.com",
+        "h35.example.com",
+        "h36.example.com",
+        "h37.example.com",
+        "h38.example.com",
+        "h39.example.com",
+        "h40.example.com",
+        "h41.example.com",
+        "h42.example.com",
+        "h43.example.com",
+        "h44.example.com",
+        "h45.example.com",
+        "h46.example.com",
+        "h47.example.com",
+        "h48.example.com",
+        "h49.example.com",
+        "h50.example.com",
+        "h51.example.com",
+        "h52.example.com",
+        "h53.example.com",
+        "h54.example.com",
+        "h55.example.com",
+        "h56.example.com",
+        "h57.example.com",
+        "h58.example.com",
+        "h59.example.com",
+        "h60.example.com",
+        "h61.example.com",
+        "h62.example.com",
+        "h63.example.com",
+        "h64.example.com"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "commands ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "commands": [
+     {
+      "id": "go",
+      "title": "Go",
+      "palette": true,
+      "taskMenu": true
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "commands without main",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "commands": [
+     {
+      "id": "go",
+      "title": "Go"
+     }
+    ]
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "command bad id",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "commands": [
+     {
+      "id": "Go",
+      "title": "Go"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "command duplicate id",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "commands": [
+     {
+      "id": "go",
+      "title": "A"
+     },
+     {
+      "id": "go",
+      "title": "B"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "command empty title",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "commands": [
+     {
+      "id": "go",
+      "title": ""
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "command unknown field",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "commands": [
+     {
+      "id": "go",
+      "title": "G",
+      "extra": 1
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "32 commands ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "commands": [
+     {
+      "id": "c0",
+      "title": "C"
+     },
+     {
+      "id": "c1",
+      "title": "C"
+     },
+     {
+      "id": "c2",
+      "title": "C"
+     },
+     {
+      "id": "c3",
+      "title": "C"
+     },
+     {
+      "id": "c4",
+      "title": "C"
+     },
+     {
+      "id": "c5",
+      "title": "C"
+     },
+     {
+      "id": "c6",
+      "title": "C"
+     },
+     {
+      "id": "c7",
+      "title": "C"
+     },
+     {
+      "id": "c8",
+      "title": "C"
+     },
+     {
+      "id": "c9",
+      "title": "C"
+     },
+     {
+      "id": "c10",
+      "title": "C"
+     },
+     {
+      "id": "c11",
+      "title": "C"
+     },
+     {
+      "id": "c12",
+      "title": "C"
+     },
+     {
+      "id": "c13",
+      "title": "C"
+     },
+     {
+      "id": "c14",
+      "title": "C"
+     },
+     {
+      "id": "c15",
+      "title": "C"
+     },
+     {
+      "id": "c16",
+      "title": "C"
+     },
+     {
+      "id": "c17",
+      "title": "C"
+     },
+     {
+      "id": "c18",
+      "title": "C"
+     },
+     {
+      "id": "c19",
+      "title": "C"
+     },
+     {
+      "id": "c20",
+      "title": "C"
+     },
+     {
+      "id": "c21",
+      "title": "C"
+     },
+     {
+      "id": "c22",
+      "title": "C"
+     },
+     {
+      "id": "c23",
+      "title": "C"
+     },
+     {
+      "id": "c24",
+      "title": "C"
+     },
+     {
+      "id": "c25",
+      "title": "C"
+     },
+     {
+      "id": "c26",
+      "title": "C"
+     },
+     {
+      "id": "c27",
+      "title": "C"
+     },
+     {
+      "id": "c28",
+      "title": "C"
+     },
+     {
+      "id": "c29",
+      "title": "C"
+     },
+     {
+      "id": "c30",
+      "title": "C"
+     },
+     {
+      "id": "c31",
+      "title": "C"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "33 commands",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": {
+    "entry": "main.js"
+   },
+   "contributes": {
+    "commands": [
+     {
+      "id": "c0",
+      "title": "C"
+     },
+     {
+      "id": "c1",
+      "title": "C"
+     },
+     {
+      "id": "c2",
+      "title": "C"
+     },
+     {
+      "id": "c3",
+      "title": "C"
+     },
+     {
+      "id": "c4",
+      "title": "C"
+     },
+     {
+      "id": "c5",
+      "title": "C"
+     },
+     {
+      "id": "c6",
+      "title": "C"
+     },
+     {
+      "id": "c7",
+      "title": "C"
+     },
+     {
+      "id": "c8",
+      "title": "C"
+     },
+     {
+      "id": "c9",
+      "title": "C"
+     },
+     {
+      "id": "c10",
+      "title": "C"
+     },
+     {
+      "id": "c11",
+      "title": "C"
+     },
+     {
+      "id": "c12",
+      "title": "C"
+     },
+     {
+      "id": "c13",
+      "title": "C"
+     },
+     {
+      "id": "c14",
+      "title": "C"
+     },
+     {
+      "id": "c15",
+      "title": "C"
+     },
+     {
+      "id": "c16",
+      "title": "C"
+     },
+     {
+      "id": "c17",
+      "title": "C"
+     },
+     {
+      "id": "c18",
+      "title": "C"
+     },
+     {
+      "id": "c19",
+      "title": "C"
+     },
+     {
+      "id": "c20",
+      "title": "C"
+     },
+     {
+      "id": "c21",
+      "title": "C"
+     },
+     {
+      "id": "c22",
+      "title": "C"
+     },
+     {
+      "id": "c23",
+      "title": "C"
+     },
+     {
+      "id": "c24",
+      "title": "C"
+     },
+     {
+      "id": "c25",
+      "title": "C"
+     },
+     {
+      "id": "c26",
+      "title": "C"
+     },
+     {
+      "id": "c27",
+      "title": "C"
+     },
+     {
+      "id": "c28",
+      "title": "C"
+     },
+     {
+      "id": "c29",
+      "title": "C"
+     },
+     {
+      "id": "c30",
+      "title": "C"
+     },
+     {
+      "id": "c31",
+      "title": "C"
+     },
+     {
+      "id": "c32",
+      "title": "C"
+     }
+    ]
+   }
+  },
+  "files": [
+   "main.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "sniffRules ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "browserRules"
+   ],
+   "contributes": {
+    "sniffRules": "rules.json"
+   }
+  },
+  "files": [
+   "rules.json"
+  ],
+  "ok": true,
+  "risk": "elevated"
+ },
+ {
+  "name": "sniffRules without permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "sniffRules": "rules.json"
+   }
+  },
+  "files": [
+   "rules.json"
+  ],
+  "ok": false
+ },
+ {
+  "name": "sniffRules not json",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "browserRules"
+   ],
+   "contributes": {
+    "sniffRules": "rules.txt"
+   }
+  },
+  "files": [
+   "rules.txt"
+  ],
+  "ok": false
+ },
+ {
+  "name": "sniffRules file missing",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "browserRules"
+   ],
+   "contributes": {
+    "sniffRules": "rules.json"
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "sniffRules traversal",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "browserRules"
+   ],
+   "contributes": {
+    "sniffRules": "../rules.json"
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "contributes unknown field",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "extra": 1
+   }
+  },
+  "files": [],
+  "ok": false
+ },
+ {
+  "name": "legacy window field rejected",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "window": {
+    "entry": "w.js"
+   }
+  },
+  "files": [
+   "w.js"
+  ],
+  "ok": false
+},
+{
+ "name": "interceptors ok",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["prepare", "segments"],
+   "match": { "urls": ["https://example.com/*"] }
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": true,
+ "risk": "elevated"
+},
+{
+ "name": "interceptors refresh stage ok",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["prepare", "refresh"],
+   "match": { "urls": ["https://example.com/*"] }
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": true,
+ "risk": "elevated"
+},
+{
+ "name": "interceptors remux stage ok",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["segments", "remux", "finalize"],
+   "match": { "urls": ["https://example.com/*"] }
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": true,
+ "risk": "elevated"
+},
+{
+ "name": "interceptors without permission",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["prepare"],
+   "match": { "urls": ["https://example.com/*"] }
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": false
+},
+{
+ "name": "interceptors unknown stage",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["bogus"],
+   "match": { "urls": ["https://example.com/*"] }
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": false
+},
+{
+ "name": "interceptors duplicate stage",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["prepare", "prepare"],
+   "match": { "urls": ["https://example.com/*"] }
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": false
+},
+{
+ "name": "interceptors empty match urls",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["prepare"],
+   "match": { "urls": [] }
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": false
+},
+{
+ "name": "resolver memoryLimitMb raises the heap budget",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "resolvers": [
+   { "match": { "urls": ["https://example.com/*"] }, "entry": "resolve.js", "memoryLimitMb": 384 }
+  ]
+ },
+ "files": ["resolve.js"],
+ "ok": true,
+ "risk": "standard"
+},
+{
+ "name": "resolver zero memoryLimitMb",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "resolvers": [
+   { "match": { "urls": ["https://example.com/*"] }, "entry": "resolve.js", "memoryLimitMb": 0 }
+  ]
+ },
+ "files": ["resolve.js"],
+ "ok": false
+},
+{
+ "name": "interceptors zero timeout",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["prepare"],
+   "match": { "urls": ["https://example.com/*"] },
+   "timeoutMs": 0
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": false
+},
+{
+ "name": "interceptors bad onFailure",
+ "manifest": {
+  "identity": "a@b",
+  "name": "N",
+  "version": "1.0.0",
+  "permissions": ["intercept"],
+  "interceptors": {
+   "entry": "intercept.js",
+   "stages": ["prepare"],
+   "match": { "urls": ["https://example.com/*"] },
+   "onFailure": "retry"
+  }
+ },
+ "files": ["intercept.js"],
+ "ok": false
+},
+ {
+  "name": "pageScripts minimal ok is full risk",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true,
+  "risk": "full",
+  "networkHosts": []
+ },
+ {
+  "name": "pageScripts all fields ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js",
+       "page/b.js"
+      ],
+      "excludeMatches": [
+       "https://www.example.com/private/*"
+      ],
+      "runAt": "document_start",
+      "world": "main",
+      "allFrames": true
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true,
+  "risk": "full"
+ },
+ {
+  "name": "pageScripts empty list needs no permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "pageScripts": []
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true,
+  "risk": "standard"
+ },
+ {
+  "name": "pageScripts missing permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts permission alone is full",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ]
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true,
+  "risk": "full"
+ },
+ {
+  "name": "pageScripts match any scheme wildcard ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "*://example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "pageScripts match ipv4 literal ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "http://127.0.0.1/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "pageScripts match exact host ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://www.example.com/watch?v=*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "pageScripts match all_urls",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "<all_urls>"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match host star",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match host without dot",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://localhost/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match wildcard tld",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match host with port",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://example.com:8080/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match path missing",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://example.com"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match path not slash",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://example.com*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match unsupported scheme",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "ftp://example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match file scheme",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "file:///etc/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match uppercase host",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://Example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match leading dot host",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match trailing dash host",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://example.com-/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match empty label host",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://a..example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match infix wildcard host",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://a.*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts match no scheme",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts excludeMatches invalid",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ],
+      "excludeMatches": [
+       "<all_urls>"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts empty matches",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts 32 matches ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://h0.example.com/*",
+       "https://h1.example.com/*",
+       "https://h2.example.com/*",
+       "https://h3.example.com/*",
+       "https://h4.example.com/*",
+       "https://h5.example.com/*",
+       "https://h6.example.com/*",
+       "https://h7.example.com/*",
+       "https://h8.example.com/*",
+       "https://h9.example.com/*",
+       "https://h10.example.com/*",
+       "https://h11.example.com/*",
+       "https://h12.example.com/*",
+       "https://h13.example.com/*",
+       "https://h14.example.com/*",
+       "https://h15.example.com/*",
+       "https://h16.example.com/*",
+       "https://h17.example.com/*",
+       "https://h18.example.com/*",
+       "https://h19.example.com/*",
+       "https://h20.example.com/*",
+       "https://h21.example.com/*",
+       "https://h22.example.com/*",
+       "https://h23.example.com/*",
+       "https://h24.example.com/*",
+       "https://h25.example.com/*",
+       "https://h26.example.com/*",
+       "https://h27.example.com/*",
+       "https://h28.example.com/*",
+       "https://h29.example.com/*",
+       "https://h30.example.com/*",
+       "https://h31.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "pageScripts 33 matches",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://h0.example.com/*",
+       "https://h1.example.com/*",
+       "https://h2.example.com/*",
+       "https://h3.example.com/*",
+       "https://h4.example.com/*",
+       "https://h5.example.com/*",
+       "https://h6.example.com/*",
+       "https://h7.example.com/*",
+       "https://h8.example.com/*",
+       "https://h9.example.com/*",
+       "https://h10.example.com/*",
+       "https://h11.example.com/*",
+       "https://h12.example.com/*",
+       "https://h13.example.com/*",
+       "https://h14.example.com/*",
+       "https://h15.example.com/*",
+       "https://h16.example.com/*",
+       "https://h17.example.com/*",
+       "https://h18.example.com/*",
+       "https://h19.example.com/*",
+       "https://h20.example.com/*",
+       "https://h21.example.com/*",
+       "https://h22.example.com/*",
+       "https://h23.example.com/*",
+       "https://h24.example.com/*",
+       "https://h25.example.com/*",
+       "https://h26.example.com/*",
+       "https://h27.example.com/*",
+       "https://h28.example.com/*",
+       "https://h29.example.com/*",
+       "https://h30.example.com/*",
+       "https://h31.example.com/*",
+       "https://h32.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts 33 excludeMatches",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ],
+      "excludeMatches": [
+       "https://h0.example.com/*",
+       "https://h1.example.com/*",
+       "https://h2.example.com/*",
+       "https://h3.example.com/*",
+       "https://h4.example.com/*",
+       "https://h5.example.com/*",
+       "https://h6.example.com/*",
+       "https://h7.example.com/*",
+       "https://h8.example.com/*",
+       "https://h9.example.com/*",
+       "https://h10.example.com/*",
+       "https://h11.example.com/*",
+       "https://h12.example.com/*",
+       "https://h13.example.com/*",
+       "https://h14.example.com/*",
+       "https://h15.example.com/*",
+       "https://h16.example.com/*",
+       "https://h17.example.com/*",
+       "https://h18.example.com/*",
+       "https://h19.example.com/*",
+       "https://h20.example.com/*",
+       "https://h21.example.com/*",
+       "https://h22.example.com/*",
+       "https://h23.example.com/*",
+       "https://h24.example.com/*",
+       "https://h25.example.com/*",
+       "https://h26.example.com/*",
+       "https://h27.example.com/*",
+       "https://h28.example.com/*",
+       "https://h29.example.com/*",
+       "https://h30.example.com/*",
+       "https://h31.example.com/*",
+       "https://h32.example.com/*"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js not .js",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.txt"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js mjs",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.mjs"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js traversal",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "../a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js absolute",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "/page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js duplicate",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js",
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js empty",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": []
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js 9 entries",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/0.js",
+       "page/1.js",
+       "page/2.js",
+       "page/3.js",
+       "page/4.js",
+       "page/5.js",
+       "page/6.js",
+       "page/7.js",
+       "page/8.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts js file missing from package",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/missing.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts id uppercase",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "Demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts id leading dash",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "-demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts id digit start underscore ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "1_demo-x",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "pageScripts id 32 chars ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "pageScripts id 33 chars",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts duplicate id",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts 16 scripts ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "s0",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s1",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s2",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s3",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s4",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s5",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s6",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s7",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s8",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s9",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s10",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s11",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s12",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s13",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s14",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s15",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": true
+ },
+ {
+  "name": "pageScripts 17 scripts",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "s0",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s1",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s2",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s3",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s4",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s5",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s6",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s7",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s8",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s9",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s10",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s11",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s12",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s13",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s14",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s15",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     },
+     {
+      "id": "s16",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts empty title",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts title 41 chars",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ]
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts invalid world",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ],
+      "world": "page"
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts invalid runAt",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ],
+      "runAt": "document_ready"
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "pageScripts unknown field",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": [
+    "pageScripts"
+   ],
+   "contributes": {
+    "pageScripts": [
+     {
+      "id": "demo",
+      "title": "Demo",
+      "matches": [
+       "https://*.example.com/*"
+      ],
+      "js": [
+       "page/a.js"
+      ],
+      "extra": 1
+     }
+    ]
+   }
+  },
+  "files": [
+   "page/a.js",
+   "page/b.js"
+  ],
+  "ok": false
+ },
+ {
+  "name": "view icon svg ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "v", "title": "T", "location": "activity", "icon": "icons/v.SVG" }]
+   }
+  },
+  "files": ["main.js", "icons/v.SVG"],
+  "ok": true,
+  "risk": "standard"
+ },
+ {
+  "name": "view icon not svg",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "v", "title": "T", "location": "activity", "icon": "icons/v.png" }]
+   }
+  },
+  "files": ["main.js", "icons/v.png"],
+  "ok": false
+ },
+ {
+  "name": "view icon traversal",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "v", "title": "T", "location": "activity", "icon": "../v.svg" }]
+   }
+  },
+  "files": ["main.js"],
+  "ok": false
+ },
+ {
+  "name": "view icon file missing",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "v", "title": "T", "location": "activity", "icon": "icons/v.svg" }]
+   }
+  },
+  "files": ["main.js"],
+  "ok": false
+ },
+ {
+  "name": "view icon not string",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "v", "title": "T", "location": "activity", "icon": 1 }]
+   }
+  },
+  "files": ["main.js"],
+  "ok": false
+ },
+ {
+  "name": "auth view ok",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+    "permissions": ["auth"],
+   "auth": { "entry": "auth.js" },
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "login", "title": "T", "location": "auth" }]
+   }
+  },
+  "files": ["main.js", "auth.js"],
+  "ok": true
+ },
+ {
+  "name": "two auth views",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+    "permissions": ["auth"],
+   "auth": { "entry": "auth.js" },
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "a", "title": "T", "location": "auth" }, { "id": "b", "title": "T", "location": "auth" }]
+   }
+  },
+  "files": ["main.js", "auth.js"],
+  "ok": false
+ },
+ {
+  "name": "auth view without auth decl",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "main": { "entry": "main.js" },
+   "contributes": {
+    "views": [{ "id": "login", "title": "T", "location": "auth" }]
+   }
+  },
+  "files": ["main.js", "auth.js"],
+  "ok": false
+ },
+ {
+  "name": "archive rules valid and adds update host",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["archive"],
+   "contributes": {
+    "archiveRules": {
+     "entry": "archive-rules.json",
+     "publicKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "updateUrl": "https://rules.example.com/v1/rules.json"
+    }
+   }
+  },
+  "files": ["archive-rules.json"],
+  "ok": true,
+  "risk": "elevated",
+  "networkHosts": ["rules.example.com"]
+ },
+ {
+  "name": "archive rules require archive permission",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "contributes": {
+    "archiveRules": {
+     "entry": "archive-rules.json",
+     "publicKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  "files": ["archive-rules.json"],
+  "ok": false
+ },
+ {
+  "name": "archive rules require json entry and hex public key",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["archive"],
+   "contributes": {
+    "archiveRules": { "entry": "rules.txt", "publicKey": "not-a-key" }
+   }
+  },
+  "files": ["rules.txt"],
+  "ok": false
+ },
+ {
+  "name": "archive rules update url must be public https",
+  "manifest": {
+   "identity": "a@b",
+   "name": "N",
+   "version": "1.0.0",
+   "permissions": ["archive"],
+   "contributes": {
+    "archiveRules": {
+     "entry": "archive-rules.json",
+     "publicKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "updateUrl": "http://localhost/rules.json"
+    }
+   }
+  },
+  "files": ["archive-rules.json"],
+  "ok": false
+ },
+ {
+  "name": "setting sync flag accepts boolean",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "token", "title": "Token", "type": "string", "sync": false},
+                {"key": "quality", "title": "Quality", "type": "string", "sync": true}]
+  },
+  "files": [], "ok": true, "risk": "standard", "networkHosts": []
+ },
+ {
+  "name": "setting sync flag rejects nonboolean",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "token", "title": "Token", "type": "string", "sync": "no"}]
+  },
+  "files": [], "ok": false
+ },
+ {
+  "name": "setting sync flag rejects null",
+  "manifest": {
+   "identity": "a@b", "name": "N", "version": "1.0.0",
+   "settings": [{"key": "quality", "title": "Quality", "type": "string", "sync": null}]
+  },
+  "files": [], "ok": false
+ },
+ {"name": "nsh view needs no permission or main", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js"}}]}}, "files": ["ui/app/bundle.js"], "ok": true, "risk": "standard", "networkHosts": []},
+ {"name": "nsh view hosts join the union", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js", "networkHosts": ["b.example.com", "a.example.com"]}}]}}, "files": ["ui/app/bundle.js"], "ok": true, "risk": "standard", "networkHosts": ["a.example.com", "b.example.com"]},
+ {"name": "nsh and desktop hosts are merged", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "permissions": ["desktop"], "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js", "networkHosts": ["b.example.com"]}, "desktop": {"entry": "ui/p.js", "networkHosts": ["a.example.com", "b.example.com"]}}]}}, "files": ["ui/app/bundle.js", "ui/p.js"], "ok": true, "risk": "full", "networkHosts": ["a.example.com", "b.example.com"]},
+ {"name": "nsh window size ok", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "window", "nsh": {"entry": "ui/app/bundle.js", "width": 720, "height": 520}}]}}, "files": ["ui/app/bundle.js"], "ok": true, "risk": "standard", "networkHosts": []},
+ {"name": "nsh view portable with main ok", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "main": {"entry": "main.js"}, "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js"}, "portable": true}]}}, "files": ["ui/app/bundle.js", "main.js"], "ok": true, "risk": "standard", "networkHosts": []},
+ {"name": "nsh view portable without main", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js"}, "portable": true}]}}, "files": ["ui/app/bundle.js"], "ok": false},
+ {"name": "nsh does not lift the desktop permission", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js"}, "desktop": {"entry": "ui/p.js"}}]}}, "files": ["ui/app/bundle.js", "ui/p.js"], "ok": false},
+ {"name": "nsh entry at package root", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "bundle.js"}}]}}, "files": ["bundle.js"], "ok": false},
+ {"name": "nsh entry traversal", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "../bundle.js"}}]}}, "files": ["../bundle.js"], "ok": false},
+ {"name": "nsh entry not js", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.mjs"}}]}}, "files": ["ui/app/bundle.mjs"], "ok": false},
+ {"name": "nsh entry file missing", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js"}}]}}, "files": [], "ok": false},
+ {"name": "nsh unknown field", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js", "main": "x"}}]}}, "files": ["ui/app/bundle.js"], "ok": false},
+ {"name": "nsh width on activity view", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js", "width": 720}}]}}, "files": ["ui/app/bundle.js"], "ok": false},
+ {"name": "nsh networkHosts wildcard", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js", "networkHosts": ["*.example.com"]}}]}}, "files": ["ui/app/bundle.js"], "ok": false},
+ {"name": "null description is not the default", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "description": null}, "files": [], "ok": false},
+ {"name": "null homepage is not the default", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "homepage": null}, "files": [], "ok": false},
+ {"name": "null icon is not the default", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "icon": null}, "files": [], "ok": false},
+ {"name": "null minAppVersion is not the default", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "minAppVersion": null}, "files": [], "ok": false},
+ {"name": "null resolvers is not an empty list", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "resolvers": null}, "files": [], "ok": false},
+ {"name": "null subscriptions is not an empty list", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "subscriptions": null}, "files": [], "ok": false},
+ {"name": "null settings is not an empty list", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "settings": null}, "files": [], "ok": false},
+ {"name": "null permissions is not an empty list", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "permissions": null}, "files": [], "ok": false},
+ {"name": "null resolver multi", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "resolvers": [{"match": {"urls": ["https://example.com/*"]}, "entry": "r.js", "multi": null}]}, "files": ["r.js"], "ok": false},
+ {"name": "null main events", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "main": {"entry": "main.js", "events": null}}, "files": ["main.js"], "ok": false},
+ {"name": "null main background", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "main": {"entry": "main.js", "background": null}}, "files": ["main.js"], "ok": false},
+ {"name": "null main imageHosts", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "main": {"entry": "main.js", "imageHosts": null}}, "files": ["main.js"], "ok": false},
+ {"name": "null interceptors onFailure", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "permissions": ["intercept"], "interceptors": {"entry": "i.js", "stages": ["prepare"], "match": {"urls": ["https://example.com/*"]}, "onFailure": null}}, "files": ["i.js"], "ok": false},
+ {"name": "null contributes views", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": null}}, "files": [], "ok": false},
+ {"name": "null contributes commands", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"commands": null}}, "files": [], "ok": false},
+ {"name": "null contributes pageScripts", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"pageScripts": null}}, "files": [], "ok": false},
+ {"name": "null command palette", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "main": {"entry": "main.js"}, "contributes": {"commands": [{"id": "go", "title": "Go", "palette": null}]}}, "files": ["main.js"], "ok": false},
+ {"name": "null command taskMenu", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "main": {"entry": "main.js"}, "contributes": {"commands": [{"id": "go", "title": "Go", "taskMenu": null}]}}, "files": ["main.js"], "ok": false},
+ {"name": "null nsh networkHosts", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app/bundle.js", "networkHosts": null}}]}}, "files": ["ui/app/bundle.js"], "ok": false},
+ {"name": "null desktop networkHosts", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "permissions": ["desktop"], "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "desktop": {"entry": "ui/v.js", "networkHosts": null}}]}}, "files": ["ui/v.js"], "ok": false},
+ {"name": "null pageScript excludeMatches", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "permissions": ["pageScripts"], "contributes": {"pageScripts": [{"id": "p", "title": "P", "matches": ["https://example.com/*"], "excludeMatches": null, "js": ["p.js"]}]}}, "files": ["p.js"], "ok": false},
+ {"name": "null pageScript allFrames", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "permissions": ["pageScripts"], "contributes": {"pageScripts": [{"id": "p", "title": "P", "matches": ["https://example.com/*"], "js": ["p.js"], "allFrames": null}]}}, "files": ["p.js"], "ok": false},
+ {"name": "null setting description", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "settings": [{"key": "q", "title": "Q", "type": "string", "description": null}]}, "files": [], "ok": false},
+ {"name": "null setting required", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "settings": [{"key": "q", "title": "Q", "type": "string", "required": null}]}, "files": [], "ok": false},
+ {"name": "null setting options", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "settings": [{"key": "q", "title": "Q", "type": "string", "options": null}]}, "files": [], "ok": false},
+ {"name": "null localized options", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "settings": [{"key": "q", "title": "Q", "type": "string", "localizations": {"zh-CN": {"options": null}}}]}, "files": [], "ok": false},
+ {"name": "null stands for absent on optional fields", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "hooks": {"entry": "h.js", "events": ["onDone"], "match": null}, "interceptors": null, "auth": null, "resolvers": [{"match": {"urls": ["https://example.com/*"]}, "entry": "r.js", "timeoutMs": null, "memoryLimitMb": null}], "main": {"entry": "main.js"}, "contributes": {"views": [{"id": "v", "title": "V", "location": "window", "icon": null, "nsh": null, "desktop": null}], "sniffRules": null, "archive": null, "archiveRules": null}, "settings": [{"key": "q", "title": "Q", "type": "string", "widget": null, "default": null, "min": null, "max": null, "pattern": null, "helperScript": null, "helperLabel": null, "localizations": {"zh-CN": {"title": null, "description": null, "helperLabel": null}}}]}, "files": ["h.js", "r.js", "main.js"], "ok": true, "risk": "standard", "networkHosts": []},
+ {"name": "mixed separators do not name a package file", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "contributes": {"views": [{"id": "v", "title": "V", "location": "activity", "nsh": {"entry": "ui/app\\bundle.js"}}]}}, "files": ["ui/app/bundle.js"], "ok": false},
+ {"name": "backslash path does not name a package file", "manifest": {"identity": "a@b", "name": "N", "version": "1.0.0", "main": {"entry": "lib\\main.js"}}, "files": ["lib/main.js"], "ok": false}
+]
