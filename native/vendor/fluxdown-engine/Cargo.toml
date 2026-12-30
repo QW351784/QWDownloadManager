@@ -91,7 +91,7 @@ cap-std = "4.0.3"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 rustix = { version = "1.1.6", features = ["fs"] }
-russh = { version = "0.66.2", default-features = false, features = ["ring", "key-ecdsa", "cipher-aes-gcm"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "key-ecdsa", "cipher-aes-gcm", "cipher-aes-ctr"] }
 russh-sftp = { version = "4.0.0", default-features = false }
 
 # quickjs-jit 没有 Android / iOS 的预生成绑定，编译时由 bindgen 生成（用 NDK / Xcode 自带的 libclang）。

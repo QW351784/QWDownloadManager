@@ -57,7 +57,7 @@ aes = "0.9"
 cbc = "0.2"
 base64 = "0.23"
 dirs = "6"
-russh = { version = "0.66.2", default-features = false, features = ["ring", "rsa", "cipher-aes-ctr"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "rsa", "cipher-aes-ctr", "cipher-aes-gcm"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros", "fs", "net", "io-util"] }
 futures-util = "0.3"
 tokio-util = "0.7"

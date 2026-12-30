@@ -235,8 +235,10 @@ fn is_builtin_blacklisted(url: &str) -> bool {
     let Some(hostname) = parsed.host_str() else {
         return false;
     };
-    let normalized = hostname.to_lowercase().trim_end_matches('.').to_string();
-    BUILTIN_BLACKLIST_HOSTNAMES.contains(&normalized.as_str())
+    let lowered = hostname.to_lowercase();
+    // 上游 `replace(/\.$/, '')` 只去掉一个末尾根点。
+    let normalized = lowered.strip_suffix('.').unwrap_or(&lowered);
+    BUILTIN_BLACKLIST_HOSTNAMES.contains(&normalized)
 }
 
 /// 上游 `normalizeTrackerUrl`：仅接受 http/https/udp/ws/wss，
@@ -567,6 +569,7 @@ mod tests {
     fn builtin_blacklist_matches_exact_hostname_across_ports_and_protocols() {
         assert!(is_builtin_blacklisted("udp://TRACK3R.SITE:6969/announce"));
         assert!(is_builtin_blacklisted("https://track3r.site./announce"));
+        assert!(!is_builtin_blacklisted("https://track3r.site../announce"));
         assert!(is_builtin_blacklisted("ws://track3r.site:443/ws"));
         assert!(!is_builtin_blacklisted("https://sub.track3r.site/announce"));
         assert!(!is_builtin_blacklisted("https://track3r.site.example/announce"));
