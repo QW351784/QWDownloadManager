@@ -12094,7 +12094,9 @@ mod tests {
         assert_eq!(task.status.load(Ordering::Relaxed), 1);
         eng.set_pause_flag(id);
         let mut paused = false;
-        for _ in 0..100 {
+        // Windows runner 并行跑全量测试且 sleep 粒度较粗，暂停落盘 + 等旧任务退出
+        // 可能超过 5 秒；给足 20 秒避免调度抖动误报。
+        for _ in 0..400 {
             if task.status.load(Ordering::Relaxed) == 2 {
                 paused = true;
                 break;
