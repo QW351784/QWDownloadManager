@@ -267,14 +267,16 @@ fn decode_rfc2047_words(input: &str) -> Option<String> {
     let mut saw_word = false;
     while !rest.is_empty() {
         if let Some(after_start) = rest.strip_prefix("=?") {
-            let Some(end_marker) = after_start.find("?=") else {
-                return None;
-            };
-            let body = &after_start[..end_marker];
-            let mut fields = body.splitn(3, '?');
+            // RFC 2047：`=?charset?encoding?encoded-text?=`。不能直接找 `?=`，
+            // 否则 Q 编码文本以 `=` 开头时（如 `?Q?=B2`）会把分隔用的 `?=` 误当结束符。
+            let mut fields = after_start.splitn(3, '?');
             let charset = fields.next()?;
             let encoding = fields.next()?;
-            let text = fields.next()?;
+            let remainder = fields.next()?;
+            let Some(end_marker) = remainder.find("?=") else {
+                return None;
+            };
+            let text = &remainder[..end_marker];
             let bytes = match encoding {
                 "B" | "b" => base64::Engine::decode(
                     &base64::engine::general_purpose::STANDARD,
@@ -325,7 +327,7 @@ fn decode_rfc2047_words(input: &str) -> Option<String> {
                 output.extend_from_slice(decoded.as_bytes());
             }
             saw_word = true;
-            rest = &after_start[end_marker + 2..];
+            rest = &remainder[end_marker + 2..];
             // 相邻 encoded-word 之间的空白按 RFC 2047 折叠掉。
             let trimmed = rest.trim_start_matches([' ', '\t', '\r', '\n']);
             if trimmed.starts_with("=?") {

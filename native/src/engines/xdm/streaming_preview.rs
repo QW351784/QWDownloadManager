@@ -712,8 +712,12 @@ mod tests {
         chunks.push(files.chunk("VIDEO", 15.0, false, false));
         let p = preview(&files, &chunks, Default::default());
         let master = p.playlist("index.m3u8").unwrap();
-        let (video, audio) = master_names(&master);
-        assert!(!master.contains(&audio));
+        assert!(!master.lines().any(|line| line.starts_with("audio-")));
+        let video = master
+            .lines()
+            .find(|line| line.starts_with("video-") && line.ends_with(".m3u8"))
+            .unwrap()
+            .to_string();
         let first = p.playlist(&video).unwrap();
         assert_eq!(first.lines().filter(|l| l.starts_with("seg/")).count(), 1);
         let all = p.playlist(&video).unwrap();
