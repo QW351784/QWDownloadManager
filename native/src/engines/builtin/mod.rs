@@ -375,7 +375,7 @@ impl ProgressReporter {
         }
     }
 
-    fn report(&self, eng: &Arc<Engine>, t: &Arc<Task>) {
+    fn report(&self, eng: &Arc<Engine>, t: &Arc<Task>, file: &File) {
         let mut slot = self
             .inner
             .lock()
@@ -391,6 +391,8 @@ impl ProgressReporter {
             .store((delta as f64 / elapsed.max(0.001)) as u64, Ordering::Relaxed);
         *slot = (now, done);
         drop(slot);
+        // 先确保已写入的数据落到磁盘，再持久化任务进度；避免断电后进度领先于数据。
+        let _ = file.sync_data();
         eng.save(t);
     }
 }
@@ -577,7 +579,7 @@ fn attempt_range_chunk(
                 }
                 t.done.fetch_add(allow as u64, Ordering::Relaxed);
                 wrote += allow as u64;
-                progress.report(eng, t);
+                progress.report(eng, t, file);
                 throttle(eng, allow, conns);
             }
             Err(error) => {
@@ -705,6 +707,7 @@ fn run_range_worker(
             break;
         }
     }
+    let _ = file.sync_data();
 }
 
 /// 单流降级/无 Range 服务：从头写入并截断文件；支持未知长度（chunked）。
@@ -783,6 +786,7 @@ fn run_sequential(eng: &Arc<Engine>, t: &Arc<Task>, path: &Path, client: &Client
                     );
                     last = Instant::now();
                     last_done = done;
+                    let _ = file.sync_data();
                     eng.save(t);
                 }
                 throttle(eng, n, 1);
