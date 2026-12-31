@@ -36,6 +36,16 @@ pub struct ResumeSnapshot {
     pub size: i64,
     pub validator: String,
     pub ranges: Vec<RangeSpan>,
+    /// 上游 `fetcherData.RedirectURL`：缓存的重定向最终 URL（旧快照缺省为空）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub redirect_url: String,
+    /// 上游 `fetcherData.RedirectNoReferer`：重定向链抑制了 Referer。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redirect_no_referer: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ResumeSnapshot {
@@ -138,6 +148,8 @@ mod tests {
         remove_snapshot(&target);
         let snapshot = ResumeSnapshot {
             version: SNAPSHOT_VERSION,
+            redirect_url: String::new(),
+            redirect_no_referer: false,
             size: 1000,
             validator: "\"v1\"".to_string(),
             ranges: vec![
@@ -168,6 +180,8 @@ mod tests {
         let target = temp_target("invalid");
         let bad = ResumeSnapshot {
             version: SNAPSHOT_VERSION,
+            redirect_url: String::new(),
+            redirect_no_referer: false,
             size: 100,
             validator: "\"v1\"".to_string(),
             ranges: vec![
@@ -180,6 +194,8 @@ mod tests {
         assert!(read_snapshot(&target).is_none());
         let out_of_range = ResumeSnapshot {
             version: SNAPSHOT_VERSION,
+            redirect_url: String::new(),
+            redirect_no_referer: false,
             size: 100,
             validator: "\"v1\"".to_string(),
             ranges: vec![RangeSpan {
@@ -190,6 +206,8 @@ mod tests {
         assert!(!out_of_range.is_valid());
         let wrong_version = ResumeSnapshot {
             version: 2,
+            redirect_url: String::new(),
+            redirect_no_referer: false,
             size: 100,
             validator: "\"v1\"".to_string(),
             ranges: vec![],

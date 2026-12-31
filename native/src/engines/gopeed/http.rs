@@ -5,7 +5,7 @@
 //! 错误文案与上游保持一致，后续 Fetcher 直接复用这些类型。
 
 use crate::engines::gopeed::base::Request;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, HOST, USER_AGENT};
+use reqwest::header::{REFERER, HeaderMap, HeaderName, HeaderValue, HOST, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -238,6 +238,17 @@ pub fn build_request_parts(
     redirect_url: Option<&str>,
     user_agent: &str,
 ) -> Result<RequestParts, String> {
+    build_request_parts_full(req, redirect_url, user_agent, false)
+}
+
+/// 上游 `buildRequestWithURL` 完整语义：使用缓存重定向 URL 且该重定向链抑制了
+/// Referer 时，删除请求里的 `Referer` 头（`redirectNoReferer`）。
+pub fn build_request_parts_full(
+    req: &Request,
+    redirect_url: Option<&str>,
+    user_agent: &str,
+    redirect_no_referer: bool,
+) -> Result<RequestParts, String> {
     let url = redirect_url
         .filter(|url| !url.is_empty())
         .unwrap_or(&req.url)
@@ -262,6 +273,9 @@ pub fn build_request_parts(
                 .map_err(|error| format!("invalid header value for {key}: {error}"))?;
             headers.insert(name, value);
         }
+    }
+    if redirect_no_referer {
+        headers.remove(REFERER);
     }
     if !headers.contains_key(USER_AGENT) {
         let value = HeaderValue::from_str(user_agent.trim())

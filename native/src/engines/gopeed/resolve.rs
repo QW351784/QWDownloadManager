@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use reqwest::blocking::Client;
 use reqwest::header::{
-    HeaderMap, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, HOST,
+    HeaderMap, HeaderValue, ACCEPT_RANGES, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_TYPE, COOKIE, HOST, LOCATION, REFERER, REFERRER_POLICY, USER_AGENT,
 };
 use reqwest::{Method, Proxy, Url};
 
@@ -20,7 +21,9 @@ use crate::engines::gopeed::fetcher::{
 use crate::engines::gopeed::helper::{
     append_filename_extension, may_confirm_range, parse_filename, parse_range_response,
 };
-use crate::engines::gopeed::http::{build_request_parts, extract_if_range_validator, Config};
+use crate::engines::gopeed::http::{
+    build_request_parts, build_request_parts_full, extract_if_range_validator, Config,
+};
 use crate::engines::gopeed::response::HttpResponse;
 use crate::engines::gopeed::retry::{RetryOutcome, RetryPolicy};
 
@@ -66,6 +69,9 @@ pub struct ResolveMeta {
     pub req: Request,
     pub resource: Resource,
     pub redirect_url: String,
+    /// 上游 `redirectNoReferer`：重定向链的 Referrer-Policy 抑制了 Referer，
+    /// 后续连接复用缓存重定向 URL 时要删掉 `Referer`。
+    pub redirect_no_referer: bool,
     pub status: u16,
     pub if_range: String,
     pub last_modified: Option<String>,
@@ -200,7 +206,7 @@ pub fn resolve(
 pub(crate) fn build_client(req: &Request) -> Result<Client, ResolveError> {
     let mut builder = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(reqwest::redirect::Policy::none())
         // 上游 4.7.3/Gopeed b1c5681：由 response::HttpResponse 统一处理内容编码，
         // 避免 reqwest 自动解压把 206 压缩区间误当普通内容接受。
         .no_gzip()
@@ -241,6 +247,97 @@ pub(crate) struct SendError {
     pub terminal: bool,
 }
 
+/// 上游 `redirectSuppressesReferer`：沿重定向响应链检查 `Referrer-Policy`；
+/// 每跳最后一个可识别策略生效，`no-referrer` 抑制后续所有 Referer；任一跳抑制即为真。
+pub(crate) fn redirect_suppresses_referer(responses: &[HeaderMap]) -> bool {
+    for headers in responses.iter().rev() {
+        let mut suppress = false;
+        for value in headers.get_all(REFERRER_POLICY).iter() {
+            let Ok(text) = value.to_str() else {
+                continue;
+            };
+            for token in text.split(',') {
+                match token.trim().to_ascii_lowercase().as_str() {
+                    "no-referrer" => suppress = true,
+                    "no-referrer-when-downgrade"
+                    | "origin"
+                    | "origin-when-cross-origin"
+                    | "same-origin"
+                    | "strict-origin"
+                    | "strict-origin-when-cross-origin"
+                    | "unsafe-url" => suppress = false,
+                    _ => {}
+                }
+            }
+        }
+        if suppress {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+fn referer_for_url(url: &Url) -> String {
+    let mut clean = url.clone();
+    clean.set_fragment(None);
+    let _ = clean.set_username("");
+    let _ = clean.set_password(None);
+    clean.to_string()
+}
+
+fn same_origin_host(a: &Url, b: &Url) -> bool {
+    a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+}
+
+struct Hop {
+    url: Url,
+    method: Method,
+    headers: HeaderMap,
+    body: Option<String>,
+    host: Option<String>,
+}
+
+fn execute_hop(
+    client: &Client,
+    hop: &Hop,
+) -> Result<reqwest::blocking::Response, SendError> {
+    let mut builder = client.request(hop.method.clone(), hop.url.clone());
+    for (name, value) in hop.headers.iter() {
+        if name == HOST {
+            continue;
+        }
+        builder = builder.header(name, value);
+    }
+    if let Some(host) = &hop.host {
+        builder = builder.header(HOST, host);
+    }
+    if let Some(body) = &hop.body {
+        builder = builder.body(body.clone());
+    }
+    let request = builder
+        .build()
+        .map_err(|error| SendError { message: error.to_string(), terminal: false })?;
+    let client = client.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(client.execute(request));
+    });
+    match receiver.recv_timeout(RESPONSE_HEADER_TIMEOUT) {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(SendError { message: error.to_string(), terminal: false }),
+        Err(_) => Err(SendError {
+            message: ERR_RESPONSE_HEADER_TIMEOUT.to_string(),
+            terminal: false,
+        }),
+    }
+}
+
+/// `send_once` 实际执行一条请求链：手动跟随最多 10 次重定向（上游 `checkDownloadRedirect`
+/// 的 10 跳上限 + `Referrer-Policy` 抑制 Referer），并把抑制状态写入 `PreparedRequest`。
 pub(crate) fn send_once(
     client: &Client,
     req: &Request,
@@ -268,50 +365,109 @@ pub(crate) fn send_once(
             reqwest::header::HeaderValue::from_static("identity"),
         );
     }
-    let method = Method::from_bytes(parts.method.as_bytes())
-        .map_err(|error| SendError {
-            message: format!("invalid HTTP method {}: {error}", parts.method),
+    let initial_method = Method::from_bytes(parts.method.as_bytes()).map_err(|error| SendError {
+        message: format!("invalid HTTP method {}: {error}", parts.method),
+        terminal: false,
+    })?;
+    let initial_url = Url::parse(&parts.url)
+        .map_err(|error| SendError { message: format!("parse url: {error}"), terminal: false })?;
+    let explicit_referer = parts
+        .headers
+        .get(REFERER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut hop = Hop {
+        url: initial_url,
+        method: initial_method,
+        headers: parts.headers,
+        body: parts.body,
+        host: parts.host,
+    };
+    let mut redirect_responses: Vec<HeaderMap> = Vec::new();
+    let mut followed = 0usize;
+    let raw = loop {
+        let response = execute_hop(client, &hop)?;
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let Some(location) = location.filter(|_| is_redirect_status(status)) else {
+            break response;
+        };
+        // 上游 checkDownloadRedirect：安装自定义 CheckRedirect 后默认 10 跳上限仍保留。
+        if followed + 1 >= 10 {
+            return Err(SendError {
+                message: "stopped after 10 redirects".to_string(),
+                terminal: false,
+            });
+        }
+        redirect_responses.push(response.headers().clone());
+        drop(response);
+        let next_url = hop.url.join(&location).map_err(|error| SendError {
+            message: format!("resolve redirect: {error}"),
             terminal: false,
         })?;
-
-    let mut builder = client.request(method.clone(), &parts.url);
-    for (name, value) in parts.headers.iter() {
-        if name == HOST {
-            continue;
+        let next_method = match status {
+            301 | 302 | 303 => {
+                if hop.method == Method::GET || hop.method == Method::HEAD {
+                    hop.method.clone()
+                } else {
+                    Method::GET
+                }
+            }
+            _ => hop.method.clone(),
+        };
+        let next_headers_changed = next_method != hop.method;
+        let mut headers = hop.headers.clone();
+        if next_headers_changed {
+            headers.remove(CONTENT_LENGTH);
+            headers.remove(CONTENT_TYPE);
         }
-        builder = builder.header(name, value);
-    }
-    if let Some(host) = &parts.host {
-        builder = builder.header(HOST, host);
-    }
-    if let Some(body) = parts.body {
-        builder = builder.body(body);
-    }
-
-    let request = builder.build().map_err(|error| SendError { message: error.to_string(), terminal: false })?;
-    let client = client.clone();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(client.execute(request));
-    });
-    let response = match receiver.recv_timeout(RESPONSE_HEADER_TIMEOUT) {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => return Err(SendError { message: error.to_string(), terminal: false }),
-        Err(_) => {
-            return Err(SendError {
-                message: ERR_RESPONSE_HEADER_TIMEOUT.to_string(),
-                terminal: false,
-            })
+        if !same_origin_host(&hop.url, &next_url) {
+            headers.remove(AUTHORIZATION);
+            headers.remove(COOKIE);
         }
+        let referer = if hop.url.scheme() == "https" && next_url.scheme() != "https" {
+            None
+        } else if let Some(explicit) = &explicit_referer {
+            Some(explicit.clone())
+        } else {
+            Some(referer_for_url(&hop.url))
+        };
+        match referer.and_then(|value| HeaderValue::from_str(&value).ok()) {
+            Some(value) => {
+                headers.insert(REFERER, value);
+            }
+            None => {
+                headers.remove(REFERER);
+            }
+        }
+        if redirect_suppresses_referer(&redirect_responses) {
+            headers.remove(REFERER);
+        }
+        hop = Hop {
+            url: next_url,
+            method: next_method,
+            headers,
+            body: if next_headers_changed { None } else { hop.body.clone() },
+            host: None,
+        };
+        followed += 1;
     };
-    let response = HttpResponse::from_reqwest(response).map_err(|error| SendError {
+    let method_name = hop.method.as_str().to_string();
+    let has_range_header = hop.headers.contains_key(reqwest::header::RANGE);
+    let redirect_no_referer = redirect_suppresses_referer(&redirect_responses);
+    let response = HttpResponse::from_reqwest(raw).map_err(|error| SendError {
         message: error.message,
         terminal: error.terminal,
     })?;
     Ok((
         PreparedRequest {
-            method: method.as_str().to_string(),
+            method: method_name,
             has_range_header,
+            redirect_no_referer,
         },
         response,
     ))
@@ -321,6 +477,7 @@ pub(crate) fn send_once(
 pub(crate) struct PreparedRequest {
     pub method: String,
     pub has_range_header: bool,
+    pub redirect_no_referer: bool,
 }
 
 /// 上游 `Resolve` 解析响应头的纯函数部分，便于差分测试。
@@ -418,6 +575,7 @@ pub(crate) fn build_resolve_meta(
         req: req.clone(),
         resource,
         redirect_url: final_url.to_string(),
+        redirect_no_referer: request.redirect_no_referer,
         status,
         if_range,
         last_modified,
@@ -617,4 +775,150 @@ mod tests {
             "中文.txt"
         );
     }
+    fn policy_headers(values: &[&str]) -> Vec<HeaderMap> {
+        values
+            .iter()
+            .map(|value| {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    REFERRER_POLICY,
+                    HeaderValue::from_str(value).unwrap(),
+                );
+                headers
+            })
+            .collect()
+    }
+
+    #[test]
+    fn referrer_policy_chain_matches_upstream() {
+        assert!(redirect_suppresses_referer(&policy_headers(&["no-referrer"])));
+        assert!(redirect_suppresses_referer(&policy_headers(&["No-Referrer"])));
+        assert!(redirect_suppresses_referer(&policy_headers(&["origin, no-referrer"])));
+        assert!(!redirect_suppresses_referer(&policy_headers(&[
+            "no-referrer, unsafe-url, unknown"
+        ])));
+        assert!(!redirect_suppresses_referer(&policy_headers(&[""])));
+        assert!(!redirect_suppresses_referer(&policy_headers(&[
+            "no-referrer-when-downgrade"
+        ])));
+        // 任一跳抑制即保留抑制；最近一跳给出可识别 false 不洗掉更早的抑制。
+        assert!(redirect_suppresses_referer(&policy_headers(&[
+            "origin",
+            "no-referrer"
+        ])));
+        assert!(redirect_suppresses_referer(&policy_headers(&[
+            "no-referrer",
+            "unsafe-url"
+        ])));
+        assert!(!redirect_suppresses_referer(&[]));
+    }
+
+    #[test]
+    fn resolve_follows_redirect_chain_and_suppresses_referer() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+        std::thread::spawn(move || {
+            while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(5)) {
+                let path = request.url().to_string();
+                let referer = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Referer"))
+                    .map(|h| h.value.as_str().to_string())
+                    .unwrap_or_default();
+                let _ = tx.send((path.clone(), referer));
+                let response = if path == "/short" {
+                    Response::from_data(Vec::new()).with_status_code(302)
+                        .with_header(header("Location", "/next"))
+                        .with_header(header("Referrer-Policy", "no-referrer"))
+                } else if path == "/next" {
+                    Response::from_data(Vec::new()).with_status_code(302).with_header(header("Location", "/file"))
+                } else {
+                    Response::from_data(b"abcdef".to_vec())
+                };
+                let _ = request.respond(response);
+            }
+        });
+        let outcome = resolve(
+            &request(format!("{address}/short")),
+            &Config::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(outcome.meta.status, 200);
+        assert_eq!(outcome.meta.redirect_url, format!("{address}/file"));
+        assert!(outcome.meta.redirect_no_referer);
+        let seen: Vec<(String, String)> = rx.try_iter().collect();
+        assert!(seen.iter().any(|(path, referer)| path == "/short" && referer.is_empty()));
+        assert!(seen.iter().any(|(path, referer)| path == "/next" && referer.is_empty()));
+        assert!(seen.iter().any(|(path, referer)| path == "/file" && referer.is_empty()));
+    }
+
+    #[test]
+    fn resolve_follows_redirect_chain_with_default_referer() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+        std::thread::spawn(move || {
+            while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(5)) {
+                let path = request.url().to_string();
+                let referer = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Referer"))
+                    .map(|h| h.value.as_str().to_string())
+                    .unwrap_or_default();
+                let _ = tx.send((path.clone(), referer));
+                let response = if path == "/short" {
+                    Response::from_data(Vec::new()).with_status_code(302)
+                        .with_header(header("Location", "/next"))
+                        .with_header(header("Referrer-Policy", "origin, no-referrer-when-downgrade"))
+                } else if path == "/next" {
+                    Response::from_data(Vec::new()).with_status_code(302).with_header(header("Location", "/file"))
+                } else {
+                    Response::from_data(b"abcdef".to_vec())
+                };
+                let _ = request.respond(response);
+            }
+        });
+        let outcome = resolve(
+            &request(format!("{address}/short")),
+            &Config::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(!outcome.meta.redirect_no_referer);
+        let seen: Vec<(String, String)> = rx.try_iter().collect();
+        assert!(seen.contains(&("/next".to_string(), format!("{address}/short"))), "{seen:?}");
+        assert!(seen.contains(&("/file".to_string(), format!("{address}/next"))), "{seen:?}");
+    }
+
+    #[test]
+    fn build_request_parts_full_drops_referer_when_suppressed() {
+        let mut req = request("https://example.com/source".into());
+        req.extra = Some(crate::engines::gopeed::http::ReqExtra {
+            header: [("Referer".to_string(), "https://example.com/source".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        });
+        let parts = build_request_parts_full(
+            &req,
+            Some("https://example.com/final"),
+            "UA/1.0",
+            true,
+        )
+        .unwrap();
+        assert!(!parts.headers.contains_key(REFERER));
+        let parts = build_request_parts_full(
+            &req,
+            Some("https://example.com/final"),
+            "UA/1.0",
+            false,
+        )
+        .unwrap();
+        assert_eq!(parts.headers.get(REFERER).unwrap(), "https://example.com/source");
+    }
+
 }

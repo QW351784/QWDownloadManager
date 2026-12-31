@@ -458,6 +458,12 @@ fn request_full(meta: &ResolveMeta, config: &Config) -> Result<HttpResponse, Str
         meta.redirect_url.clone()
     };
     req.raw_url = req.url.clone();
+    // 上游 `buildRequestWithURL(req, useRedirect=true)`：缓存重定向链抑制 Referer 时删掉它。
+    if meta.redirect_no_referer && !meta.redirect_url.is_empty() {
+        if let Some(extra) = req.extra.as_mut() {
+            extra.header.retain(|key, _| !key.eq_ignore_ascii_case("referer"));
+        }
+    }
     let client = build_client(&req).map_err(|error| error.message)?;
     let (_request, response) =
         send_once(&client, &req, &config.user_agent).map_err(|error| error.message)?;

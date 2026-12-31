@@ -32,7 +32,7 @@ pub use http_header_rules::{
     apply_http_header_rules, http_header_rules_for_url, validate_http_header_rules, HttpHeaderRule,
 };
 pub use http::{
-    build_request_parts, format_range_header, ChecksumOption, Config, OptsExtra, ReqExtra,
+    build_request_parts, build_request_parts_full, format_range_header, ChecksumOption, Config, OptsExtra, ReqExtra,
     RequestParts, Stats, StatsConnection,
 };
 pub use prefetch::Prefetch;

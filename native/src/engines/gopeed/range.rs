@@ -85,6 +85,8 @@ impl Conn {
 struct Job {
     base: Request,
     url: String,
+    /// 上游 `redirectNoReferer`：Range 连接复用缓存重定向 URL 时删掉 `Referer`。
+    redirect_no_referer: bool,
     path: PathBuf,
     /// 0 表示总长度未知。
     total: AtomicI64,
@@ -556,6 +558,7 @@ fn start_ranges_inner(
         } else {
             meta.redirect_url.clone()
         },
+        redirect_no_referer: meta.redirect_no_referer,
         path: target.to_path_buf(),
         total: AtomicI64::new(size),
         start_offset,
@@ -748,6 +751,8 @@ fn build_snapshot(job: &Job) -> Option<ResumeSnapshot> {
     ranges.sort_by_key(|span| span.begin);
     Some(ResumeSnapshot {
         version: SNAPSHOT_VERSION,
+        redirect_url: job.url.clone(),
+        redirect_no_referer: job.redirect_no_referer,
         size,
         validator: job.if_range.clone(),
         ranges,
@@ -1175,6 +1180,11 @@ fn build_range_request(job: &Job, start: i64, end: Option<i64>) -> Request {
     let mut req = job.base.clone();
     req.url = job.url.clone();
     req.raw_url = job.url.clone();
+    if job.redirect_no_referer {
+        if let Some(extra) = req.extra.as_mut() {
+            extra.header.retain(|key, _| !key.eq_ignore_ascii_case("referer"));
+        }
+    }
     let extra = req.extra.get_or_insert_with(Default::default);
     extra
         .header
@@ -1470,6 +1480,7 @@ mod tests {
                 ..Default::default()
             },
             redirect_url: url.to_string(),
+            redirect_no_referer: false,
             status: 200,
             if_range: String::new(),
             last_modified: None,
@@ -1544,6 +1555,7 @@ mod tests {
                 ..Default::default()
             },
             redirect_url: url.clone(),
+            redirect_no_referer: false,
             status: 200,
             if_range: String::new(),
             last_modified: None,
@@ -1597,6 +1609,7 @@ mod tests {
                 ..Default::default()
             },
             redirect_url: url.clone(),
+            redirect_no_referer: false,
             status: 206,
             if_range: validator.clone(),
             last_modified: None,
@@ -1648,6 +1661,7 @@ mod tests {
         let job = Job {
             base: Request::default(),
             url: String::new(),
+            redirect_no_referer: false,
             path: PathBuf::new(),
             total: AtomicI64::new(4 * 1024 * 1024),
             start_offset: 0,
@@ -1829,6 +1843,7 @@ mod tests {
                 ..Default::default()
             },
             redirect_url: url.to_string(),
+            redirect_no_referer: false,
             status: 206,
             if_range: validator.to_string(),
             last_modified: None,
@@ -1868,6 +1883,8 @@ mod tests {
         let mid = prefix + (total - prefix) / 2;
         let snapshot = ResumeSnapshot {
             version: SNAPSHOT_VERSION,
+            redirect_url: String::new(),
+            redirect_no_referer: false,
             size: total,
             validator: validator.to_string(),
             ranges: vec![
@@ -1933,6 +1950,8 @@ mod tests {
         std::fs::write(&target, &payload[..prefix]).unwrap();
         let old = ResumeSnapshot {
             version: SNAPSHOT_VERSION,
+            redirect_url: String::new(),
+            redirect_no_referer: false,
             size: total,
             validator: "\"v1\"".to_string(),
             ranges: vec![RangeSpan {
