@@ -1144,11 +1144,16 @@ pub(crate) fn run_m3u8_download_with_resume(
         .unwrap_or(5)
         .max(1) as usize;
 
-    let filename = if out.is_empty() {
+    let mut filename = if out.is_empty() {
         infer_filename_from_uri(uri)
     } else {
         out.to_string()
     };
+    // fMP4/CMAF 清单带 EXT-X-MAP：默认产物是拼接后的 .mp4，而不是 MPEG-TS。
+    if out.is_empty() && segments.iter().any(|s| s.is_init) && filename.ends_with(".ts") {
+        filename.truncate(filename.len() - 3);
+        filename.push_str(".mp4");
+    }
     let (temp_dir, resolved, _staging_lease) = resolve_m3u8_temp_dir(
         dir_path,
         gid,
@@ -1296,6 +1301,7 @@ mod temp_dir_tests {
             url: url.to_string(),
             byte_range: None,
             encryption: None,
+            is_init: false,
         }
     }
 

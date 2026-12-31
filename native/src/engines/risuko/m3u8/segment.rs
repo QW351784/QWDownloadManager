@@ -285,7 +285,9 @@ pub(super) fn download_segments(
             let ctx_worker = ctx.clone();
             let segment = segments[index].clone();
             let seg_path = segment_paths[index].clone();
-            let seq = media_sequence + index as u64;
+            // EXT-X-MAP 初始化分段不占媒体序号；加密分段无显式 IV 时仍按首个媒体分段序号派生。
+            let media_index = segments[..index].iter().filter(|s| !s.is_init).count() as u64;
+            let seq = media_sequence + media_index;
             let worker_cancel = run_cancel.clone();
             let tx_worker = tx.clone();
             let handle = thread::spawn(move || {
@@ -701,6 +703,7 @@ mod tests {
                 key_uri: format!("http://127.0.0.1:{port}/key"),
                 iv: None,
             }),
+            is_init: false,
         });
         assert!(message.contains("exceeds 512 MiB"), "{message}");
         assert!(!message.contains("retries"), "{message}");
@@ -717,6 +720,7 @@ mod tests {
                 offset: 2048,
             }),
             encryption: None,
+            is_init: false,
         });
         assert!(message.contains("ignored Range"), "{message}");
         assert!(!message.contains("retries"), "{message}");

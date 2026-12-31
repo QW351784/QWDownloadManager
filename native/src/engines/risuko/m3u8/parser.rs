@@ -29,6 +29,8 @@ pub struct Segment {
     pub url: String,
     pub byte_range: Option<ByteRange>,
     pub encryption: Option<EncryptionInfo>,
+    /// 上游 Gopeed `EXT-X-MAP` 初始化分段（fMP4/CMAF）；普通媒体分段为 false。
+    pub is_init: bool,
 }
 
 #[derive(Clone)]
@@ -208,13 +210,44 @@ fn parse_playlist_bytes(bytes: &[u8], base_url: &str) -> Result<ParsedPlaylist, 
     let mut byte_range_offset: u64 = 0;
     let mut byte_range_url = String::new();
     let mut segments = Vec::new();
+    let mut map_seen = false;
 
     for line in &lines {
         if line.is_empty() {
             continue;
         }
-        if line.starts_with("#EXT-X-MAP:") {
-            return Err("fMP4/CMAF HLS playlists (EXT-X-MAP) are not supported".to_string());
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
+            if map_seen {
+                return Err("multiple EXT-X-MAP tags are not supported".to_string());
+            }
+            if !segments.is_empty() {
+                return Err("EXT-X-MAP must appear before media segments".to_string());
+            }
+            let attrs = parse_attr_list(rest);
+            let Some(uri) = attr_value(&attrs, "URI").filter(|u| !u.is_empty()) else {
+                return Err("EXT-X-MAP has no URI".to_string());
+            };
+            let byte_range = match attr_value(&attrs, "BYTERANGE") {
+                Some(raw) => {
+                    let Some((length, offset)) = parse_byte_range(raw) else {
+                        return Err(format!("invalid EXT-X-MAP BYTERANGE: {raw}"));
+                    };
+                    Some(ByteRange {
+                        length,
+                        offset: offset.unwrap_or(0),
+                    })
+                }
+                None => None,
+            };
+            let url = resolve_segment_url(base_url, uri).unwrap_or_else(|_| uri.to_string());
+            segments.push(Segment {
+                url,
+                byte_range,
+                encryption: current_encryption.clone(),
+                is_init: true,
+            });
+            map_seen = true;
+            continue;
         }
         if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             if let Ok(seq) = rest.trim().parse::<u64>() {
@@ -252,6 +285,7 @@ fn parse_playlist_bytes(bytes: &[u8], base_url: &str) -> Result<ParsedPlaylist, 
             url,
             byte_range,
             encryption: current_encryption.clone(),
+            is_init: false,
         });
     }
 
@@ -607,10 +641,27 @@ mod tests {
     }
 
     #[test]
-    fn rejects_playlist_with_ext_x_map() {
-        let pl = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4.0,\nseg1.m4s\n#EXT-X-ENDLIST\n";
+    fn accepts_fmp4_playlist_with_ext_x_map() {
+        let pl = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"10@0\"\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:10@10\nmedia.mp4\n#EXT-X-ENDLIST\n";
+        let Ok(ParsedPlaylist::Media { segments, .. }) =
+            parse_playlist_bytes(pl, "https://example.com/a.m3u8")
+        else {
+            panic!("expected media playlist");
+        };
+        assert_eq!(segments.len(), 2);
+        assert!(segments[0].is_init);
+        assert_eq!(segments[0].url, "https://example.com/init.mp4");
+        let range = segments[0].byte_range.as_ref().unwrap();
+        assert_eq!((range.length, range.offset), (10, 0));
+        assert!(!segments[1].is_init);
+        assert_eq!(segments[1].url, "https://example.com/media.mp4");
+    }
+
+    #[test]
+    fn rejects_multiple_ext_x_map() {
+        let pl = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init1.mp4\"\n#EXTINF:4.0,\nseg1.m4s\n#EXT-X-MAP:URI=\"init2.mp4\"\n#EXTINF:4.0,\nseg2.m4s\n#EXT-X-ENDLIST\n";
         let err = parse_playlist_bytes(pl, "https://example.com/a.m3u8").err();
-        assert!(err.is_some_and(|e| e.contains("EXT-X-MAP")));
+        assert!(err.is_some_and(|e| e.contains("multiple EXT-X-MAP")));
     }
 
     #[test]
