@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::dash::SubtitleTrack;
 use super::dash_task::{dash_file_ext, init_dash_download};
+use super::hls::HlsKeyStore;
 use super::hls_task::{file_ext_from_url, init_hls_download, post_process_chunks, HlsInitError};
 use super::host::{
     AssemblyNote, CommitResult, DownloadHost, DownloadType, FinalInfo, InitInfo, PauseEvent,
@@ -26,11 +27,13 @@ use super::host::{
 use super::models::ChunkStatus;
 use super::muxer::{Muxer, OutputKind, SegmentInfo};
 use super::playlist_folder::{PlaylistFolder, PlaylistSegment, ENTRY as PLAYLIST_ENTRY};
+use super::preview::{PreviewSource, PreviewStatus};
 use super::progress::ProgressTracker;
 use super::retriever::XdmHttpClient;
 use super::retry::{DownloadClock, DownloadError, RetryTimings};
 use super::segment_probe::{extension_of, foreign, locate};
 use super::speed::{CoreConfig, SpeedLimiter};
+use super::streaming_preview::{interleave_by_time, StreamingPreview};
 use super::state::{save_dash_state, save_hls_state};
 use super::streaming::{
     DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG,
@@ -39,6 +42,15 @@ use super::subtitle::{subtitle_file_name, to_srt};
 use super::subtitles::srt_bytes;
 
 const STOP_WAIT_MS: u64 = 30_000;
+
+/// 上游 `download()` 的 `finally { over = true }`：任何返回路径都标记下载已结束。
+struct OverOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for OverOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 /// 流式任务的上下文枚举（HLS / DASH），保持两边独立字段类型但共用调度层。
 pub enum StreamingTaskContext {
@@ -355,6 +367,10 @@ pub struct StreamingDownloaderTask {
     note: Mutex<Option<AssemblyNote>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     save_lock: Mutex<()>,
+    /// 上游 `StreamingDownloaderTask.over`。
+    over: AtomicBool,
+    /// 上游 `preview by lazy`：运行中只创建一次，以记住尚未读取的入口播放列表。
+    preview: Mutex<Option<Arc<StreamingPreview>>>,
 }
 
 impl StreamingDownloaderTask {
@@ -469,6 +485,8 @@ impl StreamingDownloaderTask {
             note: Mutex::new(None),
             worker: Mutex::new(None),
             save_lock: Mutex::new(()),
+            over: AtomicBool::new(false),
+            preview: Mutex::new(None),
         })
     }
 
@@ -671,7 +689,93 @@ impl StreamingDownloaderTask {
         chunk_temp_path_in(&temp_folder, chunk)
     }
 
+    /// 上游 `previewEnded()`。
+    fn preview_ended(&self) -> bool {
+        if self.stop_requested.load(Ordering::SeqCst) || self.over.load(Ordering::SeqCst) {
+            return true;
+        }
+        let context = self.context.lock().unwrap_or_else(|e| e.into_inner());
+        context.stop_flag().load(Ordering::SeqCst)
+            || match &*context {
+                StreamingTaskContext::Hls(ctx) => ctx.assembling.load(Ordering::SeqCst),
+                StreamingTaskContext::Dash(ctx) => ctx.assembling.load(Ordering::SeqCst),
+            }
+    }
+
+    /// 上游 `previewKeys()`：HLS 在内存缓存为空时从磁盘密钥库补齐；DASH 没有密钥。
+    fn preview_keys(&self) -> BTreeMap<String, Vec<u8>> {
+        let hls = match &*self.context.lock().unwrap_or_else(|e| e.into_inner()) {
+            StreamingTaskContext::Hls(ctx) => Some((ctx.id, ctx.chunks.iter().any(|c| c.is_encrypted()))),
+            StreamingTaskContext::Dash(_) => None,
+        };
+        let Some((id, has_encrypted)) = hls else {
+            return BTreeMap::new();
+        };
+        let mut cache = self.key_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.is_empty() && has_encrypted {
+            cache.extend(HlsKeyStore::load(id, &self.config_dir));
+        }
+        cache.clone()
+    }
+
+    /// 上游 `StreamingDownloaderTask.preview()` / `DashDownloaderTask.preview()`：
+    /// 初始化前或已结束为 NotReady；无法分段的清单为 Unsupported；否则给出持续增长的播放列表。
+    pub fn preview(self: &Arc<Self>) -> PreviewStatus {
+        if self.preview_ended() {
+            return PreviewStatus::NotReady;
+        }
+        let (chunks, temp_folder) = {
+            let context = self.context.lock().unwrap_or_else(|e| e.into_inner());
+            if !context.init() {
+                return PreviewStatus::NotReady;
+            }
+            if let StreamingTaskContext::Dash(dash) = &*context {
+                let mimes = format!(
+                    "{} {}",
+                    dash.video_mime.to_ascii_lowercase(),
+                    dash.audio_mime.to_ascii_lowercase()
+                );
+                if mimes.contains("webm") || mimes.contains("matroska") {
+                    return PreviewStatus::Unsupported;
+                }
+            }
+            (context.chunks().clone(), context.temp_folder().to_string())
+        };
+        let mut slot = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+        let source = match slot.as_ref() {
+            Some(source) => source.clone(),
+            None => {
+                let keys_weak = Arc::downgrade(self);
+                let ended_weak = Arc::downgrade(self);
+                let created = Arc::new(StreamingPreview::new(
+                    chunks,
+                    move |chunk| PathBuf::from(chunk_temp_path_in(&temp_folder, chunk)),
+                    move || {
+                        keys_weak
+                            .upgrade()
+                            .map(|task| task.preview_keys())
+                            .unwrap_or_default()
+                    },
+                    move || {
+                        ended_weak
+                            .upgrade()
+                            .map(|task| task.preview_ended())
+                            .unwrap_or(true)
+                    },
+                ));
+                *slot = Some(created.clone());
+                created
+            }
+        };
+        drop(slot);
+        if !source.supported() {
+            return PreviewStatus::Unsupported;
+        }
+        PreviewStatus::Ready(source as Arc<dyn PreviewSource>)
+    }
+
     fn download(self: &Arc<Self>) {
+        let _over_guard = OverOnDrop(&self.over);
         let id = self.id();
         self.clock.start_run();
         self.host.on_download_activated(id);
@@ -800,6 +904,8 @@ impl StreamingDownloaderTask {
             .into_iter()
             .filter(|chunk| chunk.status() != ChunkStatus::Finished)
             .collect();
+        // 上游 preview 提交同时把未完成分段按播放时间交错，边下边看时音视频同步增长。
+        let unfinished = interleave_by_time(unfinished);
         let latch = Arc::new(CompletionLatch::new(unfinished.len()));
         let queue = Arc::new(Mutex::new(unfinished));
         let concurrency = if self.max_piece > 0 {

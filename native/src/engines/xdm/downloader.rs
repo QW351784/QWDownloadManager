@@ -14,6 +14,7 @@ use super::host::{
     InitInfo, PauseEvent, ProgressInfo,
 };
 use super::models::{Chunk, ChunkConfirmedData, ChunkStatus, HttpTaskContext, Refusal};
+use super::preview::{in_order_window, ready_from_start, FilePreview, PreviewSource, PreviewStatus};
 use super::progress::ProgressTracker;
 use super::retriever::{ChunkController, HttpChunkRetriever, RetrieverConfig, XdmHttpClient};
 use super::retry::{DownloadClock, DownloadError, RetryTimings};
@@ -27,6 +28,8 @@ pub const SPLIT_CHECK_MS: i64 = 1000;
 pub const MIN_SPLIT_BYTES: i64 = 256 * 1024;
 /// 上游 `RACE_MAX_BYTES`。
 pub const RACE_MAX_BYTES: i64 = MIN_SPLIT_BYTES;
+/// 上游 `TAKEOVER_COOLDOWN_MS`：刚被抢占的分片在这段时间内不再参与拆分。
+pub const TAKEOVER_COOLDOWN_MS: i64 = 5000;
 /// 上游 `syncIntervalMs` 的默认值。
 pub const DEFAULT_SYNC_INTERVAL_MS: i64 = 30_000;
 /// 上游 `raceGraceMs` 的默认值。
@@ -120,7 +123,42 @@ pub struct HttpDownloaderTask {
     raced_chunks: Mutex<HashSet<i64>>,
     sync_interval_ms: AtomicI64,
     race_grace_ms: AtomicI64,
+    /// 上游 `inOrder`：任务初始化时取自 `HttpDownloadTaskInfo.downloadInOrder`。
+    in_order: AtomicBool,
     me: Weak<HttpDownloaderTask>,
+}
+
+/// 上游 `HttpDownloaderTask.preview()` 返回的 `FilePreview` 匿名对象。
+struct HttpFilePreview {
+    task: Weak<HttpDownloaderTask>,
+    path: String,
+    size: i64,
+}
+
+impl PreviewSource for HttpFilePreview {
+    fn ended(&self) -> bool {
+        self.task.upgrade().map(|task| task.is_ended()).unwrap_or(true)
+    }
+    fn as_file(&self) -> Option<&dyn FilePreview> {
+        Some(self)
+    }
+}
+
+impl FilePreview for HttpFilePreview {
+    fn path(&self) -> String {
+        self.path.clone()
+    }
+    fn size(&self) -> i64 {
+        self.size
+    }
+    fn ready_bytes(&self) -> i64 {
+        let Some(task) = self.task.upgrade() else {
+            return 0;
+        };
+        let guard = task.context.chunks.lock();
+        let chunks: Vec<_> = guard.values().cloned().collect();
+        ready_from_start(chunks).min(self.size)
+    }
 }
 
 impl HttpDownloaderTask {
@@ -170,6 +208,7 @@ impl HttpDownloaderTask {
             raced_chunks: Mutex::new(HashSet::new()),
             sync_interval_ms: AtomicI64::new(DEFAULT_SYNC_INTERVAL_MS),
             race_grace_ms: AtomicI64::new(DEFAULT_RACE_GRACE_MS),
+            in_order: AtomicBool::new(task.download_in_order),
             me: me.clone(),
         })
     }
@@ -656,7 +695,7 @@ impl HttpDownloaderTask {
         for chunk in chunks.values() {
             let rem = chunk.length() - chunk.downloaded();
             let time = chunk.last_take_over.load(Ordering::SeqCst);
-            let valid = time <= 0 || now - time > 5000;
+            let valid = time <= 0 || now - time > TAKEOVER_COOLDOWN_MS;
             if chunk.status() != ChunkStatus::Finished && rem > max && valid {
                 max = rem;
                 max_id = chunk.id;
@@ -701,6 +740,10 @@ impl HttpDownloaderTask {
         if free < 1 {
             return;
         }
+        if let Some((chunk, len)) = self.next_in_order_split(chunks) {
+            self.add_split(chunks, &chunk, len);
+            return;
+        }
         let Some(max_id) = self.find_max_chunk(chunks) else {
             // 没有够大的可拆：改为抢占剩下的尾块。
             self.start_tail_racers(chunks);
@@ -716,13 +759,62 @@ impl HttpDownloaderTask {
         if rem < MIN_SPLIT_BYTES {
             return;
         }
-        let offset = chunk.offset + chunk.length() - rem / 2;
-        let len = rem / 2;
-        chunk.length.fetch_sub(len, Ordering::SeqCst);
+        self.add_split(chunks, &chunk, rem / 2);
+    }
+
+    /// 上游 `addSplit`：把分片 `c` 末尾 `len` 字节交给新分片并启动，调用方持有分片表锁。
+    fn add_split(&self, chunks: &mut HashMap<i64, Arc<Chunk>>, c: &Arc<Chunk>, len: i64) {
+        let offset = c.offset + c.length() - len;
+        c.length.fetch_sub(len, Ordering::SeqCst);
         let id = unique_id();
         chunks.insert(id, Arc::new(Chunk::new(id, offset, len)));
         self.save_state_with(chunks);
         self.start_chunk(id);
+    }
+
+    /// 上游 `nextInOrderSplit`：`inOrder` 时最早的分片只保留一个窗口，其余按窗口切给空闲连接，
+    /// 让连接从前向后依次填满；没有超过两个窗口的分片时返回 None，退回对半拆分。
+    fn next_in_order_split(&self, chunks: &HashMap<i64, Arc<Chunk>>) -> Option<(Arc<Chunk>, i64)> {
+        if !self.in_order.load(Ordering::SeqCst) {
+            return None;
+        }
+        let window = in_order_window(
+            self.progress_tracker.download_speed(),
+            Self::active_count(chunks),
+        );
+        let now = now_millis();
+        let chunk = chunks
+            .values()
+            .filter(|c| c.status() != ChunkStatus::Finished)
+            .filter(|c| now - c.last_take_over.load(Ordering::SeqCst) > TAKEOVER_COOLDOWN_MS)
+            .filter(|c| c.length() - c.downloaded() > 2 * window)
+            .min_by_key(|c| c.offset)?
+            .clone();
+        let len = chunk.length() - chunk.downloaded() - window;
+        Some((chunk, len))
+    }
+
+    /// 上游 `isEnded()`：`completed` 在发布文件之前置真。
+    fn is_ended(&self) -> bool {
+        self.context.stop_flag.load(Ordering::SeqCst)
+            || self.context.completed.load(Ordering::SeqCst)
+            || self.failure_reported.load(Ordering::SeqCst)
+    }
+
+    /// 上游 `HttpDownloaderTask.preview()`：初始化前或已结束为 NotReady；
+    /// 总大小未知为 Unsupported；否则给出从文件开头连续可读的字节数。
+    pub fn preview(self: &Arc<Self>) -> PreviewStatus {
+        if !self.context.init.load(Ordering::SeqCst) || self.is_ended() {
+            return PreviewStatus::NotReady;
+        }
+        let Some(size) = self.context.total_size() else {
+            return PreviewStatus::Unsupported;
+        };
+        PreviewStatus::Ready(Arc::new(HttpFilePreview {
+            task: Arc::downgrade(self),
+            path: self.context.part_file().to_string_lossy().into_owned(),
+            size,
+        }))
     }
 
     /// 上游 `takeOverChunk`。
@@ -1453,6 +1545,7 @@ mod tests {
             max_piece: 4,
             auth_info: None,
             known_file_size: None,
+            download_in_order: false,
         };
         let downloader = HttpDownloaderTask::new(
             &task,

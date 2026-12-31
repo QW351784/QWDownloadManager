@@ -78,6 +78,8 @@ pub struct HttpDownloadTaskInfo {
     /// 上游 `HttpDownloadTaskInfo.authInfo`：模型层保留，HTTP 下载器本身不读取。
     pub auth_info: Option<AuthInfo>,
     pub known_file_size: Option<i64>,
+    /// 上游 `HttpDownloadTaskInfo.downloadInOrder`：按偏移从前往后分段下载。
+    pub download_in_order: bool,
 }
 
 /// 上游 `partFileName(id)`：`.<id 十六进制>.xdm-part`，无真实扩展名。

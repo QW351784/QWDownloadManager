@@ -3170,6 +3170,18 @@ fn xdm_task_info_from_task(t: &Task, max_piece: i32) -> engines::xdm::host::Http
             user_name,
             password: request_options.password.clone(),
         });
+    let download_in_order = t
+        .options
+        .lock()
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| {
+            value
+                .get("xdm")
+                .and_then(|xdm| xdm.get("downloadInOrder"))
+                .and_then(|flag| flag.as_bool())
+        })
+        .unwrap_or(false);
     engines::xdm::host::HttpDownloadTaskInfo {
         id: t.id,
         url: t.url.clone(),
@@ -3183,6 +3195,7 @@ fn xdm_task_info_from_task(t: &Task, max_piece: i32) -> engines::xdm::host::Http
         max_piece,
         auth_info,
         known_file_size: None,
+        download_in_order,
     }
 }
 

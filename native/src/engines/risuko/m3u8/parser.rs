@@ -65,10 +65,72 @@ pub fn is_m3u8_uri(uri: &str) -> bool {
 
 pub fn resolve_segment_url(base_url: &str, segment_uri: &str) -> Result<String, String> {
     let base = Url::parse(base_url).map_err(|e| format!("Invalid base URL: {e}"))?;
-    let resolved = base
-        .join(segment_uri)
-        .map_err(|e| format!("Failed to resolve segment URL: {e}"))?;
-    Ok(resolved.to_string())
+    // 上游 Gopeed `resolveURL`（`internal/protocol/hls/playlist.go`）：先按原样解析引用；
+    // 路径里不构成合法转义的裸 `%`（如 `100%.ts`）只转义这些 `%` 再解析；首段带冒号
+    // （如 `10:00:00.ts`）加 `./` 前缀；仍失败则原样返回引用。
+    if has_control_or_invalid_path_escape(segment_uri) {
+        if segment_uri.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Ok(segment_uri.to_string());
+        }
+        let escaped = escape_invalid_percents(segment_uri);
+        if let Some(resolved) = join_or_none(&base, &escaped) {
+            return Ok(resolved);
+        }
+        if let Some(resolved) = join_or_none(&base, &format!("./{escaped}")) {
+            return Ok(resolved);
+        }
+        return Ok(segment_uri.to_string());
+    }
+    if let Some(resolved) = join_or_none(&base, segment_uri) {
+        return Ok(resolved);
+    }
+    let escaped = escape_invalid_percents(segment_uri);
+    if let Some(resolved) = join_or_none(&base, &format!("./{escaped}")) {
+        return Ok(resolved);
+    }
+    Ok(segment_uri.to_string())
+}
+
+fn join_or_none(base: &Url, reference: &str) -> Option<String> {
+    base.join(reference).ok().map(|url| url.to_string())
+}
+
+/// 上游 `url.Parse` 会在路径出现非法 `%` 转义时报错；查询串里的裸 `%` 保留原样。
+fn has_control_or_invalid_path_escape(reference: &str) -> bool {
+    let path_end = reference.find(['?', '#']).unwrap_or(reference.len());
+    let bytes = reference.as_bytes();
+    let mut i = 0;
+    while i < path_end {
+        if bytes[i] == b'%'
+            && (i + 2 >= path_end || !is_hex_digit(bytes[i + 1]) || !is_hex_digit(bytes[i + 2]))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 上游 `escapeInvalidPercents`。
+fn escape_invalid_percents(reference: &str) -> String {
+    let bytes = reference.as_bytes();
+    let mut out = String::with_capacity(reference.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && (i + 2 >= bytes.len() || !is_hex_digit(bytes[i + 1]) || !is_hex_digit(bytes[i + 2]))
+        {
+            out.push_str("%25");
+        } else {
+            out.push(bytes[i] as char);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn is_hex_digit(byte: u8) -> bool {
+    byte.is_ascii_hexdigit()
 }
 
 const PLAYLIST_FETCH_ATTEMPTS: u32 = 3;
@@ -510,6 +572,27 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_segment_url_bare_percent_like_gopeed() {
+        let base = "https://cdn.example.com/vod/index.m3u8";
+        for (reference, expected) in [
+            ("seg01.ts", "https://cdn.example.com/vod/seg01.ts"),
+            ("100%.ts", "https://cdn.example.com/vod/100%25.ts"),
+            ("video%2.ts", "https://cdn.example.com/vod/video%252.ts"),
+            ("../media/50%.ts", "https://cdn.example.com/media/50%25.ts"),
+            ("seg.ts?token=abc%", "https://cdn.example.com/vod/seg.ts?token=abc%"),
+            ("a%20b.ts", "https://cdn.example.com/vod/a%20b.ts"),
+            ("10:00:00.ts", "https://cdn.example.com/vod/10:00:00.ts"),
+            ("https://other.example.com/a%.ts", "https://other.example.com/a%25.ts"),
+        ] {
+            let got = resolve_segment_url(base, reference).unwrap();
+            assert_eq!(got, expected, "reference {reference:?}");
+        }
+        assert_eq!(
+            resolve_segment_url(base, "100%\u{7f}seg.ts").unwrap(),
+            "100%\u{7f}seg.ts"
+        );
+    }
+
     fn test_resolve_segment_url_absolute() {
         let result = resolve_segment_url(
             "https://cdn.example.com/hls/master.m3u8",
