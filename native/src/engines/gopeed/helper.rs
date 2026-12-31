@@ -259,7 +259,10 @@ fn decode_filename_param(filename: &str) -> String {
 /// 对应上游 `mime.WordDecoder.DecodeHeader` 的常用子集：支持相邻 encoded-word
 /// 间空白折叠，B 与 Q 编码，字符集走 encoding_rs（UTF-8/ASCII 直接解码）。
 fn decode_rfc2047_words(input: &str) -> Option<String> {
-    let mut output = String::with_capacity(input.len());
+    // 上游 `encodedWordReader`：UTF-8 别名保留原始字节，不单独校验每个 encoded-word，
+    // 这样被拆到两个相邻 encoded-word 里的多字节字符也能拼回；未知字符集返回 None
+    // 让调用方保留原字符串；Replacement 编码拒绝，避免文件名变成一串 U+FFFD。
+    let mut output: Vec<u8> = Vec::with_capacity(input.len());
     let mut rest = input;
     let mut saw_word = false;
     while !rest.is_empty() {
@@ -304,19 +307,23 @@ fn decode_rfc2047_words(input: &str) -> Option<String> {
                 }
                 _ => return None,
             };
-            let decoded = if charset.eq_ignore_ascii_case("utf-8")
+            if charset.eq_ignore_ascii_case("utf-8")
                 || charset.eq_ignore_ascii_case("utf8")
                 || charset.eq_ignore_ascii_case("us-ascii")
                 || charset.eq_ignore_ascii_case("ascii")
             {
-                String::from_utf8(bytes).ok()?
+                output.extend_from_slice(&bytes);
             } else if charset.eq_ignore_ascii_case("iso-8859-1") {
-                bytes.iter().map(|byte| char::from(*byte)).collect()
+                let decoded: String = bytes.iter().map(|byte| char::from(*byte)).collect();
+                output.extend_from_slice(decoded.as_bytes());
             } else {
                 let encoding = encoding_rs::Encoding::for_label(charset.as_bytes())?;
-                encoding.decode(&bytes).0.into_owned()
-            };
-            output.push_str(&decoded);
+                if encoding == encoding_rs::REPLACEMENT {
+                    return None;
+                }
+                let (decoded, _, _) = encoding.decode(&bytes);
+                output.extend_from_slice(decoded.as_bytes());
+            }
             saw_word = true;
             rest = &after_start[end_marker + 2..];
             // 相邻 encoded-word 之间的空白按 RFC 2047 折叠掉。
@@ -331,10 +338,13 @@ fn decode_rfc2047_words(input: &str) -> Option<String> {
             .find("=?")
             .map(|index| first.len_utf8() + index)
             .unwrap_or(rest.len());
-        output.push_str(&rest[..next]);
+        output.extend_from_slice(rest[..next].as_bytes());
         rest = &rest[next..];
     }
-    saw_word.then_some(output)
+    if !saw_word {
+        return None;
+    }
+    String::from_utf8(output).ok()
 }
 
 fn decode_path_unescape(value: &str) -> Option<String> {
@@ -653,4 +663,29 @@ mod tests {
         assert!(!may_confirm_range(206, Some(100), "", "GET", false));
         assert!(!may_confirm_range(200, None, "", "GET", false));
     }
+    #[test]
+    fn filename_rfc2047_charsets_and_split_utf8_match_upstream() {
+        for (disposition, expected) in [
+            ("attachment; filename=\"=?GBK?B?suLK1C56aXA=?=\"", "测试.zip"),
+            ("attachment; filename=\"=?gb2312?Q?=B2=E2=CA=D4.zip?=\"", "测试.zip"),
+            (
+                "attachment; filename=\"=?Shift_JIS?B?g2WDWINn?= =?Shift_JIS?B?LnppcA==?=\"",
+                "テスト.zip",
+            ),
+            ("attachment; filename==?Big5?B?tPq41S56aXA=?=; size=3", "測試.zip"),
+            ("attachment; filename=\"=?utf8?B?5rWL6K+VLnppcA==?=\"", "测试.zip"),
+            ("attachment; filename=\"=?UTF8?B?5rU=?= =?UTF8?B?iw==?=.zip\"", "测.zip"),
+            (
+                "attachment; filename=\"=?x-unknown?B?YQ==?=\"",
+                "=?x-unknown?B?YQ==?=",
+            ),
+            (
+                "attachment; filename=\"=?iso-2022-kr?B?YQ==?=\"",
+                "=?iso-2022-kr?B?YQ==?=",
+            ),
+        ] {
+            assert_eq!(parse_filename(disposition), expected, "{disposition}");
+        }
+    }
+
 }
