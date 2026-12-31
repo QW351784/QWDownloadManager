@@ -212,6 +212,34 @@ pub trait DownloadHost: Send + Sync {
 
     /// 上游 `onAssembleProgress(AssembleInfo)`。
     fn on_assemble_progress(&self, _id: i64, _progress: i32) {}
+
+    /// 上游 `StorageFolder.setLastModified`：把成品文件修改时间设为服务器时间；失败返回 false，绝不抛错。
+    fn set_last_modified(&self, _output_dir: &str, _file_name: &str, _millis: i64) -> bool {
+        false
+    }
+}
+
+/// 上游 `HeaderUtils.kt::httpDateMillis`：HTTP 日期（`Last-Modified`）转 epoch 毫秒；
+/// 非日期或 1970 年及以前（服务器用 epoch 表示“未知”）返回 None。
+pub fn http_date_millis(value: Option<&str>) -> Option<i64> {
+    let value = value?.trim();
+    let time = httpdate::parse_http_date(value).ok()?;
+    let millis = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    let millis = millis.min(i64::MAX as u128) as i64;
+    (millis > 0).then_some(millis)
+}
+
+/// 上游 `LocalFolder.setLastModified`：用 `filetime` 设置修改时间，出错时返回 false。
+pub fn set_file_mtime_millis(path: &Path, millis: i64) -> bool {
+    if millis <= 0 {
+        return false;
+    }
+    let millis_u = millis as u64;
+    let ft = filetime::FileTime::from_unix_time(
+        (millis_u / 1000) as i64,
+        ((millis_u % 1000) * 1_000_000) as u32,
+    );
+    filetime::set_file_mtime(path, ft).is_ok()
 }
 
 /// 上游 `folder.fillsGaps()`：判断目标目录所在文件系统是否不能打洞（FAT32/exFAT）。

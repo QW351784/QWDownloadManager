@@ -3743,15 +3743,36 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         fn on_assemble_progress(&self, _id: i64, _progress: i32) {
             self.t.speed.store(0, Ordering::Relaxed);
         }
+
+        fn set_last_modified(&self, output_dir: &str, file_name: &str, millis: i64) -> bool {
+            engines::xdm::host::set_file_mtime_millis(
+                &std::path::Path::new(output_dir).join(file_name),
+                millis,
+            )
+        }
     }
 
     let profile = engines::profile_for(&t.engine);
     let conns = t.conns.max(1) as i32;
     let limit = eng.limit_kbps.load(Ordering::Relaxed);
+    // 任务选项 `xdm.getServerTime` 对应上游 `CoreConfig.getServerTime`（默认关）。
+    let get_server_time = t
+        .options
+        .lock()
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| {
+            value
+                .get("xdm")
+                .and_then(|xdm| xdm.get("getServerTime"))
+                .and_then(|flag| flag.as_bool())
+        })
+        .unwrap_or(false);
     let config = CoreConfig {
         speed_limiter_enabled: limit > 0,
         speed_limit: limit as i64,
         max_segments: conns,
+        get_server_time,
     };
     let host = Arc::new(XdmTaskHost {
         eng: eng.clone(),

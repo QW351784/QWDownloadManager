@@ -833,6 +833,7 @@ impl BatchFileListener for BatchDownloaderTask {
         if !part.exists() {
             let _ = OpenOptions::new().create(true).write(true).open(&part);
         }
+        file.set_server_modified(response.last_modified_millis);
         if file.final_name().is_some() {
             return;
         }
@@ -874,6 +875,14 @@ impl BatchFileListener for BatchDownloaderTask {
             }
             match rename_no_replace(&self.folder.join(&part), &self.folder.join(&name)) {
                 Ok(()) => {
+                    if self.config.speed.get_server_time {
+                        if let Some(millis) = file.server_modified() {
+                            let _ = super::host::set_file_mtime_millis(
+                                &self.folder.join(&name),
+                                millis,
+                            );
+                        }
+                    }
                     file.set_final_name(Some(name));
                     self.dirty.store(true, Ordering::SeqCst);
                     return None;
@@ -1014,7 +1023,8 @@ struct TrackListener {
 }
 
 impl BatchFileListener for TrackListener {
-    fn on_connected(&self, _file: &Arc<BatchFile>, _response: &HttpResponseMeta) {
+    fn on_connected(&self, _file: &Arc<BatchFile>, response: &HttpResponseMeta) {
+        self.item.set_server_modified(response.last_modified_millis);
         self.task.dirty.store(true, Ordering::SeqCst);
     }
 

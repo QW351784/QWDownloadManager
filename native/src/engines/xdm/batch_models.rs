@@ -102,6 +102,8 @@ pub struct BatchFile {
     audio: Mutex<Option<Arc<BatchFile>>>,
     /// 合并条目的两条轨道正在合并；不持久化，重启后重新合并。
     merging: AtomicBool,
+    /// 上游 `BatchFile.serverModified`：首个响应 `Last-Modified` 的 epoch 毫秒。
+    server_modified: Mutex<Option<i64>>,
 }
 
 impl std::fmt::Debug for BatchFile {
@@ -131,6 +133,7 @@ impl BatchFile {
             video: Mutex::new(None),
             audio: Mutex::new(None),
             merging: AtomicBool::new(false),
+            server_modified: Mutex::new(None),
         }
     }
 
@@ -152,6 +155,7 @@ impl BatchFile {
             video: Mutex::new(None),
             audio: Mutex::new(None),
             merging: AtomicBool::new(false),
+            server_modified: Mutex::new(None),
         }
     }
 
@@ -220,6 +224,15 @@ impl BatchFile {
 
     pub fn merging(&self) -> bool {
         self.merging.load(Ordering::SeqCst)
+    }
+
+    /// 上游 `BatchFile.serverModified`。
+    pub fn server_modified(&self) -> Option<i64> {
+        *self.server_modified.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_server_modified(&self, value: Option<i64>) {
+        *self.server_modified.lock().unwrap_or_else(|e| e.into_inner()) = value;
     }
 
     /// 上游 `merged`：`video != null`。

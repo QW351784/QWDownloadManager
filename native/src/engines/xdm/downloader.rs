@@ -413,6 +413,7 @@ impl HttpDownloaderTask {
                 file_name,
                 output_dir,
             } => {
+                self.apply_server_time(&output_dir, &file_name);
                 drop(chunks);
                 self.host.on_download_success(&FinalInfo {
                     id: self.context.id,
@@ -1141,6 +1142,19 @@ impl HttpDownloaderTask {
         self.host.on_download_progress(&snapshot);
     }
 
+    /// 上游 `applyServerTime`：`getServerTime` 打开时把响应校验器（Last-Modified）设到成品文件。
+    /// 尽力而为：解析失败或宿主机不支持都不影响任务成功。
+    fn apply_server_time(&self, output_dir: &str, file_name: &str) {
+        if !self.config.get_server_time {
+            return;
+        }
+        let validator = self.context.validator();
+        let Some(millis) = super::host::http_date_millis(validator.as_deref()) else {
+            return;
+        };
+        let _ = self.host.set_last_modified(output_dir, file_name, millis);
+    }
+
     /// 上游 `finishDownload()`：续传状态下发现分片已经齐了，直接发布。
     fn finish_download(&self) {
         let part_len = std::fs::metadata(self.context.part_file())
@@ -1177,6 +1191,7 @@ impl HttpDownloaderTask {
                 file_name,
                 output_dir,
             } => {
+                self.apply_server_time(&output_dir, &file_name);
                 self.save_state();
                 self.host.on_download_success(&FinalInfo {
                     id: self.context.id,

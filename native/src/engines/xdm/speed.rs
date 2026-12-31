@@ -13,6 +13,8 @@ pub struct CoreConfig {
     /// 单位 KiB/s，与上游一致。
     pub speed_limit: i64,
     pub max_segments: i32,
+    /// 完成时把服务器 `Last-Modified` 设到成品文件（上游 `getServerTime`，默认关）。
+    pub get_server_time: bool,
 }
 
 impl CoreConfig {
@@ -22,6 +24,7 @@ impl CoreConfig {
             speed_limiter_enabled: false,
             speed_limit: 0,
             max_segments,
+            get_server_time: false,
         }
     }
 }
@@ -159,6 +162,7 @@ mod tests {
             // 2048 KiB/s => 约 2 MiB/s；一次 1 MiB 应耗时约 500 ms。
             speed_limit: 2048,
             max_segments: 8,
+            get_server_time: false,
         });
         // 上游要两次非零采样才建立基线，第二次到第三次之间要有真实时间差。
         limiter.throttle_if_needed(1);
@@ -175,6 +179,7 @@ mod tests {
             speed_limiter_enabled: true,
             speed_limit: 100,
             max_segments: 8,
+            get_server_time: false,
         });
         limiter.throttle_if_needed(1);
         limiter.throttle_if_needed(2);
