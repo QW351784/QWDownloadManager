@@ -1490,7 +1490,9 @@ mod tests {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_thread = stop.clone();
         let server = thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            // Windows CI 并行跑全量测试时线程调度较慢；服务器需活到测试结束，
+            // 不能只等 10 秒导致请求前监听线程先退出。
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
             while !stop_thread.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
