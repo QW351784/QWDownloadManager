@@ -147,7 +147,7 @@ fn volume_filename_limit(target: &Path) -> FilenameLimit {
             PCWSTR(root.as_ptr()),
             None,
             None,
-            Some(&mut max_component),
+            Some(&mut max_component as *mut u32),
             None,
             None,
         )
