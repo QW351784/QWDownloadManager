@@ -2758,6 +2758,24 @@ fn gopeed_request_for_task(t: &Task) -> engines::gopeed::base::Request {
             body: String::new(),
         });
     }
+    // 任务选项 `gopeed.httpHeaderRules` 对应上游 DownloaderStoreConfig.HTTPHeaderRules：
+    // 规则头只填默认值（任务已有头优先），合并结果随任务请求保存。
+    let rules: Vec<engines::gopeed::HttpHeaderRule> = t
+        .options
+        .lock()
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| {
+            value
+                .get("gopeed")
+                .and_then(|gopeed| gopeed.get("httpHeaderRules"))
+                .cloned()
+        })
+        .and_then(|rules| serde_json::from_value(rules).ok())
+        .unwrap_or_default();
+    if !rules.is_empty() {
+        engines::gopeed::apply_http_header_rules(&mut req, &rules);
+    }
     req
 }
 
