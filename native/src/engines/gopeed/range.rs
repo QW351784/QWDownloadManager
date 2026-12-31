@@ -26,6 +26,7 @@ use crate::engines::gopeed::fetcher::{
 };
 use crate::engines::gopeed::helper::validate_range_response;
 use crate::engines::gopeed::http::{format_range_header, Config, RequestError};
+use crate::engines::gopeed::prefetch::Prefetch;
 use crate::engines::gopeed::resolve::{build_client, send_once};
 use crate::engines::gopeed::resume::{
     remove_snapshot, save_snapshot, RangeSpan, ResumeSnapshot, SNAPSHOT_VERSION,
@@ -107,6 +108,12 @@ struct Job {
     finished: Mutex<bool>,
     finished_cv: Condvar,
     max_retries: i64,
+    /// 上游 `resolveFallback`：Resolve 响应体仍在后台预取，首个 Range 请求
+    /// 验证通过后才停止并接管；接管前预取继续推进。
+    prefetch: Mutex<Option<Prefetch>>,
+    fallback: AtomicBool,
+    /// 正在停止/复制预取并改写连接进度；期间禁止写续传快照。
+    takeover: AtomicBool,
 }
 
 impl Job {
@@ -151,6 +158,157 @@ impl Job {
             .unwrap()
             .iter()
             .all(|conn| conn.done.load(Ordering::SeqCst))
+    }
+
+    fn prefetch_size(&self) -> i64 {
+        self.prefetch
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|prefetch| prefetch.prefetched())
+            .unwrap_or(0)
+    }
+
+    fn prefetch_done(&self) -> bool {
+        self.prefetch
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|prefetch| prefetch.is_done())
+            .unwrap_or(true)
+    }
+
+    fn prefetch_failed(&self) -> bool {
+        self.prefetch
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|prefetch| prefetch.has_error())
+            .unwrap_or(false)
+    }
+
+    fn fallback_active(&self) -> bool {
+        self.fallback.load(Ordering::SeqCst)
+    }
+
+    /// 上游 `stopPrefetchAndCopyData`：停止预取并把已读前缀写入目标文件。
+    fn stop_prefetch_and_copy(&self) -> Result<i64, String> {
+        let prefetch = self.prefetch.lock().unwrap().take();
+        match prefetch {
+            Some(prefetch) => prefetch.finish(&self.path),
+            None => Ok(0),
+        }
+    }
+
+    /// 放弃仍存活的预取（只清理临时文件）。
+    fn discard_prefetch(&self) {
+        let prefetch = self.prefetch.lock().unwrap().take();
+        drop(prefetch);
+    }
+
+    /// 上游 `commitResolveTakeover`：首个 Range 响应校验通过后，停止仍在
+    /// 读取的 Resolve 响应并复制前缀；预取在请求期间可能已经越过
+    /// `requested_start`，返回需要从 Range 响应体丢弃的重叠字节数。
+    fn commit_resolve_takeover(
+        &self,
+        conn: &Arc<Conn>,
+        requested_start: i64,
+    ) -> Result<i64, StartError> {
+        if conn.id != 0 || !self.fallback.swap(false, Ordering::SeqCst) {
+            return Ok(0);
+        }
+        self.takeover.store(true, Ordering::SeqCst);
+        let result = (|| {
+            let prefetched = self
+                .stop_prefetch_and_copy()
+                .map_err(|error| StartError::retryable(format!("copy prefetched data: {error}")))?;
+            let total = self.size();
+            if prefetched < requested_start || (total > 0 && prefetched > total) {
+                return Err(StartError::retryable(format!(
+                    "resolve prefetch advanced to invalid offset {prefetched} for range start {requested_start}"
+                )));
+            }
+            let overlap = prefetched - requested_start;
+            {
+                let mut chunk = conn.chunk.lock().unwrap();
+                chunk.downloaded = prefetched - chunk.begin;
+            }
+            self.progress.downloaded.store(prefetched, Ordering::SeqCst);
+            self.progress.set_prefetched(prefetched);
+            self.progress.set_downloaded(conn.id, prefetched);
+            Ok(overlap)
+        })();
+        self.takeover.store(false, Ordering::SeqCst);
+        result
+    }
+
+    /// 预取在接管前失败/被丢弃：前缀从未写入目标文件，首个连接必须从
+    /// 字节 0 重新开始（对应上游清理预取后重置 resolveDataPos）。
+    fn reset_after_prefetch_failure(&self, conn: &Arc<Conn>) {
+        let known_size = self.size();
+        {
+            let mut chunk = conn.chunk.lock().unwrap();
+            chunk.begin = 0;
+            chunk.downloaded = 0;
+            chunk.pending = 0;
+            if known_size > 0 {
+                chunk.end = Some(known_size - 1);
+            }
+        }
+        self.progress.downloaded.store(0, Ordering::SeqCst);
+        self.progress.set_prefetched(0);
+        self.progress.set_downloaded(conn.id, 0);
+    }
+
+    /// 上游 `completeFromResolveFallback`：首个 Range 请求无法接管时，改由
+    /// 原始整份 Resolve 响应收尾（已完整读入临时文件才可接管）。
+    fn complete_from_resolve_fallback(&self, conn: &Arc<Conn>) -> Result<bool, StartError> {
+        if conn.id != 0 || !self.fallback_active() {
+            return Ok(false);
+        }
+        let known_size = self.size();
+        if !self.prefetch_done() {
+            return Ok(false);
+        }
+        if self.prefetch_failed() {
+            let _ = self.fallback.swap(false, Ordering::SeqCst);
+            self.discard_prefetch();
+            self.reset_after_prefetch_failure(conn);
+            return Ok(false);
+        }
+        let prefetched = self.prefetch_size();
+        if prefetched <= 0 || (known_size > 0 && prefetched != known_size) {
+            return Ok(false);
+        }
+        if !self.fallback.swap(false, Ordering::SeqCst) {
+            return Ok(false);
+        }
+        self.takeover.store(true, Ordering::SeqCst);
+        let result = (|| {
+            let copied = self
+                .stop_prefetch_and_copy()
+                .map_err(|error| StartError::retryable(format!("copy prefetched data: {error}")))?;
+            if known_size > 0 && copied != known_size {
+                return Ok(false);
+            }
+            self.range_mode.store(false, Ordering::SeqCst);
+            if known_size <= 0 {
+                self.confirm_size(copied);
+            }
+            {
+                let mut chunk = conn.chunk.lock().unwrap();
+                chunk.begin = 0;
+                chunk.end = Some(copied - 1);
+                chunk.downloaded = copied;
+                chunk.pending = 0;
+            }
+            self.progress.downloaded.store(copied, Ordering::SeqCst);
+            self.progress.set_prefetched(copied);
+            self.progress.set_downloaded(conn.id, copied);
+            Ok(true)
+        })();
+        self.takeover.store(false, Ordering::SeqCst);
+        result
     }
 
     fn conn_finished(&self) {
@@ -236,8 +394,29 @@ pub fn start_ranges_at(
         options,
         start_offset,
         None,
+        None,
     );
     // 上游 downloadLoop 的 defer：结束时按 UseServerCtime 回写文件时间。
+    crate::engines::gopeed::start::apply_server_ctime(config, meta, target);
+    result
+}
+
+/// 带仍在运行的 Resolve 预取的 Range 入口：首个 Range 响应验证通过后
+/// 才停止并接管预取前缀，期间预取继续推进（上游 `resolveFallback`）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_ranges_takeover(
+    req: &Request,
+    meta: &crate::engines::gopeed::resolve::ResolveMeta,
+    config: &Config,
+    target: &Path,
+    progress: Arc<Progress>,
+    cancelled: Arc<AtomicBool>,
+    options: &StartOptions,
+    prefetch: Option<Prefetch>,
+) -> Result<StartOutcome, StartError> {
+    let result = start_ranges_inner(
+        req, meta, config, target, progress, cancelled, options, 0, None, prefetch,
+    );
     crate::engines::gopeed::start::apply_server_ctime(config, meta, target);
     result
 }
@@ -265,6 +444,7 @@ pub fn start_ranges_resume(
         options,
         0,
         Some(snapshot),
+        None,
     );
     crate::engines::gopeed::start::apply_server_ctime(config, meta, target);
     result
@@ -281,6 +461,7 @@ fn start_ranges_inner(
     options: &StartOptions,
     start_offset: i64,
     resume: Option<ResumeSnapshot>,
+    prefetch: Option<Prefetch>,
 ) -> Result<StartOutcome, StartError> {
     let size = meta.resource.size.max(0);
     let start_offset = start_offset.max(0);
@@ -291,6 +472,24 @@ fn start_ranges_inner(
             && snapshot.validator == meta.if_range
             && start_offset == 0
     });
+    let mut prefetch = prefetch;
+    let mut prefetch_live = prefetch.is_some();
+    let mut start_offset = if let Some(prefetch) = &prefetch {
+        prefetch.prefetched().max(0)
+    } else {
+        start_offset
+    };
+    // 上游 `resolveComplete`：预取在 Start 之前已经覆盖整份文件时立即停止、
+    // 复制并走无连接收尾；若复制失败则从 0 重新分段，不能信任未落盘前缀。
+    if size > 0 && start_offset >= size {
+        if let Some(prefetch) = prefetch.take() {
+            match prefetch.finish(target) {
+                Ok(copied) => start_offset = copied,
+                Err(_) => start_offset = 0,
+            }
+            prefetch_live = false;
+        }
+    }
     progress.total.store(size, Ordering::SeqCst);
     let initial_downloaded = match &resume {
         Some(snapshot) => snapshot.downloaded(),
@@ -299,6 +498,7 @@ fn start_ranges_inner(
     progress
         .downloaded
         .store(initial_downloaded, Ordering::SeqCst);
+    progress.set_prefetched(initial_downloaded);
 
     if let Some(snapshot) = &resume {
         if snapshot.ranges.is_empty() && size > 0 {
@@ -338,7 +538,7 @@ fn start_ranges_inner(
         .create(true)
         .read(true)
         .write(true)
-        .truncate(start_offset == 0 && resume.is_none())
+        .truncate(resume.is_none() && (start_offset == 0 || prefetch_live))
         .open(target)
         .map_err(|error| StartError::retryable(format!("open target file: {error}")))?;
     // 已知大小先按上游 `Touch` 预分配，避免多线程写尾部时反复扩文件。
@@ -377,6 +577,9 @@ fn start_ranges_inner(
         finished: Mutex::new(false),
         finished_cv: Condvar::new(),
         max_retries: config.max_retries as i64,
+        prefetch: Mutex::new(prefetch),
+        fallback: AtomicBool::new(prefetch_live),
+        takeover: AtomicBool::new(false),
     });
 
     // 上游 Restore：把快照里的剩余区间还原成连接，首批直接启动这些连接，
@@ -521,6 +724,8 @@ fn build_snapshot(job: &Job) -> Option<ResumeSnapshot> {
     let size = job.size();
     if size <= 0
         || job.if_range.is_empty()
+        || job.fallback_active()
+        || job.takeover.load(Ordering::SeqCst)
         || job.sequential.load(Ordering::SeqCst)
         || !job.range_mode.load(Ordering::SeqCst)
     {
@@ -724,8 +929,20 @@ fn run_worker(
         if job.stopped() {
             break;
         }
+        // 上游 downloadChunkOnce 前置检查：Resolve 已完整读完时直接用原始
+        // 整份响应收尾，不再发无意义的 Range 请求。
+        if conn.id == 0 && job.fallback_active() && job.prefetch_done() {
+            match job.complete_from_resolve_fallback(&conn) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    job.fail(error.message);
+                    break;
+                }
+            }
+        }
         let chunk = conn.snapshot();
-        let position = chunk.begin + chunk.downloaded;
+        let mut position = chunk.begin + chunk.downloaded;
         if let Some(end) = chunk.end {
             if position > end {
                 // 本片已经下完：先尝试帮别人分担，否则退出。
@@ -736,6 +953,14 @@ fn run_worker(
                 break;
             }
         }
+        // 上游 `rangeStart = max(rangeStart, prefetchSize)`：接管前预取仍在
+        // 推进，首个 Range 请求从预取当前位置开始，避免重复下载前缀。
+        if conn.id == 0 && job.fallback_active() {
+            let prefetch_now = job.prefetch_size();
+            if prefetch_now > position {
+                position = prefetch_now;
+            }
+        }
 
         let requested_end = conn.snapshot().end;
         let request = build_range_request(&job, position, requested_end);
@@ -744,6 +969,16 @@ fn run_worker(
             Err(error) => {
                 signal.fire();
                 wait_gate(&gate);
+                if conn.id == 0 && job.fallback_active() && job.prefetch_done() {
+                    match job.complete_from_resolve_fallback(&conn) {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(fallback_error) => {
+                            job.fail(fallback_error.message);
+                            break;
+                        }
+                    }
+                }
                 retries += 1;
                 job.progress.record_retry(conn.id);
                 if retries > max_retries {
@@ -778,13 +1013,23 @@ fn run_worker(
                         job.confirm_size(total);
                         conn.chunk.lock().unwrap().end = Some(total - 1);
                     }
+                    // 首个 Range 响应已校验通过：此时才停止 Resolve 预取并复制
+                    // 前缀；预取在请求期间继续读，超出 requested_start 的部分
+                    // 需要从 Range 响应体开头丢弃。
+                    let mut discard = match job.commit_resolve_takeover(&conn, position) {
+                        Ok(discard) => discard,
+                        Err(error) => {
+                            job.fail(error.message);
+                            break;
+                        }
+                    };
                     // 上游 primaryReady 在开放式区间解析之后才发信号：协调线程
                     // 必须等到分片拿到 end 才可能切分。
                     signal.fire();
                     wait_gate(&gate);
                     retries = 0;
                     if let Err(error) =
-                        read_chunk_body(&job, &mut file, response, &conn, &mut buffer)
+                        read_chunk_body(&job, &mut file, response, &conn, &mut buffer, &mut discard)
                     {
                         if error.cancelled {
                             break;
@@ -817,6 +1062,20 @@ fn run_worker(
             continue;
         }
 
+        if status == 416 && conn.id == 0 {
+            signal.fire();
+            wait_gate(&gate);
+            if job.fallback_active() && job.prefetch_done() {
+                match job.complete_from_resolve_fallback(&conn) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(error) => {
+                        job.fail(error.message);
+                        break;
+                    }
+                }
+            }
+        }
         if status == 416 && conn.id == 0 && job.size() == 0 && job.start_offset > 0 {
             // 响应未给 Content-Length（chunked 200）时，Resolve 预取可能在 Start
             // 拿到锁之前就完整读完整个响应体；此时从预取末尾发起开放式 Range
@@ -846,8 +1105,16 @@ fn run_worker(
             wait_gate(&gate);
             // 服务器忽略了 Range：只有「唯一的主连接」允许降级为整份顺序流。
             if conn.id == 0 && job.conn_count() == 1 && job.range_mode.load(Ordering::SeqCst) {
+                // 上游 resolveFallback CAS：200 是完整表示，先停掉 Resolve
+                // 预取并复制前缀（若失败也只是退出 fallback，随后整份 200
+                // 会从字节 0 重写覆盖）。
                 job.range_mode.store(false, Ordering::SeqCst);
                 job.sequential.store(true, Ordering::SeqCst);
+                if job.fallback.swap(false, Ordering::SeqCst) {
+                    job.takeover.store(true, Ordering::SeqCst);
+                    let _ = job.stop_prefetch_and_copy();
+                    job.takeover.store(false, Ordering::SeqCst);
+                }
                 if let Err(error) =
                     read_sequential_fallback(&job, &mut file, response, &conn, &mut buffer)
                 {
@@ -927,6 +1194,7 @@ fn read_chunk_body(
     response: HttpResponse,
     conn: &Arc<Conn>,
     buffer: &mut [u8],
+    discard: &mut i64,
 ) -> Result<(), StartError> {
     let mut reader = TimeoutReader::new(response, READ_TIMEOUT);
     loop {
@@ -935,15 +1203,28 @@ fn read_chunk_body(
         }
         let snapshot = conn.snapshot();
         let remain = snapshot.remain();
-        if remain <= 0 {
+        if remain <= 0 && *discard <= 0 {
             return Ok(());
         }
-        let want = (remain as usize).min(buffer.len());
+        let want = if *discard > 0 {
+            (*discard as usize).min(buffer.len()).max(1)
+        } else {
+            (remain as usize).min(buffer.len())
+        };
         let read = reader
             .read(&mut buffer[..want])
             .map_err(|error| StartError::retryable(error.to_string()))?;
         if read == 0 {
             return Ok(());
+        }
+        let mut data = &buffer[..read];
+        if *discard > 0 {
+            let drop_len = (*discard).min(data.len() as i64) as usize;
+            *discard -= drop_len as i64;
+            data = &data[drop_len..];
+        }
+        if data.is_empty() {
+            continue;
         }
         // 上游 pending：写盘前先把在途字节登记到分片，使并发切分/接管按
         // `remain` 计算时可分配空间时排除这些字节。写入期间分片可能被缩小，
@@ -954,12 +1235,12 @@ fn read_chunk_body(
             if remain <= 0 {
                 return Ok(());
             }
-            let write_len = (read as i64).min(remain) as usize;
+            let write_len = (data.len() as i64).min(remain) as usize;
             let position = chunk.begin + chunk.downloaded;
             chunk.pending += write_len as i64;
             (position, write_len)
         };
-        if let Err(error) = write_at(file, position, &buffer[..write_len]) {
+        if let Err(error) = write_at(file, position, &data[..write_len]) {
             conn.chunk.lock().unwrap().pending -= write_len as i64;
             return Err(error);
         }
@@ -1383,6 +1664,9 @@ mod tests {
             finished: Mutex::new(false),
             finished_cv: Condvar::new(),
             max_retries: 5,
+            prefetch: Mutex::new(None),
+            fallback: AtomicBool::new(false),
+            takeover: AtomicBool::new(false),
         };
         let first = allocate_connections(&job, 1);
         assert_eq!(first.len(), 1);
@@ -1680,6 +1964,241 @@ mod tests {
             "校验器变化时必须从头重下: {:?}",
             log.ranges
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn serve_prefetch_takeover(
+        body: Vec<u8>,
+        first_chunk_delay: Duration,
+        range_delay: Duration,
+        range_ignored: bool,
+        log: Arc<Mutex<ResumeServerLog>>,
+    ) -> String {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let body = body.clone();
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let range = request
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.equiv("Range"))
+                        .map(|header| header.value.to_string());
+                    if let Some(range) = range {
+                        log.lock().unwrap().ranges.push(range.clone());
+                        if !range_delay.is_zero() {
+                            std::thread::sleep(range_delay);
+                        }
+                        let total = body.len() as i64;
+                        if range_ignored {
+                            let _ = request.respond(TinyResponse::from_data(body));
+                            return;
+                        }
+                        let Some((start, end)) = parse_test_range(&range, total) else {
+                            let _ = request.respond(TinyResponse::from_data(body));
+                            return;
+                        };
+                        let slice = body[start as usize..=end as usize].to_vec();
+                        let response = TinyResponse::from_data(slice)
+                            .with_status_code(206)
+                            .with_header(
+                                Header::from_bytes(
+                                    "Content-Range",
+                                    format!("bytes {start}-{end}/{total}"),
+                                )
+                                .unwrap(),
+                            )
+                            .with_header(Header::from_bytes("ETag", "\"prefetch-v1\"").unwrap());
+                        let _ = request.respond(response);
+                        return;
+                    }
+                    let len = body.len();
+                    let headers = vec![
+                        Header::from_bytes("Accept-Ranges", &b"bytes"[..]).unwrap(),
+                        Header::from_bytes("ETag", &b"\"prefetch-v1\""[..]).unwrap(),
+                        Header::from_bytes("Content-Length", len.to_string().as_bytes()).unwrap(),
+                    ];
+                    let reader = SlowReader {
+                        data: body,
+                        pos: 0,
+                        chunk: 4 * 1024,
+                        delay: first_chunk_delay,
+                    };
+                    let response = TinyResponse::new(
+                        tiny_http::StatusCode(200),
+                        headers,
+                        reader,
+                        Some(len),
+                        None,
+                    );
+                    let _ = request.respond(response);
+                });
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn live_resolve_prefetch_overlap_is_discarded_after_takeover() {
+        let payload = body(384 * 1024 + 123);
+        let total = payload.len() as i64;
+        let log = Arc::new(Mutex::new(ResumeServerLog::default()));
+        let url = serve_prefetch_takeover(
+            payload.clone(),
+            Duration::from_millis(15),
+            Duration::from_millis(80),
+            false,
+            log.clone(),
+        );
+        let req = Request {
+            raw_url: url.clone(),
+            url: url.clone(),
+            ..Request::default()
+        };
+        let mut outcome = crate::engines::gopeed::resolve::resolve(
+            &req,
+            &Config::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(outcome.meta.resource.range);
+        // 测试服务器用 chunked 200；补成已知总长的常见场景以覆盖
+        // requested_end = Some(total - 1) 的 Range 校验路径。
+        outcome.meta.resource.size = total;
+        outcome.meta.size_known = true;
+        let prefetch = outcome.prefetch.as_ref().expect("Range 资源应启动预取");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while prefetch.prefetched() < 8 * 1024 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(prefetch.prefetched() >= 8 * 1024, "预取应先读到一段前缀");
+        let dir = resume_dir("prefetch-overlap");
+        let target = dir.join("overlap.bin");
+        let progress = Arc::new(Progress::default());
+        let start = crate::engines::gopeed::start::start_with_options(
+            outcome,
+            &Config {
+                connections: 1,
+                ..Config::default()
+            },
+            &target,
+            progress,
+            Arc::new(AtomicBool::new(false)),
+            &StartOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(start.downloaded, total);
+        assert_eq!(start.size, total);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        let log = log.lock().unwrap();
+        assert!(!log.ranges.is_empty(), "接管后应发起 Range 请求");
+        assert!(
+            !log.ranges[0].starts_with("bytes=0-"),
+            "首个 Range 应从预取当前位置开始: {:?}",
+            log.ranges
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn range_200_stops_prefetch_before_sequential_fallback() {
+        let payload = body(192 * 1024 + 77);
+        let total = payload.len() as i64;
+        let log = Arc::new(Mutex::new(ResumeServerLog::default()));
+        let url = serve_prefetch_takeover(
+            payload.clone(),
+            Duration::from_millis(15),
+            Duration::from_millis(20),
+            true,
+            log.clone(),
+        );
+        let req = Request {
+            raw_url: url.clone(),
+            url: url.clone(),
+            ..Request::default()
+        };
+        let outcome = crate::engines::gopeed::resolve::resolve(
+            &req,
+            &Config::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let prefetch = outcome.prefetch.as_ref().expect("Range 资源应启动预取");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while prefetch.prefetched() < 4 * 1024 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(prefetch.prefetched() > 0);
+        let dir = resume_dir("prefetch-200");
+        let target = dir.join("fallback.bin");
+        let start = crate::engines::gopeed::start::start_with_options(
+            outcome,
+            &Config {
+                connections: 2,
+                ..Config::default()
+            },
+            &target,
+            Arc::new(Progress::default()),
+            Arc::new(AtomicBool::new(false)),
+            &StartOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(start.downloaded, total);
+        assert_eq!(start.connections, 1, "200 响应只能保留一条顺序连接");
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        assert!(!log.lock().unwrap().ranges.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefetch_completed_before_start_finishes_without_range_request() {
+        let payload = body(96 * 1024 + 11);
+        let total = payload.len() as i64;
+        let log = Arc::new(Mutex::new(ResumeServerLog::default()));
+        let url = serve_prefetch_takeover(
+            payload.clone(),
+            Duration::ZERO,
+            Duration::from_millis(20),
+            false,
+            log.clone(),
+        );
+        let req = Request {
+            raw_url: url.clone(),
+            url: url.clone(),
+            ..Request::default()
+        };
+        let outcome = crate::engines::gopeed::resolve::resolve(
+            &req,
+            &Config::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let prefetch = outcome.prefetch.as_ref().expect("Range 资源应启动预取");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !prefetch.is_done() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(prefetch.is_done(), "快速响应应在 Start 前完成预取");
+        assert_eq!(prefetch.prefetched(), total);
+        let dir = resume_dir("prefetch-complete");
+        let target = dir.join("complete.bin");
+        let start = crate::engines::gopeed::start::start_with_options(
+            outcome,
+            &Config::default(),
+            &target,
+            Arc::new(Progress::default()),
+            Arc::new(AtomicBool::new(false)),
+            &StartOptions::default(),
+        )
+        .unwrap();
+        // chunked 200 在 Resolve 时不知道总长；上游仍创建首个连接，
+        // 在 downloadChunkOnce 前用完整 Resolve 响应收尾，不再发 Range 请求。
+        assert_eq!(start.connections, 1);
+        assert_eq!(start.downloaded, total);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        assert!(log.lock().unwrap().ranges.is_empty(), "不应再发 Range 请求");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

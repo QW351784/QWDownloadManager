@@ -327,26 +327,12 @@ fn start_inner(
         }
         // 没有可恢复快照：清掉可能残留的旧快照，再按预取前缀正常开始。
         crate::engines::gopeed::resume::remove_snapshot(target);
-        // Range 路径：先把 Resolve 预取到的前缀拷进目标文件，再从该偏移分段。
-        // 对应上游 `stopPrefetchAndCopyData` + `resolveDataPos`。
-        let mut start_offset = 0i64;
-        if let Some(prefetch) = prefetch {
-            match prefetch.finish(target) {
-                Ok(prefetched) => start_offset = prefetched,
-                Err(_) => start_offset = 0,
-            }
-        }
+        // Range 路径：上游 `resolveComplete` 只在预取已覆盖整份文件时立刻
+        // 停止并复制；否则保持预取运行，把句柄交给 Range 层，等首个 Range
+        // 响应校验通过后再接管（期间预取继续推进，重叠部分由响应体丢弃）。
         drop(response);
-        progress.set_prefetched(start_offset);
-        return crate::engines::gopeed::range::start_ranges_at(
-            &meta.req,
-            &meta,
-            config,
-            target,
-            progress,
-            cancelled,
-            options,
-            start_offset,
+        return crate::engines::gopeed::range::start_ranges_takeover(
+            &meta.req, &meta, config, target, progress, cancelled, options, prefetch,
         );
     }
 
@@ -473,7 +459,8 @@ fn request_full(meta: &ResolveMeta, config: &Config) -> Result<HttpResponse, Str
     };
     req.raw_url = req.url.clone();
     let client = build_client(&req).map_err(|error| error.message)?;
-    let (_request, response) = send_once(&client, &req, &config.user_agent).map_err(|error| error.message)?;
+    let (_request, response) =
+        send_once(&client, &req, &config.user_agent).map_err(|error| error.message)?;
     let status = response.status().as_u16();
     if status != 200 && status != 206 {
         return Err(format!("http request fail, code:{status}"));

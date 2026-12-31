@@ -27,6 +27,7 @@ pub struct Prefetch {
     size: Arc<AtomicI64>,
     stop: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
+    done: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -48,10 +49,12 @@ impl Prefetch {
         let size = Arc::new(AtomicI64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let error_slot = Arc::new(Mutex::new(None::<String>));
+        let done = Arc::new(AtomicBool::new(false));
 
         let thread_size = size.clone();
         let thread_stop = stop.clone();
         let thread_error = error_slot.clone();
+        let thread_done = done.clone();
         let handle = std::thread::spawn(move || {
             let mut buffer = vec![0u8; CONN_READ_BUFFER_SIZE];
             let mut reader = TimeoutReader::new(response, READ_TIMEOUT);
@@ -75,6 +78,7 @@ impl Prefetch {
                 }
             }
             let _ = file.flush();
+            thread_done.store(true, Ordering::SeqCst);
         });
 
         Ok(Self {
@@ -82,6 +86,7 @@ impl Prefetch {
             size,
             stop,
             error: error_slot,
+            done,
             handle: Some(handle),
         })
     }
@@ -89,6 +94,16 @@ impl Prefetch {
     /// 已写入临时文件的字节数，供调用方观察预取进度。
     pub fn prefetched(&self) -> i64 {
         self.size.load(Ordering::SeqCst)
+    }
+
+    /// 预取线程是否已经结束（读完整份响应、出错或被停止）。
+    pub fn is_done(&self) -> bool {
+        self.done.load(Ordering::SeqCst)
+    }
+
+    /// 预取线程是否因读取/写入错误提前退出。
+    pub fn has_error(&self) -> bool {
+        self.error.lock().unwrap().is_some()
     }
 
     fn stop_and_join(&mut self) {
