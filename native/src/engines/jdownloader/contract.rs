@@ -2741,6 +2741,16 @@ pub(crate) fn clear_captcha_cache_for_tests() {
         .clear();
 }
 
+/// 测试并行时多个用例共享全局 captcha 缓存；所有 `clear_captcha_cache_for_tests`
+/// 与 `set_has_captcha` 用例必须先拿这把测试锁，避免互相清掉刚写入的状态。
+#[cfg(test)]
+pub(crate) fn captcha_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 pub trait HostPlugin {
     fn descriptor(&self) -> &HostPluginDescriptor;
 
@@ -5787,6 +5797,7 @@ mod tests {
 
     #[test]
     fn expect_captcha_uses_account_plugin_and_link_host_cache() {
+        let _guard = captcha_cache_test_lock();
         clear_captcha_cache_for_tests();
         let plugin = CaptchaPlugin {
             descriptor: HostPluginDescriptor {

@@ -370,7 +370,7 @@ mod tests {
     use super::*;
     use crate::engines::jdownloader::account::AccountInfo;
     use crate::engines::jdownloader::contract::{
-        clear_captcha_cache_for_tests, AvailableStatus, HostPluginDescriptor, PluginException,
+        clear_captcha_cache_for_tests, captcha_cache_test_lock, AvailableStatus, HostPluginDescriptor, PluginException,
     };
 
     struct CachePlugin {
@@ -429,6 +429,7 @@ mod tests {
 
     #[test]
     fn cached_account_type_and_multi_can_handle() {
+        let _guard = captcha_cache_test_lock();
         clear_captcha_cache_for_tests();
         let plugin = CachePlugin::new("multihost.test");
         let mut original = Account::new("alice", "pw");
@@ -476,6 +477,7 @@ mod tests {
 
     #[test]
     fn cached_account_captcha_uses_plugin_expect_captcha() {
+        let _guard = captcha_cache_test_lock();
         clear_captcha_cache_for_tests();
         let mut plugin = CachePlugin::new("captcha.test");
         plugin.has_captcha = true;

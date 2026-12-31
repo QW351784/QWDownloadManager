@@ -31,7 +31,7 @@ jobs:
           cache: true
 
       - name: 引擎单元测试
-        run: cargo test --manifest-path native/Cargo.toml
+        run: cargo test --manifest-path native/Cargo.toml -- --test-threads=4
 
       - name: 构建 EXE 与安装包
         shell: pwsh
