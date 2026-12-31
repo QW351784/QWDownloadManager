@@ -9,12 +9,7 @@
 - MDM（GPL-3.0）— 32 连接、IDM 列表兼容方向
 - Xtreme Download Manager（GPL-2.0）— 浏览器接管
 - JDownloader 2（GPL-2.0）— 网盘容器
-- Motrix（MIT）、Persepolis（GPL-3.0）、DLMan（MIT）、Risuko（MIT）
-
-Persepolis 移植详情（GPL-3.0，Copyright © 2017-2025 Persepolis contributors / AliReza AmirSamimi，
-上游 commit `109e95261fa2827bf7bf1b24173328d90235a53e`，版本 5.2.0）：`native/src/engines/persepolis/`
-下的 `download.rs`、`utils.rs`、`queue.rs`、`runner.rs` 逐行对应 `persepolis/scripts/persepolis_lib_prime.py`、
-`useful_tools.py` 与 `queue.py` 的下载/队列核心逻辑；Qt 界面未移植，由 Flutter 界面承载。
+- Motrix（MIT）、DLMan（MIT）、Risuko（MIT）
 
 FluxDown 移植详情（AGPL-3.0，Copyright © FluxDown contributors，上游 <https://github.com/zerx-lab/FluxDown>，
 commit `c8ec06b7ebce216c6b9efae99df2885dceb57b69`，2026-12-30 更新）：`native/vendor/fluxdown-engine/`、`native/vendor/fluxdown-logfile/`

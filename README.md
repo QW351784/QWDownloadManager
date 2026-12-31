@@ -22,7 +22,7 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 | XDM | 浏览器接管与右键菜单 |
 | JDownloader 2 | 网盘容器（1.1 规划） |
 | Motrix | 简洁桌面体验 |
-| Persepolis / DLMan / Risuko | 队列与轻量交互参考 |
+| DLMan / Risuko | 队列与轻量交互参考 |
 
 ## 1.0 已实现
 

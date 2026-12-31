@@ -62,8 +62,8 @@ class Ui {
   static ValueNotifier<bool> get realtimeBlur => on('blur');
   static ValueNotifier<bool> get refraction => on('refraction');
 
-  /// A 始终是内置引擎且排第一；B-L 是 11 个上游引擎，一个都不省略。
-  /// B-M 先接统一 HTTP 近似核心，状态用 approx 标出；逐个 1:1 替换后改 ready。
+  /// A 始终是内置引擎且排第一；B-K 是 10 个活跃上游引擎，L 是 IDM 兼容层。
+  /// 2026-12-31 移除自 2025-08 起停更的 Persepolis，后续字母顺延。
   static const List<EngineDef> engines = [
     EngineDef('A', 'builtin', 'QW 内置引擎', '集合各引擎长处 · 自适应 HTTP/断点校验 · 多协议路由 · 默认',
         caps: ['HTTP/HTTPS', 'Range/If-Range 校验', '动态分段', '预分配', '断点校验续传', '自定义头', 'BT/magnet/eD2k/FTP', 'HLS/DASH', 'yt-dlp'],
@@ -84,13 +84,11 @@ class Ui {
         caps: ['网盘', '插件', '队列', '账号', '代理'], ready: true),
     EngineDef('I', 'motrix', 'Motrix 2.7.3', 'Electron · aria2 · 核心适配层逐行 1:1',
         caps: ['aria2', 'BT', '磁力', 'RPC'], ready: true),
-    EngineDef('J', 'persepolis', 'Persepolis', 'Python · 多线程分段/控制文件续传 · 上游 1:1',
-        caps: ['HTTP', '分段', '续传'], ready: true),
-    EngineDef('K', 'dlman', 'DLMan', 'Rust · 多段/队列/调度/流媒体 · 上游 1:1',
+    EngineDef('J', 'dlman', 'DLMan', 'Rust · 多段/队列/调度/流媒体 · 上游 1:1',
         caps: ['HTTP', 'HLS', 'DASH', 'Rust'], ready: true),
-    EngineDef('L', 'risuko', 'Risuko', 'Rust · 上游全量 1:1（HTTP/FTP/SFTP/HLS/Usenet/RPC/BT/eD2k）',
+    EngineDef('K', 'risuko', 'Risuko', 'Rust · 上游全量 1:1（HTTP/FTP/SFTP/HLS/Usenet/RPC/BT/eD2k）',
         caps: ['HTTP', 'BT', 'eD2k', 'FTP', 'RPC'], ready: true),
-    EngineDef('M', 'idm', 'IDM 兼容层', '兼容层 · .ef2/浏览器接管/命令行/剪贴板/分类/队列/多连接',
+    EngineDef('L', 'idm', 'IDM 兼容层', '兼容层 · .ef2/浏览器接管/命令行/剪贴板/分类/队列/多连接',
         caps: ['.ef2', '浏览器接管', '命令行', '剪贴板', '队列', '分类', '多连接'], ready: true),
   ];
 

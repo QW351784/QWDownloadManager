@@ -19,15 +19,15 @@
 | v1.2 | D Gopeed HTTP 核心（`internal/protocol/http` + `internal/httpclient`） | 下一批 |
 | v1.3 | E AB Download Manager 队列/分段/限速 | 排队 |
 | v1.4 | G XDM + H JDownloader 2 下载核心与 hoster 兼容接口 | 排队 |
-| v1.5 | I Motrix + J Persepolis（外壳与 aria2 语义，用 Rust 引擎承接） | 排队 |
-| v1.6 | B MDM、K DLMan、L Risuko、F FluxDown（Rust 上游，移植最快） | 排队 |
+| v1.5 | I Motrix（外壳与 aria2 语义，用 Rust 引擎承接）；Persepolis 因 2025-08 起停更已移除 | 已移除 Persepolis |
+| v1.6 | B MDM、J DLMan、K Risuko、F FluxDown（Rust 上游，移植最快） | 排队 |
 | v1.7 | BT / eD2k / FTP / 网盘容器 / yt-dlp 扩展 | 排队 |
-| v2.0 | M IDM 兼容层收口 + 全引擎协议补齐 | 排队 |
+| v2.0 | L IDM 兼容层收口 + 全引擎协议补齐 | 排队 |
 
 ## 时间口径
 
 - 单引擎 HTTP 核心 1:1：Go 的 Gopeed 约 4–6 周（`internal/protocol/http` 2,812 行 + helper 577 + retry 281 + client 346）；Kotlin/Java 的 AB、XDM、JDownloader 各约 3–5 周；Rust 上游的 MDM、DLMan、Risuko、FluxDown 各约 1–2 周。
-- 11 个开源引擎 HTTP 核心全部 1:1：约 6–8 个月。
+- 10 个开源上游引擎 HTTP 核心全部 1:1（已移除停更的 Persepolis）：约 6–8 个月。
 - 加上 BT/eD2k/FTP、网盘容器、浏览器接管、IDM 兼容与实机验收：约 12–18 个月。
 - 这些是按“逐行对照 + 上游测试差分”估的，不接受用近似实现换时间；能压缩的只有批次顺序，不能压缩验收。
 

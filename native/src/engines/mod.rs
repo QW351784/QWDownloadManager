@@ -15,7 +15,6 @@ pub mod idm;
 pub mod jdownloader;
 pub mod mdm;
 pub mod motrix;
-pub mod persepolis;
 pub mod risuko;
 pub mod timeout_reader;
 pub mod xdm;
@@ -31,7 +30,6 @@ pub enum EngineKind {
     Xdm,
     JDownloader,
     Motrix,
-    Persepolis,
     Dlman,
     FluxDown,
     Risuko,
@@ -49,7 +47,6 @@ impl EngineKind {
             Self::Xdm => "xdm",
             Self::JDownloader => "jdownloader",
             Self::Motrix => "motrix",
-            Self::Persepolis => "persepolis",
             Self::Dlman => "dlman",
             Self::FluxDown => "fluxdown",
             Self::Risuko => "risuko",
@@ -67,7 +64,6 @@ impl EngineKind {
             Self::Xdm => "XDM",
             Self::JDownloader => "JDownloader 2",
             Self::Motrix => "Motrix",
-            Self::Persepolis => "Persepolis",
             Self::Dlman => "DLMan",
             Self::FluxDown => "FluxDown",
             Self::Risuko => "Risuko",
@@ -172,14 +168,6 @@ pub static PROFILES: &[EngineProfile] = &[
         approximate: false,
     },
     EngineProfile {
-        id: "persepolis",
-        name: "Persepolis",
-        user_agent: "Persepolis/1.0",
-        max_conns: 16,
-        ghost_record: false,
-        approximate: false,
-    },
-    EngineProfile {
         id: "dlman",
         name: "DLMan",
         user_agent: "DLMan/1.0",
@@ -259,10 +247,11 @@ pub struct EngineDef {
     pub status: EngineStatus,
 }
 
-/// 全量目录：A 内置，B-L 为 11 个上游引擎，一个都不省略。
+/// 全量目录：A 内置，B-K 为 10 个活跃上游引擎，L 为 IDM 兼容层。
 ///
-/// 顺序沿用用户最初给出的清单：MDM、Ghost、Gopeed、AB、FluxDown、XDM、
-/// JDownloader 2、Motrix、Persepolis、DLMan、Risuko。
+/// 2026-12-31 因 Persepolis 上游自 2025-08 起停更已移除，后续字母顺延。
+/// 顺序：MDM、Ghost、Gopeed、AB、FluxDown、XDM、JDownloader 2、Motrix、
+/// DLMan、Risuko。
 pub const CATALOG: &[EngineDef] = &[
     EngineDef {
         letter: 'A',
@@ -329,27 +318,20 @@ pub const CATALOG: &[EngineDef] = &[
     },
     EngineDef {
         letter: 'J',
-        kind: EngineKind::Persepolis,
-        name: "Persepolis",
-        desc: "Python · 多线程分段/控制文件续传 · 上游 1:1",
-        status: EngineStatus::Ready,
-    },
-    EngineDef {
-        letter: 'K',
         kind: EngineKind::Dlman,
         name: "DLMan",
         desc: "Rust · 多段/队列/调度/流媒体 · 上游 1:1",
         status: EngineStatus::Ready,
     },
     EngineDef {
-        letter: 'L',
+        letter: 'K',
         kind: EngineKind::Risuko,
         name: "Risuko",
         desc: "Rust 引擎 · 上游全量 1:1（HTTP/FTP/SFTP/HLS/Usenet/RPC/BT/eD2k）",
         status: EngineStatus::Ready,
     },
     EngineDef {
-        letter: 'M',
+        letter: 'L',
         kind: EngineKind::Idm,
         name: "IDM 兼容层",
         desc: "兼容层 · .ef2/浏览器原生消息/命令行/剪贴板/分类/队列/多连接执行",
@@ -400,7 +382,7 @@ mod tests {
         for (index, item) in catalog().iter().enumerate() {
             assert_eq!(item.letter as u8, b'A' + index as u8, "字母必须连续");
         }
-        assert_eq!(catalog().len(), 13);
+        assert_eq!(catalog().len(), 12);
         assert_eq!(default_engine(), EngineKind::Builtin);
     }
 
@@ -420,5 +402,8 @@ mod tests {
         let profile = profile_for("no-such-engine");
         assert_eq!(profile.id, "builtin");
         assert_eq!(EngineKind::from_id("no-such-engine"), None);
+        // 2026-12-31 停更移除的 Persepolis 不再注册，旧任务自动回退 A 内置引擎。
+        assert_eq!(profile_for("persepolis").id, "builtin");
+        assert_eq!(EngineKind::from_id("persepolis"), None);
     }
 }
