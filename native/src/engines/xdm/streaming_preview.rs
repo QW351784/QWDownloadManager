@@ -515,12 +515,19 @@ mod tests {
             chunk
         }
 
-        fn chunk_section(&self, tag: &str, duration: f64, section: i32) -> Arc<StreamingChunk> {
+        fn chunk_section(
+            &self,
+            tag: &str,
+            duration: f64,
+            section: i32,
+            init: bool,
+        ) -> Arc<StreamingChunk> {
             let id = self.next_id.fetch_add(1, Ordering::SeqCst);
             Arc::new(
                 StreamingChunk::new(id, 0, "https://cdn.example.com/s.ts", tag)
                     .with_duration(duration)
-                    .with_discontinuity(section),
+                    .with_discontinuity(section)
+                    .with_init(init),
             )
         }
 
@@ -566,6 +573,16 @@ mod tests {
         )
     }
 
+
+    fn master_names(master: &str) -> (String, String) {
+        let extract = |prefix: &str| {
+            let start = master.find(prefix).unwrap();
+            let end = master[start..].find(".m3u8").unwrap() + start + 5;
+            master[start..end].to_string()
+        };
+        (extract("video-"), extract("audio-"))
+    }
+
     #[test]
     fn playlist_lists_finished_segments_up_to_first_missing() {
         let files = TempFiles::new("list");
@@ -602,16 +619,7 @@ mod tests {
         assert!(p.playlist("index.m3u8").is_none());
         files.finish(&a, &ts());
         let master = p.playlist("index.m3u8").unwrap();
-        let video = master
-            .split('\n')
-            .find(|l| l.starts_with("video-"))
-            .unwrap()
-            .to_string();
-        let audio = master
-            .split('\n')
-            .find(|l| l.starts_with("audio-"))
-            .unwrap()
-            .to_string();
+        let (video, audio) = master_names(&master);
         assert!(master.contains("#EXT-X-MEDIA:TYPE=AUDIO"));
         assert!(p.playlist(&video).unwrap().contains("seg/1.ts"));
         assert!(p.playlist(&audio).unwrap().contains("seg/2.ts"));
@@ -636,16 +644,7 @@ mod tests {
         let p = preview(&files, &chunks, Default::default());
         for _ in 0..2 {
             let master = p.playlist("index.m3u8").unwrap();
-            let video = master
-                .split('\n')
-                .find(|l| l.starts_with("video-"))
-                .unwrap()
-                .to_string();
-            let audio = master
-                .split('\n')
-                .find(|l| l.starts_with("audio-"))
-                .unwrap()
-                .to_string();
+            let (video, audio) = master_names(&master);
             let vfirst = p.playlist(&video).unwrap();
             assert_eq!(vfirst.lines().filter(|l| l.starts_with("seg/")).count(), 3);
             let afirst = p.playlist(&audio).unwrap();
@@ -675,8 +674,8 @@ mod tests {
         let chunks = vec![
             files.chunk("VIDEO", 0.0, false, true),
             files.chunk("VIDEO", 4.0, false, false),
-            files.chunk_section("VIDEO", 0.0, 1),
-            files.chunk_section("VIDEO", 4.0, 1),
+            files.chunk_section("VIDEO", 0.0, 1, true),
+            files.chunk_section("VIDEO", 4.0, 1, false),
         ];
         files.finish(&chunks[0], &mp4());
         let p = preview(&files, &chunks, Default::default());
