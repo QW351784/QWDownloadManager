@@ -691,7 +691,7 @@ impl StreamingDownloaderTask {
 
     /// 上游 `previewEnded()`。
     fn preview_ended(&self) -> bool {
-        if self.stop_requested.load(Ordering::SeqCst) || self.over.load(Ordering::SeqCst) {
+        if self.over.load(Ordering::SeqCst) {
             return true;
         }
         let context = self.context.lock().unwrap_or_else(|e| e.into_inner());
@@ -705,14 +705,14 @@ impl StreamingDownloaderTask {
     /// 上游 `previewKeys()`：HLS 在内存缓存为空时从磁盘密钥库补齐；DASH 没有密钥。
     fn preview_keys(&self) -> BTreeMap<String, Vec<u8>> {
         let hls = match &*self.context.lock().unwrap_or_else(|e| e.into_inner()) {
-            StreamingTaskContext::Hls(ctx) => Some((ctx.id, ctx.chunks.iter().any(|c| c.is_encrypted()))),
+            StreamingTaskContext::Hls(ctx) => Some(ctx.id),
             StreamingTaskContext::Dash(_) => None,
         };
-        let Some((id, has_encrypted)) = hls else {
+        let Some(id) = hls else {
             return BTreeMap::new();
         };
         let mut cache = self.key_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.is_empty() && has_encrypted {
+        if cache.is_empty() {
             cache.extend(HlsKeyStore::load(id, &self.config_dir));
         }
         cache.clone()
@@ -721,14 +721,9 @@ impl StreamingDownloaderTask {
     /// 上游 `StreamingDownloaderTask.preview()` / `DashDownloaderTask.preview()`：
     /// 初始化前或已结束为 NotReady；无法分段的清单为 Unsupported；否则给出持续增长的播放列表。
     pub fn preview(self: &Arc<Self>) -> PreviewStatus {
-        if self.preview_ended() {
-            return PreviewStatus::NotReady;
-        }
-        let (chunks, temp_folder) = {
+        // 上游 DashDownloaderTask 先于 super.preview() 检查 WebM/MKV MIME：即使未初始化或已停止也报 Unsupported。
+        {
             let context = self.context.lock().unwrap_or_else(|e| e.into_inner());
-            if !context.init() {
-                return PreviewStatus::NotReady;
-            }
             if let StreamingTaskContext::Dash(dash) = &*context {
                 let mimes = format!(
                     "{} {}",
@@ -738,6 +733,15 @@ impl StreamingDownloaderTask {
                 if mimes.contains("webm") || mimes.contains("matroska") {
                     return PreviewStatus::Unsupported;
                 }
+            }
+        }
+        if self.preview_ended() {
+            return PreviewStatus::NotReady;
+        }
+        let (chunks, temp_folder) = {
+            let context = self.context.lock().unwrap_or_else(|e| e.into_inner());
+            if !context.init() {
+                return PreviewStatus::NotReady;
             }
             (context.chunks().clone(), context.temp_folder().to_string())
         };

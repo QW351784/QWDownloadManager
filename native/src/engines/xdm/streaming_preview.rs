@@ -86,7 +86,9 @@ impl StreamingPreview {
     /// 已完成分段必须是 TS、fMP4 或 packed audio 且能找到媒体起点。
     pub fn supported(&self) -> bool {
         let media = self.media_chunks();
-        if media.is_empty() || media.iter().any(|c| !c.init && c.duration <= 0.0) {
+        if !media.iter().any(|c| !c.init)
+            || media.iter().any(|c| !c.init && c.duration <= 0.0)
+        {
             return false;
         }
         [&self.video, &self.audio].iter().all(|track| {
@@ -308,7 +310,8 @@ impl StreamingPreview {
             .key_url
             .as_ref()
             .and_then(|url| self.key_urls.iter().position(|u| u == url))
-            .unwrap_or(0);
+            .map(|i| i as i64)
+            .unwrap_or(-1);
         format!("#EXT-X-KEY:METHOD=AES-128,URI=\"key/{index}\"{iv}")
     }
 
@@ -669,6 +672,68 @@ mod tests {
     }
 
     #[test]
+    fn a_track_that_is_ahead_is_listed_only_as_far_as_the_other() {
+        let files = TempFiles::new("ahead");
+        let v: Vec<_> = (0..12).map(|_| files.chunk("VIDEO", 4.0, false, false)).collect();
+        let a: Vec<_> = (0..12).map(|_| files.chunk("AUDIO", 3.99, false, false)).collect();
+        let chunks: Vec<_> = v.iter().chain(a.iter()).cloned().collect();
+        let p = preview(&files, &chunks, Default::default());
+        for c in &v[..10] {
+            files.finish(c, &ts());
+        }
+        for c in &a[..4] {
+            files.finish(c, &ts());
+        }
+        let video = p.playlist("video.m3u8").unwrap();
+        let audio = p.playlist("audio.m3u8").unwrap();
+        assert_eq!(video.lines().filter(|l| l.starts_with("seg/")).count(), 4);
+        assert_eq!(audio.lines().filter(|l| l.starts_with("seg/")).count(), 4);
+        for c in &a {
+            files.finish(c, &ts());
+        }
+        let video = p.playlist("video.m3u8").unwrap();
+        assert_eq!(video.lines().filter(|l| l.starts_with("seg/")).count(), 10);
+        for c in &v {
+            files.finish(c, &ts());
+        }
+        let video = p.playlist("video.m3u8").unwrap();
+        assert_eq!(video.lines().filter(|l| l.starts_with("seg/")).count(), 12);
+    }
+
+    #[test]
+    fn long_segments_start_with_one_also_without_separate_audio() {
+        let files = TempFiles::new("long");
+        let mut chunks = Vec::new();
+        for _ in 0..5 {
+            let c = files.chunk("VIDEO", 15.0, false, false);
+            files.finish(&c, &ts());
+            chunks.push(c);
+        }
+        chunks.push(files.chunk("VIDEO", 15.0, false, false));
+        let p = preview(&files, &chunks, Default::default());
+        let master = p.playlist("index.m3u8").unwrap();
+        let (video, audio) = master_names(&master);
+        assert!(!master.contains(&audio));
+        let first = p.playlist(&video).unwrap();
+        assert_eq!(first.lines().filter(|l| l.starts_with("seg/")).count(), 1);
+        let all = p.playlist(&video).unwrap();
+        assert_eq!(all.lines().filter(|l| l.starts_with("seg/")).count(), 5);
+    }
+
+    #[test]
+    fn webm_segment_is_not_supported() {
+        let files = TempFiles::new("webm");
+        let chunk = files.chunk("VIDEO", 4.0, false, false);
+        let p = preview(&files, &[chunk.clone()], Default::default());
+        assert!(p.supported());
+        let mut webm = vec![0x1A, 0x45, 0xDF, 0xA3];
+        webm.extend(vec![0u8; 64]);
+        files.finish(&chunk, &webm);
+        assert!(!p.supported());
+        assert!(p.segment(&format!("{}.bin", chunk.id)).is_none());
+    }
+
+    #[test]
     fn fmp4_gets_map_and_discontinuities() {
         let files = TempFiles::new("fmp4");
         let chunks = vec![
@@ -712,11 +777,18 @@ mod tests {
             files.finish(&chunk, &ts());
             chunk
         };
+        let orphan = Arc::new(
+            StreamingChunk::new(5, 0, "https://cdn.example.com/s.ts", "VIDEO")
+                .with_duration(4.0)
+                .with_encrypted(true),
+        );
+        files.finish(&orphan, &ts());
         let chunks = vec![
             mk(1, Some("https://k/1"), Some("0x1")),
             mk(2, Some("https://k/1"), Some("0x1")),
             mk(3, Some("https://k/2"), Some("0xff")),
             mk(4, None, None),
+            orphan,
         ];
         let mut keys = std::collections::BTreeMap::new();
         keys.insert("https://k/2".to_string(), (0u8..16).collect());
@@ -728,6 +800,7 @@ mod tests {
                 "#EXT-X-KEY:METHOD=AES-128,URI=\"key/0\",IV=0x00000000000000000000000000000001",
                 "#EXT-X-KEY:METHOD=AES-128,URI=\"key/1\",IV=0x000000000000000000000000000000ff",
                 "#EXT-X-KEY:METHOD=NONE",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"key/-1\"",
             ],
             key_lines
         );
@@ -744,6 +817,8 @@ mod tests {
         let chunks = vec![files.chunk("VIDEO", 0.0, false, false)];
         assert!(!preview(&files, &chunks, Default::default()).supported());
         assert!(!preview(&files, &[], Default::default()).supported());
+        let init_only = vec![files.chunk("VIDEO", 4.0, false, true)];
+        assert!(!preview(&files, &init_only, Default::default()).supported());
     }
 
     #[test]

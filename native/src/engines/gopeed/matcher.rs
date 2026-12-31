@@ -14,6 +14,11 @@ pub fn match_http_url(pattern: &str, raw_url: &str) -> bool {
         return false;
     };
     let target = raw_url.trim();
+    // Go 的 net/url 对 `http:///file.zip` 解析出空 Host；Rust 的 url crate 会把 file.zip 当成主机。
+    // 先按 RFC 3986 原文判定 authority 中是否真的有主机名，保证“缺主机不匹配”的上游用例。
+    if !has_authority_host(target) {
+        return false;
+    }
     let Ok(parsed) = Url::parse(target) else {
         return false;
     };
@@ -181,6 +186,19 @@ fn parse_pattern(pattern: &str) -> (&str, &str, &str) {
         }
         None => (scheme, rest, "/"),
     }
+}
+
+fn has_authority_host(raw: &str) -> bool {
+    let Some((_, rest)) = raw.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    if let Some(inner) = hostport.strip_prefix('[') {
+        return inner.split(']').next().map(|h| !h.is_empty()).unwrap_or(false)
+            && hostport.contains(']');
+    }
+    !hostport.split(':').next().unwrap_or("").is_empty()
 }
 
 fn url_hostname(url: &Url) -> String {

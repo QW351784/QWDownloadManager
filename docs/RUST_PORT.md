@@ -4,6 +4,17 @@
 
 原则：不是“换个语言重写个大概”，而是保留原项目的状态机、边界条件、常量、断点格式和错误语义；每批必须能 `cargo test`，并用上游测试做 parity。Flutter 界面始终是本项目自己的，不从上游搬 UI。
 
+## 2027-01-01 近期上游增量合入（XDM / Gopeed / FluxDown / Risuko）
+
+- **XDM 服务器时间戳**（上游 `0ae8677b`）：`CoreConfig.get_server_time` 与任务选项 `xdm.getServerTime`；HTTP 完成/续传完成按响应 `Last-Modified` 调用 `set_last_modified`（`host.rs::http_date_millis`/`XdmTaskHost`），`BatchFile` 记录服务器修改时间并在合并发布后写回成品文件 mtime。
+- **XDM 边下边看预览核心**（上游 `5d65059f`）：新增 `xdm/preview.rs`（`PreviewStatus`/`PreviewSource`/`FilePreview`/`SegmentPreview`/`SegmentFile`、`ready_from_start`、`in_order_window`）与 `xdm/streaming_preview.rs`（逐行 `StreamingPreview.kt`：运行中 HLS/DASH 生成持续增长的 `EVENT` 播放列表、音视频轨按时间对齐、首次读取只给开头 12 秒、AES-128 本地密钥与 IV、`EXT-X-MAP` fMP4 初始化段与不连续段、`interleaveByTime`、`ivBytes`）。`StreamingDownloaderTask::preview()` 按上游 `previewEnded()`/`previewKeys()`/DASH webm 拒绝规则接线，未完成分段按播放时间交错调度；`HttpDownloaderTask::preview()` 返回文件预览，`xdm.downloadInOrder` 任务选项启用 `nextInOrderSplit`/窗口切分（2–16 MiB，`TAKEOVER_COOLDOWN_MS` 5s）。预览用 HTTP 服务与 Flutter 播放器属宿主壳层，未在本批 Rust 核心内。
+- **Gopeed 域名级请求头规则**（上游 `b3cc83d0`，#1827）：新增 `gopeed/matcher.rs`（`NormalizeHTTPMatchPattern`/`MatchHTTPURL`/Chrome 风格主机、端口、路径匹配）与 `gopeed/http_header_rules.rs`（`HttpHeaderRule` 校验、按规则顺序大小写不敏感合并、规范头名、`applyHTTPHeaderRules` 作为默认头合并且任务已有同名头优先）；任务选项 `gopeed.httpHeaderRules` 接入 `gopeed_request_for_task`。
+- **Gopeed 重定向 Referrer-Policy**（上游 `dfe09501`）：`build_client` 关闭自动重定向，`send_once` 手动跟随最多 10 跳并保留 301/302/303/307/308 方法/体规则与默认/显式 Referer；`redirect_suppresses_referer` 沿全部跳转响应的 `Referrer-Policy` 列表判定（每跳最后可识别策略生效，`no-referrer` 持续抑制）；`ResolveMeta.redirect_no_referer` 传入 Range 连接、整文件重试请求与 `.gopeed` 续传快照（`ResumeSnapshot.redirect_url`/`redirect_no_referer`，旧快照默认空/false）；`build_request_parts_full` 在使用缓存重定向且被抑制时删除 `Referer`。
+- **Gopeed 文件名与裸百分号**：`helper.rs` 的 RFC 2047 解码改为兼容上游 `7c500f6a`：UTF-8 别名保留原始字节使跨相邻 encoded-word 拆除的多字节字符可拼回，拒绝 Replacement 编码，未知字符集保留原文件名（GBK/GB2312/Shift_JIS/Big5 测试）；Risuko `m3u8/parser.rs::resolve_segment_url` 对齐 Gopeed `485b4e83`：路径里非法 `%` 转义为 `%25`、首段带冒号加 `./` 兜底、查询串裸 `%` 原样保留。
+- **Risuko/Gopeed HLS fMP4 `EXT-X-MAP`**：`m3u8/parser.rs` 接受 `EXT-X-MAP`（URI 与可选 BYTERANGE，拒绝多个 map 或位置非法），`Segment.is_init` 不占媒体序号（AES-128 无显式 IV 序号不错位），下载输出自动扩展名 `.mp4`。
+- **FluxDown 引擎同步**：上游 `native/engine/src` 24 个文件更新到 `515dfeaa59dbc6be673dfd0c107f1f63dd585221`（2026-12-31），保留本地 rustls `ring`/去私有 reqwest fork 适配，`THIRD_PARTY_NOTICES.md` 与 `docs/RUST_PORT.md` 基线更新。
+- **A 引擎持久性屏障**（借鉴 rget）：`builtin/mod.rs` 在进度落盘 `.qwstate` 前对数据文件 `sync_data()`，range worker 退出与顺序流 400ms 落盘前同样同步，避免断电后状态领先数据。
+
 ## 2026-12-31 A 引擎（QW 内置引擎）升级：集合各引擎长处
 
 本轮把 A 引擎从“通用单段/固定分片回退”升级为聚合入口，代码在 `native/src/engines/builtin/mod.rs`，保留 GPL/AGPL 上游版权说明：
