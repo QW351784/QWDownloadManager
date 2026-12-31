@@ -587,7 +587,9 @@ impl Engine {
             for old in removed {
                 // 文件已被新任务覆盖占用，仅清理旧任务的 .ghd 旁车与快照。
                 delete_ghost_record(&old);
-                engines::gopeed::remove_snapshot(&PathBuf::from(&old.dir).join(&old.name));
+                let old_target = PathBuf::from(&old.dir).join(&old.name);
+                engines::gopeed::remove_snapshot(&old_target);
+                engines::builtin::remove_state(&old_target);
             }
         }
         let t = Arc::new(Task {
@@ -905,6 +907,7 @@ impl Engine {
             }
             // 取消后不再保留续传快照（无论是否删除文件）。
             engines::gopeed::remove_snapshot(&p);
+            engines::builtin::remove_state(&p);
             t.status.store(5, Ordering::Relaxed);
             let _ = self
                 .db
@@ -938,7 +941,9 @@ impl Engine {
         let task = self.tasks.lock().unwrap().remove(&id);
         if let Some(t) = task {
             t.stop.store(true, Ordering::Relaxed);
-            engines::gopeed::remove_snapshot(&PathBuf::from(&t.dir).join(&t.name));
+            let target = PathBuf::from(&t.dir).join(&t.name);
+            engines::gopeed::remove_snapshot(&target);
+            engines::builtin::remove_state(&target);
             let _ = self
                 .db
                 .lock()
@@ -4370,7 +4375,7 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
                 // 上游 Gopeed BT `ValidatePath` / `Start`：在创建任何种子内
                 // 目录或文件前，按目标卷的文件名长度限制校验全部（或与已选
                 // 文件共享 piece 边界）的路径；超长路径直接失败且不写入磁盘。
-                let validation = if t.engine == "gopeed" {
+                let validation = if t.engine == "gopeed" || t.engine == "builtin" {
                     engines::gopeed::bt::parse_torrent(&bytes).and_then(|meta| {
                         engines::gopeed::bt_path_limit::validate_torrent_paths(
                             &meta,
@@ -5268,6 +5273,10 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     }
     if t.engine == "idm" && t.kind != "video" {
         engines::idm::executor::run_idm_task(eng, t);
+        return;
+    }
+    if t.engine == "builtin" && t.kind != "video" {
+        engines::builtin::run_builtin_task(eng, t);
         return;
     }
     if t.kind == "video" {

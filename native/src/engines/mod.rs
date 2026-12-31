@@ -6,6 +6,7 @@
 use serde_json::json;
 
 pub mod ab;
+pub mod builtin;
 pub mod dlman;
 pub mod fluxdown;
 pub mod ghost;
@@ -267,15 +268,15 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'A',
         kind: EngineKind::Builtin,
         name: "QW 内置引擎",
-        desc: "Rust 多线程 · 动态分段 · 默认",
+        desc: "集合各引擎长处 · 聚合 HTTP/Range 校验/断点校验 · BT/eD2k/FTP 与 HLS/DASH 协议路由 · 默认",
         status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'B',
         kind: EngineKind::Mdm,
         name: "MDM",
-        desc: "Rust 引擎 · Tauri 界面 · 近似 HTTP",
-        status: EngineStatus::Approx,
+        desc: "Rust · Tauri · 上游核心引擎逐行 1:1（HTTP/多连接/断点续传）",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'C',
@@ -302,8 +303,8 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'F',
         kind: EngineKind::FluxDown,
         name: "FluxDown",
-        desc: "Rust 引擎 · 多协议/流媒体 · 近似 HTTP",
-        status: EngineStatus::Approx,
+        desc: "Rust 引擎 · 上游核心引擎逐行 1:1（HTTP/FTP/BT/eD2K/HLS/DASH）",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'G',
@@ -323,22 +324,22 @@ pub const CATALOG: &[EngineDef] = &[
         letter: 'I',
         kind: EngineKind::Motrix,
         name: "Motrix",
-        desc: "Electron 外壳 + Rust aria2 RPC/配置/进程/恢复逐行移植（进行中）",
-        status: EngineStatus::Approx,
+        desc: "Electron 外壳 + Rust aria2 RPC/配置/进程/恢复逐行 1:1",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'J',
         kind: EngineKind::Persepolis,
         name: "Persepolis",
-        desc: "Python 外壳 · aria2 引擎 · 近似 HTTP",
-        status: EngineStatus::Approx,
+        desc: "Python · 多线程分段/控制文件续传 · 上游 1:1",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'K',
         kind: EngineKind::Dlman,
         name: "DLMan",
-        desc: "Rust 核心 · Tauri 界面 · 近似 HTTP",
-        status: EngineStatus::Approx,
+        desc: "Rust · 多段/队列/调度/流媒体 · 上游 1:1",
+        status: EngineStatus::Ready,
     },
     EngineDef {
         letter: 'L',

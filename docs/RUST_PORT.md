@@ -4,6 +4,17 @@
 
 原则：不是“换个语言重写个大概”，而是保留原项目的状态机、边界条件、常量、断点格式和错误语义；每批必须能 `cargo test`，并用上游测试做 parity。Flutter 界面始终是本项目自己的，不从上游搬 UI。
 
+## 2026-12-31 A 引擎（QW 内置引擎）升级：集合各引擎长处
+
+本轮把 A 引擎从“通用单段/固定分片回退”升级为聚合入口，代码在 `native/src/engines/builtin/mod.rs`，保留 GPL/AGPL 上游版权说明：
+
+- **协议路由**（`classify_route` / `run_builtin_task`）：BT、磁力、`.torrent`、eD2k、FTP/SFTP、`.m3u` 走 Gopeed/Risuko 协议栈（含 BT 路径长度校验）；`.m3u8`、`.mpd` 或带 `xdm` 选项的流媒体任务走 XDM 的 HLS/DASH/转封装/画质选择；HTTP/HTTPS 直链走内置聚合核心。
+- **HTTP 聚合核心**：探测同时读取总长、Range 能力与强 ETag/Last-Modified；Range 请求逐片校验 206、`Content-Range` 起点/总长与 `If-Range`/校验器变化；服务器忽略 Range 或资源变化时从头单流降级并截断旧内容；未知长度（chunked/空文件）单流落盘。
+- **断点与预分配**：`.qwstate` 旁车记录 URL、总长、校验器；恢复前必须 URL/总长/校验器一致、分段合法且目标文件覆盖已写前缀，否则清零重下；目标文件先预分配到总长；取消/删除任务同步清理 `.qwstate`。
+- **传输可靠性**：请求头/Cookie/Basic 凭据接入任务 options；单分片 408/425/429/5xx/网络错误最多 5 次指数退避并支持 `Retry-After`；64 KiB 流式读取、动态窃取分段、进度节流落库、全局限速；保留 `yt-dlp` 视频分支。
+- **目录状态对齐**：`engines/mod.rs` 中 MDM/FluxDown/Motrix/Persepolis/DLMan 的旧 `Approx` 状态和描述已改为与 Flutter/移植文档一致的 `Ready` 1:1 文案；A 的能力标签同步到 Flutter `state.dart`。
+- 新增模块单测：协议路由、Content-Range/退避边界、断点校验条件、`.qwstate` 旁车读写、503 重试、Range 被忽略后的单流回退。
+
 ## 2026-12-30 上游版本同步
 
 本轮按各上游仓库最新版本/提交重新核对并同步（所有移植继续按 AGPL-3.0-or-later 发布并保留上游版权）：
@@ -120,7 +131,7 @@ A 永远是内置引擎，排第一；B–L 是 11 个开源上游引擎，M 是
 
 | 字母 | id | 引擎 | 当前 |
 |---|---|---|---|
-| A | builtin | QW 内置引擎 | 可用，默认 |
+| A | builtin | QW 内置引擎 | **聚合升级**：`engines/builtin/` 协议路由（BT/磁力/eD2k/FTP→Gopeed/Risuko，HLS/DASH→XDM）+ 自研 HTTP 聚合核心（Range/If-Range/206 校验、预分配、`.qwstate` 校验续传、5 次退避重试、单流降级、自定义头/Cookie/Basic、限速），默认 |
 | B | mdm | MDM | **100%**：`native/vendor/mdm-engine` 原样 vendored 上游 `crates/engine`（46 文件，GPL-3.0-or-later），`engines/mdm/runner.rs` 以 current-thread Tokio 运行时接入 `run_task`，完成/暂停/失败/速度镜像与 `.part` 断点续传由上游引擎负责；端到端用例通过 |
 | C | ghost | Ghost Downloader 3 | **全量 1:1 完成（100%）**：HTTP/ZIP/HuggingFace/WrappedLink/FTP/FFmpeg/m3u8/Bili/arXiv/GitHub 执行层、bittorrent_pack（`bittorrent.rs`）、ed2k_pack（`ed2k.rs`）、yt_dlp_pack（`yt_dlp_pack.rs`）与 browser_service 协议状态机（`browser_service.rs`）均已落；统一解析器链 14 槽位（10–100）全部可执行，配置持久化/FFI 已接；Flutter 引擎卡 ready（1:1），设置页新增 YouTube/BitTorrent/eD2k 配置卡片，新建 YouTube 任务支持解析画质/音频/字幕/封面/裁剪选项；Qt 控件未搬。适配说明：yt-dlp 用官方独立可执行文件替代 Python wheel+QuickJS，BT/eD2k 复用 vendored risuko 后端，browser_service 仅协议层（WebSocket 传输留给宿主） |
 | D | gopeed | Gopeed | **1:1 完成（100%）**：HTTP 执行层/统一任务入口、BT 纯逻辑、BT/磁力执行层（共享 vendored `risuko-bt`）、Tracker 订阅抓取与状态持久化、eD2k/FTP/SFTP/HLS 分派、任务选项与完成/做种语义、解析差分测试均已接入；Rust 目录与 Flutter 引擎卡为 `ready`（1:1） |

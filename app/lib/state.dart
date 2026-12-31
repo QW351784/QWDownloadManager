@@ -65,8 +65,9 @@ class Ui {
   /// A 始终是内置引擎且排第一；B-L 是 11 个上游引擎，一个都不省略。
   /// B-M 先接统一 HTTP 近似核心，状态用 approx 标出；逐个 1:1 替换后改 ready。
   static const List<EngineDef> engines = [
-    EngineDef('A', 'builtin', 'QW 内置引擎', 'Rust 多线程 · 动态分段 · 默认',
-        caps: ['HTTP/HTTPS', '动态分段', '断点续传', 'yt-dlp'], ready: true, builtin: true),
+    EngineDef('A', 'builtin', 'QW 内置引擎', '集合各引擎长处 · 自适应 HTTP/断点校验 · 多协议路由 · 默认',
+        caps: ['HTTP/HTTPS', 'Range/If-Range 校验', '动态分段', '预分配', '断点校验续传', '自定义头', 'BT/magnet/eD2k/FTP', 'HLS/DASH', 'yt-dlp'],
+        ready: true, builtin: true),
     EngineDef('B', 'mdm', 'MDM', 'Rust · Tauri · 上游核心引擎逐行 1:1',
         caps: ['HTTP', '多连接', 'Rust', '断点续传'], ready: true),
     EngineDef('C', 'ghost', 'Ghost Downloader 3', 'Python · HTTP/解析器链/BT/eD2k/YouTube/FTP/ZIP/FFmpeg 全量逐行 1:1',
