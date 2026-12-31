@@ -4366,7 +4366,26 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
             std::fs::read(&url).map_err(|e| e.to_string())
         };
         match bytes {
-            Ok(bytes) => run_torrent_blocking(bytes, opts, cancel, on_progress),
+            Ok(bytes) => {
+                // 上游 Gopeed BT `ValidatePath` / `Start`：在创建任何种子内
+                // 目录或文件前，按目标卷的文件名长度限制校验全部（或与已选
+                // 文件共享 piece 边界）的路径；超长路径直接失败且不写入磁盘。
+                let validation = if t.engine == "gopeed" {
+                    engines::gopeed::bt::parse_torrent(&bytes).and_then(|meta| {
+                        engines::gopeed::bt_path_limit::validate_torrent_paths(
+                            &meta,
+                            &opts.output_dir,
+                            opts.only_files.as_deref().unwrap_or(&[]),
+                        )
+                    })
+                } else {
+                    Ok(())
+                };
+                match validation {
+                    Ok(()) => run_torrent_blocking(bytes, opts, cancel, on_progress),
+                    Err(e) => Err(format!("BT 下载路径校验失败: {e}")),
+                }
+            }
             Err(e) => Err(format!("读取种子失败: {e}")),
         }
     };

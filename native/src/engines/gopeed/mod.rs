@@ -7,6 +7,7 @@
 
 pub mod base;
 pub mod bt;
+pub mod bt_path_limit;
 pub mod bt_trackers;
 pub mod checksum;
 pub mod fetcher;
