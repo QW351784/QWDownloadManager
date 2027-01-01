@@ -4,7 +4,9 @@
 use crate::engines::motrix::config_builder::{
     Aria2ConfigBuilder, Aria2ConfigBuilderOptions, EffectiveSpeedLimit, EngineSettings,
 };
+use crate::engines::motrix::aria2_adapter::connect_motrix_adapter;
 use crate::engines::motrix::process_manager::Aria2ProcessManager;
+use crate::engines::motrix::settings_store::load_motrix_settings;
 use std::sync::OnceLock;
 
 static PROCESS_MANAGER: OnceLock<Aria2ProcessManager> = OnceLock::new();
@@ -84,8 +86,29 @@ pub fn motrix_engine_pid() -> Option<u32> {
 }
 
 /// 停止由宿主托管的 aria2 进程（测试与退出清理使用）。
+/// 先通过 `aria2.shutdown` RPC 请求引擎优雅退出，等待失败再走进程信号与强杀。
 pub fn stop_motrix_engine() {
     if let Some(manager) = PROCESS_MANAGER.get() {
-        let _ = manager.graceful_stop(3_000, None);
+        let settings = load_motrix_settings();
+        let port = settings.rpc_port;
+        let secret = settings.rpc_secret.clone();
+        let request_shutdown = move || {
+            let secret = secret.clone();
+            std::thread::spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                runtime.block_on(async move {
+                    if let Ok(adapter) = connect_motrix_adapter(port, &secret).await {
+                        let _ = adapter.shutdown().await;
+                        let _ = adapter.dispose();
+                    }
+                });
+            });
+        };
+        let _ = manager.graceful_stop(3_000, Some(&request_shutdown));
     }
 }

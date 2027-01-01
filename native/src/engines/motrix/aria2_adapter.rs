@@ -373,6 +373,29 @@ impl Aria2Adapter {
         *self.bt_tracker_policy.write().unwrap() = Some(policy);
     }
 
+    /// 对应上游 `aria2.shutdown` RPC：请求引擎在完成当前刷盘后优雅退出。
+    pub async fn shutdown(&self) -> Result<(), String> {
+        self.rpc.shutdown().await.map(|_| ()).map_err(rpc_error_message)
+    }
+
+    /// 对应上游 `aria2.forceShutdown` RPC：立即退出，不等待做种/分片收尾。
+    pub async fn force_shutdown(&self) -> Result<(), String> {
+        self.rpc
+            .force_shutdown()
+            .await
+            .map(|_| ())
+            .map_err(rpc_error_message)
+    }
+
+    /// 对应上游 `aria2.saveSession` RPC：退出前落盘当前会话。
+    pub async fn save_session(&self) -> Result<(), String> {
+        self.rpc
+            .save_session()
+            .await
+            .map(|_| ())
+            .map_err(rpc_error_message)
+    }
+
     pub async fn set_task_bt_tracker(
         &self,
         engine_task_id: &str,

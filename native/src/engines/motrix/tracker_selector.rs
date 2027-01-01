@@ -17,6 +17,10 @@ pub const BUILTIN_TRACKER_BLACKLIST_ID: &str = "motrix-blacklist";
 pub const TRACKER_SOURCE_MAX_AGE_MS: f64 = 7.0 * 86_400_000.0;
 pub const TRACKER_PROBE_FRESH_MS: f64 = 12.0 * 3_600_000.0;
 pub const TRACKER_MAX_CANDIDATES: usize = 10_000;
+pub const TRACKER_MAX_SOURCE_URLS: usize = 5_000;
+pub const TRACKER_MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
+pub const TRACKER_HEALTH_MAX_AGE_MS: f64 = 7.0 * 86_400_000.0;
+pub const TRACKER_HISTORY_MAX_AGE_MS: f64 = 30.0 * 86_400_000.0;
 
 /// 上游 2.7.3 内置黑名单规则：精确 hostname，不匹配子域。
 const BUILTIN_BLACKLIST_HOSTNAMES: &[&str] = &["track3r.site"];
@@ -38,15 +42,31 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackerSourceSnapshot {
     pub id: String,
     pub url: String,
     #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
     pub urls: Vec<String>,
     #[serde(default)]
+    pub last_attempt_at: Option<f64>,
+    #[serde(default)]
     pub last_success_at: Option<f64>,
+    #[serde(default)]
+    pub content_changed_at: Option<f64>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub failures: u32,
+    #[serde(default)]
+    pub next_retry_at: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,7 +75,7 @@ pub struct TrackerSample {
     pub ok: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackerHealth {
     pub url: String,
@@ -68,30 +88,78 @@ pub struct TrackerHealth {
     #[serde(default)]
     pub last_probe_at: Option<f64>,
     #[serde(default)]
+    pub success_count: u32,
+    #[serde(default)]
+    pub fail_count: u32,
+    #[serde(default)]
     pub success_rate: f64,
     #[serde(default)]
     pub samples: Option<Vec<TrackerSample>>,
     #[serde(default)]
     pub route_key: Option<String>,
+    #[serde(default)]
+    pub evidence: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackerSettings {
     #[serde(default = "default_true")]
+    pub auto_sync: bool,
+    #[serde(default = "default_sync_interval_hours")]
+    pub sync_interval_hours: u32,
+    #[serde(default = "default_true")]
     pub sources_enabled: bool,
     #[serde(default = "default_true")]
     pub probe_enabled: bool,
+    #[serde(default = "default_probe_timeout_ms")]
+    pub probe_timeout_ms: u64,
+    #[serde(default = "default_healthy_threshold_ms")]
+    pub healthy_threshold_ms: u64,
     #[serde(default = "default_min_success_rate")]
     pub min_success_rate: f64,
     #[serde(default = "default_max_tracker_count")]
     pub max_tracker_count: usize,
     #[serde(default = "default_true")]
     pub blacklist_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_tracker_sources")]
     pub sources: Vec<TrackerSource>,
-    #[serde(default)]
+    #[serde(default = "default_blacklist_sources")]
     pub blacklist_sources: Vec<TrackerSource>,
+}
+
+fn default_sync_interval_hours() -> u32 {
+    12
+}
+
+fn default_probe_timeout_ms() -> u64 {
+    5_000
+}
+
+fn default_healthy_threshold_ms() -> u64 {
+    3_000
+}
+
+fn default_tracker_sources() -> Vec<TrackerSource> {
+    builtin_tracker_sources()
+}
+
+fn default_blacklist_sources() -> Vec<TrackerSource> {
+    builtin_blacklist_sources()
+}
+
+/// 上游 `validateTrackerSettings`：把数值夹到 schema 允许区间并补默认值。
+pub fn validate_tracker_settings(mut settings: TrackerSettings) -> TrackerSettings {
+    settings.sync_interval_hours = settings.sync_interval_hours.clamp(1, 168);
+    settings.probe_timeout_ms = settings.probe_timeout_ms.clamp(1_000, 30_000);
+    settings.healthy_threshold_ms = settings.healthy_threshold_ms.clamp(500, 10_000);
+    settings.max_tracker_count = settings.max_tracker_count.clamp(5, 200);
+    settings.min_success_rate = if settings.min_success_rate.is_finite() {
+        settings.min_success_rate.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    settings
 }
 
 fn default_min_success_rate() -> f64 {
@@ -105,8 +173,12 @@ fn default_max_tracker_count() -> usize {
 impl Default for TrackerSettings {
     fn default() -> Self {
         Self {
+            auto_sync: true,
+            sync_interval_hours: 12,
             sources_enabled: true,
             probe_enabled: true,
+            probe_timeout_ms: 5_000,
+            healthy_threshold_ms: 3_000,
             min_success_rate: 0.5,
             max_tracker_count: 50,
             blacklist_enabled: true,
@@ -211,6 +283,116 @@ pub struct SelectTrackersResult {
     pub source_map: BTreeMap<String, Vec<String>>,
     pub candidates: Vec<TrackerCandidate>,
     pub first_seen: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerSyncRun {
+    pub id: String,
+    pub trigger: String,
+    pub started_at: f64,
+    pub finished_at: f64,
+    pub outcome: String,
+    pub successful_sources: u32,
+    pub failed_sources: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub selected: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerState {
+    #[serde(default)]
+    pub version: Option<u32>,
+    #[serde(default)]
+    pub effective: Vec<String>,
+    #[serde(default)]
+    pub blacklist: Vec<String>,
+    #[serde(default)]
+    pub health_map: BTreeMap<String, TrackerHealth>,
+    #[serde(default)]
+    pub source_map: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub last_sync_at: Option<f64>,
+    #[serde(default)]
+    pub last_probe_at: Option<f64>,
+    #[serde(default)]
+    pub snapshots: BTreeMap<String, TrackerSourceSnapshot>,
+    #[serde(default)]
+    pub candidates: Vec<TrackerCandidate>,
+    #[serde(default)]
+    pub first_seen: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub history: Vec<TrackerSyncRun>,
+    #[serde(default)]
+    pub last_attempt_at: Option<f64>,
+    #[serde(default)]
+    pub next_check_at: Option<f64>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub pending_engine_apply: bool,
+}
+
+impl Default for TrackerState {
+    fn default() -> Self {
+        Self {
+            version: None,
+            effective: Vec::new(),
+            blacklist: Vec::new(),
+            health_map: BTreeMap::new(),
+            source_map: BTreeMap::new(),
+            last_sync_at: None,
+            last_probe_at: None,
+            snapshots: BTreeMap::new(),
+            candidates: Vec::new(),
+            first_seen: BTreeMap::new(),
+            history: Vec::new(),
+            last_attempt_at: None,
+            next_check_at: None,
+            revision: 0,
+            pending_engine_apply: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFetchStatus {
+    pub ok: bool,
+    pub count: u32,
+    pub elapsed_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urls: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_modified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncResult {
+    pub trackers: Vec<String>,
+    pub source_status: BTreeMap<String, SourceFetchStatus>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    pub server: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 pub struct SelectTrackersInput<'a> {
@@ -546,6 +728,7 @@ mod tests {
                 url: url.into(),
                 urls: urls.iter().map(|url| url.to_string()).collect(),
                 last_success_at: Some(last_success_at),
+                ..Default::default()
             },
         )
     }
@@ -677,6 +860,7 @@ mod tests {
                     success_rate: 0.9,
                     samples: Some(vec![]),
                     route_key: None,
+                    ..Default::default()
                 },
             );
         }
