@@ -1012,6 +1012,46 @@ impl Aria2Adapter {
         }
     }
 
+    /// 保留 aria2 原始 `tellStatus` 行（含 `followedBy` / `following` / `belongsTo`），
+    /// 供磁力元数据 → 真实 BT GID 接力逻辑使用。等价上游 `rpcClient.tellStatus`。
+    pub async fn get_raw_task_status(
+        &self,
+        engine_task_id: &str,
+    ) -> Result<Option<Aria2RawStatus>, String> {
+        match self.rpc.tell_status(engine_task_id, None).await {
+            Ok(raw) => Ok(Some(raw)),
+            Err(err) if is_not_found_error(&err.message) => Ok(None),
+            Err(err) => Err(rpc_error_message(err)),
+        }
+    }
+
+    /// 上游 `MagnetTracker` 元数据提交：以 metadata-only 模式向 aria2 添加磁力 URI，
+    /// 不启动真实 BT 下载，解析完成后由调用方通过 `followedBy` 或 saved .torrent 接手。
+    pub async fn add_magnet_metadata(
+        &self,
+        magnet_uri: &str,
+        metadata_dir: &str,
+        gid: Option<&str>,
+    ) -> Result<String, String> {
+        let options = crate::engines::motrix::magnet_tracker::metadata_submit_options(
+            metadata_dir,
+            gid,
+        );
+        let actual_gid = self
+            .rpc
+            .add_uri(vec![magnet_uri.to_string()], Some(options), None)
+            .await
+            .map_err(rpc_error_message)?;
+        if let Some(requested) = gid {
+            if actual_gid.to_lowercase() != requested.to_lowercase() {
+                return Err(format!(
+                    "aria2 returned gid {actual_gid} instead of reserved gid {requested}"
+                ));
+            }
+        }
+        Ok(gid.map(str::to_string).unwrap_or(actual_gid))
+    }
+
     pub async fn get_task_files(&self, engine_task_id: &str) -> Result<Vec<TaskFile>, String> {
         self.rpc
             .get_files(engine_task_id)

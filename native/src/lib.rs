@@ -3565,7 +3565,8 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
     };
     use engines::motrix::settings_store::load_motrix_settings;
     use engines::motrix::task_tracker_service::TaskTrackerService;
-    use engines::motrix::types::TaskStatus;
+    use engines::motrix::translate::translate_raw_to_task;
+    use engines::motrix::types::{Aria2TaskStatus, TaskStatus};
 
     let _ = std::thread::Builder::new()
         .name("qw-motrix-task".into())
@@ -3657,7 +3658,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                     );
                 }
                 let mut tracker_service: Option<Arc<TaskTrackerService>> = None;
-                let gid = if is_torrent {
+                let mut gid = if is_torrent {
                     let metadata = match load_motrix_torrent_metadata(&t, &settings, &headers).await {
                         Ok(bytes) => bytes,
                         Err(error) => {
@@ -3802,6 +3803,9 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                 }
                 let mut metadata_confirmed = false;
                 let mut last_confirm_attempt: Option<tokio::time::Instant> = None;
+                // 磁力元数据生命周期：解析阶段超时清理、followedBy → 真实 BT GID 接力。
+                let mut metadata_started = tokio::time::Instant::now();
+                let mut metadata_resolved = !is_magnet;
                 loop {
                     if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
                         let _ = adapter.force_remove_task(&gid).await;
@@ -3812,8 +3816,55 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                         );
                         break;
                     }
-                    match adapter.get_task_status(&gid).await {
-                        Ok(Some(task)) => {
+                    match adapter.get_raw_task_status(&gid).await {
+                        Ok(Some(raw)) => {
+                            // aria2 磁力元数据完成时在 followedBy 给出真实 BT GID：
+                            // 先把任务原地接力到新 GID，再继续轮询真实下载状态。
+                            if is_magnet {
+                                if let Some(next_gid) = engines::motrix::magnet_follow_reconciler::get_followed_bt_gid_from_raw(&raw) {
+                                    if next_gid != gid {
+                                        let _ = adapter.remove_download_result(&gid).await;
+                                        if let Ok(mut slot) = t.engine_task_id.lock() {
+                                            *slot = Some(next_gid.clone());
+                                        }
+                                        gid = next_gid;
+                                        metadata_confirmed = false;
+                                        last_confirm_attempt = None;
+                                        metadata_resolved = true;
+                                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                        continue;
+                                    }
+                                }
+                            }
+                            let task = translate_raw_to_task(&Aria2TaskStatus::raw(raw));
+                            if is_magnet && task.bt.is_some() {
+                                metadata_resolved = true;
+                            }
+                            if is_magnet
+                                && !metadata_resolved
+                                && metadata_started.elapsed()
+                                    >= std::time::Duration::from_millis(
+                                        settings.magnet_resolve_timeout as u64 * 1000,
+                                    )
+                            {
+                                let cleanup_ok = adapter.force_remove_task(&gid).await.is_ok()
+                                    && adapter.remove_download_result(&gid).await.is_ok();
+                                t.speed.store(0, Ordering::Relaxed);
+                                *t.error.lock().unwrap() = if cleanup_ok {
+                                    format!(
+                                        "Motrix 磁力元数据解析超时（{}s），已清理元数据任务",
+                                        settings.magnet_resolve_timeout
+                                    )
+                                } else {
+                                    format!(
+                                        "Motrix 磁力元数据解析超时（{}s），aria2 清理暂未确认（quarantined {}）",
+                                        settings.magnet_resolve_timeout, gid
+                                    )
+                                };
+                                t.status.store(4, Ordering::Relaxed);
+                                eng.save(&t);
+                                break;
+                            }
                             t.total.store(task.total_bytes, Ordering::Relaxed);
                             t.done.store(task.downloaded_bytes, Ordering::Relaxed);
                             t.speed.store(task.download_speed, Ordering::Relaxed);
@@ -3861,6 +3912,10 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                                     break;
                                 }
                                 TaskStatus::Error => {
+                                    if is_magnet && !metadata_resolved {
+                                        let _ = adapter.force_remove_task(&gid).await;
+                                        let _ = adapter.remove_download_result(&gid).await;
+                                    }
                                     t.speed.store(0, Ordering::Relaxed);
                                     *t.error.lock().unwrap() = task
                                         .error_message
