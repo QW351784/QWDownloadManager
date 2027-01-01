@@ -454,6 +454,9 @@ impl PreviewServer {
     /// 处理一条连接上的单个 `/play` 请求。上游集成服务器 `keepAlive=false`，
     /// 本实现同样一回合一连接，并在响应头明确 `Connection: close`。
     fn serve_connection(&self, mut stream: TcpStream) {
+        // Windows 上 accept 可能继承监听 socket 的非阻塞模式；不显式切回阻塞，
+        // 大响应体会在发送缓冲区满时 write_all 返回 WouldBlock 而提前截断。
+        let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
         let Some(request) = read_http_request(&mut stream) else {
