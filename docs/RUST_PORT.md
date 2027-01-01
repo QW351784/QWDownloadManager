@@ -188,3 +188,11 @@ UI 中黄色“近似”表示可下载 HTTP 直链但还没完成 1:1；绿色�
 - `qw_uninstall_run` — 结束占用进程、删目录/配置/快捷方式/注册表，必要时登记下次登录清理。
 - `qw_ensure_elevated` — 安装、卸载都按需 UAC 提权，默认管理员权限。
 - `qw_install_progress` — Flutter 每 120ms 轮询复制进度。
+
+## Motrix 2.7.3 完整收口补充（2027-01-01，`8d8a73d`）
+
+- 新增 `native/src/engines/motrix/tracker_host.rs`（逐行对应 `tracker-manager.ts` 宿主壳 + `TaskTrackerService` 事件/定时接线）：TrackerSettings 文件路径派生与 `qw_init` 绑定，设置补丁合并/校验/原子落盘（`merge_tracker_settings_patch`、`apply_tracker_settings_patch`），`make_engine_push()` 经 `aria2.changeGlobalOption` 写 `bt-tracker` 并清空 `bt-exclude-tracker`，后台宿主线程（500ms tick）处理引擎就绪缓存推送、全局选择变更重放、`recover()`、手动/定时同步，启动 3s 首检与失败 5 分钟重试；`notify_engine_ready`/`notify_engine_disconnected` 接入 `run_motrix_task` 与 `stop_motrix_engine`；导出 `qw_motrix_tracker_settings_get/set`、`qw_motrix_tracker_state_get`、`qw_motrix_tracker_sync_now`、`qw_motrix_tracker_recover`。
+- 新增 `native/src/engines/motrix/task_tracker_service.rs`（逐行对应 `task-tracker-service.ts`）：进程级异步门串行化 `plan/apply/edit/recover/recover_task/stop_and_drain`，`write_task` pause→`aria2.changeOption bt-tracker`→resume 补偿与 `lastError` 记录、`reconcile_pending` 恢复；`prepare_creation_sync` 同步回调在 `addUri`/`addTorrent` 前写入创建期归属（公开合并选中 Tracker，私有/未知磁力不补充全局）；`note_task_control` 记录用户暂停/恢复意图；`confirm_magnet_metadata` 在磁力元数据就绪后确认公开/私有属性并补写公共 Tracker；导出 `qw_motrix_task_tracker_state_get/plan/apply/edit`。
+- `run_motrix_task`：磁力任务在 `addUri` 前生成预留 GID 并绑定 `Task.engine_task_id`，`.torrent`（HTTP/HTTPS/`file://`/本地路径）先取种子、Gopeed BT 解析、落盘 `.motrix/<id>.torrent` 后用 `addTorrent` + 预留 GID；创建后恢复归属，元数据就绪后 `confirm_magnet_metadata`；HTTP 任务保持原 `addUri`。`Task` 新增 `engineTaskId` 字段与 JSON 输出，`Engine::open` 从 SQLite `task_tracker_state` 恢复 Motrix 任务 GID，`qw_init` 设置 tracker 设置/状态文件路径。
+- Flutter：`bridge.dart` 接入 tracker/任务 tracker/XDM 预览全部 FFI 与 `TaskItem.engineTaskId`；`pages.dart` 新增 Motrix 设置页 Tracker 订阅/探活配置、立即同步、恢复任务归属、状态刷新，任务卡新增「Tracker 任务归属」计划/应用/自定义编辑弹窗，以及 XDM 任务卡「边下边看」预览地址/播放列表弹窗（复制地址、系统播放器打开、关闭预览）。
+- 验证：本地 `cargo check --manifest-path native/Cargo.toml --lib --tests` 0 error；`dart analyze lib/bridge.dart lib/widgets.dart lib/pages.dart` 0 error；完整测试与 Windows 构建由 CI 运行验证。MIT 上游版权声明保留在各文件头。
