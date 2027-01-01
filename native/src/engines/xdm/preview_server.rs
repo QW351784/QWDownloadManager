@@ -847,14 +847,30 @@ mod tests {
                 .map(|(_, value)| value.as_str())
         }
 
-        fn read_body(&mut self) -> Vec<u8> {
+        fn read_body(&mut self, label: &str) -> Vec<u8> {
             let length = self
                 .header("Content-Length")
                 .and_then(|value| value.parse::<usize>().ok());
             match length {
                 Some(length) => {
                     let mut buffer = vec![0u8; length];
-                    self.stream.read_exact(&mut buffer).unwrap();
+                    let mut read = 0usize;
+                    while read < length {
+                        match self.stream.read(&mut buffer[read..]) {
+                            Ok(0) => panic!(
+                                "{label}: response body truncated at {read}/{length} bytes"
+                            ),
+                            Ok(count) => read += count,
+                            Err(error)
+                                if error.kind() == io::ErrorKind::Interrupted =>
+                            {
+                                continue;
+                            }
+                            Err(error) => panic!(
+                                "{label}: response body read failed at {read}/{length} bytes: {error}"
+                            ),
+                        }
+                    }
                     buffer
                 }
                 None => {
@@ -1048,7 +1064,7 @@ mod tests {
         assert_eq!(whole.code, 200);
         assert_eq!(whole.header("Content-Type"), Some("video/mp4"));
         assert_eq!(whole.header("Accept-Ranges"), Some("bytes"));
-        assert_eq!(whole.read_body(), fixture.data);
+        assert_eq!(whole.read_body("whole"), fixture.data);
 
         let mut part = fixture.request(&link, &["Range: bytes=1000-1999"], "GET");
         assert_eq!(part.code, 206);
@@ -1056,7 +1072,7 @@ mod tests {
             part.header("Content-Range"),
             Some(format!("bytes 1000-1999/{}", fixture.data.len()).as_str())
         );
-        assert_eq!(part.read_body(), fixture.data[1000..2000].to_vec());
+        assert_eq!(part.read_body("range part"), fixture.data[1000..2000].to_vec());
 
         let unsatisfiable = fixture.request(&link, &[&format!("Range: bytes={}-", fixture.data.len())], "GET");
         assert_eq!(unsatisfiable.code, 416);
@@ -1254,9 +1270,9 @@ mod tests {
 
         let mut media = fixture.get(&fixture.link("seg/1.ts"));
         assert_eq!(media.header("Content-Type"), Some("video/mp2t"));
-        assert_eq!(media.read_body(), fixture.data[100..].to_vec());
+        assert_eq!(media.read_body("segment media"), fixture.data[100..].to_vec());
         let mut key_reply = fixture.get(&fixture.link("key/0"));
-        assert_eq!(key_reply.read_body(), key);
+        assert_eq!(key_reply.read_body("key"), key);
         for missing in ["seg/2.ts", "key/1", "key/x", "other"] {
             assert_eq!(fixture.get(&fixture.link(missing)).code, 404, "{missing}");
         }
@@ -1272,7 +1288,7 @@ mod tests {
             reply.header("Content-Type"),
             Some("application/vnd.apple.mpegurl")
         );
-        assert_eq!(reply.read_body(), b"#EXTM3U\n".to_vec());
+        assert_eq!(reply.read_body("playlist"), b"#EXTM3U\n".to_vec());
     }
 
     #[test]
