@@ -3310,6 +3310,11 @@ fn monitor_xdm_stream_task(
     t: Arc<Task>,
     task: Arc<engines::xdm::StreamingDownloaderTask>,
 ) {
+    // 运行中的 HLS/DASH 任务登记为预览源：预览服务请求 `/play/<token>/index.m3u8` 时从这里取。
+    {
+        let preview_task = task.clone();
+        engines::xdm::previews::register_preview_source(t.id, move || preview_task.preview());
+    }
     loop {
         let status = t.status.load(Ordering::Relaxed);
         if status == 2 || status == 3 || status == 4 {
@@ -3333,6 +3338,12 @@ fn monitor_xdm_stream_task(
         t.status.store(5, Ordering::Relaxed);
         t.speed.store(0, Ordering::Relaxed);
         task.delete_temp();
+    }
+    // 暂停保留预览入口与令牌（恢复后同一链接继续可用）；结束/停止则注销并切断旧链接。
+    if t.status.load(Ordering::Relaxed) == 2 {
+        engines::xdm::previews::unregister_preview_source(t.id);
+    } else {
+        engines::xdm::previews::close_preview(t.id);
     }
     eng.save(&t);
 }
@@ -3561,6 +3572,8 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
             download_type: DownloadType,
             container: Option<&str>,
         ) -> CommitResult {
+            // 上游在改名/移动/删除下载文件前先结束预览：切断尚未发完的回复，旧链接不再读到被移走的文件。
+            engines::xdm::previews::close_preview(self.t.id);
             let base = self.t.output_name();
             let candidate = match download_type {
                 DownloadType::Hls | DownloadType::Dash => container
@@ -3692,6 +3705,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
             entry: &str,
             _download_type: DownloadType,
         ) -> CommitResult {
+            engines::xdm::previews::close_preview(self.t.id);
             let target_dir = std::path::PathBuf::from(&self.t.dir);
             let base = xdm_name_without_extension(&self.t.output_name());
             let base = if base.trim().is_empty() {
@@ -4175,6 +4189,10 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     );
     t.status.store(1, Ordering::Relaxed);
     downloader.start();
+    {
+        let preview_downloader = downloader.clone();
+        engines::xdm::previews::register_preview_source(t.id, move || preview_downloader.preview());
+    }
 
     let done = Arc::new(AtomicBool::new(false));
     let monitor_dl = downloader.clone();
@@ -4208,6 +4226,12 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         t.status.store(5, Ordering::Relaxed);
         t.speed.store(0, Ordering::Relaxed);
         downloader.delete_temp();
+    }
+    // 暂停保留预览令牌（恢复后同一链接继续可用）；完成/失败/停止/取消结束预览。
+    if t.status.load(Ordering::Relaxed) == 2 {
+        engines::xdm::previews::unregister_preview_source(t.id);
+    } else {
+        engines::xdm::previews::close_preview(t.id);
     }
     eng.save(&t);
 }
@@ -5691,6 +5715,7 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("motrix_settings.json"))
                 .unwrap_or_else(|| PathBuf::from("motrix_settings.json"));
             engines::motrix::settings_store::set_motrix_settings_store_path(motrix_settings_path);
+            engines::xdm::previews::global_previews().clean_up();
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -6072,6 +6097,65 @@ pub extern "C" fn qw_list_tasks() -> *mut c_char {
         Some(e) => to_c(e.list().to_string()),
         None => to_c("[]".into()),
     }
+}
+
+/// XDM 边下边看入口：返回 `{"ok":true,"url":"http://127.0.0.1:<port>/play/<token>/...","playlist":"..."}`
+/// 或 `{"ok":false,"error":"..."}`。仅运行中的 XDM 媒体任务（HLS/DASH 或音视频扩展名）提供。
+#[no_mangle]
+pub extern "C" fn qw_xdm_preview_link(task_id: i64) -> *mut c_char {
+    use engines::xdm::previews::Previews;
+    let result = (|| -> Result<Value, String> {
+        let Some(e) = engine() else {
+            return Err("未初始化".into());
+        };
+        let task = {
+            let tasks = match e.tasks.lock() {
+                Ok(tasks) => tasks,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            tasks.get(&task_id).cloned()
+        };
+        let Some(t) = task else {
+            return Err("任务不存在".into());
+        };
+        if t.engine != "xdm" {
+            return Err("仅 XDM 任务支持边下边看".into());
+        }
+        let download_type = match engines::xdm::detect_stream_type(&t.url) {
+            engines::xdm::StreamKind::Hls => engines::xdm::host::DownloadType::Hls,
+            engines::xdm::StreamKind::Dash => engines::xdm::host::DownloadType::Dash,
+            engines::xdm::StreamKind::Http => engines::xdm::host::DownloadType::Http,
+        };
+        let downloading = t.status.load(Ordering::Relaxed) == 1;
+        let file_name = t.output_name();
+        if !Previews::offered_for(downloading, download_type, &file_name) {
+            return Err("当前任务不在下载中，或不是可边下边看的媒体".into());
+        }
+        let (url, playlist) = engines::xdm::preview_server::open_preview_link(task_id, &file_name)?;
+        Ok(json!({
+            "ok": true,
+            "url": url,
+            "playlist": playlist.to_string_lossy(),
+        }))
+    })();
+    match result {
+        Ok(value) => to_c(value.to_string()),
+        Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
+    }
+}
+
+/// 关闭 XDM 任务的预览：切断正在发送的回复，旧链接立即 404（任务完成/停止/取消时自动调用）。
+#[no_mangle]
+pub extern "C" fn qw_xdm_preview_close(task_id: i64) {
+    engines::xdm::previews::close_preview(task_id);
+}
+
+/// 启动（仅一次）回环预览服务并返回端口；失败返回 -1。
+#[no_mangle]
+pub extern "C" fn qw_xdm_preview_server_port() -> i32 {
+    engines::xdm::preview_server::ensure_preview_server()
+        .map(i32::from)
+        .unwrap_or(-1)
 }
 
 #[no_mangle]

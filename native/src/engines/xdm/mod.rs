@@ -56,6 +56,8 @@ pub mod packed_audio_demuxer;
 pub mod pes_assembler;
 pub mod playlist_folder;
 pub mod preview;
+pub mod preview_server;
+pub mod previews;
 pub mod progress;
 pub mod remux_check;
 pub mod response;
