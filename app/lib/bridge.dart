@@ -29,8 +29,12 @@ typedef _Str1C = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str1D = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Str2C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str2D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _YunxAddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>);
+typedef _YunxAddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
 typedef _Str3C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
 typedef _Str3D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _Str4C = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _Str4D = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
 typedef _IdPtrC = Pointer<Utf8> Function(Int64);
 typedef _IdPtrD = Pointer<Utf8> Function(int);
 typedef _IdStrC = Pointer<Utf8> Function(Int64, Pointer<Utf8>);
@@ -309,6 +313,26 @@ class QwBridge {
   _IdPtrD? _queueStart;
   _IdPtrD? _queueStop;
   _IdStrD? _queueUpdate;
+  // 云析（YunX）合入绑定
+  _StrC? _yunxCatalog;
+  _Str1D? _yunxDetect;
+  _Str1D? _yunxParse;
+  _YunxAddD? _yunxAddDownload;
+  _Str3D? _yunxHistoryList;
+  _Str1D? _yunxHistoryDelete;
+  _StrD? _yunxHistoryClear;
+  _StrD? _yunxBookmarksList;
+  _Str1D? _yunxBookmarkSave;
+  _IdStrD? _yunxBookmarkTogglePin;
+  _IdPtrD? _yunxBookmarkDelete;
+  _Str1D? _yunxAccountsList;
+  _Str1D? _yunxAccountSave;
+  _Str1D? _yunxAccountRemove;
+  _Str1D? _yunxAccountSetPrimary;
+  _Str1D? _yunxNormalizeName;
+  _Str1D? _yunxSanitizeName;
+  _Str4D? _yunxDownloadHeaders;
+  _Str4D? _yunxNamingPreview;
   _Str1D? _xdmInspectStart;
   _StrD? _xdmInspectPoll;
   _XdmAddD? _xdmAddTask;
@@ -447,6 +471,25 @@ class QwBridge {
     _idmEf2ImportFile = lib.lookupFunction<_Str2IntC, _Str2IntD>('qw_idm_ef2_import_file');
     _idmEf2Export = lib.lookupFunction<_Str1C, _Str1D>('qw_idm_ef2_export');
     _idmEf2ExportFile = lib.lookupFunction<_Str2C, _Str2D>('qw_idm_ef2_export_file');
+    _yunxCatalog = lib.lookupFunction<_StrC, _StrD>('qw_yunx_catalog');
+    _yunxDetect = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_detect');
+    _yunxParse = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_parse');
+    _yunxAddDownload = lib.lookupFunction<_YunxAddC, _YunxAddD>('qw_yunx_add_download');
+    _yunxHistoryList = lib.lookupFunction<_Str3C, _Str3D>('qw_yunx_history_list');
+    _yunxHistoryDelete = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_history_delete');
+    _yunxHistoryClear = lib.lookupFunction<_StrC, _StrD>('qw_yunx_history_clear');
+    _yunxBookmarksList = lib.lookupFunction<_StrC, _StrD>('qw_yunx_bookmarks_list');
+    _yunxBookmarkSave = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_bookmark_save');
+    _yunxBookmarkTogglePin = lib.lookupFunction<_IdStrC, _IdStrD>('qw_yunx_bookmark_toggle_pin');
+    _yunxBookmarkDelete = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_yunx_bookmark_delete');
+    _yunxAccountsList = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_accounts_list');
+    _yunxAccountSave = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_account_save');
+    _yunxAccountRemove = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_account_remove');
+    _yunxAccountSetPrimary = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_account_set_primary');
+    _yunxNormalizeName = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_normalize_name');
+    _yunxSanitizeName = lib.lookupFunction<_Str1C, _Str1D>('qw_yunx_sanitize_name');
+    _yunxDownloadHeaders = lib.lookupFunction<_Str4C, _Str4D>('qw_yunx_download_headers');
+    _yunxNamingPreview = lib.lookupFunction<_Str4C, _Str4D>('qw_yunx_naming_preview');
   }
 
   String _take(Pointer<Utf8> p) {
@@ -1332,4 +1375,135 @@ class QwBridge {
   }
 
   String version() => open() ? _take(_version!()) : '1.1.0';
+
+  // ---------------- 云析（YunX）合入 ----------------
+
+  Map<String, dynamic> yunxCatalog() =>
+      open() && _yunxCatalog != null ? _json(_yunxCatalog!()) : {'ok': false};
+
+  Map<String, dynamic> yunxDetect(String text) {
+    if (!open() || _yunxDetect == null) return {'ok': false, 'error': '未初始化'};
+    final a = text.toNativeUtf8();
+    try { return _json(_yunxDetect!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxParse(String text) {
+    if (!open() || _yunxParse == null) return {'ok': false, 'error': '未初始化'};
+    final a = text.toNativeUtf8();
+    try { return _json(_yunxParse!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxAddDownload(String text,
+      {String dir = '', String name = '', int conns = 8, String engine = ''}) {
+    if (!open() || _yunxAddDownload == null) return {'ok': false, 'error': '未初始化'};
+    final a = text.toNativeUtf8();
+    final b = dir.toNativeUtf8();
+    final c = name.toNativeUtf8();
+    final e = engine.toNativeUtf8();
+    try {
+      return _json(_yunxAddDownload!(a, b, c, conns, e));
+    } finally {
+      malloc.free(a); malloc.free(b); malloc.free(c); malloc.free(e);
+    }
+  }
+
+  Map<String, dynamic> yunxHistoryList(
+      {String query = '', String sourceType = '', String platform = ''}) {
+    if (!open() || _yunxHistoryList == null) return {'ok': false, 'error': '未初始化'};
+    final a = query.toNativeUtf8();
+    final b = sourceType.toNativeUtf8();
+    final c = platform.toNativeUtf8();
+    try { return _json(_yunxHistoryList!(a, b, c)); } finally { malloc.free(a); malloc.free(b); malloc.free(c); }
+  }
+
+  Map<String, dynamic> yunxHistoryDelete(List<String> ids) {
+    if (!open() || _yunxHistoryDelete == null) return {'ok': false, 'error': '未初始化'};
+    final a = jsonEncode(ids).toNativeUtf8();
+    try { return _json(_yunxHistoryDelete!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxHistoryClear() =>
+      open() && _yunxHistoryClear != null ? _json(_yunxHistoryClear!()) : {'ok': false, 'error': '未初始化'};
+
+  Map<String, dynamic> yunxBookmarksList() =>
+      open() && _yunxBookmarksList != null ? _json(_yunxBookmarksList!()) : {'ok': false, 'error': '未初始化'};
+
+  Map<String, dynamic> yunxBookmarkSave(Map<String, dynamic> bookmark) {
+    if (!open() || _yunxBookmarkSave == null) return {'ok': false, 'error': '未初始化'};
+    final a = jsonEncode(bookmark).toNativeUtf8();
+    try { return _json(_yunxBookmarkSave!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxBookmarkTogglePin(int id, {String label = ''}) {
+    if (!open() || _yunxBookmarkTogglePin == null) return {'ok': false, 'error': '未初始化'};
+    final a = label.toNativeUtf8();
+    try { return _json(_yunxBookmarkTogglePin!(id, a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxBookmarkDelete(int id) =>
+      open() && _yunxBookmarkDelete != null ? _json(_yunxBookmarkDelete!(id)) : {'ok': false, 'error': '未初始化'};
+
+  Map<String, dynamic> yunxAccountsList({String platform = ''}) {
+    if (!open() || _yunxAccountsList == null) return {'ok': false, 'error': '未初始化'};
+    final a = platform.toNativeUtf8();
+    try { return _json(_yunxAccountsList!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxAccountSave(Map<String, dynamic> account) {
+    if (!open() || _yunxAccountSave == null) return {'ok': false, 'error': '未初始化'};
+    final a = jsonEncode(account).toNativeUtf8();
+    try { return _json(_yunxAccountSave!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxAccountRemove(String id) {
+    if (!open() || _yunxAccountRemove == null) return {'ok': false, 'error': '未初始化'};
+    final a = id.toNativeUtf8();
+    try { return _json(_yunxAccountRemove!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxAccountSetPrimary(String id) {
+    if (!open() || _yunxAccountSetPrimary == null) return {'ok': false, 'error': '未初始化'};
+    final a = id.toNativeUtf8();
+    try { return _json(_yunxAccountSetPrimary!(a)); } finally { malloc.free(a); }
+  }
+
+  String yunxNormalizeName(String name) {
+    if (!open() || _yunxNormalizeName == null) return name;
+    final a = name.toNativeUtf8();
+    try { return _take(_yunxNormalizeName!(a)); } finally { malloc.free(a); }
+  }
+
+  String yunxSanitizeName(String name) {
+    if (!open() || _yunxSanitizeName == null) return name;
+    final a = name.toNativeUtf8();
+    try { return _take(_yunxSanitizeName!(a)); } finally { malloc.free(a); }
+  }
+
+  Map<String, dynamic> yunxDownloadHeaders(String platform,
+      {String credential = '', String downloadUrl = '', String guestCookie = ''}) {
+    if (!open() || _yunxDownloadHeaders == null) return {'ok': false, 'error': '未初始化'};
+    final a = platform.toNativeUtf8();
+    final b = credential.toNativeUtf8();
+    final c = downloadUrl.toNativeUtf8();
+    final d = guestCookie.toNativeUtf8();
+    try {
+      return _json(_yunxDownloadHeaders!(a, b, c, d));
+    } finally {
+      malloc.free(a); malloc.free(b); malloc.free(c); malloc.free(d);
+    }
+  }
+
+  Map<String, dynamic> yunxNamingPreview(String platform,
+      {String title = '', String author = '', String authorId = ''}) {
+    if (!open() || _yunxNamingPreview == null) return {'ok': false, 'error': '未初始化'};
+    final a = platform.toNativeUtf8();
+    final b = title.toNativeUtf8();
+    final c = author.toNativeUtf8();
+    final d = authorId.toNativeUtf8();
+    try {
+      return _json(_yunxNamingPreview!(a, b, c, d));
+    } finally {
+      malloc.free(a); malloc.free(b); malloc.free(c); malloc.free(d);
+    }
+  }
 }

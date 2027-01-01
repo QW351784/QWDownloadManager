@@ -16,6 +16,7 @@ import 'theme.dart';
 import 'update_util.dart';
 import 'widgets.dart';
 import 'window_fx.dart';
+import 'yunx.dart';
 
 class HomePage extends StatefulWidget {
   final VoidCallback onNewTask;
@@ -7407,14 +7408,18 @@ class _MainShellState extends State<MainShell> with WindowListener {
                 ),
                 TickerMode(
                   enabled: _index == 1,
-                  child: const CompletedPage(),
+                  child: const YunxPage(),
                 ),
                 TickerMode(
                   enabled: _index == 2,
-                  child: const SettingsPage(),
+                  child: const CompletedPage(),
                 ),
                 TickerMode(
                   enabled: _index == 3,
+                  child: const SettingsPage(),
+                ),
+                TickerMode(
+                  enabled: _index == 4,
                   child: const AboutPage(),
                 ),
               ],
@@ -7432,11 +7437,12 @@ class _MainShellState extends State<MainShell> with WindowListener {
                 index: _index,
                 icons: const [
                   Icons.download_rounded,
+                  Icons.auto_awesome_rounded,
                   Icons.check_circle_rounded,
                   Icons.tune_rounded,
                   Icons.info_outline_rounded
                 ],
-                labels: const ['下载', '已完成', '设置', '关于'],
+                labels: const ['下载', '云析', '已完成', '设置', '关于'],
                 onTap: _go,
               ),
             ),

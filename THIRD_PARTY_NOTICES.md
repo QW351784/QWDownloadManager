@@ -88,3 +88,10 @@ commit `515dfeaa59dbc6be673dfd0c107f1f63dd585221`，2026-12-31 更新）：`nati
   - 许可证：MIT
   - vendored 上游 `crates/dlman-core` 与 `crates/dlman-types` 至 `native/vendor/dlman-core/`、`native/vendor/dlman-types/`（v1.12.0，commit `8300e1f91490cc02b689208475f00faf936d247d`，全部 `.rs` 源文件与 LICENSE 原样保留；仅将 Cargo.toml 从 workspace 继承改为独立路径依赖，并将 sqlx 升级为 0.8 以与 QW 的 bundled SQLite 链接版本统一、quick-xml 固定为上游 0.36.2）；`native/src/engines/dlman/{mod.rs,runner.rs}` 提供 QW `Task` 到 `DlmanCore::add_download`/`resume_download`/`pause_download`/`cancel_download` 与 `CoreEvent::DownloadProgress` 的宿主桥接，接入 `run_task` 分派、目录状态 `Ready` 与 Flutter 引擎卡；Tauri 桌面壳由 Flutter 界面替代。
   - 说明：按 MIT 与 AGPL-3.0 兼容方式并入本项目，保留上游版权与许可证声明。
+
+- **云析（YunX / YunX-Unified）** — https://github.com/QW351784/YunX-Unified
+  - Copyright (C) 2026 CYQawa, tidain, YunX contributors
+  - 许可证：AGPL-3.0-or-later
+  - 来源：YunX-Unified 三端融合工程（Android Compose + Windows Compose Desktop + GitHub 浏览器扩展，五路合并 v6）；合入基线 `main` `41cba52`（2027-01-02 核对）。
+  - 已移植到 Rust（逐行对齐上游 Kotlin，保留上游版权头）：`native/src/yunx/detect.rs`（`parse/InputDetection.kt`、`legacy/data/network/ShareLinkParser.kt`、`legacy/data/network/video/VideoLinkParser.kt`、`C139Kouling.kt`、`XunleiKouling.kt`、`StarSeaApi.looksLikeCommand`、`cloud/LinkTextParser.kt`）、`naming.rs`（`naming/FileNameService.kt`、`legacy/data/download/DownloadPathPolicy.kt`、`legacy/util/DownloadFileNames.kt`、`MediaTypeSniffer.kt`、`MediaNaming.kt`）、`download.rs`（`parse/ShareResolutionService.kt`、`download/HttpRangePolicy.kt`、`legacy/util/DigestUtil.kt`）、`store.rs`（`account/AccountStore.kt`、`account/FileAccountStore.kt`、`account/JsonFileSupport.kt`、`history/HistoryRepository.kt`、`history/FileHistoryStore.kt`）、`mod.rs`（`parse/YunXCoreClient.kt` 纯逻辑部分与 `YunXAndroidRuntime.kt` 文件名约定）；FFI 见 `native/src/lib.rs` 的 `qw_yunx_*`；Flutter 界面 `app/lib/yunx.dart` 由本项目自有设计系统实现。
+  - 说明：按 AGPL-3.0-or-later 并入本项目并保留上游版权；未移植部分（8 视频平台网络解析器、10 网盘 Provider/API、口令联网换取、上传/预览/设置等应用壳模块）见 `docs/YUNX_MERGE.md`。

@@ -30,6 +30,7 @@ IDM 的更新几乎全在视频嗅探、TS 拼接、MKV 复用、403 修复上�
 - **Flutter 桌面**：真 Mica / Acrylic、液态玻璃、连续曲率柔边、边缘折射、光追高光、水纹、呼吸光、极光背景、悬浮 Dock、分段进度带。
 - **视频任务**：调用 yt-dlp，安装包内置最新 `yt-dlp.exe`。
 - **浏览器扩展**：右键“使用 QW 下载”、弹窗接管当前页、可选自动接管浏览器原生下载。
+- **云析（YunX 合入）**：第 5 个页签「云析」——粘贴分享文案/链接识别 10 网盘与 8 视频站点，管理解析历史、收藏与平台账号；直链与哔哩哔哩链接可直接进 QW 下载队列（其余站点/网盘 Provider 待后续批次，见 `docs/YUNX_MERGE.md`）。
 - **安装卸载**：Rust SFX 单文件（不套 Inno）；解压后由 Rust + Flutter 安装向导执行，自动推荐 NVMe/SSD/非系统盘位置，写入开始菜单、桌面快捷方式、开机自启动和卸载登记；安装、卸载默认管理员权限。
 - **云端构建**：GitHub Actions `windows-latest` 直接产出 EXE、安装包、扩展包。
 
@@ -84,6 +85,7 @@ scripts/             Windows 构建脚本
 - **1.0**：HTTP 多线程、视频、浏览器接管、MCP、Rust SFX 安装包；B–M 近似 HTTP 核心可切换。
 - **1.1**（当前）：Ghost HTTP 执行层已 1:1 接入（`engines/ghost/runner.rs`）；本版先发这个能力。1.2 起按批次替换 Gopeed / AB / XDM / FluxDown / MDM 等 HTTP 核心；FTP / BT / eD2k、网盘容器、IDM `.ef2` 导入、计划任务与关机下载。
 - **1.2**：整站抓取、镜像加速、局域网 NAS 推送。
+- **云析合入**：输入识别、命名、请求头策略、历史/收藏/账号存储已从 YunX-Unified 逐行移植到 Rust 并接入 Flutter「云析」页；网盘 Provider 与其余视频站点解析器按批次补齐（`docs/YUNX_MERGE.md`）。
 
 ## License
 

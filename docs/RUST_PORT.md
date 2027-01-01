@@ -4,6 +4,18 @@
 
 原则：不是“换个语言重写个大概”，而是保留原项目的状态机、边界条件、常量、断点格式和错误语义；每批必须能 `cargo test`，并用上游测试做 parity。Flutter 界面始终是本项目自己的，不从上游搬 UI。
 
+## 2027-01-02 云析（YunX-Unified）核心合入
+
+- 来源：`YunX-Unified` 三端融合 v6（<https://github.com/QW351784/YunX-Unified>，AGPL-3.0-or-later，Copyright (C) 2026 CYQawa, tidain, YunX contributors）。纯逻辑层逐行移植到 `native/src/yunx/`，详见 `docs/YUNX_MERGE.md`。
+- `yunx/detect.rs`：10 网盘分享正则 + 提取码回退、29 条视频站点规则、139/迅雷/星海口令判定、直链文件名与 MIME、`detect` 全链路。7 项单测。
+- `yunx/naming.rs`：文件名/路径净化、重名后缀规范化、图片扩展名嗅探、视频合集详细命名。5 项单测。
+- `yunx/download.rs`：云析请求头与默认目录 fid、`HttpRangePolicy`（Content-Range/416/Accept-Ranges/Content-Disposition/退避）、SHA-256。4 项单测。
+- `yunx/store.rs`：账号（主账号规则/接任）、解析历史（稳定主键/200 条上限/搜索）、收藏（分类/置顶标签）、JSON 原子写与 `.corrupt` 隔离。8 项单测。
+- `yunx/mod.rs` + `lib.rs`：`qw_init` 设置 `<数据库目录>/yunx/`；新增 `qw_yunx_catalog/detect/parse/add_download/history_*/bookmarks_*/bookmark_*/accounts_*/account_*/normalize_name/sanitize_name/download_headers/naming_preview` FFI。直链可直接建 QW 任务；哔哩哔哩链接路由到 Ghost 解析器链；网盘分享/口令/其余视频站点仅识别 + 记录历史，等待 Provider/解析器批次。
+- Flutter：`bridge.dart` 绑定全部 `qw_yunx_*`；`yunx.dart` 新增「云析」页（识别 / 历史 / 收藏 / 账号 四页签）；`pages.dart` 主壳扩为 5 页签（下载 / 云析 / 已完成 / 设置 / 关于）。
+- 未合入（留后续批次）：8 视频平台网络解析器、10 网盘 Provider/API（YunX 原版注册表为空）、口令联网换取、上传/预览/设置/公告/GitHub 扩展安装器等 YunX 应用壳模块。
+- 验证：本地 `cargo check --lib --tests` 0 error；`cargo test --lib yunx` 27 passed / 0 failed（2318 filtered out）；`dart analyze lib/bridge.dart lib/yunx.dart lib/pages.dart` 0 error；Windows 全量测试与构建由 CI 运行。
+
 ## 2027-01-01 近期上游增量合入（XDM / Gopeed / FluxDown / Risuko）
 
 - **Motrix tracker 存储/同步/探活与优雅停机**：新增 `motrix/tracker_store.rs`（逐行 `tracker-store.ts` + `tracker-state.ts` + `tracker-snapshots.ts`：v2 状态文件、v1/invalid 备份与随机 `.invalid.bak` 兜底、串行原子写、schema 约束校验、`mergeHealth` 7 天窗口/最多 20 样本与 `successCount`/`failCount`/`successRate`、`pruneTrackerHealth` 引用集+30 天最多 5000 条、`mergeSourceSnapshots` 失败退避 5m/30m/2h/12h + `Retry-After`）；`motrix/tracker_syncer.rs`（逐行 `tracker-syncer.ts` + `tracker-http-client.ts`：4 并发、`If-None-Match`/`If-Modified-Since`、304 缺缓存 `missing-cache`、2 MiB/5000 URL 上限、BOM/注释/`<`/`>` 解析规则、`Retry-After` 秒/HTTP 日期限流至 12h、代理 Basic 认证）；`motrix/tracker_prober.rs`（逐行 `tracker-prober.ts`：hostname 分组 8 并发、HEAD HTTP 500 失败/401·403·405 算连通、3000ms healthyThreshold、UDP tracker 16 字节 connect 握手与超时、ws/wss 与代理下 UDP 跳过）；`tracker_selector.rs` 扩展完整状态/设置字段（`autoSync`/`syncIntervalHours`/`probeTimeoutMs`/`healthyThresholdMs` 及 schema 夹取，`TrackerState`/`TrackerSyncRun`/`SourceFetchStatus`/`ProxyConfig`）；新增 `motrix/tracker_manager.rs`（逐行 `tracker-manager.ts` 核心：v1 状态快照迁移、按 trigger 过滤 due/retry 源、tracker/黑名单同步与 `mergeSourceSnapshots`、探活按新鲜度/routeKey 挑最多 100 个 URL 并合并健康度、二次选择防晚到结果恢复已禁用源、套用 30 天历史/100 条记录与 `pendingEngineApply`、`applySelectionChange`/`pushCachedState` 及可选引擎推送回调，`Aria2Adapter::change_global_option` 已备）；新增 `motrix/task_tracker.rs`（逐行 `task-tracker-service.ts`/`task-tracker-repository.ts`/`task-tracker.ts` schema：`TaskTrackerState`/`Ownership`/`Pending`/`LastError`/`Plan` JSON 约束校验、SQLite `task_tracker_state(motrix_id, state)` 仓库（UPSERT、JSON pending 查询）、`prepareCreation`（公开种子解析 announce 原生层、私有种子不补充全局、未知磁力仅 manual、legacyImport 只读、持久化 pending journal）、`buildPlan`（原生/手动/托管层合并、排除集、SHA256 指纹、requiresPause/protected）、`edit`（URL 校验、移除托管项进入 excluded、重加变 manual）与 `reconcilePending`（恢复核对实际选项、外部变更保留观测值/放弃托管、按意图决定是否 resume））。`Aria2Adapter` 新增 `shutdown`/`force_shutdown`/`save_session` RPC 包装，`host::stop_motrix_engine` 先通过 `aria2.shutdown` 请求优雅退出再走进程信号与强杀（`graceful_stop` 等 8s 刷盘）。独立小 crate 32 项定向单测通过（含 tracker manager 本地 HTTP 同步/304 持久化/推送失败保留 pending 与 v1 迁移、任务 tracker 仓库/创建策略/计划/编辑/恢复判定、UDP 握手/超时）。边界：TrackerManager 定时器/宿主引擎就绪事件接线与 TaskTrackerService 的 RPC 暂停/写/恢复流程尚未接入 RunTask。

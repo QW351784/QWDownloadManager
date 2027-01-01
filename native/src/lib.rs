@@ -22,6 +22,7 @@ pub mod installer;
 pub mod roundwin;
 pub mod security;
 pub mod update;
+pub mod yunx;
 
 pub const VERSION: &str = "1.1.0";
 const MIN_STEAL: u64 = 256 * 1024;
@@ -6145,6 +6146,11 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 motrix_dir.join("motrix_tracker_state.json"),
             );
             engines::xdm::previews::global_previews().clean_up();
+            let yunx_dir = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.join("yunx"))
+                .unwrap_or_else(|| PathBuf::from("yunx"));
+            yunx::set_store_dir(yunx_dir);
             let _ = ENGINE.set(e.clone());
             start_api(e);
             0
@@ -9065,6 +9071,246 @@ pub extern "C" fn qw_idm_ef2_export_file(
         }
         Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
     }
+}
+
+
+// ---------------- 云析（YunX）合入：FFI ----------------
+// 来源：YunX-Unified（AGPL-3.0-or-later，Copyright (C) 2026 CYQawa and YunX contributors）。
+// 说明见 docs/YUNX_MERGE.md。
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_catalog() -> *mut c_char {
+    to_c(yunx::catalog_json().to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_detect(text: *const c_char) -> *mut c_char {
+    to_c(yunx::detect_input_json(&cstr(text)).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_parse(text: *const c_char) -> *mut c_char {
+    to_c(yunx::parse_input_json(&cstr(text)).to_string())
+}
+
+/// 把云析识别结果添加到 QW 下载队列：
+/// - 直链 → 当前选中引擎（engine_id 或 builtin）直接建任务；
+/// - 哔哩哔哩链接 → 交给 Ghost 解析器链（bili_pack）；
+/// - 网盘分享 / 口令 / 其他视频平台 → 返回 ok=false 与原因（Provider/解析器尚未合入）。
+#[no_mangle]
+pub extern "C" fn qw_yunx_add_download(
+    text: *const c_char,
+    dir: *const c_char,
+    name: *const c_char,
+    conns: c_int,
+    engine_id: *const c_char,
+) -> *mut c_char {
+    let e = match engine() {
+        Some(e) => e,
+        None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
+    };
+    let raw = cstr(text);
+    let parsed = yunx::parse_input_json(&raw);
+    let input = parsed.get("input").cloned().unwrap_or(Value::Null);
+    let kind = input.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let mut url = String::new();
+    let mut engine_choice = engines::profile_for(&cstr(engine_id)).id.to_string();
+    match kind {
+        "directUrl" => {
+            url = input.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+        "video" if input.get("site").and_then(|v| v.as_str()) == Some("bilibili") => {
+            url = input.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            engine_choice = "ghost".to_string();
+        }
+        _ => {
+            let message = parsed
+                .get("support")
+                .and_then(|s| s.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("该链接暂不支持直接下载");
+            return to_c(
+                json!({
+                    "ok": false,
+                    "error": message,
+                    "input": input,
+                    "support": parsed.get("support").cloned().unwrap_or(Value::Null),
+                })
+                .to_string(),
+            );
+        }
+    }
+    if url.trim().is_empty() {
+        return to_c(json!({"ok": false, "error": "未提取到可下载地址", "input": input}).to_string());
+    }
+    let mut n = cstr(name);
+    if n.trim().is_empty() {
+        n = input
+            .get("fileName")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| sanitize_name(&url));
+    }
+    let mut d = cstr(dir);
+    if d.trim().is_empty() {
+        d = e.dir.clone();
+    }
+    let id = e.add(
+        &url,
+        &d,
+        &n,
+        conns.max(1).min(1024) as u16,
+        "http",
+        &engine_choice,
+    );
+    e.start(id);
+    to_c(
+        json!({
+            "ok": true,
+            "id": id,
+            "engine": engine_choice,
+            "name": n,
+            "url": url,
+            "input": input,
+        })
+        .to_string(),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_history_list(
+    query: *const c_char,
+    source_type: *const c_char,
+    platform: *const c_char,
+) -> *mut c_char {
+    to_c(
+        yunx::history_list_json(&cstr(query), &cstr(source_type), &cstr(platform)).to_string(),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_history_delete(ids_json: *const c_char) -> *mut c_char {
+    let raw = cstr(ids_json);
+    let ids: Vec<String> = match serde_json::from_str::<Vec<String>>(&raw) {
+        Ok(list) => list,
+        Err(_) => match serde_json::from_str::<Value>(&raw) {
+            Ok(Value::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect(),
+            _ => return to_c(json!({"ok": false, "error": "ids 需要是字符串数组"}).to_string()),
+        },
+    };
+    to_c(yunx::history_delete_json(&ids).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_history_clear() -> *mut c_char {
+    to_c(yunx::history_clear_json().to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_bookmarks_list() -> *mut c_char {
+    to_c(yunx::bookmarks_list_json().to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_bookmark_save(bookmark_json: *const c_char) -> *mut c_char {
+    let raw = cstr(bookmark_json);
+    match serde_json::from_str::<yunx::store::Bookmark>(&raw) {
+        Ok(bookmark) => to_c(yunx::bookmark_save_json(bookmark).to_string()),
+        Err(error) => to_c(json!({"ok": false, "error": format!("收藏 JSON 格式错误：{error}")}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_bookmark_toggle_pin(id: i64, label: *const c_char) -> *mut c_char {
+    let label_text = cstr(label);
+    let label = if label_text.trim().is_empty() {
+        None
+    } else {
+        Some(label_text.as_str())
+    };
+    to_c(yunx::bookmark_toggle_pin_json(id, label).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_bookmark_delete(id: i64) -> *mut c_char {
+    to_c(yunx::bookmark_delete_json(id).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_accounts_list(platform: *const c_char) -> *mut c_char {
+    let platform_text = cstr(platform);
+    let platform = if platform_text.trim().is_empty() {
+        None
+    } else {
+        Some(platform_text.as_str())
+    };
+    to_c(yunx::accounts_list_json(platform).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_account_save(account_json: *const c_char) -> *mut c_char {
+    let raw = cstr(account_json);
+    match serde_json::from_str::<yunx::store::AccountRecord>(&raw) {
+        Ok(record) => to_c(yunx::account_save_json(record).to_string()),
+        Err(error) => to_c(json!({"ok": false, "error": format!("账号 JSON 格式错误：{error}")}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_account_remove(id: *const c_char) -> *mut c_char {
+    to_c(yunx::account_remove_json(&cstr(id)).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_account_set_primary(id: *const c_char) -> *mut c_char {
+    to_c(yunx::account_set_primary_json(&cstr(id)).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_normalize_name(name: *const c_char) -> *mut c_char {
+    to_c(yunx::naming::normalize_download_name(&cstr(name)))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_sanitize_name(name: *const c_char) -> *mut c_char {
+    to_c(yunx::naming::sanitize_name(&cstr(name)))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_download_headers(
+    platform: *const c_char,
+    credential: *const c_char,
+    download_url: *const c_char,
+    guest_cookie: *const c_char,
+) -> *mut c_char {
+    let platform_text = cstr(platform);
+    let Some(platform) = yunx::detect::CloudPlatform::from_key(&platform_text) else {
+        return to_c(json!({"ok": false, "error": format!("未知平台：{platform_text}")}).to_string());
+    };
+    let headers = yunx::download::download_headers(
+        platform,
+        &cstr(credential),
+        &cstr(download_url),
+        &cstr(guest_cookie),
+    );
+    to_c(json!({"ok": true, "platform": platform.key(), "headers": headers}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_yunx_naming_preview(
+    platform: *const c_char,
+    title: *const c_char,
+    author: *const c_char,
+    author_id: *const c_char,
+) -> *mut c_char {
+    to_c(
+        yunx::naming_preview_json(&cstr(platform), &cstr(title), &cstr(author), &cstr(author_id))
+            .to_string(),
+    )
 }
 
 #[cfg(test)]
