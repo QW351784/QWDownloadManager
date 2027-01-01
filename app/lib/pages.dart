@@ -335,6 +335,97 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<void> _launchExternal(String target) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', target]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [target]);
+      } else {
+        await Process.run('xdg-open', [target]);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _showXdmPreview(TaskItem t) async {
+    final r = QwBridge.instance.xdmPreviewLink(t.id);
+    if (!mounted) return;
+    if (r['ok'] != true) {
+      _toast(r['error']?.toString() ?? '暂时无法预览：任务尚未进入下载阶段');
+      return;
+    }
+    final url = r['url']?.toString() ?? '';
+    final playlist = r['playlist']?.toString() ?? '';
+    if (url.isEmpty) {
+      _toast('预览服务未返回可用地址');
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('XDM 边下边看'),
+        content: SizedBox(
+          width: 520,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(t.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+              const Text('预览地址（仅本机可访问，关闭任务或关闭预览后失效）：'),
+              const SizedBox(height: 6),
+              SelectableText(url, style: const TextStyle(fontSize: 12.5)),
+              if (playlist.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text('播放列表缓存：'),
+                const SizedBox(height: 6),
+                SelectableText(playlist,
+                    style: const TextStyle(fontSize: 12.5)),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: url));
+              if (mounted) _toast('预览地址已复制');
+            },
+            child: const Text('复制地址'),
+          ),
+          if (playlist.isNotEmpty)
+            TextButton(
+              onPressed: () => _launchExternal(playlist),
+              child: const Text('打开播放列表'),
+            ),
+          TextButton(
+            onPressed: () => _launchExternal(url),
+            child: const Text('用系统播放器打开'),
+          ),
+          FilledButton(
+            onPressed: () {
+              QwBridge.instance.xdmPreviewClose(t.id);
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('关闭预览'),
+          ),
+        ],
+      ),
+    );
+    QwBridge.instance.xdmPreviewClose(t.id);
+  }
+
+  Future<void> _editMotrixTaskTrackers(TaskItem t) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _MotrixTaskTrackerDialog(task: t),
+    );
+    _poll();
+  }
+
   void _pauseAll() {
     final running = _tasks.where((t) => t.running).toList();
     for (final t in running) {
@@ -474,6 +565,16 @@ class _HomePageState extends State<HomePage> {
                               : null,
                           onChecksum:
                               t.doneAll ? () => _showChecksumDialog(t) : null,
+                          onPreview: t.engine == 'xdm' &&
+                                  t.statusCode == 1 &&
+                                  !t.doneAll
+                              ? () => _showXdmPreview(t)
+                              : null,
+                          onTracker: t.engine == 'motrix' &&
+                                  t.engineTaskId.isNotEmpty &&
+                                  !t.doneAll
+                              ? () => _editMotrixTaskTrackers(t)
+                              : null,
                         ),
                       );
                     },
@@ -7417,6 +7518,256 @@ class _WindowBar extends StatelessWidget {
   }
 }
 
+class _MotrixTaskTrackerDialog extends StatefulWidget {
+  final TaskItem task;
+  const _MotrixTaskTrackerDialog({required this.task});
+  @override
+  State<_MotrixTaskTrackerDialog> createState() =>
+      _MotrixTaskTrackerDialogState();
+}
+
+class _MotrixTaskTrackerDialogState extends State<_MotrixTaskTrackerDialog> {
+  bool _busy = true;
+  bool _seeded = false;
+  String? _error;
+  Map<String, dynamic> _state = const {};
+  Map<String, dynamic> _plan = const {};
+  final TextEditingController _ctrl = TextEditingController();
+
+  String get _gid => widget.task.engineTaskId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  List<String> _strings(dynamic value) {
+    if (value is! List) return const [];
+    return value.map((e) => e.toString()).toList();
+  }
+
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    setState(() => _busy = true);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final bridge = QwBridge.instance;
+    Map<String, dynamic> state = const {};
+    Map<String, dynamic> plan = const {};
+    String? error;
+    final st = bridge.motrixTaskTrackerStateGet(widget.task.id);
+    if (st['success'] == true && st['state'] is Map) {
+      state = (st['state'] as Map).cast<String, dynamic>();
+    } else if (st['message'] != null) {
+      error = st['message'].toString();
+    }
+    if (_gid.isNotEmpty) {
+      final pl = bridge.motrixTaskTrackerPlan(widget.task.id, _gid);
+      if (pl['success'] == true && pl['plan'] is Map) {
+        plan = (pl['plan'] as Map).cast<String, dynamic>();
+      } else if (pl['message'] != null) {
+        error ??= pl['message'].toString();
+      }
+    } else {
+      error ??= '任务尚未分配 aria2 GID';
+    }
+    if (!mounted) return;
+    setState(() {
+      _state = state;
+      _plan = plan;
+      _error = error;
+      _busy = false;
+      if (!_seeded && state.isNotEmpty) {
+        _ctrl.text = _strings(state['manual']).join('\n');
+        _seeded = true;
+      }
+    });
+  }
+
+  Future<void> _applyPlan() async {
+    final fp = _plan['fingerprint']?.toString() ?? '';
+    if (fp.isEmpty) {
+      _toast('当前没有可应用的计划，请先刷新');
+      return;
+    }
+    setState(() => _busy = true);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final r = QwBridge.instance.motrixTaskTrackerApply(widget.task.id, _gid, fp);
+    _toast(r['success'] == true
+        ? 'Tracker 计划已应用到任务'
+        : (r['message']?.toString() ?? '应用失败'));
+    await _load();
+  }
+
+  Future<void> _saveManual() async {
+    final seen = <String>{};
+    final urls = <String>[];
+    for (final line in _ctrl.text.split('\n')) {
+      final v = line.trim();
+      if (v.isEmpty || !seen.add(v)) continue;
+      urls.add(v);
+    }
+    setState(() => _busy = true);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final r = QwBridge.instance.motrixTaskTrackerEdit(widget.task.id, _gid, urls);
+    _toast(r['success'] == true
+        ? '自定义 Tracker 已保存并写入任务'
+        : (r['message']?.toString() ?? '保存失败'));
+    await _load();
+  }
+
+  Widget _line(String label, dynamic value) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text('$label：$value',
+            style: const TextStyle(fontSize: 12.8, height: 1.35)),
+      );
+
+  Widget _trackerBox(String title, List<String> items) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('$title（${items.length}）',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+          const SizedBox(height: 4),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF4F6FA),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(items.join('\n'),
+                style: const TextStyle(fontSize: 11.5, height: 1.35)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final protected = _plan['protected'] == true;
+    final isPrivate = _state['isPrivate'];
+    final manual = _strings(_state['manual']);
+    final managed = _strings(_state['managed']);
+    final original = _strings(_state['original']);
+    final excluded = _strings(_state['excluded']);
+    final added = _strings(_plan['added']);
+    final removed = _strings(_plan['removed']);
+    final retained = _strings(_plan['retained']);
+    final lastError = _state['lastError'];
+    return AlertDialog(
+      title: const Text('Tracker 任务归属'),
+      content: SizedBox(
+        width: 620,
+        child: _busy
+            ? const SizedBox(
+                height: 160,
+                child: Center(child: CircularProgressIndicator()))
+            : SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.task.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 8),
+                    _line('aria2 GID', _gid.isEmpty ? '未分配' : _gid),
+                    _line(
+                        '种子类型',
+                        isPrivate == true
+                            ? '私有（只保留原始 tracker）'
+                            : (isPrivate == false
+                                ? '公开（可叠加全局公共 tracker）'
+                                : '未知（磁力元数据未就绪时受保护）')),
+                    _line('原始 ${original.length} / 自定义 ${manual.length} / 托管 ${managed.length} / 排除 ${excluded.length}', ''),
+                    if (lastError is Map)
+                      _line(
+                          '上次失败',
+                          '${lastError['phase'] ?? ''} · ${lastError['message'] ?? lastError['code'] ?? ''}'),
+                    if (_error != null) ...[
+                      const SizedBox(height: 6),
+                      Text(_error!,
+                          style: const TextStyle(
+                              color: Color(0xFFC4372D), fontSize: 12.5)),
+                    ],
+                    const SizedBox(height: 10),
+                    const Text('下一步计划（基于当前全局 Tracker 选择重新计算）',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 4),
+                    _line('新增', '${added.length}'),
+                    _line('移除', '${removed.length}'),
+                    _line('保留', '${retained.length}'),
+                    if (protected)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 4),
+                        child: Text('私有种子或元数据未知，受保护，不会写入公共 tracker。',
+                            style: TextStyle(
+                                color: Color(0xFFB26A00), fontSize: 12.5)),
+                      ),
+                    _trackerBox('计划新增', added),
+                    _trackerBox('计划移除', removed),
+                    _trackerBox('计划保留', retained),
+                    _trackerBox('原始 Tracker', original),
+                    const SizedBox(height: 12),
+                    const Text('自定义 Tracker（每行一个，保存后替换“自定义”归属，不覆盖原始 Tracker）',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _ctrl,
+                      minLines: 3,
+                      maxLines: 6,
+                      style: const TextStyle(fontSize: 12.5),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                        hintText:
+                            'udp://tracker.example.com:6969/announce\nhttps://tracker.example.org/announce',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: _busy ? null : _load,
+            child: const Text('重新计算')),
+        OutlinedButton(
+            onPressed: _busy || _gid.isEmpty ? null : _saveManual,
+            child: const Text('保存自定义')),
+        FilledButton(
+            onPressed: _busy || protected || _plan['fingerprint'] == null
+                ? null
+                : _applyPlan,
+            child: const Text('应用计划')),
+        TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭')),
+      ],
+    );
+  }
+}
+
 class _MotrixSection extends StatefulWidget {
   const _MotrixSection();
   @override
@@ -7437,6 +7788,14 @@ class _MotrixSectionState extends State<_MotrixSection> {
   final _seedTime = TextEditingController(text: '60');
   bool _dhtEnabled = true;
   bool _sqlitePersistence = true;
+  final _trackerInterval = TextEditingController(text: '12');
+  final _trackerMaxCount = TextEditingController(text: '50');
+  final _trackerProbeTimeout = TextEditingController(text: '5000');
+  bool _trackerAutoSync = true;
+  bool _trackerSourcesEnabled = true;
+  bool _trackerProbeEnabled = true;
+  bool _trackerBlacklistEnabled = true;
+  String _trackerSummary = '正在读取 Tracker 状态...';
 
   @override
   void initState() {
@@ -7457,6 +7816,9 @@ class _MotrixSectionState extends State<_MotrixSection> {
       _btMaxPeers,
       _seedRatio,
       _seedTime,
+      _trackerInterval,
+      _trackerMaxCount,
+      _trackerProbeTimeout,
     ]) {
       c.dispose();
     }
@@ -7482,7 +7844,86 @@ class _MotrixSectionState extends State<_MotrixSection> {
       _dhtEnabled = s['dhtEnabled'] != false;
       _sqlitePersistence = s['sqlite3Persistence'] != false;
     }
+    _loadTracker();
     _loaded = true;
+  }
+
+  String _formatTrackerTime(dynamic value) {
+    if (value is! num || value <= 0) return '尚未同步';
+    final ms = value > 100000000000 ? value.toInt() : (value * 1000).toInt();
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+
+  void _loadTracker() {
+    final r = QwBridge.instance.motrixTrackerSettingsGet();
+    if (r['success'] == true && r['settings'] is Map) {
+      final t = Map<String, dynamic>.from(r['settings'] as Map);
+      _trackerAutoSync = t['autoSync'] != false;
+      _trackerSourcesEnabled = t['sourcesEnabled'] != false;
+      _trackerProbeEnabled = t['probeEnabled'] != false;
+      _trackerBlacklistEnabled = t['blacklistEnabled'] != false;
+      _trackerInterval.text = (t['syncIntervalHours'] ?? 12).toString();
+      _trackerMaxCount.text = (t['maxTrackerCount'] ?? 50).toString();
+      _trackerProbeTimeout.text = (t['probeTimeoutMs'] ?? 5000).toString();
+    }
+    final st = QwBridge.instance.motrixTrackerStateGet();
+    if (st['success'] == true) {
+      final state = st['state'] is Map
+          ? Map<String, dynamic>.from(st['state'] as Map)
+          : const <String, dynamic>{};
+      final effective = (state['effective'] as List?)?.length ?? 0;
+      final blacklist = (state['blacklist'] as List?)?.length ?? 0;
+      final status = st['syncStatus']?.toString() ?? 'idle';
+      final engineReady = st['engineReady'] == true;
+      final lastError = st['lastError'];
+      _trackerSummary =
+          '有效 ${effective} 个 · 黑名单 ${blacklist} 个 · 状态 $status · 引擎${engineReady ? '已连接' : '未连接'} · 最近同步 ${_formatTrackerTime(state['lastSyncAt'])}'
+          '${lastError != null && lastError.toString().isNotEmpty ? ' · 上次错误：$lastError' : ''}';
+    } else {
+      _trackerSummary = st['message']?.toString() ?? 'Tracker 状态读取失败';
+    }
+  }
+
+  Map<String, dynamic> _trackerPayload() {
+    final interval = _intOf(_trackerInterval);
+    final maxCount = _intOf(_trackerMaxCount);
+    final timeout = _intOf(_trackerProbeTimeout);
+    if (interval == null || maxCount == null || timeout == null) {
+      return {'success': false, 'message': 'Tracker 设置中存在无效数字'};
+    }
+    return {
+      'success': true,
+      'payload': {
+        'autoSync': _trackerAutoSync,
+        'syncIntervalHours': interval,
+        'sourcesEnabled': _trackerSourcesEnabled,
+        'probeEnabled': _trackerProbeEnabled,
+        'probeTimeoutMs': timeout,
+        'maxTrackerCount': maxCount,
+        'blacklistEnabled': _trackerBlacklistEnabled,
+      },
+    };
+  }
+
+  void _refreshTrackerState() {
+    setState(_loadTracker);
+  }
+
+  void _trackerSyncNow() {
+    final r = QwBridge.instance.motrixTrackerSyncNow();
+    _toast(r['success'] == true
+        ? 'Tracker 同步已排队，稍后刷新查看结果'
+        : (r['message']?.toString() ?? '同步启动失败'));
+    setState(_loadTracker);
+  }
+
+  void _trackerRecover() {
+    final r = QwBridge.instance.motrixTrackerRecover();
+    _toast(r['success'] == true
+        ? '已触发任务 Tracker 归属恢复'
+        : (r['message']?.toString() ?? '恢复失败'));
   }
 
   int? _intOf(TextEditingController c) => int.tryParse(c.text.trim());
@@ -7511,6 +7952,11 @@ class _MotrixSectionState extends State<_MotrixSection> {
       _toast('Motrix 设置中存在无效数字');
       return;
     }
+    final trackerCheck = _trackerPayload();
+    if (trackerCheck['success'] != true) {
+      _toast(trackerCheck['message']?.toString() ?? 'Tracker 设置中存在无效数字');
+      return;
+    }
     final r = QwBridge.instance.motrixSettingsSet({
       'rpcPort': rpcPort,
       'rpcSecret': secret,
@@ -7529,8 +7975,15 @@ class _MotrixSectionState extends State<_MotrixSection> {
       _toast(r['message']?.toString() ?? '保存 Motrix 设置失败');
       return;
     }
+    final tr = QwBridge.instance
+        .motrixTrackerSettingsSet(Map<String, dynamic>.from(trackerCheck['payload'] as Map));
+    if (tr['success'] != true) {
+      setState(_load);
+      _toast(tr['message']?.toString() ?? 'Motrix 设置已保存，但 Tracker 设置保存失败');
+      return;
+    }
     setState(_load);
-    _toast('Motrix 设置已保存');
+    _toast('Motrix 设置与 Tracker 订阅设置已保存');
   }
 
   void _toast(String message) {
@@ -7618,12 +8071,73 @@ class _MotrixSectionState extends State<_MotrixSection> {
           value: _sqlitePersistence,
           onChanged: (v) => setState(() => _sqlitePersistence = v),
         ),
+        const Divider(height: 22),
+        const Text('Tracker 订阅与探活（Motrix 2.7.3）',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('自动同步公共 Tracker', style: TextStyle(fontSize: 12)),
+          value: _trackerAutoSync,
+          onChanged: (v) => setState(() => _trackerAutoSync = v),
+        ),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('启用在线 Tracker 订阅源', style: TextStyle(fontSize: 12)),
+          value: _trackerSourcesEnabled,
+          onChanged: (v) => setState(() => _trackerSourcesEnabled = v),
+        ),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('同步前探活并筛选健康 Tracker', style: TextStyle(fontSize: 12)),
+          value: _trackerProbeEnabled,
+          onChanged: (v) => setState(() => _trackerProbeEnabled = v),
+        ),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('启用 Tracker 黑名单', style: TextStyle(fontSize: 12)),
+          value: _trackerBlacklistEnabled,
+          onChanged: (v) => setState(() => _trackerBlacklistEnabled = v),
+        ),
+        const SizedBox(height: 6),
+        Row(children: [
+          _numField('同步间隔（小时）', _trackerInterval),
+          const SizedBox(width: 6),
+          _numField('保留 Tracker 数', _trackerMaxCount),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          _numField('探活超时（毫秒）', _trackerProbeTimeout),
+        ]),
+        const SizedBox(height: 8),
+        Wrap(spacing: 6, runSpacing: 4, children: [
+          OutlinedButton(
+            onPressed: _trackerSyncNow,
+            child: const Text('立即同步', style: TextStyle(fontSize: 11.5)),
+          ),
+          OutlinedButton(
+            onPressed: _trackerRecover,
+            child: const Text('恢复任务归属', style: TextStyle(fontSize: 11.5)),
+          ),
+          OutlinedButton(
+            onPressed: _refreshTrackerState,
+            child: const Text('刷新状态', style: TextStyle(fontSize: 11.5)),
+          ),
+        ]),
+        const SizedBox(height: 6),
+        Text(_trackerSummary,
+            style: TextStyle(
+                fontSize: 11,
+                color: dark ? Colors.white70 : Colors.black54)),
         Align(
           alignment: Alignment.centerRight,
           child: TextButton(onPressed: _save, child: const Text('保存 Motrix 设置')),
         ),
         Text(
-          'Motrix 核心引擎逐行移植中：aria2 RPC/配置/进程/恢复层已落 Rust，设置写入 motrix_settings.json。',
+          'Motrix 核心引擎逐行移植中：aria2 RPC/配置/进程/恢复层与 Tracker 宿主/任务归属已落 Rust，设置写入 motrix_settings.json 与 motrix_tracker_settings.json。',
           style: TextStyle(
               fontSize: 10.5, color: dark ? Colors.white54 : Colors.black45),
         ),

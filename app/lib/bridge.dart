@@ -35,6 +35,10 @@ typedef _IdPtrC = Pointer<Utf8> Function(Int64);
 typedef _IdPtrD = Pointer<Utf8> Function(int);
 typedef _IdStrC = Pointer<Utf8> Function(Int64, Pointer<Utf8>);
 typedef _IdStrD = Pointer<Utf8> Function(int, Pointer<Utf8>);
+typedef _IdStr2C = Pointer<Utf8> Function(Int64, Pointer<Utf8>, Pointer<Utf8>);
+typedef _IdStr2D = Pointer<Utf8> Function(int, Pointer<Utf8>, Pointer<Utf8>);
+typedef _Int0C = Int32 Function();
+typedef _Int0D = int Function();
 typedef _M3u8AddC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>);
 typedef _M3u8AddD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>);
 typedef _M3u8AddQueuedC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Int64);
@@ -62,6 +66,7 @@ class TaskItem {
   final int conns;
   final String kind;
   final String engine;
+  final String engineTaskId;
   final int total;
   final int done;
   final int speed;
@@ -74,7 +79,8 @@ class TaskItem {
 
   const TaskItem({
     required this.id, required this.url, required this.dir, required this.name,
-    required this.conns, required this.kind, required this.engine, required this.total, required this.done,
+    required this.conns, required this.kind, required this.engine, this.engineTaskId = '',
+    required this.total, required this.done,
     required this.speed, required this.eta, required this.status,
     required this.statusCode, required this.error, required this.hasOptions,
     required this.segments,
@@ -93,6 +99,7 @@ class TaskItem {
         conns: (j['conns'] as num?)?.toInt() ?? 8,
         kind: j['kind'] as String? ?? 'http',
         engine: j['engine'] as String? ?? 'builtin',
+        engineTaskId: j['engineTaskId'] as String? ?? '',
         total: (j['total'] as num?)?.toInt() ?? 0,
         done: (j['done'] as num?)?.toInt() ?? 0,
         speed: (j['speed'] as num?)?.toInt() ?? 0,
@@ -269,6 +276,18 @@ class QwBridge {
   _Str1D? _jdFfmpegSetupSet;
   _StrD? _motrixSettingsGet;
   _Str1D? _motrixSettingsSet;
+  _StrD? _motrixTrackerSettingsGet;
+  _Str1D? _motrixTrackerSettingsSet;
+  _StrD? _motrixTrackerStateGet;
+  _StrD? _motrixTrackerSyncNow;
+  _StrD? _motrixTrackerRecover;
+  _IdPtrD? _motrixTaskTrackerStateGet;
+  _IdStrD? _motrixTaskTrackerPlan;
+  _IdStr2D? _motrixTaskTrackerApply;
+  _IdStr2D? _motrixTaskTrackerEdit;
+  _IdPtrD? _xdmPreviewLink;
+  _IdD? _xdmPreviewClose;
+  _Int0D? _xdmPreviewServerPort;
   _StrD? _ffmpegInstall;
   _StrD? _ffmpegInstallStatus;
   _Str3D? _m3u8InspectStart;
@@ -374,6 +393,18 @@ class QwBridge {
     _jdFfmpegSetupSet = lib.lookupFunction<_Str1C, _Str1D>('qw_jdownloader_ffmpeg_setup_set');
     _motrixSettingsGet = lib.lookupFunction<_StrC, _StrD>('qw_motrix_settings_get');
     _motrixSettingsSet = lib.lookupFunction<_Str1C, _Str1D>('qw_motrix_settings_set');
+    _motrixTrackerSettingsGet = lib.lookupFunction<_StrC, _StrD>('qw_motrix_tracker_settings_get');
+    _motrixTrackerSettingsSet = lib.lookupFunction<_Str1C, _Str1D>('qw_motrix_tracker_settings_set');
+    _motrixTrackerStateGet = lib.lookupFunction<_StrC, _StrD>('qw_motrix_tracker_state_get');
+    _motrixTrackerSyncNow = lib.lookupFunction<_StrC, _StrD>('qw_motrix_tracker_sync_now');
+    _motrixTrackerRecover = lib.lookupFunction<_StrC, _StrD>('qw_motrix_tracker_recover');
+    _motrixTaskTrackerStateGet = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_motrix_task_tracker_state_get');
+    _motrixTaskTrackerPlan = lib.lookupFunction<_IdStrC, _IdStrD>('qw_motrix_task_tracker_plan');
+    _motrixTaskTrackerApply = lib.lookupFunction<_IdStr2C, _IdStr2D>('qw_motrix_task_tracker_apply');
+    _motrixTaskTrackerEdit = lib.lookupFunction<_IdStr2C, _IdStr2D>('qw_motrix_task_tracker_edit');
+    _xdmPreviewLink = lib.lookupFunction<_IdPtrC, _IdPtrD>('qw_xdm_preview_link');
+    _xdmPreviewClose = lib.lookupFunction<_IdC, _IdD>('qw_xdm_preview_close');
+    _xdmPreviewServerPort = lib.lookupFunction<_Int0C, _Int0D>('qw_xdm_preview_server_port');
     _ffmpegInstall = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install');
     _ffmpegInstallStatus = lib.lookupFunction<_StrC, _StrD>('qw_ghost_ffmpeg_install_status');
     _m3u8InspectStart = lib.lookupFunction<_Str3C, _Str3D>('qw_ghost_m3u8_inspect_start');
@@ -843,6 +874,87 @@ class QwBridge {
       malloc.free(a);
     }
   }
+
+  Map<String, dynamic> motrixTrackerSettingsGet() =>
+      open() && _motrixTrackerSettingsGet != null
+          ? _json(_motrixTrackerSettingsGet!())
+          : {'success': false};
+
+  Map<String, dynamic> motrixTrackerSettingsSet(Map<String, dynamic> config) {
+    if (!open() || _motrixTrackerSettingsSet == null) return {'success': false};
+    final a = jsonEncode(config).toNativeUtf8();
+    try {
+      return _json(_motrixTrackerSettingsSet!(a));
+    } finally {
+      malloc.free(a);
+    }
+  }
+
+  Map<String, dynamic> motrixTrackerStateGet() =>
+      open() && _motrixTrackerStateGet != null
+          ? _json(_motrixTrackerStateGet!())
+          : {'success': false};
+
+  Map<String, dynamic> motrixTrackerSyncNow() =>
+      open() && _motrixTrackerSyncNow != null
+          ? _json(_motrixTrackerSyncNow!())
+          : {'success': false};
+
+  Map<String, dynamic> motrixTrackerRecover() =>
+      open() && _motrixTrackerRecover != null
+          ? _json(_motrixTrackerRecover!())
+          : {'success': false};
+
+  Map<String, dynamic> motrixTaskTrackerStateGet(int id) =>
+      open() && _motrixTaskTrackerStateGet != null
+          ? _json(_motrixTaskTrackerStateGet!(id))
+          : {'success': false};
+
+  Map<String, dynamic> motrixTaskTrackerPlan(int id, String gid) {
+    if (!open() || _motrixTaskTrackerPlan == null) return {'success': false};
+    final g = gid.toNativeUtf8();
+    try {
+      return _json(_motrixTaskTrackerPlan!(id, g));
+    } finally {
+      malloc.free(g);
+    }
+  }
+
+  Map<String, dynamic> motrixTaskTrackerApply(int id, String gid, String fingerprint) {
+    if (!open() || _motrixTaskTrackerApply == null) return {'success': false};
+    final g = gid.toNativeUtf8();
+    final f = fingerprint.toNativeUtf8();
+    try {
+      return _json(_motrixTaskTrackerApply!(id, g, f));
+    } finally {
+      malloc.free(g);
+      malloc.free(f);
+    }
+  }
+
+  Map<String, dynamic> motrixTaskTrackerEdit(int id, String gid, List<String> urls) {
+    if (!open() || _motrixTaskTrackerEdit == null) return {'success': false};
+    final g = gid.toNativeUtf8();
+    final u = jsonEncode(urls).toNativeUtf8();
+    try {
+      return _json(_motrixTaskTrackerEdit!(id, g, u));
+    } finally {
+      malloc.free(g);
+      malloc.free(u);
+    }
+  }
+
+  Map<String, dynamic> xdmPreviewLink(int id) =>
+      open() && _xdmPreviewLink != null
+          ? _json(_xdmPreviewLink!(id))
+          : {'ok': false, 'error': '未初始化'};
+
+  void xdmPreviewClose(int id) {
+    if (open() && _xdmPreviewClose != null) _xdmPreviewClose!(id);
+  }
+
+  int xdmPreviewServerPort() =>
+      open() && _xdmPreviewServerPort != null ? _xdmPreviewServerPort!() : -1;
 
   Map<String, dynamic> ffmpegInstall() =>
       open() && _ffmpegInstall != null ? _json(_ffmpegInstall!()) : {'success': false};

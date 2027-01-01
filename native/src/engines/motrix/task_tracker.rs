@@ -244,14 +244,14 @@ pub enum TrackerTaskStatus {
 }
 
 impl TrackerTaskStatus {
-    fn active(self) -> bool {
+    pub fn active(self) -> bool {
         matches!(
             self,
             Self::Downloading | Self::Seeding | Self::FetchingMetadata
         )
     }
 
-    fn terminal(self) -> bool {
+    pub fn terminal(self) -> bool {
         matches!(
             self,
             Self::Completed

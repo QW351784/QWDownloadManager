@@ -29,6 +29,8 @@ pub mod task_cookies;
 pub mod task_file_metadata;
 pub mod task_status_fields;
 pub mod task_tracker;
+pub mod task_tracker_service;
+pub mod tracker_host;
 pub mod tracker_manager;
 pub mod tracker_prober;
 pub mod tracker_selector;

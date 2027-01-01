@@ -495,6 +495,53 @@ impl TrackerManager {
         self.reselect();
         self.state()
     }
+
+    /// 对应上游 `applySyncScheduleChange` / `sourceDueAt` 的截止时间计算：
+    /// 返回最早到期源的毫秒时间戳；全部源关闭时返回 `None`。
+    pub fn next_sync_due_at(&self, now: f64) -> Option<f64> {
+        let settings = self.settings();
+        let state = self.state();
+        let startup = self.startup_check.load(Ordering::SeqCst);
+        let mut due: Vec<f64> = Vec::new();
+        for (kind, enabled, sources) in [
+            ("tracker", settings.sources_enabled, &settings.sources),
+            ("blacklist", settings.blacklist_enabled, &settings.blacklist_sources),
+        ] {
+            if !enabled {
+                continue;
+            }
+            for source in sources.iter().filter(|source| source.enabled) {
+                let snapshot = state.snapshots.get(&source_key(kind, &source.id));
+                let at = Self::source_due_at(
+                    &state,
+                    &settings,
+                    self.periodic_jitter_ms,
+                    kind,
+                    &source.id,
+                    &source.url,
+                    now,
+                );
+                if startup
+                    && !snapshot.map(|snapshot| snapshot.error.is_some()).unwrap_or(false)
+                    && now - snapshot.and_then(|snapshot| snapshot.last_success_at).unwrap_or(0.0)
+                        >= 30.0 * 60_000.0
+                {
+                    due.push(now);
+                } else {
+                    due.push(at);
+                }
+            }
+        }
+        if due.is_empty() {
+            return None;
+        }
+        Some(due.into_iter().fold(f64::INFINITY, f64::min))
+    }
+
+    /// 供宿主在引擎重启或网络恢复后触发一次高优先级到期检查。
+    pub fn mark_startup_check(&self) {
+        self.startup_check.store(true, Ordering::SeqCst);
+    }
 }
 
 fn reselect_state(

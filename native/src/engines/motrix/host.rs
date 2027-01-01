@@ -88,6 +88,7 @@ pub fn motrix_engine_pid() -> Option<u32> {
 /// 停止由宿主托管的 aria2 进程（测试与退出清理使用）。
 /// 先通过 `aria2.shutdown` RPC 请求引擎优雅退出，等待失败再走进程信号与强杀。
 pub fn stop_motrix_engine() {
+    crate::engines::motrix::tracker_host::notify_engine_disconnected();
     if let Some(manager) = PROCESS_MANAGER.get() {
         let settings = load_motrix_settings();
         let port = settings.rpc_port;

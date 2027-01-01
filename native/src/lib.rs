@@ -63,6 +63,8 @@ pub struct Task {
     pub pause: AtomicBool,
     pub created: i64,
     pub handle: Mutex<Option<JoinHandle<()>>>,
+    /// 上游 `DownloadTask.engineTaskId`：Motrix/aria2 GID（创建后填充，供 task tracker 关联）。
+    pub engine_task_id: Mutex<Option<String>>,
 }
 
 impl Task {
@@ -287,8 +289,59 @@ impl Engine {
             checksum_token: AtomicU64::new(1),
         });
         eng.load_all();
+        eng.restore_motrix_task_gids();
         eng.spawn_queue_ticker();
         Ok(eng)
+    }
+
+    /// 从 `task_tracker_state(motrix_id, state)` 恢复 Motrix 任务的 aria2 GID，
+    /// 使重启后运行中的任务仍能执行 task tracker 计划/编辑/恢复。
+    fn restore_motrix_task_gids(self: &Arc<Self>) {
+        let pairs: Vec<(String, String)> = match self.db.lock() {
+            Ok(db) => {
+                let _ = db.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS task_tracker_state (
+                        motrix_id TEXT PRIMARY KEY,
+                        state TEXT NOT NULL
+                    );",
+                );
+                let Ok(mut stmt) = db.prepare("SELECT motrix_id, state FROM task_tracker_state") else {
+                    return;
+                };
+                let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                }) else {
+                    return;
+                };
+                rows.filter_map(Result::ok).collect()
+            }
+            Err(_) => return,
+        };
+        let Ok(tasks) = self.tasks.lock() else {
+            return;
+        };
+        for (id, raw) in pairs {
+            let Ok(state) = serde_json::from_str::<engines::motrix::task_tracker::TaskTrackerState>(&raw) else {
+                continue;
+            };
+            if state.engine_gid.is_empty() {
+                continue;
+            }
+            let Ok(task_id) = id.parse::<i64>() else {
+                continue;
+            };
+            let Some(task) = tasks.get(&task_id) else {
+                continue;
+            };
+            if task.engine != "motrix" {
+                continue;
+            }
+            if let Ok(mut slot) = task.engine_task_id.lock() {
+                if slot.is_none() {
+                    *slot = Some(state.engine_gid);
+                }
+            }
+        }
     }
 
     fn load_all(self: &Arc<Self>) {
@@ -375,6 +428,7 @@ impl Engine {
                 pause: AtomicBool::new(false),
                 created,
                 handle: Mutex::new(None),
+                engine_task_id: Mutex::new(None),
             });
             self.tasks.lock().unwrap().insert(id, t);
         }
@@ -614,6 +668,7 @@ impl Engine {
             pause: AtomicBool::new(false),
             created,
             handle: Mutex::new(None),
+            engine_task_id: Mutex::new(None),
         });
         self.tasks.lock().unwrap().insert(id, t);
         id
@@ -689,6 +744,9 @@ impl Engine {
                 checksums.clear();
             }
         }
+        if t.engine == "motrix" {
+            engines::motrix::task_tracker_service::note_task_control(self, id, false);
+        }
         t.stop.store(false, Ordering::Relaxed);
         t.pause.store(false, Ordering::Relaxed);
         t.status.store(1, Ordering::Relaxed);
@@ -715,6 +773,9 @@ impl Engine {
         if let Some(t) = task {
             if t.status.load(Ordering::Relaxed) == 1 {
                 t.pause.store(true, Ordering::Relaxed);
+                if t.engine == "motrix" {
+                    engines::motrix::task_tracker_service::note_task_control(self, id, true);
+                }
             }
         }
     }
@@ -884,6 +945,7 @@ impl Engine {
             pause: AtomicBool::new(false),
             created: task.created,
             handle: Mutex::new(None),
+            engine_task_id: Mutex::new(None),
         });
         tasks.insert(id, new_task.clone());
         drop(tasks);
@@ -1518,6 +1580,7 @@ pub fn task_json(t: &Task) -> Value {
         "created": t.created, "category": t.category,
         "checksums": t.checksums.lock().map(|value| value.clone()).unwrap_or_default(),
         "hasOptions": has_options, "segments": seg_json,
+        "engineTaskId": t.engine_task_id.lock().ok().and_then(|g| g.clone()).unwrap_or_default(),
     })
 }
 
@@ -3348,14 +3411,160 @@ fn monitor_xdm_stream_task(
     eng.save(&t);
 }
 
-/// XDM 执行层接入：上游 `HttpDownloaderTask` 的分片拆分、尾块抢占、暂停恢复与发布。
+fn motrix_manual_trackers(t: &Task) -> Vec<String> {
+    let raw = t
+        .options
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for object in [Some(&value), value.get("motrix")].into_iter().flatten() {
+        for key in ["btTrackers", "manualTrackers", "trackers"] {
+            if let Some(items) = object.get(key).and_then(Value::as_array) {
+                for item in items.iter().filter_map(Value::as_str) {
+                    let item = item.trim().to_string();
+                    if !item.is_empty() && !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn motrix_task_option(t: &Task, keys: &[&str]) -> Option<String> {
+    let raw = t.options.lock().ok()?.clone();
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    for key in keys {
+        if let Some(text) = value.get(*key).and_then(Value::as_str) {
+            if !text.trim().is_empty() {
+                return Some(text.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn set_motrix_task_options(t: &Task, updates: &[(&str, Value)]) {
+    let raw = t.options.lock().map(|value| value.clone()).unwrap_or_default();
+    let mut value = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+    if !value.is_object() {
+        value = json!({});
+    }
+    if let Some(object) = value.as_object_mut() {
+        for (key, item) in updates {
+            object.insert((*key).to_string(), item.clone());
+        }
+    }
+    if let Ok(text) = serde_json::to_string(&value) {
+        if let Ok(mut slot) = t.options.lock() {
+            *slot = text;
+        }
+    }
+}
+
+fn motrix_reserve_gid() -> String {
+    for _ in 0..8 {
+        let mut bytes = [0u8; 8];
+        if getrandom::getrandom(&mut bytes).is_ok() {
+            let gid: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            if gid.chars().any(|c| c != '0') {
+                return gid;
+            }
+        }
+    }
+    format!("{:016x}", now_ms() as u64)
+}
+
+fn motrix_torrent_source(t: &Task) -> bool {
+    if motrix_task_option(t, &["motrixTorrentMetaPath", "torrentMetaPath"]).is_some() {
+        return true;
+    }
+    let lower = t.url.trim().to_ascii_lowercase();
+    if lower.starts_with("magnet:") {
+        return false;
+    }
+    let path = lower.split(['?', '#']).next().unwrap_or(&lower);
+    path.ends_with(".torrent")
+}
+
+/// 读取/下载 `.torrent` 元数据并落盘到任务目录 `.motrix/<task>.torrent`。
+async fn load_motrix_torrent_metadata(
+    t: &Task,
+    settings: &engines::motrix::config_builder::EngineSettings,
+    headers: &[(String, String)],
+) -> Result<Vec<u8>, String> {
+    if let Some(path) = motrix_task_option(t, &["motrixTorrentMetaPath", "torrentMetaPath"]) {
+        if std::path::Path::new(&path).is_file() {
+            return std::fs::read(&path).map_err(|error| error.to_string());
+        }
+    }
+    let url = t.url.trim();
+    let lower = url.to_ascii_lowercase();
+    let bytes = if lower.starts_with("file://") {
+        let parsed = url::Url::parse(url).map_err(|error| error.to_string())?;
+        let path = parsed.to_file_path().map_err(|_| "无效的 file:// 种子路径".to_string())?;
+        std::fs::read(path).map_err(|error| error.to_string())?
+    } else if !lower.contains("://") {
+        std::fs::read(url).map_err(|error| error.to_string())?
+    } else if lower.starts_with("http://") || lower.starts_with("https://") {
+        let client = reqwest::Client::builder()
+            .user_agent(&settings.user_agent)
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .build()
+            .map_err(|error| error.to_string())?;
+        let mut request = client.get(url);
+        for (name, value) in headers {
+            let Ok(header_name) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) else {
+                continue;
+            };
+            let Ok(header_value) = reqwest::header::HeaderValue::from_str(value) else {
+                continue;
+            };
+            request = request.header(header_name, header_value);
+        }
+        let response = request.send().await.map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("下载种子文件失败：HTTP {}", response.status()));
+        }
+        if response.content_length().unwrap_or(0) > 64 * 1024 * 1024 {
+            return Err("种子文件过大（超过 64 MiB）".into());
+        }
+        let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err("种子文件过大（超过 64 MiB）".into());
+        }
+        bytes.to_vec()
+    } else {
+        return Err(format!("不支持的种子地址：{url}"));
+    };
+    let meta_dir = PathBuf::from(&t.dir).join(".motrix");
+    std::fs::create_dir_all(&meta_dir).map_err(|error| error.to_string())?;
+    let path = meta_dir.join(format!("{}.torrent", t.id));
+    std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+    set_motrix_task_options(
+        t,
+        &[(
+            "motrixTorrentMetaPath",
+            json!(path.to_string_lossy().to_string()),
+        )],
+    );
+    Ok(bytes)
+}
+
 /// 把 QW 任务交给 Motrix 适配层：连接本地 aria2 JSON-RPC，
-/// 通过 `Aria2Adapter::create_download` 创建任务并轮询状态。
+/// 通过 `Aria2Adapter::create_download` / `add_torrent` 创建任务并轮询状态。
 fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::motrix::aria2_adapter::{
-        connect_motrix_adapter, CreateDownloadParams, ResumePolicy,
+        connect_motrix_adapter, AddTorrentParams, CreateDownloadParams, ResumePolicy,
     };
     use engines::motrix::settings_store::load_motrix_settings;
+    use engines::motrix::task_tracker_service::TaskTrackerService;
     use engines::motrix::types::TaskStatus;
 
     let _ = std::thread::Builder::new()
@@ -3408,6 +3617,14 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                         return;
                     }
                 };
+                adapter.set_seeding_defaults(
+                    Some(settings.seed_time as i64 * 60),
+                    Some(settings.seed_ratio),
+                );
+                // 引擎恢复：让 tracker 宿主推送缓存全局项并恢复任务归属。
+                engines::motrix::tracker_host::ensure_started(eng.clone());
+                engines::motrix::tracker_host::notify_engine_ready(eng.clone());
+
                 let request_options = task_request_options(&t);
                 let mut headers: Vec<(String, String)> = request_options
                     .headers
@@ -3424,57 +3641,167 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                 if let Some(password) = request_options.password {
                     extra.insert("http-passwd".into(), serde_json::json!(password));
                 }
-                let filename = if t.name.trim().is_empty() {
-                    None
+                let lower_url = t.url.trim().to_ascii_lowercase();
+                let is_magnet = lower_url.starts_with("magnet:");
+                let is_torrent = motrix_torrent_source(&t);
+                let is_bt = is_magnet || is_torrent;
+                let manual_trackers = if is_bt {
+                    motrix_manual_trackers(&t)
                 } else {
-                    Some(t.name.clone())
+                    Vec::new()
                 };
-                let retain_request_context = adapter
-                    .supports_direct_task_retry()
-                    .await
-                    .unwrap_or(false);
-                let params = CreateDownloadParams {
-                    retain_request_context,
-                    legacy_checkpoint_activation: None,
-                    uris: vec![t.url.clone()],
-                    save_dir: t.dir.clone(),
-                    gid: None,
-                    filename,
-                    headers,
-                    cookies: None,
-                    user_agent: Some(settings.user_agent.clone()),
-                    direct_resource_metadata_profile: None,
-                    connections: Some(t.conns.max(1) as u32),
-                    proxy: None,
-                    no_proxy: None,
-                    extra_engine_options: extra,
-                    priority: None,
-                    category: Some(t.category.clone()).filter(|c| !c.is_empty()),
-                    dl_limit: None,
-                    ul_limit: None,
-                    pause: false,
-                    resume_policy: ResumePolicy::None,
-                    performance_profile: Some(settings.performance_profile.clone()),
-                    total_size_bytes: if t.total.load(Ordering::Relaxed) > 0 {
-                        Some(t.total.load(Ordering::Relaxed))
+                if !manual_trackers.is_empty() {
+                    extra.insert(
+                        "bt-tracker".into(),
+                        serde_json::json!(manual_trackers.join(",")),
+                    );
+                }
+                let mut tracker_service: Option<Arc<TaskTrackerService>> = None;
+                let gid = if is_torrent {
+                    let metadata = match load_motrix_torrent_metadata(&t, &settings, &headers).await {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            *t.error.lock().unwrap() = format!("Motrix 种子获取失败：{error}");
+                            t.status.store(4, Ordering::Relaxed);
+                            eng.save(&t);
+                            return;
+                        }
+                    };
+                    let parsed = match engines::gopeed::bt::parse_torrent(&metadata) {
+                        Ok(meta) => meta,
+                        Err(error) => {
+                            *t.error.lock().unwrap() = format!("Motrix 种子解析失败：{error}");
+                            t.status.store(4, Ordering::Relaxed);
+                            eng.save(&t);
+                            return;
+                        }
+                    };
+                    if !parsed.name.trim().is_empty() {
+                        t.set_output_name(parsed.name.clone());
+                    }
+                    t.total.store(parsed.total_length, Ordering::Relaxed);
+                    let reserved = motrix_reserve_gid();
+                    if let Ok(mut slot) = t.engine_task_id.lock() {
+                        *slot = Some(reserved.clone());
+                    }
+                    let service = Arc::new(TaskTrackerService::with_host_selection(
+                        eng.clone(),
+                        adapter.clone(),
+                    ));
+                    let policy_service = service.clone();
+                    adapter.configure_bt_tracker_policy(Arc::new(move |input| {
+                        policy_service.prepare_creation_sync(input)
+                    }));
+                    tracker_service = Some(service.clone());
+                    let params = AddTorrentParams {
+                        legacy_checkpoint_activation: None,
+                        durable_metadata: None,
+                        metadata,
+                        save_dir: t.dir.clone(),
+                        gid: Some(reserved.clone()),
+                        selected_files: Vec::new(),
+                        output_file_paths: Vec::new(),
+                        output_root: None,
+                        seed_time: Some(settings.seed_time as i64 * 60),
+                        seed_ratio: Some(settings.seed_ratio),
+                        bt_seed_unverified: false,
+                        pause: false,
+                        check_integrity: false,
+                        preserve_existing_files: false,
+                        is_private: parsed.private,
+                        prioritize_preview_pieces: false,
+                        dl_limit: None,
+                        ul_limit: None,
+                        extra_engine_options: extra,
+                    };
+                    match adapter.add_torrent(params).await {
+                        Ok(gid) => gid,
+                        Err(e) => {
+                            *t.error.lock().unwrap() = format!("Motrix addTorrent failed: {e}");
+                            t.status.store(4, Ordering::Relaxed);
+                            eng.save(&t);
+                            return;
+                        }
+                    }
+                } else {
+                    let reserved_gid = if is_magnet {
+                        let reserved = motrix_reserve_gid();
+                        if let Ok(mut slot) = t.engine_task_id.lock() {
+                            *slot = Some(reserved.clone());
+                        }
+                        let service = Arc::new(TaskTrackerService::with_host_selection(
+                            eng.clone(),
+                            adapter.clone(),
+                        ));
+                        let policy_service = service.clone();
+                        adapter.configure_bt_tracker_policy(Arc::new(move |input| {
+                            policy_service.prepare_creation_sync(input)
+                        }));
+                        tracker_service = Some(service);
+                        Some(reserved)
                     } else {
                         None
-                    },
-                    protocol: None,
-                    is_multi_file: None,
-                    file_allocation: Some(settings.file_allocation.clone()),
-                    split: Some(settings.split),
-                    min_split_size: Some(settings.min_split_size),
-                };
-                let gid = match adapter.create_download(params).await {
-                    Ok(gid) => gid,
-                    Err(e) => {
-                        *t.error.lock().unwrap() = format!("Motrix addUri failed: {e}");
-                        t.status.store(4, Ordering::Relaxed);
-                        eng.save(&t);
-                        return;
+                    };
+                    let filename = if t.name.trim().is_empty() {
+                        None
+                    } else {
+                        Some(t.name.clone())
+                    };
+                    let retain_request_context = adapter
+                        .supports_direct_task_retry()
+                        .await
+                        .unwrap_or(false);
+                    let params = CreateDownloadParams {
+                        retain_request_context,
+                        legacy_checkpoint_activation: None,
+                        uris: vec![t.url.clone()],
+                        save_dir: t.dir.clone(),
+                        gid: reserved_gid,
+                        filename,
+                        headers,
+                        cookies: None,
+                        user_agent: Some(settings.user_agent.clone()),
+                        direct_resource_metadata_profile: None,
+                        connections: Some(t.conns.max(1) as u32),
+                        proxy: None,
+                        no_proxy: None,
+                        extra_engine_options: extra,
+                        priority: None,
+                        category: Some(t.category.clone()).filter(|c| !c.is_empty()),
+                        dl_limit: None,
+                        ul_limit: None,
+                        pause: false,
+                        resume_policy: ResumePolicy::None,
+                        performance_profile: Some(settings.performance_profile.clone()),
+                        total_size_bytes: if t.total.load(Ordering::Relaxed) > 0 {
+                            Some(t.total.load(Ordering::Relaxed))
+                        } else {
+                            None
+                        },
+                        protocol: None,
+                        is_multi_file: None,
+                        file_allocation: Some(settings.file_allocation.clone()),
+                        split: Some(settings.split),
+                        min_split_size: Some(settings.min_split_size),
+                    };
+                    match adapter.create_download(params).await {
+                        Ok(gid) => gid,
+                        Err(e) => {
+                            *t.error.lock().unwrap() = format!("Motrix addUri failed: {e}");
+                            t.status.store(4, Ordering::Relaxed);
+                            eng.save(&t);
+                            return;
+                        }
                     }
                 };
+                if let Ok(mut slot) = t.engine_task_id.lock() {
+                    *slot = Some(gid.clone());
+                }
+                if let Some(service) = tracker_service.as_ref() {
+                    let _ = service.recover_task(&t.id.to_string()).await;
+                }
+                let mut metadata_confirmed = false;
+                let mut last_confirm_attempt: Option<tokio::time::Instant> = None;
                 loop {
                     if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
                         let _ = adapter.force_remove_task(&gid).await;
@@ -3493,6 +3820,40 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                             if !task.filename.is_empty() && t.resolved_name.lock().map(|n| n.is_none()).unwrap_or(false) {
                                 t.set_output_name(task.filename.clone());
                             }
+                            if is_magnet && !metadata_confirmed {
+                                if let (Some(service), Some(bt)) =
+                                    (tracker_service.as_ref(), task.bt.as_ref())
+                                {
+                                    let metadata_ready = !matches!(
+                                        &task.status,
+                                        TaskStatus::FetchingMetadata
+                                    );
+                                    let due = last_confirm_attempt
+                                        .map(|at| at.elapsed() >= std::time::Duration::from_secs(5))
+                                        .unwrap_or(true);
+                                    if metadata_ready && due {
+                                        last_confirm_attempt = Some(tokio::time::Instant::now());
+                                        let announce: Vec<String> = bt
+                                            .announce_list
+                                            .iter()
+                                            .flatten()
+                                            .cloned()
+                                            .collect();
+                                        if service
+                                            .confirm_magnet_metadata(
+                                                &t.id.to_string(),
+                                                &gid,
+                                                bt.is_private,
+                                                &announce,
+                                            )
+                                            .await
+                                            .is_ok()
+                                        {
+                                            metadata_confirmed = true;
+                                        }
+                                    }
+                                }
+                            }
                             match task.status {
                                 TaskStatus::Completed => {
                                     t.speed.store(0, Ordering::Relaxed);
@@ -3509,9 +3870,14 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                                     break;
                                 }
                                 TaskStatus::Paused => {
-                                    t.speed.store(0, Ordering::Relaxed);
-                                    t.status.store(2, Ordering::Relaxed);
-                                    break;
+                                    // 任务 tracker 写入期间会短暂暂停引擎任务；用户请求暂停由循环顶部
+                                    // 的 stop/pause 分支处理，这里不能把瞬时暂停当作用户暂停而退出线程。
+                                    if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
+                                        t.speed.store(0, Ordering::Relaxed);
+                                        t.status.store(2, Ordering::Relaxed);
+                                        break;
+                                    }
+                                    t.status.store(1, Ordering::Relaxed);
                                 }
                                 TaskStatus::Removed => {
                                     t.speed.store(0, Ordering::Relaxed);
@@ -5715,6 +6081,14 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
                 .map(|parent| parent.join("motrix_settings.json"))
                 .unwrap_or_else(|| PathBuf::from("motrix_settings.json"));
             engines::motrix::settings_store::set_motrix_settings_store_path(motrix_settings_path);
+            let motrix_dir = std::path::Path::new(&db)
+                .parent()
+                .map(|parent| parent.to_path_buf())
+                .unwrap_or_default();
+            engines::motrix::tracker_host::set_motrix_tracker_store_paths(
+                motrix_dir.join("motrix_tracker_settings.json"),
+                motrix_dir.join("motrix_tracker_state.json"),
+            );
             engines::xdm::previews::global_previews().clean_up();
             let _ = ENGINE.set(e.clone());
             start_api(e);
@@ -7515,6 +7889,185 @@ pub extern "C" fn qw_motrix_settings_set(raw: *const c_char) -> *mut c_char {
         },
     ) {
         Ok(settings) => to_c(json!({"success": true, "settings": settings}).to_string()),
+        Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_tracker_settings_get() -> *mut c_char {
+    let settings = engines::motrix::tracker_host::load_tracker_settings();
+    to_c(json!({"success": true, "settings": settings}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_tracker_settings_set(raw: *const c_char) -> *mut c_char {
+    let text = cstr(raw);
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return to_c(json!({"success": false, "message": "Motrix tracker 设置格式错误"}).to_string());
+    };
+    match engines::motrix::tracker_host::apply_tracker_settings_patch(&value) {
+        Ok(settings) => {
+            if let Some(e) = engine() {
+                engines::motrix::tracker_host::ensure_started(e);
+            }
+            to_c(json!({"success": true, "settings": settings}).to_string())
+        }
+        Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_tracker_state_get() -> *mut c_char {
+    if let Some(e) = engine() {
+        engines::motrix::tracker_host::ensure_started(e);
+    }
+    to_c(engines::motrix::tracker_host::tracker_status_json().to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_tracker_sync_now() -> *mut c_char {
+    if let Some(e) = engine() {
+        engines::motrix::tracker_host::ensure_started(e);
+    }
+    engines::motrix::tracker_host::request_sync_now();
+    to_c(json!({"success": true, "queued": true}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_tracker_recover() -> *mut c_char {
+    if let Some(e) = engine() {
+        engines::motrix::tracker_host::ensure_started(e);
+    }
+    engines::motrix::tracker_host::request_recovery();
+    to_c(json!({"success": true, "queued": true}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_task_tracker_state_get(task_id: i64) -> *mut c_char {
+    let Some(e) = engine() else {
+        return to_c(json!({"success": false, "message": "未初始化"}).to_string());
+    };
+    let result = (|| -> Result<Value, String> {
+        let db = e.db.lock().map_err(|_| "任务数据库不可用".to_string())?;
+        let repository = engines::motrix::task_tracker::TaskTrackerRepository::new(&db);
+        repository.ensure_schema()?;
+        let state = repository.get(&task_id.to_string())?;
+        Ok(json!({"success": true, "state": state}))
+    })();
+    match result {
+        Ok(value) => to_c(value.to_string()),
+        Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
+    }
+}
+
+fn motrix_task_tracker_runtime(
+    operation: impl FnOnce(
+        Arc<Engine>,
+        Arc<engines::motrix::aria2_adapter::Aria2Adapter>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>>>>,
+) -> Result<Value, String> {
+    let Some(e) = engine() else {
+        return Err("未初始化".into());
+    };
+    let settings = engines::motrix::settings_store::load_motrix_settings();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(async move {
+        let adapter = engines::motrix::aria2_adapter::connect_motrix_adapter(
+            settings.rpc_port,
+            &settings.rpc_secret,
+        )
+        .await?;
+        let result = operation(e.clone(), adapter.clone()).await;
+        let _ = adapter.dispose();
+        result
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_task_tracker_plan(task_id: i64, gid: *const c_char) -> *mut c_char {
+    let gid = cstr(gid);
+    if gid.trim().is_empty() {
+        return to_c(json!({"success": false, "message": "缺少 aria2 GID"}).to_string());
+    }
+    use engines::motrix::task_tracker_service::TaskTrackerService;
+    let result = motrix_task_tracker_runtime(|engine, adapter| {
+        let gid = gid.clone();
+        Box::pin(async move {
+            let service = TaskTrackerService::with_host_selection(engine, adapter);
+            service
+                .plan(&task_id.to_string(), &gid)
+                .await
+                .map(|plan| json!({"plan": plan}))
+        })
+    });
+    match result {
+        Ok(value) => {
+            let mut payload = json!({"success": true});
+            if let (Some(obj), Some(extra)) = (payload.as_object_mut(), value.as_object()) {
+                for (k, v) in extra {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            to_c(payload.to_string())
+        }
+        Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_task_tracker_apply(
+    task_id: i64,
+    gid: *const c_char,
+    fingerprint: *const c_char,
+) -> *mut c_char {
+    let gid = cstr(gid);
+    let fingerprint = cstr(fingerprint);
+    use engines::motrix::task_tracker_service::TaskTrackerService;
+    let result = motrix_task_tracker_runtime(|engine, adapter| {
+        let gid = gid.clone();
+        let fingerprint = fingerprint.clone();
+        Box::pin(async move {
+            let service = TaskTrackerService::with_host_selection(engine, adapter);
+            service
+                .apply(&task_id.to_string(), &gid, &fingerprint)
+                .await
+                .map(|_| json!({}))
+        })
+    });
+    match result {
+        Ok(_) => to_c(json!({"success": true}).to_string()),
+        Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn qw_motrix_task_tracker_edit(
+    task_id: i64,
+    gid: *const c_char,
+    urls_json: *const c_char,
+) -> *mut c_char {
+    let gid = cstr(gid);
+    let urls_text = cstr(urls_json);
+    let Ok(urls) = serde_json::from_str::<Vec<String>>(&urls_text) else {
+        return to_c(json!({"success": false, "message": "tracker 列表格式错误"}).to_string());
+    };
+    use engines::motrix::task_tracker_service::TaskTrackerService;
+    let result = motrix_task_tracker_runtime(|engine, adapter| {
+        let gid = gid.clone();
+        let urls = urls.clone();
+        Box::pin(async move {
+            let service = TaskTrackerService::with_host_selection(engine, adapter);
+            service
+                .edit(&task_id.to_string(), &gid, &urls)
+                .await
+                .map(|_| json!({}))
+        })
+    });
+    match result {
+        Ok(_) => to_c(json!({"success": true}).to_string()),
         Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
     }
 }

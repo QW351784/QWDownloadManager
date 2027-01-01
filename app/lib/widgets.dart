@@ -211,6 +211,8 @@ class TaskCard extends StatelessWidget {
   final String editOptionsTip;
   final VoidCallback? onRelink;
   final VoidCallback? onChecksum;
+  final VoidCallback? onPreview;
+  final VoidCallback? onTracker;
 
   const TaskCard({
     super.key, required this.name, required this.url, required this.progress,
@@ -222,6 +224,8 @@ class TaskCard extends StatelessWidget {
     this.editOptionsTip = 'M3U8 选项',
     this.onRelink,
     this.onChecksum,
+    this.onPreview,
+    this.onTracker,
   });
 
   @override
@@ -268,6 +272,10 @@ class TaskCard extends StatelessWidget {
                   onTap: running ? onPause : onResume,
                 ),
               ],
+              if (onPreview != null)
+                _MiniAction(icon: Icons.play_circle_outline_rounded, tip: '边下边看', onTap: onPreview!),
+              if (onTracker != null)
+                _MiniAction(icon: Icons.track_changes_rounded, tip: 'Tracker 任务归属', onTap: onTracker!),
               if (onChecksum != null)
                 _MiniAction(icon: Icons.fingerprint_rounded, tip: '计算校验值', onTap: onChecksum!),
               if (onRelink != null)
