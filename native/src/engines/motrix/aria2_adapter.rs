@@ -373,6 +373,22 @@ impl Aria2Adapter {
         *self.bt_tracker_policy.write().unwrap() = Some(policy);
     }
 
+    /// 对应上游 `aria2.changeGlobalOption`：TrackerManager 推送全局 `bt-tracker` 用。
+    pub async fn change_global_option(
+        &self,
+        options: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let map: Map<String, Value> = options
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect();
+        self.rpc
+            .change_global_option(map)
+            .await
+            .map(|_| ())
+            .map_err(rpc_error_message)
+    }
+
     /// 对应上游 `aria2.shutdown` RPC：请求引擎在完成当前刷盘后优雅退出。
     pub async fn shutdown(&self) -> Result<(), String> {
         self.rpc.shutdown().await.map(|_| ()).map_err(rpc_error_message)
