@@ -7,7 +7,7 @@
 
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -384,9 +384,12 @@ fn write_response(stream: &mut TcpStream, head_only: bool, response: HttpRespons
         response.length
     ));
     if stream.write_all(head.as_bytes()).is_err() {
+        let _ = stream.shutdown(Shutdown::Write);
         return;
     }
     if head_only {
+        // 发送 FIN 后再关闭，避免 Windows 上待发数据来不及交付就触发 RST。
+        let _ = stream.shutdown(Shutdown::Write);
         return;
     }
     match response.body {
@@ -408,6 +411,10 @@ fn write_response(stream: &mut TcpStream, head_only: bool, response: HttpRespons
             }
         }
     }
+    // Windows 的 closesocket 在仍有排队发送数据时可能直接重置连接，导致客户端
+    // 读到 EOF/连接重置；先 shutdown(Write) 让内核在数据全部发出后发送 FIN。
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 /// 上游 `PreviewServer`：把正在下载的文件/分片按 `/play/<token>/...` 回复给播放器。
