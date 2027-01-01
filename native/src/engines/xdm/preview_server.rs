@@ -384,12 +384,11 @@ fn write_response(stream: &mut TcpStream, head_only: bool, response: HttpRespons
         response.length
     ));
     if stream.write_all(head.as_bytes()).is_err() {
-        let _ = stream.shutdown(Shutdown::Write);
+        finish_response(stream);
         return;
     }
     if head_only {
-        // 发送 FIN 后再关闭，避免 Windows 上待发数据来不及交付就触发 RST。
-        let _ = stream.shutdown(Shutdown::Write);
+        finish_response(stream);
         return;
     }
     match response.body {
@@ -411,10 +410,26 @@ fn write_response(stream: &mut TcpStream, head_only: bool, response: HttpRespons
             }
         }
     }
-    // Windows 的 closesocket 在仍有排队发送数据时可能直接重置连接，导致客户端
-    // 读到 EOF/连接重置；先 shutdown(Write) 让内核在数据全部发出后发送 FIN。
+    finish_response(stream);
+}
+
+/// Windows 上仅调用 `shutdown(Write)` 后立即 `closesocket` 仍可能丢弃排队中的
+/// 发送数据，让客户端只读到截断的响应体（表现为 `UnexpectedEof`）。这里先发
+/// FIN，再等待对端读完并关闭（或短暂超时）后才返回，让调用方安全析构连接。
+fn finish_response(stream: &mut TcpStream) {
     let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut sink = [0u8; 64];
+    while Instant::now() < deadline {
+        match stream.read(&mut sink) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
 }
 
 /// 上游 `PreviewServer`：把正在下载的文件/分片按 `/play/<token>/...` 回复给播放器。
