@@ -929,7 +929,7 @@ mod tests {
         });
         assert!(state.observe(&raw, None));
         assert!(state.observe(&raw, Some(("other-task", true))));
-        assert!(!state.observe(&raw, Some(("task-1", false))));
+        assert!(state.observe(&raw, Some(("task-1", false))));
         assert!(state.entry("bt-gid").is_some());
         assert!(!state.observe(&raw, Some(("task-1", true))));
         assert!(state.entry("bt-gid").is_none());

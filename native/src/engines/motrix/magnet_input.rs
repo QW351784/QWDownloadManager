@@ -13,7 +13,7 @@ pub fn bare_info_hash_normalized(input: &str) -> Option<String> {
     if trimmed.len() == 32
         && trimmed
             .bytes()
-            .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
+            .all(|b| b.is_ascii_alphabetic() || (b'2'..=b'7').contains(&b))
     {
         return Some(trimmed.to_ascii_uppercase());
     }
