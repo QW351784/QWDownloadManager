@@ -4525,6 +4525,7 @@ dependencies = [
  "pbkdf2",
  "percent-encoding",
  "quick-xml 0.42.0",
+ "rayon",
  "regex",
  "reqwest 0.12.28",
  "risuko-bt",

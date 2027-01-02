@@ -3577,7 +3577,7 @@ class AboutPage extends StatelessWidget {
               const SizedBox(height: 16),
               Text(
                 '把开源下载器真正好用的部分合成一个：FluxDown 的 Rust 引擎与工作窃取、Ghost 的抗劣化连接思路、'
-                'MDM 的多连接与 IDM 列表兼容、IDM 的浏览器接管与队列。界面沿用 QW 安全电脑管家的设计语言：'
+                'MDM 的多连接与 IDM 列表兼容、IDM 的浏览器接管与队列。界面沿用 QW 系列产品的设计语言：'
                 '云母底、液态玻璃、连续曲率柔边、折射与光追、水纹与呼吸光、悬浮 Dock。',
                 style:
                     TextStyle(fontSize: 11.5, height: 1.75, color: textColor),

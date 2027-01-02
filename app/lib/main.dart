@@ -11,6 +11,7 @@ import 'pages.dart';
 import 'setup_app.dart';
 import 'state.dart';
 import 'theme.dart';
+import 'theme_transition.dart';
 import 'update_util.dart';
 import 'window_fx.dart';
 
@@ -133,8 +134,8 @@ Future<void> autoUpdateCheck() async {
     if (url.isEmpty) return;
     final tmp = Directory.systemTemp.createTempSync('qw-update-').path;
     final dst = '${tmp}${Platform.pathSeparator}QWDownloadManager-Setup.exe';
-    final dl = await UpdateUtil.download(url, dst);
-    if (dl['success'] != true || !File(dst).existsSync()) return;
+    final bad = await UpdateUtil.downloadAndVerify(url, dst, d);
+    if (bad != null || !File(dst).existsSync()) return;
 
     final appDir = File(Platform.resolvedExecutable).parent.path;
     final stamp = d['download_updated_at']?.toString().isNotEmpty == true
@@ -162,6 +163,18 @@ class QwApp extends StatelessWidget {
         theme: AppTheme.light(),
         darkTheme: AppTheme.dark(),
         themeMode: mode,
+        // 明暗切换：柔和缓动 + 日月食光波与主题文案动画（与管家 1.4 同款）。
+        themeAnimationDuration: const Duration(milliseconds: 520),
+        themeAnimationCurve: Curves.easeInOutCubic,
+        builder: (ctx, child) => DefaultTextStyle.merge(
+          style: const TextStyle(
+            decoration: TextDecoration.none,
+            decorationColor: Colors.transparent,
+          ),
+          child: ThemeTransitionVeil(
+            child: child ?? const SizedBox.shrink(),
+          ),
+        ),
         home: const MainShell(),
       ),
     );

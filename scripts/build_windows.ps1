@@ -99,6 +99,22 @@ try {
   Write-Warning "aria2c 下载失败，Motrix 任务需要用户自行安装 aria2c: $_"
 }
 
+Write-Host '== 4.5/6 生成完整性校验清单 manifest.json ==' -ForegroundColor Cyan
+# 安装器启动时按 manifest.json 校验每个文件 SHA-256，并拒绝清单外文件。
+# 必须放在所有运行时文件（core/mcp/VC 运行库/yt-dlp/aria2c）都拷完之后。
+$manifestFiles = @()
+Get-ChildItem $Out -Recurse -File | Where-Object {
+  $_.Name -ne 'manifest.json' -and $_.Name -ne 'render-backend.txt'
+} | Sort-Object FullName | ForEach-Object {
+  $rel = $_.FullName.Substring($Out.Length).TrimStart('\').Replace('\', '/')
+  $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower()
+  $manifestFiles += [pscustomobject]@{ path = $rel; sha256 = $hash; size = $_.Length }
+}
+$manifestPath = Join-Path $Out 'manifest.json'
+$manifestJson = [pscustomobject]@{ version = 1; files = $manifestFiles } | ConvertTo-Json -Depth 5 -Compress
+[IO.File]::WriteAllText($manifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "manifest.json: $($manifestFiles.Count) 个文件"
+
 Write-Host '== 5/6 单文件安装器（Rust SFX）==' -ForegroundColor Cyan
 # 不再套 Inno Setup：qw_setup.exe 末尾直接追加 payload.zip + 24 字节 trailer，
 # 双击后解压到临时目录，再拉起 QWDownloadManager.exe --setup。

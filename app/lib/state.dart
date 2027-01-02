@@ -110,6 +110,27 @@ class Ui {
   static final ValueNotifier<Offset> burstAt = ValueNotifier<Offset>(Offset.zero);
   static void burst(Offset p) { burstAt.value = p; burstSeq.value++; }
 
+  /// 管家 1.4 同款：主题切换动画的点击原点（全局坐标）。
+  static final ValueNotifier<Offset?> themeOrigin = ValueNotifier<Offset?>(null);
+
+  /// 音频律动、自定义字体、低 GPU 省电、慢速时钟与指针拖尾。
+  /// 主题/粒子组件会读取这些状态；主程序不启用时保持默认值即可。
+  static final ValueNotifier<double> audio = ValueNotifier<double>(0);
+  static final ValueNotifier<String> fontPath = ValueNotifier<String>('');
+  static final ValueNotifier<bool> lowGpu = ValueNotifier<bool>(false);
+  static final ValueNotifier<double> tickSlow = ValueNotifier<double>(0);
+  static final ValueNotifier<bool> idle = ValueNotifier<bool>(false);
+  static final ValueNotifier<Offset> trailAt = ValueNotifier<Offset>(Offset.zero);
+  static final ValueNotifier<int> trailSeq = ValueNotifier<int>(0);
+  static int _lastTrailMs = 0;
+  static void trail(Offset p) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastTrailMs < 28) return;
+    _lastTrailMs = now;
+    trailAt.value = p;
+    trailSeq.value++;
+  }
+
   static const spring = Cubic(0.34, 1.56, 0.64, 1.0);
   static const soft = Cubic(0.22, 1.0, 0.36, 1.0);
 

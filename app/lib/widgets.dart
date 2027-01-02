@@ -3,8 +3,8 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
+import 'magnetic_card.dart';
 import 'state.dart';
-import 'theme.dart';
 
 /// 顶部波形流量监视器：管家扫描环的“波形”变体。
 /// 数据来自真实下载速度，空闲时也保持一条极淡的基线。
@@ -232,9 +232,10 @@ class TaskCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final statusColor = error ? const Color(0xFFE5484D) : (done ? const Color(0xFF1FAF62) : const Color(0xFF2F7BFF));
-    return LiquidGlass(
+    return MagneticCard(
       radius: 20,
       padding: const EdgeInsets.fromLTRB(16, 13, 12, 13),
+      glowColor: statusColor,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -527,12 +528,17 @@ class StatPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
+    return MagneticCard(
+      radius: 14,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        color: color.withOpacity(dark ? 0.10 : 0.06),
-        border: Border.all(color: color.withOpacity(0.18), width: 1),
+      glowColor: color,
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          color.withOpacity(dark ? 0.16 : 0.10),
+          color.withOpacity(dark ? 0.05 : 0.03),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

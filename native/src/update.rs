@@ -1,6 +1,7 @@
 //! 自动更新：GitHub Release 检查、安装包下载、更新开关与本地基线。
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::os::raw::{c_char, c_int};
@@ -111,8 +112,9 @@ pub extern "C" fn qw_check_update(repo: *const c_char, current: *const c_char) -
     let notes = v.get("body").and_then(|x| x.as_str()).unwrap_or("");
     let published = v.get("published_at").and_then(|x| x.as_str()).unwrap_or("");
     let assets = v.get("assets").and_then(|x| x.as_array());
-    let mut setup_asset: Option<(&str, &str)> = None;
-    let mut any_exe: Option<(&str, &str)> = None;
+    let mut setup_asset: Option<(&str, &str, &str)> = None;
+    let mut any_exe: Option<(&str, &str, &str)> = None;
+    let mut sums_url: Option<&str> = None;
     if let Some(list) = assets {
         for a in list {
             let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
@@ -122,17 +124,41 @@ pub extern "C" fn qw_check_update(repo: *const c_char, current: *const c_char) -
                 .or_else(|| a.get("created_at"))
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
-            if !name.to_ascii_lowercase().ends_with(".exe") || dl.is_empty() {
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with("sha256sums") && dl.starts_with("https://github.com/") {
+                sums_url = Some(dl);
                 continue;
             }
-            if name.to_ascii_lowercase().contains("setup") && setup_asset.is_none() {
-                setup_asset = Some((dl, at));
+            if !lower.ends_with(".exe") || dl.is_empty() {
+                continue;
+            }
+            if lower.contains("setup") && setup_asset.is_none() {
+                setup_asset = Some((dl, at, name));
             } else if any_exe.is_none() {
-                any_exe = Some((dl, at));
+                any_exe = Some((dl, at, name));
             }
         }
     }
-    let (download_url, download_updated_at) = setup_asset.or(any_exe).unwrap_or(("", ""));
+    let (download_url, download_updated_at, download_name) =
+        setup_asset.or(any_exe).unwrap_or(("", "", ""));
+    // Release 里同时上传 SHA256SUMS.txt 时，解析出安装包的期望哈希；
+    // 没有则留空，下载完成后由调用方决定是否提示缺少校验值。
+    let mut expected_sha = String::new();
+    if let (Some(sums), false) = (sums_url, download_name.is_empty()) {
+        if let Ok(r) = client
+            .get(sums)
+            .header("Accept", "application/octet-stream")
+            .send()
+        {
+            if r.status().is_success() {
+                if let Ok(t) = r.text() {
+                    if let Some(h) = parse_sums(&t, download_name) {
+                        expected_sha = h;
+                    }
+                }
+            }
+        }
+    }
     ok(
         "检查完成",
         json!({
@@ -142,10 +168,48 @@ pub extern "C" fn qw_check_update(repo: *const c_char, current: *const c_char) -
             "url": html,
             "download_url": download_url,
             "download_updated_at": download_updated_at,
+            "sha256": expected_sha,
             "notes": notes.chars().take(500).collect::<String>(),
             "published_at": published
         }),
     )
+}
+
+/// 从 `SHA256SUMS*.txt` 里找指定文件的 64 位十六进制哈希。
+/// 支持 `hash  name`、`hash *name`、`hash`（仅一个文件时）三种格式。
+fn parse_sums(text: &str, file_name: &str) -> Option<String> {
+    let want = file_name.trim().to_ascii_lowercase();
+    let mut bare: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let name = match parts.next() {
+            Some(n) => n.trim_start_matches('*').to_ascii_lowercase(),
+            None => {
+                if bare.is_none() {
+                    bare = Some(hash.to_ascii_lowercase());
+                }
+                continue;
+            }
+        };
+        if name == want || name.rsplit('/').next() == Some(want.as_str()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    bare
+}
+
+fn hex_sha256(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// 只接受 GitHub 域名，避免任意 URL 变成“下载并执行”。
@@ -189,7 +253,11 @@ pub extern "C" fn qw_download_update(url: *const c_char, dst: *const c_char) -> 
     if let Err(e) = fs::write(&dst, &data) {
         return fail(&format!("写入安装包失败：{e}"));
     }
-    ok("下载完成", json!({"path": dst, "size": data.len()}))
+    let digest = hex_sha256(&data);
+    ok(
+        "下载完成",
+        json!({"path": dst, "size": data.len(), "sha256": digest}),
+    )
 }
 
 fn reg_query() -> bool {
@@ -236,4 +304,29 @@ pub extern "C" fn qw_autoupdate_set(on: c_int) -> *mut c_char {
         }
     }
     ok("自动更新状态", json!({"enabled": on != 0}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_sums_matches_name_and_bare_hash() {
+        let h = "a".repeat(64);
+        let h2 = "b".repeat(64);
+        let text = format!("{h2}  QWDownloadManager-Setup-1.1.0.exe\n{h} *SHA256SUMS.txt\n");
+        assert_eq!(parse_sums(&text, "QWDownloadManager-Setup-1.1.0.exe").unwrap(), h2);
+        assert_eq!(parse_sums(&format!("{h}  other.exe\n"), "other.exe").unwrap(), h);
+        assert_eq!(parse_sums(&format!("{h}\n"), "anything.exe").unwrap(), h);
+        assert_eq!(parse_sums("not a sums file\n", "x.exe"), None);
+        assert_eq!(parse_sums(&text, "missing.exe"), None);
+    }
+
+    #[test]
+    fn sha256_matches_known_vector() {
+        assert_eq!(
+            hex_sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }

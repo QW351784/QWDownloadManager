@@ -8,6 +8,7 @@ import 'bridge.dart';
 /// - 版本号相同，但 Release / 安装包是重新发布的（时间晚于本地基线）→ 也更新
 class UpdateUtil {
   static const repo = 'QW351784/QWDownloadManager';
+  static const currentVersion = '1.1.0';
 
   /// 检查更新放到独立 isolate，避免 GitHub 12 秒超时把界面卡住。
   static Map<String, dynamic> _checkInIsolate((String, String) p) {
@@ -94,8 +95,61 @@ class UpdateUtil {
     } catch (_) {}
   }
 
+  /// 安装器成功覆盖后调用：把这次包的发布时间记为本地基线。
+  /// 没传发布时间（手动安装）就用当前时间，避免刚装完又把自己升级一遍。
+  static Future<void> writeInstallBaseline(String? assetTime) async {
+    final s = (assetTime ?? '').trim();
+    await writeBaseline(
+      s.isNotEmpty ? s : DateTime.now().toUtc().toIso8601String(),
+    );
+  }
+
+  /// 后台 isolate 里下载更新包并校验，返回 null 表示可用；
+  /// 否则返回可直接展示的原因，临时文件会在失败时清掉。
+  static Future<String?> downloadAndVerify(
+    String url,
+    String dst,
+    Map<String, dynamic> check,
+  ) async {
+    Map<String, dynamic> dl;
+    try {
+      dl = await download(url, dst);
+    } catch (e) {
+      return '下载线程异常：$e';
+    }
+    if (dl['success'] != true) {
+      return dl['message']?.toString() ?? '下载更新包失败';
+    }
+    final bad = verifyDownload(check, dl);
+    if (bad == null) return null;
+    try {
+      await File(dst).delete();
+    } catch (_) {}
+    return bad;
+  }
+
+  /// 下载结果和 Release 清单里的 SHA-256 比对。
+  /// 返回 null 表示一致；否则返回给用户看的原因。
+  static String? verifyDownload(
+    Map<String, dynamic> check,
+    Map<String, dynamic> dl,
+  ) {
+    final expect = (check['sha256'] ?? '').toString().trim().toLowerCase();
+    final got = (dl['sha256'] ?? '').toString().trim().toLowerCase();
+    if (expect.isEmpty) return 'Release 里缺少 SHA256SUMS.txt，已跳过自动更新';
+    if (got.isEmpty) return '无法计算下载包的 SHA-256';
+    if (got != expect) {
+      return '安装包校验失败，已丢弃（期望 $expect，实际 $got）';
+    }
+    return null;
+  }
+
   /// 是否需要升级。同版本重发靠时间比较，不再只看版本号。
-  static Future<bool> shouldUpdate(Map<String, dynamic> d, String currentVersion) async {
+  static Future<bool> shouldUpdate(
+    Map<String, dynamic> d,
+    String currentVersion, {
+    String? baselineOverride,
+  }) async {
     if (d['has_update'] == true) return true;
 
     final latest = d['latest']?.toString() ?? '';
@@ -108,7 +162,7 @@ class UpdateUtil {
     }
     if (newest == null) return false;
 
-    final base = _parse(await readBaseline());
+    final base = _parse(baselineOverride ?? await readBaseline());
     if (base == null) return false;
     // 留 60 秒余量，避免安装器写盘时间和发布时间只差几秒导致来回升级。
     return newest.isAfter(base.add(const Duration(seconds: 60)));
