@@ -55,8 +55,6 @@ typedef _StrIntC = Pointer<Utf8> Function(Pointer<Utf8>, Int32);
 typedef _StrIntD = Pointer<Utf8> Function(Pointer<Utf8>, int);
 typedef _Str2IntC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Int32);
 typedef _Str2IntD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, int);
-typedef _Str3IntC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Int32);
-typedef _Str3IntD = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int);
 typedef _RegionC = Int32 Function(Int32);
 typedef _RegionD = int Function(int);
 typedef _RegionClearC = Int32 Function();
@@ -92,6 +90,36 @@ class TaskItem {
 
   double get progress => total <= 0 ? 0 : (done / total).clamp(0.0, 1.0);
   bool get running => statusCode == 1;
+
+  /// 只比较界面会渲染的字段，轮询拿到完全相同的快照时可跳过 setState。
+  bool sameAs(TaskItem o) {
+    if (identical(this, o)) return true;
+    if (id != o.id ||
+        name != o.name ||
+        engineTaskId != o.engineTaskId ||
+        total != o.total ||
+        done != o.done ||
+        speed != o.speed ||
+        eta != o.eta ||
+        statusCode != o.statusCode ||
+        status != o.status ||
+        error != o.error ||
+        hasOptions != o.hasOptions ||
+        segments.length != o.segments.length) {
+      return false;
+    }
+    for (var i = 0; i < segments.length; i++) {
+      final a = segments[i];
+      final b = o.segments[i];
+      if (a.start != b.start ||
+          a.end != b.end ||
+          a.written != b.written ||
+          a.done != b.done) {
+        return false;
+      }
+    }
+    return true;
+  }
   bool get paused => statusCode == 2;
   bool get doneAll => statusCode == 3;
 

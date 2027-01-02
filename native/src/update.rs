@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
 use std::fs;
+use std::io::{Read, Write};
 use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,7 +46,7 @@ pub fn write_baseline(stamp: &str) {
     } else {
         stamp.trim().to_string()
     };
-    let _ = fs::write(baseline_path(), s);
+    let _ = crate::security::write_atomic(&baseline_path(), s.as_bytes());
 }
 
 fn now_secs() -> u64 {
@@ -206,6 +207,7 @@ fn parse_sums(text: &str, file_name: &str) -> Option<String> {
     bare
 }
 
+#[cfg(test)]
 fn hex_sha256(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
@@ -236,27 +238,76 @@ pub extern "C" fn qw_download_update(url: *const c_char, dst: *const c_char) -> 
         Ok(c) => c,
         Err(e) => return fail(&format!("创建下载客户端失败：{e}")),
     };
-    let resp = match client.get(&url).send() {
+    let mut resp = match client.get(&url).send() {
         Ok(r) => r,
         Err(e) => return fail(&format!("下载失败：{e}")),
     };
     if !resp.status().is_success() {
         return fail(&format!("下载失败：HTTP {}", resp.status()));
     }
-    let data = match resp.bytes() {
-        Ok(b) => b,
-        Err(e) => return fail(&format!("读取安装包失败：{e}")),
+    let expected_len = resp.content_length();
+    let dst_path = PathBuf::from(&dst);
+    let name = dst_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("update.exe");
+    let tmp = parent.join(format!(".{name}.{}.part", std::process::id()));
+    let mut file = match fs::File::create(&tmp) {
+        Ok(f) => f,
+        Err(e) => return fail(&format!("写入安装包失败：{e}")),
     };
-    if data.len() < 1024 * 1024 {
+    // 流式写入并同步计算 SHA-256：不再把整个安装包读进内存，也不做第二遍哈希。
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&tmp);
+                return fail(&format!("读取安装包失败：{e}"));
+            }
+        };
+        if let Err(e) = file.write_all(&buf[..n]) {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return fail(&format!("写入安装包失败：{e}"));
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    if total < 1024 * 1024 {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
         return fail("下载的安装包不完整");
     }
-    if let Err(e) = fs::write(&dst, &data) {
-        return fail(&format!("写入安装包失败：{e}"));
+    if let Some(len) = expected_len {
+        if len != total {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return fail("下载的安装包长度与服务器声明不一致");
+        }
     }
-    let digest = hex_sha256(&data);
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return fail(&format!("落盘安装包失败：{e}"));
+    }
+    drop(file);
+    if fs::rename(&tmp, &dst_path).is_err() {
+        // Windows 上 rename 不能直接覆盖已有文件；先移除旧包再原子替换。
+        let _ = fs::remove_file(&dst_path);
+        if let Err(e) = fs::rename(&tmp, &dst_path) {
+            let _ = fs::remove_file(&tmp);
+            return fail(&format!("替换安装包失败：{e}"));
+        }
+    }
+    let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
     ok(
         "下载完成",
-        json!({"path": dst, "size": data.len(), "sha256": digest}),
+        json!({"path": dst, "size": total, "sha256": digest}),
     )
 }
 
@@ -276,13 +327,23 @@ fn reg_query() -> bool {
     }
 }
 
-pub fn set_autoupdate(on: bool) {
-    if cfg!(windows) {
-        let d = if on { "1" } else { "0" };
-        let _ = std::process::Command::new("reg")
-            .args(["add", REG_KEY, "/v", VALUE, "/t", "REG_DWORD", "/d", d, "/f"])
-            .output();
+fn write_autoupdate(on: bool) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
     }
+    let d = if on { "1" } else { "0" };
+    match std::process::Command::new("reg")
+        .args(["add", REG_KEY, "/v", VALUE, "/t", "REG_DWORD", "/d", d, "/f"])
+        .output()
+    {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn set_autoupdate(on: bool) {
+    let _ = write_autoupdate(on);
 }
 
 #[no_mangle]
@@ -292,16 +353,8 @@ pub extern "C" fn qw_autoupdate_get() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn qw_autoupdate_set(on: c_int) -> *mut c_char {
-    if cfg!(windows) {
-        let d = if on != 0 { "1" } else { "0" };
-        let out = std::process::Command::new("reg")
-            .args(["add", REG_KEY, "/v", VALUE, "/t", "REG_DWORD", "/d", d, "/f"])
-            .output();
-        if let Ok(o) = out {
-            if !o.status.success() {
-                return fail(&String::from_utf8_lossy(&o.stderr).trim().to_string());
-            }
-        }
+    if let Err(e) = write_autoupdate(on != 0) {
+        return fail(&e);
     }
     ok("自动更新状态", json!({"enabled": on != 0}))
 }

@@ -171,17 +171,22 @@ class Ui {
 
   static Future<void> save() async {
     final p = await SharedPreferences.getInstance();
-    for (final a in anims) { await p.setBool('anim_${a.key}', _map[a.key]!.value); }
-    await p.setString('material', material.value);
-    await p.setString('engine', engine.value);
-    await p.setString('theme', themeMode.value == ThemeMode.light ? 'light' : (themeMode.value == ThemeMode.dark ? 'dark' : 'system'));
-    await p.setInt('conns', conns.value);
-    await p.setInt('limit', speedLimit.value);
-    await p.setInt('max_concurrent_downloads', maxConcurrentDownloads.value);
-    await p.setBool('clipboard', clipboardWatch.value);
-    await p.setBool('autostart', autostart.value);
-    await p.setString('dir', downloadDir.value);
-    await p.setBool('first_run', firstRun.value);
+    // 16 项设置一次性提交并统一等待，不再逐项串行 await 往返平台通道。
+    await Future.wait<bool>([
+      for (final a in anims) p.setBool('anim_${a.key}', _map[a.key]!.value),
+      p.setString('material', material.value),
+      p.setString('engine', engine.value),
+      p.setString('theme', themeMode.value == ThemeMode.light
+          ? 'light'
+          : (themeMode.value == ThemeMode.dark ? 'dark' : 'system')),
+      p.setInt('conns', conns.value),
+      p.setInt('limit', speedLimit.value),
+      p.setInt('max_concurrent_downloads', maxConcurrentDownloads.value),
+      p.setBool('clipboard', clipboardWatch.value),
+      p.setBool('autostart', autostart.value),
+      p.setString('dir', downloadDir.value),
+      p.setBool('first_run', firstRun.value),
+    ]);
   }
 
   static String formatBytes(num? v) {

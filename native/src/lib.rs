@@ -204,52 +204,21 @@ impl Engine {
              CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
         )?;
         // 旧库升级：SQLite 的 CREATE TABLE IF NOT EXISTS 不会补新列。
-        let has_engine = {
+        // 只扫一次 table_info，避免 4 次重复 prepare/query。
+        let columns: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
-            let names: Vec<String> = stmt
-                .query_map([], |row| row.get::<_, String>(1))?
-                .filter_map(|row| row.ok())
-                .collect();
-            names.iter().any(|name| name == "engine")
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            names.filter_map(Result::ok).collect()
         };
-        if !has_engine {
-            conn.execute(
-                "ALTER TABLE tasks ADD COLUMN engine TEXT NOT NULL DEFAULT 'builtin'",
-                [],
-            )?;
-        }
-        let has_options = {
-            let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
-            let names: Vec<String> = stmt
-                .query_map([], |row| row.get::<_, String>(1))?
-                .filter_map(|row| row.ok())
-                .collect();
-            names.iter().any(|name| name == "options")
-        };
-        if !has_options {
-            conn.execute("ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT ''", [])?;
-        }
-        let has_category = {
-            let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
-            let names: Vec<String> = stmt
-                .query_map([], |row| row.get::<_, String>(1))?
-                .filter_map(|row| row.ok())
-                .collect();
-            names.iter().any(|name| name == "category")
-        };
-        if !has_category {
-            conn.execute("ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT ''", [])?;
-        }
-        let has_checksums = {
-            let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
-            let names: Vec<String> = stmt
-                .query_map([], |row| row.get::<_, String>(1))?
-                .filter_map(|row| row.ok())
-                .collect();
-            names.iter().any(|name| name == "checksums")
-        };
-        if !has_checksums {
-            conn.execute("ALTER TABLE tasks ADD COLUMN checksums TEXT NOT NULL DEFAULT '{}'", [])?;
+        for (column, ddl) in [
+            ("engine", "ALTER TABLE tasks ADD COLUMN engine TEXT NOT NULL DEFAULT 'builtin'"),
+            ("options", "ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT ''"),
+            ("category", "ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT ''"),
+            ("checksums", "ALTER TABLE tasks ADD COLUMN checksums TEXT NOT NULL DEFAULT '{}'"),
+        ] {
+            if !columns.iter().any(|name| name == column) {
+                conn.execute(ddl, [])?;
+            }
         }
         let queue_folder = std::path::Path::new(db_path)
             .parent()
@@ -334,7 +303,7 @@ impl Engine {
     }
 
     fn load_all(self: &Arc<Self>) {
-        let rows: Vec<(
+        type TaskRow = (
             i64,
             String,
             String,
@@ -348,12 +317,15 @@ impl Engine {
             String,
             String,
             String,
-        )> = {
+        );
+        // 原来每个任务都单独 prepare/query 一次 segments（N+1）。
+        // 改为两条 SQL 全量读取后在内存里分组，启动耗时从 O(N) 次查询降到 2 次。
+        let (rows, mut segs_by_task): (Vec<TaskRow>, HashMap<i64, Vec<Seg>>) = {
             let db = self.db.lock().unwrap();
             let mut stmt = db
                 .prepare("SELECT id,url,dir,name,conns,kind,engine,total,created,status,options,category,checksums FROM tasks")
                 .unwrap();
-            let it = stmt
+            let rows: Vec<TaskRow> = stmt
                 .query_map([], |r| {
                     Ok((
                         r.get(0)?,
@@ -371,11 +343,35 @@ impl Engine {
                         r.get(12)?,
                     ))
                 })
-                .unwrap();
-            it.filter_map(|x| x.ok()).collect()
+                .unwrap()
+                .filter_map(|x| x.ok())
+                .collect();
+            let mut segs_by_task: HashMap<i64, Vec<Seg>> = HashMap::new();
+            if let Ok(mut seg_stmt) = db
+                .prepare("SELECT task,start,end,written,done FROM segments ORDER BY task,idx")
+            {
+                if let Ok(seg_iter) = seg_stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        Seg {
+                            start: r.get::<_, i64>(1)? as u64,
+                            end: r.get::<_, i64>(2)? as u64,
+                            written: r.get::<_, i64>(3)? as u64,
+                            owner: 0,
+                            done: r.get::<_, i64>(4)? != 0,
+                        },
+                    ))
+                }) {
+                    for (task_id, seg) in seg_iter.filter_map(Result::ok) {
+                        segs_by_task.entry(task_id).or_default().push(seg);
+                    }
+                }
+            }
+            (rows, segs_by_task)
         };
+        let mut map = self.tasks.lock().unwrap();
         for (id, url, dir, name, conns, kind, engine, total, created, status, options, category, checksums) in rows {
-            let segs = self.load_segs(id);
+            let segs = segs_by_task.remove(&id).unwrap_or_default();
             let parsed_checksums: BTreeMap<String, String> = serde_json::from_str(&checksums).unwrap_or_default();
             let st = if status == 1 { 2 } else { status as u8 };
             let engine = engines::profile_for(&engine).id.to_string();
@@ -403,27 +399,8 @@ impl Engine {
                 handle: Mutex::new(None),
                 engine_task_id: Mutex::new(None),
             });
-            self.tasks.lock().unwrap().insert(id, t);
+            map.insert(id, t);
         }
-    }
-
-    fn load_segs(&self, id: i64) -> Vec<Seg> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare("SELECT start,end,written,done FROM segments WHERE task=?1 ORDER BY idx")
-            .unwrap();
-        let it = stmt
-            .query_map([id], |r| {
-                Ok(Seg {
-                    start: r.get::<_, i64>(0)? as u64,
-                    end: r.get::<_, i64>(1)? as u64,
-                    written: r.get::<_, i64>(2)? as u64,
-                    owner: 0,
-                    done: r.get::<_, i64>(3)? != 0,
-                })
-            })
-            .unwrap();
-        it.filter_map(|x| x.ok()).collect()
     }
 
     pub fn save(&self, t: &Task) {
@@ -434,35 +411,43 @@ impl Engine {
             .lock()
             .map(|value| serde_json::to_string(&*value).unwrap_or_else(|_| "{}".to_string()))
             .unwrap_or_else(|_| "{}".to_string());
-        let db = self.db.lock().unwrap();
-        let _ = db.execute(
-            "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6,options=?7,category=?8,checksums=?9 WHERE id=?10",
-            rusqlite::params![
-                t.total.load(Ordering::Relaxed) as i64,
-                t.status.load(Ordering::Relaxed) as i64,
-                t.output_name(),
-                t.dir,
-                t.conns as i64,
-                t.engine,
-                options,
-                t.category,
-                checksums,
-                t.id
-            ],
-        );
-        let _ = db.execute("DELETE FROM segments WHERE task=?1", [t.id]);
-        for (idx, s) in segs.iter().enumerate() {
-            let _ = db.execute(
-                "INSERT INTO segments(task,idx,start,end,written,done) VALUES(?1,?2,?3,?4,?5,?6)",
+        let mut db = self.db.lock().unwrap();
+        // 任务行 + 全部 segment 放在一个事务里，且复用一条 prepared statement：
+        // 既避免逐条 INSERT 各自提交的磁盘同步开销，也防止中途崩溃留下半套分段。
+        if let Ok(tx) = db.transaction() {
+            let _ = tx.execute(
+                "UPDATE tasks SET total=?1,status=?2,name=?3,dir=?4,conns=?5,engine=?6,options=?7,category=?8,checksums=?9 WHERE id=?10",
                 rusqlite::params![
-                    t.id,
-                    idx as i64,
-                    s.start as i64,
-                    s.end as i64,
-                    s.written as i64,
-                    s.done as i64
+                    t.total.load(Ordering::Relaxed) as i64,
+                    t.status.load(Ordering::Relaxed) as i64,
+                    t.output_name(),
+                    t.dir,
+                    t.conns as i64,
+                    t.engine,
+                    options,
+                    t.category,
+                    checksums,
+                    t.id
                 ],
             );
+            let _ = tx.execute("DELETE FROM segments WHERE task=?1", [t.id]);
+            {
+                if let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO segments(task,idx,start,end,written,done) VALUES(?1,?2,?3,?4,?5,?6)",
+                ) {
+                    for (idx, s) in segs.iter().enumerate() {
+                        let _ = stmt.execute(rusqlite::params![
+                            t.id,
+                            idx as i64,
+                            s.start as i64,
+                            s.end as i64,
+                            s.written as i64,
+                            s.done as i64
+                        ]);
+                    }
+                }
+            }
+            let _ = tx.commit();
         }
         drop(db);
         sync_ghost_record(t, &segs, t.status.load(Ordering::Relaxed) == 3);
@@ -3687,7 +3672,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
 fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::xdm::downloader::HttpDownloaderTask;
     use engines::xdm::host::{
-        CommitResult, DownloadHost, DownloadType, FinalInfo, HttpDownloadTaskInfo, InitInfo, PauseEvent, ProgressInfo,
+        CommitResult, DownloadHost, DownloadType, FinalInfo, InitInfo, PauseEvent, ProgressInfo,
     };
     use engines::xdm::retry::DownloadError;
     use engines::xdm::speed::CoreConfig;
@@ -5797,42 +5782,66 @@ pub extern "C" fn qw_add_task_queued(
 
 // ---------------- XDM 流式任务（画质解析 / 带选项创建） FFI ----------------
 
-#[derive(Clone)]
-struct XdmInspectState {
+/// XDM / yt-dlp / M3U8 / Bilibili 四处后台解析槽的共用状态机。
+/// 统一 id 递增、running 置位、结果回收与轮询 JSON，避免四份复制实现漂移。
+#[derive(Clone, Default)]
+struct InspectState {
     id: u64,
     running: bool,
     result: Option<Value>,
 }
 
-static XDM_INSPECT_STATE: OnceLock<Mutex<XdmInspectState>> = OnceLock::new();
+impl InspectState {
+    fn begin(slot: &'static Mutex<Self>) -> Result<u64, &'static str> {
+        let mut state = slot.lock().map_err(|_| "解析状态不可用")?;
+        state.id = state.id.wrapping_add(1).max(1);
+        state.running = true;
+        state.result = None;
+        Ok(state.id)
+    }
 
-fn xdm_inspect_slot() -> &'static Mutex<XdmInspectState> {
-    XDM_INSPECT_STATE.get_or_init(|| {
-        Mutex::new(XdmInspectState {
-            id: 0,
-            running: false,
-            result: None,
-        })
-    })
+    fn finish(slot: &'static Mutex<Self>, id: u64, result: Value) {
+        if let Ok(mut state) = slot.lock() {
+            if state.id == id {
+                state.running = false;
+                state.result = Some(result);
+            }
+        }
+    }
 }
 
-#[derive(Clone)]
-struct GhostYtDlpInspectState {
-    id: u64,
-    running: bool,
-    result: Option<Value>,
+fn inspect_poll_json(slot: &Mutex<InspectState>) -> Value {
+    match slot.lock() {
+        Ok(state) => json!({
+            "success": true,
+            "id": state.id,
+            "running": state.running,
+            "result": state.result.clone(),
+        }),
+        Err(_) => json!({"success": false, "message": "解析状态不可用"}),
+    }
 }
 
-static GHOST_YTDLP_INSPECT_STATE: OnceLock<Mutex<GhostYtDlpInspectState>> = OnceLock::new();
+fn begin_inspect_job<F>(slot: &'static Mutex<InspectState>, job: F) -> Value
+where
+    F: FnOnce() -> Value + Send + 'static,
+{
+    let id = match InspectState::begin(slot) {
+        Ok(id) => id,
+        Err(message) => return json!({"success": false, "message": message}),
+    };
+    thread::spawn(move || InspectState::finish(slot, id, job()));
+    json!({"success": true, "id": id})
+}
 
-fn ghost_ytdlp_inspect_slot() -> &'static Mutex<GhostYtDlpInspectState> {
-    GHOST_YTDLP_INSPECT_STATE.get_or_init(|| {
-        Mutex::new(GhostYtDlpInspectState {
-            id: 0,
-            running: false,
-            result: None,
-        })
-    })
+fn xdm_inspect_slot() -> &'static Mutex<InspectState> {
+    static SLOT: OnceLock<Mutex<InspectState>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(InspectState::default()))
+}
+
+fn ghost_ytdlp_inspect_slot() -> &'static Mutex<InspectState> {
+    static SLOT: OnceLock<Mutex<InspectState>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(InspectState::default()))
 }
 
 /// 后台调用 yt-dlp 提取 YouTube 格式/字幕/音轨选项（对应上游 `YouTubeRuntime.probeFormats`）。
@@ -5842,53 +5851,23 @@ pub extern "C" fn qw_ghost_ytdlp_inspect_start(url: *const c_char) -> *mut c_cha
     if url.trim().is_empty() {
         return to_c(json!({"success": false, "message": "链接为空"}).to_string());
     }
-    let id = {
-        let mut state = match ghost_ytdlp_inspect_slot().lock() {
-            Ok(state) => state,
-            Err(_) => return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string()),
-        };
-        state.id = state.id.wrapping_add(1).max(1);
-        state.running = true;
-        state.result = None;
-        state.id
-    };
-    thread::spawn(move || {
+    let outcome = begin_inspect_job(ghost_ytdlp_inspect_slot(), move || {
         let runtime = engines::ghost::default_yt_dlp_runtime();
         let config = engines::ghost::current_yt_dlp_config();
-        let result = match runtime.probe_formats(&url, &config) {
+        match runtime.probe_formats(&url, &config) {
             Ok(info) => json!({
                 "success": true,
                 "inspection": engines::ghost::build_yt_dlp_inspection(&info, &config),
             }),
             Err(error) => json!({"success": false, "message": error.to_string()}),
-        };
-        if let Ok(mut state) = ghost_ytdlp_inspect_slot().lock() {
-            if state.id == id {
-                state.running = false;
-                state.result = Some(result);
-            }
         }
     });
-    to_c(json!({"success": true, "id": id}).to_string())
+    to_c(outcome.to_string())
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_ytdlp_inspect_poll() -> *mut c_char {
-    let snapshot = match ghost_ytdlp_inspect_slot().lock() {
-        Ok(state) => state.clone(),
-        Err(_) => {
-            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
-        }
-    };
-    to_c(
-        json!({
-            "success": true,
-            "id": snapshot.id,
-            "running": snapshot.running,
-            "result": snapshot.result,
-        })
-        .to_string(),
-    )
+    to_c(inspect_poll_json(ghost_ytdlp_inspect_slot()).to_string())
 }
 
 /// 后台抓取 XDM 的 HLS/DASH 清单并返回可选画质（避免阻塞 Flutter UI）。
@@ -5898,51 +5877,21 @@ pub extern "C" fn qw_xdm_stream_inspect_start(url: *const c_char) -> *mut c_char
     if url.trim().is_empty() {
         return to_c(json!({"success": false, "message": "链接为空"}).to_string());
     }
-    let id = {
-        let mut state = match xdm_inspect_slot().lock() {
-            Ok(state) => state,
-            Err(_) => return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string()),
-        };
-        state.id = state.id.wrapping_add(1).max(1);
-        state.running = true;
-        state.result = None;
-        state.id
-    };
-    thread::spawn(move || {
+    let outcome = begin_inspect_job(xdm_inspect_slot(), move || {
         let profile = engines::profile_for("xdm");
         let client = engines::xdm::ReqwestXdmClient::new(profile.user_agent);
         let stop = AtomicBool::new(false);
-        let result = match engines::xdm::inspect_stream(&client, &url, None, None, &stop) {
+        match engines::xdm::inspect_stream(&client, &url, None, None, &stop) {
             Ok(inspection) => json!({"success": true, "inspection": inspection}),
             Err(message) => json!({"success": false, "message": message}),
-        };
-        if let Ok(mut state) = xdm_inspect_slot().lock() {
-            if state.id == id {
-                state.running = false;
-                state.result = Some(result);
-            }
         }
     });
-    to_c(json!({"success": true, "id": id}).to_string())
+    to_c(outcome.to_string())
 }
 
 #[no_mangle]
 pub extern "C" fn qw_xdm_stream_inspect_poll() -> *mut c_char {
-    let snapshot = match xdm_inspect_slot().lock() {
-        Ok(state) => state.clone(),
-        Err(_) => {
-            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
-        }
-    };
-    to_c(
-        json!({
-            "success": true,
-            "id": snapshot.id,
-            "running": snapshot.running,
-            "result": snapshot.result,
-        })
-        .to_string(),
-    )
+    to_c(inspect_poll_json(xdm_inspect_slot()).to_string())
 }
 
 /// 上游 `DesktopPlatformHooks.muxerFor`：`useFfmpegMuxer` 且有 `ffmpegPath` 时改用外部
@@ -6339,23 +6288,9 @@ fn m3u8_runtime_payload() -> Value {
     })
 }
 
-#[derive(Clone)]
-struct M3U8InspectState {
-    id: u64,
-    running: bool,
-    result: Option<Value>,
-}
-
-static M3U8_INSPECT_STATE: OnceLock<Mutex<M3U8InspectState>> = OnceLock::new();
-
-fn m3u8_inspect_slot() -> &'static Mutex<M3U8InspectState> {
-    M3U8_INSPECT_STATE.get_or_init(|| {
-        Mutex::new(M3U8InspectState {
-            id: 0,
-            running: false,
-            result: None,
-        })
-    })
+fn m3u8_inspect_slot() -> &'static Mutex<InspectState> {
+    static SLOT: OnceLock<Mutex<InspectState>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(InspectState::default()))
 }
 
 fn inspect_ghost_m3u8_with(
@@ -6423,32 +6358,6 @@ fn inspect_ghost_m3u8(url: &str, dir: &str, name: &str) -> Value {
     inspect_ghost_m3u8_with(url, dir, name, 8, HashMap::new(), None, None)
 }
 
-fn begin_m3u8_inspect<F>(job: F) -> Value
-where
-    F: FnOnce() -> Value + Send + 'static,
-{
-    let id = {
-        let mut state = match m3u8_inspect_slot().lock() {
-            Ok(state) => state,
-            Err(_) => return json!({"success": false, "message": "解析状态不可用"}),
-        };
-        state.id = state.id.wrapping_add(1).max(1);
-        state.running = true;
-        state.result = None;
-        state.id
-    };
-    thread::spawn(move || {
-        let result = job();
-        if let Ok(mut state) = m3u8_inspect_slot().lock() {
-            if state.id == id {
-                state.running = false;
-                state.result = Some(result);
-            }
-        }
-    });
-    json!({"success": true, "id": id})
-}
-
 /// 解析 M3U8/DASH/Vimeo 链接并返回草稿选项（后台线程执行，避免阻塞 UI）。
 #[no_mangle]
 pub extern "C" fn qw_ghost_m3u8_inspect_start(
@@ -6459,7 +6368,7 @@ pub extern "C" fn qw_ghost_m3u8_inspect_start(
     let url = cstr(url);
     let dir = cstr(dir);
     let name = cstr(name);
-    let outcome = begin_m3u8_inspect(move || inspect_ghost_m3u8(&url, &dir, &name));
+    let outcome = begin_inspect_job(m3u8_inspect_slot(), move || inspect_ghost_m3u8(&url, &dir, &name));
     to_c(outcome.to_string())
 }
 
@@ -6491,54 +6400,70 @@ pub extern "C" fn qw_ghost_m3u8_task_inspect_start(task_id: i64) -> *mut c_char 
     let dir = t.dir.clone();
     let name = t.name.clone();
     let conns = t.conns;
-    let outcome = begin_m3u8_inspect(move || {
+    let outcome = begin_inspect_job(m3u8_inspect_slot(), move || {
         inspect_ghost_m3u8_with(&url, &dir, &name, conns, headers, Some(saved.as_str()), Some(task_id))
     });
     to_c(outcome.to_string())
 }
 
 #[no_mangle]
-pub extern "C" fn qw_ghost_m3u8_task_options_get(task_id: i64) -> *mut c_char {
-    let eng = match engine() {
-        Some(eng) => eng,
-        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
-    };
-    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
-        Some(t) => t,
-        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
-    };
+/// M3U8/Bilibili 选项接口共用的任务定位与解析：统一错误文案，避免四份复制。
+fn ghost_task(task_id: i64, label: &str) -> Result<(Arc<Engine>, Arc<Task>), Value> {
+    let eng = engine().ok_or_else(|| json!({"success": false, "message": "未初始化"}))?;
+    let t = eng
+        .tasks
+        .lock()
+        .unwrap()
+        .get(&task_id)
+        .cloned()
+        .ok_or_else(|| json!({"success": false, "message": "任务不存在"}))?;
+    if t.engine != "ghost" {
+        return Err(json!({"success": false, "message": format!("仅 Ghost 引擎任务支持 {label} 选项")}));
+    }
+    Ok((eng, t))
+}
+
+fn ghost_task_options(task_id: i64, label: &str) -> Result<(Arc<Task>, Value), Value> {
+    let (_, t) = ghost_task(task_id, label)?;
     let raw = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let options = serde_json::from_str::<Value>(&raw)
         .ok()
         .filter(|value| value.is_object())
         .unwrap_or_else(|| json!({}));
+    Ok((t, options))
+}
+
+fn ghost_task_for_edit(task_id: i64, label: &str, allow_stopped: bool) -> Result<(Arc<Engine>, Arc<Task>), Value> {
+    let (eng, t) = ghost_task(task_id, label)?;
+    let status = t.status.load(Ordering::Relaxed);
+    let message = if status == 1 {
+        "任务正在下载，请先暂停再编辑选项"
+    } else if status == 3 {
+        "任务已完成，无需编辑选项"
+    } else if status != 0 && status != 2 && status != 4 && !(allow_stopped && status == 5) {
+        "当前任务状态不支持编辑选项"
+    } else {
+        return Ok((eng, t));
+    };
+    Err(json!({"success": false, "message": message}))
+}
+
+#[no_mangle]
+pub extern "C" fn qw_ghost_m3u8_task_options_get(task_id: i64) -> *mut c_char {
+    let (t, options) = match ghost_task_options(task_id, "M3U8") {
+        Ok(v) => v,
+        Err(e) => return to_c(e.to_string()),
+    };
     to_c(json!({"success": true, "engine": t.engine, "options": options}).to_string())
 }
 
 /// 仅保存暂停/等待/失败任务的 M3U8 草稿选项，下一次继续下载时生效。
 #[no_mangle]
 pub extern "C" fn qw_ghost_m3u8_task_options_set(task_id: i64, options_json: *const c_char) -> *mut c_char {
-    let eng = match engine() {
-        Some(eng) => eng,
-        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    let (eng, _t) = match ghost_task_for_edit(task_id, "M3U8", false) {
+        Ok(v) => v,
+        Err(e) => return to_c(e.to_string()),
     };
-    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
-        Some(t) => t,
-        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
-    };
-    if t.engine != "ghost" {
-        return to_c(json!({"success": false, "message": "仅 Ghost 引擎任务支持 M3U8 选项"}).to_string());
-    }
-    let status = t.status.load(Ordering::Relaxed);
-    if status == 1 {
-        return to_c(json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string());
-    }
-    if status == 3 {
-        return to_c(json!({"success": false, "message": "任务已完成，无需编辑选项"}).to_string());
-    }
-    if status != 0 && status != 2 && status != 4 {
-        return to_c(json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string());
-    }
     let raw = cstr(options_json);
     let parsed: Value = match serde_json::from_str::<Value>(&raw) {
         Ok(value) if value.is_object() => value,
@@ -6572,42 +6497,14 @@ pub extern "C" fn qw_ghost_m3u8_task_options_set(task_id: i64, options_json: *co
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_m3u8_inspect_poll() -> *mut c_char {
-    let snapshot = match m3u8_inspect_slot().lock() {
-        Ok(state) => state.clone(),
-        Err(_) => {
-            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
-        }
-    };
-    to_c(
-        json!({
-            "success": true,
-            "id": snapshot.id,
-            "running": snapshot.running,
-            "result": snapshot.result,
-        })
-        .to_string(),
-    )
+    to_c(inspect_poll_json(m3u8_inspect_slot()).to_string())
 }
 
 // ---------------- Ghost bili_pack 草稿解析与任务选项 FFI ----------------
 
-#[derive(Clone)]
-struct BiliInspectState {
-    id: u64,
-    running: bool,
-    result: Option<Value>,
-}
-
-static BILI_INSPECT_STATE: OnceLock<Mutex<BiliInspectState>> = OnceLock::new();
-
-fn bili_inspect_slot() -> &'static Mutex<BiliInspectState> {
-    BILI_INSPECT_STATE.get_or_init(|| {
-        Mutex::new(BiliInspectState {
-            id: 0,
-            running: false,
-            result: None,
-        })
-    })
+fn bili_inspect_slot() -> &'static Mutex<InspectState> {
+    static SLOT: OnceLock<Mutex<InspectState>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(InspectState::default()))
 }
 
 fn sanitize_bili_options(parsed: &Value) -> Value {
@@ -6717,32 +6614,6 @@ fn inspect_ghost_bili(url: &str, dir: &str, name: &str) -> Value {
     inspect_ghost_bili_with(url, dir, name, 8, HashMap::new(), None, None)
 }
 
-fn begin_bili_inspect<F>(job: F) -> Value
-where
-    F: FnOnce() -> Value + Send + 'static,
-{
-    let id = {
-        let mut state = match bili_inspect_slot().lock() {
-            Ok(state) => state,
-            Err(_) => return json!({"success": false, "message": "解析状态不可用"}),
-        };
-        state.id = state.id.wrapping_add(1).max(1);
-        state.running = true;
-        state.result = None;
-        state.id
-    };
-    thread::spawn(move || {
-        let result = job();
-        if let Ok(mut state) = bili_inspect_slot().lock() {
-            if state.id == id {
-                state.running = false;
-                state.result = Some(result);
-            }
-        }
-    });
-    json!({"success": true, "id": id})
-}
-
 /// 解析 Bilibili 链接并返回草稿视图与可编辑选项（后台线程执行）。
 #[no_mangle]
 pub extern "C" fn qw_ghost_bili_inspect_start(
@@ -6753,7 +6624,7 @@ pub extern "C" fn qw_ghost_bili_inspect_start(
     let url = cstr(url);
     let dir = cstr(dir);
     let name = cstr(name);
-    let outcome = begin_bili_inspect(move || inspect_ghost_bili(&url, &dir, &name));
+    let outcome = begin_inspect_job(bili_inspect_slot(), move || inspect_ghost_bili(&url, &dir, &name));
     to_c(outcome.to_string())
 }
 
@@ -6787,7 +6658,7 @@ pub extern "C" fn qw_ghost_bili_task_inspect_start(task_id: i64) -> *mut c_char 
     let dir = t.dir.clone();
     let name = t.name.clone();
     let conns = t.conns;
-    let outcome = begin_bili_inspect(move || {
+    let outcome = begin_inspect_job(bili_inspect_slot(), move || {
         inspect_ghost_bili_with(&url, &dir, &name, conns, headers, saved_value.as_ref(), Some(task_id))
     });
     to_c(outcome.to_string())
@@ -6795,19 +6666,10 @@ pub extern "C" fn qw_ghost_bili_task_inspect_start(task_id: i64) -> *mut c_char 
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_bili_task_options_get(task_id: i64) -> *mut c_char {
-    let eng = match engine() {
-        Some(eng) => eng,
-        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    let (t, options) = match ghost_task_options(task_id, "Bilibili") {
+        Ok(v) => v,
+        Err(e) => return to_c(e.to_string()),
     };
-    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
-        Some(t) => t,
-        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
-    };
-    let raw = t.options.lock().map(|value| value.clone()).unwrap_or_default();
-    let options = serde_json::from_str::<Value>(&raw)
-        .ok()
-        .filter(|value| value.is_object())
-        .unwrap_or_else(|| json!({}));
     let bili = options.get("bili").cloned().unwrap_or_else(|| json!({}));
     to_c(json!({"success": true, "engine": t.engine, "options": options, "bili": bili}).to_string())
 }
@@ -6815,27 +6677,10 @@ pub extern "C" fn qw_ghost_bili_task_options_get(task_id: i64) -> *mut c_char {
 /// 仅保存等待/暂停/失败/已停止任务的 Bilibili 草稿选项，下一次继续下载时生效。
 #[no_mangle]
 pub extern "C" fn qw_ghost_bili_task_options_set(task_id: i64, options_json: *const c_char) -> *mut c_char {
-    let eng = match engine() {
-        Some(eng) => eng,
-        None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
+    let (eng, t) = match ghost_task_for_edit(task_id, "Bilibili", true) {
+        Ok(v) => v,
+        Err(e) => return to_c(e.to_string()),
     };
-    let t = match eng.tasks.lock().unwrap().get(&task_id).cloned() {
-        Some(t) => t,
-        None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
-    };
-    if t.engine != "ghost" {
-        return to_c(json!({"success": false, "message": "仅 Ghost 引擎任务支持 Bilibili 选项"}).to_string());
-    }
-    let status = t.status.load(Ordering::Relaxed);
-    if status == 1 {
-        return to_c(json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string());
-    }
-    if status == 3 {
-        return to_c(json!({"success": false, "message": "任务已完成，无需编辑选项"}).to_string());
-    }
-    if status != 0 && status != 2 && status != 4 && status != 5 {
-        return to_c(json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string());
-    }
     let raw = cstr(options_json);
     let parsed: Value = match serde_json::from_str::<Value>(&raw) {
         Ok(value) if value.is_object() => value,
@@ -6857,21 +6702,7 @@ pub extern "C" fn qw_ghost_bili_task_options_set(task_id: i64, options_json: *co
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_bili_inspect_poll() -> *mut c_char {
-    let snapshot = match bili_inspect_slot().lock() {
-        Ok(state) => state.clone(),
-        Err(_) => {
-            return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string());
-        }
-    };
-    to_c(
-        json!({
-            "success": true,
-            "id": snapshot.id,
-            "running": snapshot.running,
-            "result": snapshot.result,
-        })
-        .to_string(),
-    )
+    to_c(inspect_poll_json(bili_inspect_slot()).to_string())
 }
 
 /// 带 m3u8 草稿选项创建 Ghost 任务并立即启动。
@@ -6934,94 +6765,74 @@ pub extern "C" fn qw_add_ghost_m3u8_task_queued(
     }
 }
 
+macro_rules! config_get_ffi {
+    ($current:path) => {{
+        let config = $current();
+        to_c(json!({"success": true, "config": config}).to_string())
+    }};
+}
+
+macro_rules! config_set_ffi {
+    ($payload:expr, $parse:path, $update:path) => {{
+        let text = cstr($payload);
+        match $parse(&text) {
+            Ok(config) => match $update(config) {
+                Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
+                Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
+            },
+            Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
+        }
+    }};
+}
+
 #[no_mangle]
 pub extern "C" fn qw_ghost_bittorrent_config_get() -> *mut c_char {
-    let config = engines::ghost::current_bittorrent_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_bittorrent_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_bittorrent_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_bittorrent_config_json(&text) {
-        Ok(config) => match engines::ghost::update_bittorrent_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_bittorrent_config_json, engines::ghost::update_bittorrent_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_ed2k_config_get() -> *mut c_char {
-    let config = engines::ghost::current_ed2k_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_ed2k_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_ed2k_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_ed2k_config_json(&text) {
-        Ok(config) => match engines::ghost::update_ed2k_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_ed2k_config_json, engines::ghost::update_ed2k_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_yt_dlp_config_get() -> *mut c_char {
-    let config = engines::ghost::current_yt_dlp_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_yt_dlp_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_yt_dlp_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_yt_dlp_config_json(&text) {
-        Ok(config) => match engines::ghost::update_yt_dlp_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_yt_dlp_config_json, engines::ghost::update_yt_dlp_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_m3u8_config_get() -> *mut c_char {
-    let config = engines::ghost::current_m3u8_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_m3u8_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_m3u8_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_config_json(&text) {
-        Ok(config) => match engines::ghost::update_m3u8_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_config_json, engines::ghost::update_m3u8_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_parser_chain_config_get() -> *mut c_char {
-    let config = engines::ghost::current_parser_chain_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_parser_chain_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_parser_chain_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_parser_chain_config_json(&text) {
-        Ok(config) => match engines::ghost::update_parser_chain_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_parser_chain_config_json, engines::ghost::update_parser_chain_config)
 }
 
 #[no_mangle]
@@ -7104,56 +6915,32 @@ pub extern "C" fn qw_ghost_task_checksum_status(id: i64) -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_general_config_get() -> *mut c_char {
-    let config = engines::ghost::current_general_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_general_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_general_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_general_config_json(&text) {
-        Ok(config) => match engines::ghost::update_general_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_general_config_json, engines::ghost::update_general_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_category_config_get() -> *mut c_char {
-    let config = engines::ghost::current_category_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_category_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_category_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_category_config_json(&text) {
-        Ok(config) => match engines::ghost::update_category_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_category_config_json, engines::ghost::update_category_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_bili_config_get() -> *mut c_char {
-    let config = engines::ghost::current_bili_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::ghost::current_bili_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_ghost_bili_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::ghost::parse_bili_config_json(&text) {
-        Ok(config) => match engines::ghost::update_bili_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::ghost::parse_bili_config_json, engines::ghost::update_bili_config)
 }
 
 #[no_mangle]
@@ -7893,20 +7680,12 @@ fn idm_add_specs(
 
 #[no_mangle]
 pub extern "C" fn qw_idm_config_get() -> *mut c_char {
-    let config = engines::idm::current_idm_config();
-    to_c(json!({"success": true, "config": config}).to_string())
+    config_get_ffi!(engines::idm::current_idm_config)
 }
 
 #[no_mangle]
 pub extern "C" fn qw_idm_config_set(payload: *const c_char) -> *mut c_char {
-    let text = cstr(payload);
-    match engines::idm::parse_idm_config_json(&text) {
-        Ok(config) => match engines::idm::update_idm_config(config) {
-            Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
-        },
-        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
-    }
+    config_set_ffi!(payload, engines::idm::parse_idm_config_json, engines::idm::update_idm_config)
 }
 
 #[no_mangle]
@@ -12300,5 +12079,47 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_and_reload_preserves_all_segments() {
+        let dir = std::env::temp_dir().join(format!("qwget-segs-{}", now_ms()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("tasks.db");
+        let id;
+        {
+            let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+            id = eng.add(
+                "https://example.com/big.bin",
+                dir.to_str().unwrap(),
+                "big.bin",
+                8,
+                "http",
+                "builtin",
+            );
+            let t = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
+            t.total.store(200, Ordering::Relaxed);
+            t.done.store(140, Ordering::Relaxed);
+            {
+                let mut segs = t.segs.lock().unwrap();
+                *segs = vec![
+                    Seg { start: 0, end: 100, written: 40, owner: 0, done: false },
+                    Seg { start: 100, end: 200, written: 100, owner: 0, done: true },
+                ];
+            }
+            eng.save(&t);
+        }
+        let reopened = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let t = reopened.tasks.lock().unwrap().get(&id).cloned().unwrap();
+        assert_eq!(t.total.load(Ordering::Relaxed), 200);
+        assert_eq!(t.done.load(Ordering::Relaxed), 140);
+        let segs = t.segs.lock().unwrap();
+        assert_eq!(segs.len(), 2);
+        assert_eq!((segs[0].start, segs[0].end, segs[0].written, segs[0].done), (0, 100, 40, false));
+        assert_eq!((segs[1].start, segs[1].end, segs[1].written, segs[1].done), (100, 200, 100, true));
+        drop(segs);
+        drop(t);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

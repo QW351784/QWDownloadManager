@@ -18,6 +18,23 @@ import 'widgets.dart';
 import 'window_fx.dart';
 import 'yunx.dart';
 
+void _showToast(BuildContext context, String message) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+}
+
+Future<void> _revealTaskInFolder(TaskItem t) async {
+  try {
+    if (Platform.isWindows) {
+      await Process.run('explorer.exe', ['/select,', '${t.dir}\\${t.name}']);
+    } else if (Platform.isMacOS) {
+      await Process.run('open', ['-R', '${t.dir}/${t.name}']);
+    } else {
+      await Process.run('xdg-open', [t.dir]);
+    }
+  } catch (_) {}
+}
+
 class HomePage extends StatefulWidget {
   final VoidCallback onNewTask;
   const HomePage({super.key, required this.onNewTask});
@@ -45,25 +62,23 @@ class _HomePageState extends State<HomePage> {
       speed += t.speed;
     }
     _wave.push(speed.toDouble());
-    if (mounted) setState(() => _tasks = list);
+    // 700ms 轮询在任务空闲时快照完全一致，跳过重建整页。
+    var changed = list.length != _tasks.length;
+    if (!changed) {
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i].sameAs(_tasks[i])) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) setState(() => _tasks = list);
   }
 
   @override
   void dispose() {
     _timer?.cancel();
     super.dispose();
-  }
-
-  Future<void> _openFolder(TaskItem t) async {
-    try {
-      if (Platform.isWindows) {
-        await Process.run('explorer.exe', ['/select,', '${t.dir}\\${t.name}']);
-      } else if (Platform.isMacOS) {
-        await Process.run('open', ['-R', '${t.dir}/${t.name}']);
-      } else {
-        await Process.run('xdg-open', [t.dir]);
-      }
-    } catch (_) {}
   }
 
   Future<void> _remove(TaskItem t) async {
@@ -115,11 +130,7 @@ class _HomePageState extends State<HomePage> {
 
   bool _editingOptions = false;
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   /// 已存在任务：按保存的选项重新解析草稿，编辑后只在下次继续下载时生效。
   Future<void> _editM3u8Options(TaskItem t) async {
@@ -547,7 +558,7 @@ class _HomePageState extends State<HomePage> {
                             QwBridge.instance.resume(t.id);
                             _poll();
                           },
-                          onOpenFolder: () => _openFolder(t),
+                          onOpenFolder: () => _revealTaskInFolder(t),
                           onRemove: () => _remove(t),
                           onRelink: t.engine == 'ghost' &&
                                   !t.doneAll &&
@@ -662,11 +673,7 @@ class _QueuesDialogState extends State<_QueuesDialog> {
     });
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   TaskItem? _taskOf(int id) {
     for (final t in _tasks) {
@@ -1530,8 +1537,18 @@ class _CompletedPageState extends State<CompletedPage> {
 
   void _load() {
     if (!mounted) return;
-    setState(() =>
-        _done = QwBridge.instance.list().where((t) => t.doneAll).toList());
+    final next =
+        QwBridge.instance.list().where((t) => t.doneAll).toList();
+    var changed = next.length != _done.length;
+    if (!changed) {
+      for (var i = 0; i < next.length; i++) {
+        if (!next[i].sameAs(_done[i])) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) setState(() => _done = next);
   }
 
   @override
@@ -1575,12 +1592,7 @@ class _CompletedPageState extends State<CompletedPage> {
                           kind: t.kind,
                           onPause: () {},
                           onResume: () {},
-                          onOpenFolder: () async {
-                            if (Platform.isWindows) {
-                              await Process.run('explorer.exe',
-                                  ['/select,', '${t.dir}\\${t.name}']);
-                            }
-                          },
+                          onOpenFolder: () => _revealTaskInFolder(t),
                           onRemove: () {
                             QwBridge.instance.remove(t.id);
                             _load();
@@ -1805,26 +1817,26 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     if (Ui.downloadDir.value.isEmpty) {
       getDownloadsDirectory().then((d) {
-        if (d != null) setState(() => Ui.downloadDir.value = d.path);
+        if (!mounted || d == null) return;
+        setState(() => Ui.downloadDir.value = d.path);
       });
     }
   }
 
+  void _notify(String message) => _showToast(context, message);
+
   Future<void> _pickDir() async {
     final d = await getDownloadsDirectory();
-    if (d != null) {
-      setState(() => Ui.downloadDir.value = d.path);
-      Ui.save();
-    }
+    if (!mounted || d == null) return;
+    setState(() => Ui.downloadDir.value = d.path);
+    await Ui.save();
   }
 
   Future<void> _setAutostart(bool v) async {
     final ok = QwBridge.instance.autostartSet(v);
     if (!mounted) return;
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('开机自启动写入失败，请检查注册表权限')),
-      );
+      _notify('开机自启动写入失败，请检查注册表权限');
       return;
     }
     Ui.autostart.value = QwBridge.instance.autostartGet();
@@ -1832,17 +1844,25 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
-  void _setAutoUpdate(bool v) {
-    Ui.autoUpdate.value = v;
-    QwBridge.instance.autoupdateSet(v);
-    setState(() {});
+  Future<void> _setAutoUpdate(bool v) async {
+    final ok = QwBridge.instance.autoupdateSet(v);
+    if (!mounted) return;
+    if (!ok) {
+      _notify('自动更新开关写入失败，请检查注册表权限');
+      return;
+    }
+    // 回读注册表，UI 状态始终与真实开关一致，不和 _setAutostart 行为分叉。
+    Ui.autoUpdate.value = QwBridge.instance.autoupdateGet();
+    if (mounted) setState(() {});
   }
 
   String _updateMsg = '';
   Map<String, dynamic>? _updateData;
   bool _checking = false;
+  bool _installingUpdate = false;
 
   Future<void> _manualCheck() async {
+    if (_installingUpdate) return;
     setState(() {
       _checking = true;
       _updateMsg = '检查中…';
@@ -1870,25 +1890,43 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _installUpdate() async {
+    if (_installingUpdate) return;
     final d = _updateData;
     if (d == null) return;
     final url = d['download_url']?.toString() ?? '';
     if (url.isEmpty) return;
-    setState(() => _updateMsg = '正在下载新版本…');
+    setState(() {
+      _installingUpdate = true;
+      _updateMsg = '正在下载新版本…';
+    });
     final dst = '${Directory.systemTemp.path}${Platform.pathSeparator}'
         'QWDownloadManager-update-${DateTime.now().millisecondsSinceEpoch}.exe';
-    final dl = await UpdateUtil.download(url, dst);
-    if (dl['success'] != true || !File(dst).existsSync()) {
-      if (mounted) setState(() => _updateMsg = '下载失败：${dl['message'] ?? ''}');
+    // 与启动自动更新/安装向导走同一套校验：必须比对 Release 的 SHA-256 后才执行。
+    final bad = await UpdateUtil.downloadAndVerify(url, dst, d);
+    if (!mounted) return;
+    if (bad != null || !File(dst).existsSync()) {
+      setState(() {
+        _installingUpdate = false;
+        _updateMsg = '下载失败：${bad ?? '安装包不存在'}';
+      });
       return;
     }
     final dir = File(Platform.resolvedExecutable).parent.path;
     final stamp = d['download_updated_at']?.toString().isNotEmpty == true
         ? d['download_updated_at'].toString()
         : (d['published_at']?.toString() ?? '');
-    await Process.start(
-        dst, ['--setup', '--silent', '--dir=$dir', '--asset-time=$stamp'],
-        mode: ProcessStartMode.detached);
+    try {
+      await Process.start(
+          dst, ['--setup', '--silent', '--dir=$dir', '--asset-time=$stamp'],
+          mode: ProcessStartMode.detached);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installingUpdate = false;
+        _updateMsg = '启动安装程序失败：$e';
+      });
+      return;
+    }
     await Future<void>.delayed(const Duration(seconds: 2));
     exit(0);
   }
@@ -1929,8 +1967,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (r['success'] == true) {
       setState(() => _pwdOn = true);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(r['message']?.toString() ?? '设置失败')));
+      _notify(r['message']?.toString() ?? '设置失败');
     }
   }
 
@@ -1939,19 +1976,13 @@ class _SettingsPageState extends State<SettingsPage> {
     if (old == null || !mounted) return;
     final v = QwBridge.instance.passwordVerify(old);
     if (v['success'] != true) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
-      }
+      _notify(v['message']?.toString() ?? '密码错误');
       return;
     }
     final np = await _askPwd('设置新密码', '至少 8 位');
     if (np == null || !mounted) return;
     final r = QwBridge.instance.passwordSet(np);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(r['message']?.toString() ?? '修改失败')));
-    }
+    _notify(r['message']?.toString() ?? '修改失败');
   }
 
   Future<void> _disablePwd() async {
@@ -1959,18 +1990,14 @@ class _SettingsPageState extends State<SettingsPage> {
     if (p == null || !mounted) return;
     final v = QwBridge.instance.passwordVerify(p);
     if (v['success'] != true) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(v['message']?.toString() ?? '密码错误')));
-      }
+      _notify(v['message']?.toString() ?? '密码错误');
       return;
     }
     final r = QwBridge.instance.passwordClear();
     if (r['success'] == true) {
       setState(() => _pwdOn = false);
-    } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(r['message']?.toString() ?? '关闭失败')));
+    } else {
+      _notify(r['message']?.toString() ?? '关闭失败');
     }
   }
 
@@ -2237,7 +2264,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           color: dark ? Colors.white54 : Colors.black45))),
               if (_updateData != null)
                 TextButton(
-                    onPressed: _installUpdate, child: const Text('下载并安装')),
+                    onPressed:
+                        _installingUpdate ? null : _installUpdate,
+                    child: Text(_installingUpdate ? '正在安装…' : '下载并安装')),
               TextButton(
                 onPressed: _checking ? null : _manualCheck,
                 child: Text(_checking ? '检查中' : '检查更新'),
@@ -2827,11 +2856,7 @@ class _FFmpegSectionState extends State<_FFmpegSection> {
     _loaded = true;
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   void _install() {
     final r = QwBridge.instance.ffmpegInstall();
@@ -3162,11 +3187,7 @@ class _M3u8SectionState extends State<_M3u8Section> {
     _liveTake.text = '${_i('live_take_count', 0)}';
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   void _applyConfig(Map<String, dynamic> next,
       {bool syncText = false, bool refreshRuntime = false}) {
@@ -4925,11 +4946,7 @@ class _HeadersPresetsSectionState extends State<_HeadersPresetsSection> {
     _loaded = true;
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   bool _save(List<Map<String, dynamic>> next, int current) {
     final safeCurrent = next.isEmpty ? 0 : current.clamp(0, next.length - 1);
@@ -5174,11 +5191,7 @@ class _IdentityPresetsSectionState extends State<_IdentityPresetsSection> {
     _loaded = true;
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   bool _save(List<Map<String, dynamic>> next) {
     final r = QwBridge.instance.identityPresetsSet(next);
@@ -5462,11 +5475,7 @@ class _ParserChainSectionState extends State<_ParserChainSection> {
     _loaded = true;
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   void _apply(Map<String, dynamic> next, {bool syncControllers = false}) {
     final r = QwBridge.instance.parserChainConfigSet(next);
@@ -7081,76 +7090,24 @@ class _MainShellState extends State<MainShell> with WindowListener {
     WidgetsBinding.instance.addPostFrameCallback((_) => _startupPasswordGate());
   }
 
-  /// 管家同款：密码保护开启后，每次打开主程序先验证身份。
-  Future<void> _startupPasswordGate() async {
-    final st = QwBridge.instance.passwordState();
-    if (st['success'] != true || st['data'] is! Map) return;
-    final enabled = (st['data'] as Map)['enabled'] == true;
-    if (!enabled || !mounted) return;
+  /// 启动验证与关闭验证共用的密码弹窗；返回 null/取消表示未通过。
+  Future<bool?> _askVerifyPassword({
+    required String title,
+    required String body,
+    required String confirmLabel,
+    required String cancelLabel,
+  }) async {
     final ctrl = TextEditingController();
     var err = '';
-    final ok = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          title: const Text('需要验证身份'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text('密码保护已开启，请输入密码打开 QW 下载管理器。'),
-            const SizedBox(height: 10),
-            TextField(
-              controller: ctrl,
-              obscureText: true,
-              autofocus: true,
-              decoration: InputDecoration(
-                  hintText: '输入密码',
-                  isDense: true,
-                  errorText: err.isEmpty ? null : err),
-            ),
-          ]),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('退出')),
-            FilledButton(
-              onPressed: () {
-                final r = QwBridge.instance.passwordVerify(ctrl.text);
-                if (r['success'] == true) {
-                  Navigator.pop(ctx, true);
-                } else {
-                  setS(() => err = r['message']?.toString() ?? '密码错误');
-                }
-              },
-              child: const Text('验证'),
-            ),
-          ],
-        ),
-      ),
-    );
-    ctrl.dispose();
-    if (ok != true && mounted) exit(0);
-  }
-
-  bool _allowClose = false;
-
-  @override
-  void onWindowClose() async {
-    if (_allowClose) return;
-    final st = QwBridge.instance.passwordState();
-    final enabled = st['success'] == true &&
-        st['data'] is Map &&
-        (st['data'] as Map)['enabled'] == true;
-    if (enabled && mounted) {
-      final ctrl = TextEditingController();
-      var err = '';
-      final ok = await showDialog<bool>(
+    try {
+      return await showDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setS) => AlertDialog(
-            title: const Text('退出需要验证'),
+            title: Text(title),
             content: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('密码保护已开启，输入密码后才能退出。'),
+              Text(body),
               const SizedBox(height: 10),
               TextField(
                 controller: ctrl,
@@ -7165,7 +7122,7 @@ class _MainShellState extends State<MainShell> with WindowListener {
             actions: [
               TextButton(
                   onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('取消')),
+                  child: Text(cancelLabel)),
               FilledButton(
                 onPressed: () {
                   final r = QwBridge.instance.passwordVerify(ctrl.text);
@@ -7175,13 +7132,48 @@ class _MainShellState extends State<MainShell> with WindowListener {
                     setS(() => err = r['message']?.toString() ?? '密码错误');
                   }
                 },
-                child: const Text('退出'),
+                child: Text(confirmLabel),
               ),
             ],
           ),
         ),
       );
+    } finally {
       ctrl.dispose();
+    }
+  }
+
+  /// 管家同款：密码保护开启后，每次打开主程序先验证身份。
+  Future<void> _startupPasswordGate() async {
+    final st = QwBridge.instance.passwordState();
+    if (st['success'] != true || st['data'] is! Map) return;
+    final enabled = (st['data'] as Map)['enabled'] == true;
+    if (!enabled || !mounted) return;
+    final ok = await _askVerifyPassword(
+      title: '需要验证身份',
+      body: '密码保护已开启，请输入密码打开 QW 下载管理器。',
+      confirmLabel: '验证',
+      cancelLabel: '退出',
+    );
+    if (ok != true && mounted) exit(0);
+  }
+
+  bool _allowClose = false;
+
+  @override
+  void onWindowClose() async {
+    if (_allowClose) return;
+    final st = QwBridge.instance.passwordState();
+    final enabled = st['success'] == true &&
+        st['data'] is Map &&
+        (st['data'] as Map)['enabled'] == true;
+    if (enabled && mounted) {
+      final ok = await _askVerifyPassword(
+        title: '退出需要验证',
+        body: '密码保护已开启，输入密码后才能退出。',
+        confirmLabel: '退出',
+        cancelLabel: '取消',
+      );
       if (ok != true) return;
     }
     _allowClose = true;
@@ -7992,11 +7984,7 @@ class _MotrixSectionState extends State<_MotrixSection> {
     _toast('Motrix 设置与 Tracker 订阅设置已保存');
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
+  void _toast(String message) => _showToast(context, message);
 
   Widget _numField(String label, TextEditingController c) {
     return Expanded(

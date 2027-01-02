@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
 use std::fs;
+use std::io::Write;
 use std::os::raw::c_char;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -49,9 +50,28 @@ fn load_config() -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// 原子写：临时文件写完并 sync_all 后再替换目标，避免崩溃/断电留下半截 JSON。
+pub(crate) fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    fs::create_dir_all(&parent)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config");
+    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(path);
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 fn save_config(v: &Value) {
-    let _ = fs::create_dir_all(cfg_dir());
-    let _ = fs::write(config_path(), v.to_string());
+    let _ = write_atomic(&config_path(), v.to_string().as_bytes());
 }
 
 fn pwd_enabled_flag() -> bool {
@@ -156,8 +176,7 @@ fn store_pwd(pwd: &str) -> Result<(), String> {
         "v": 2, "algo": "pbkdf2-sha256", "iter": PBKDF2_ITER,
         "salt": hex_of(&salt), "hash": hex_of(&hash), "updated": now_secs(),
     });
-    fs::create_dir_all(cfg_dir()).map_err(|e| format!("创建配置目录失败: {e}"))?;
-    fs::write(pwd_path(), body.to_string()).map_err(|e| format!("写入失败: {e}"))
+    write_atomic(&pwd_path(), body.to_string().as_bytes()).map_err(|e| format!("写入失败: {e}"))
 }
 
 fn upgrade_if_legacy(rec: &Pwd, pwd: &str) {
@@ -201,10 +220,10 @@ fn fail(msg: &str) -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn qw_password_state() -> *mut c_char {
-    ok(
-        "密码状态",
-        json!({"enabled": pwd_enabled(), "has_password": read_pwd().is_some()}),
-    )
+    // 以前 enabled 和 has_password 各读一次 pwd.json；合并为一次磁盘读取。
+    let has = read_pwd().is_some();
+    let enabled = pwd_enabled_flag() || has;
+    ok("密码状态", json!({"enabled": enabled, "has_password": has}))
 }
 
 #[no_mangle]
@@ -311,6 +330,24 @@ mod tests {
         let rec = super::read_pwd().unwrap();
         assert!(super::verify_pwd(&rec, "abcd1234"));
         assert!(!super::verify_pwd(&rec, "wrongpass"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_without_leaving_temp() {
+        let dir = std::env::temp_dir().join(format!("qw-atomic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        super::write_atomic(&path, b"first").unwrap();
+        super::write_atomic(&path, b"second").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

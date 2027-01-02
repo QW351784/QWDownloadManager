@@ -72,7 +72,7 @@ fn is_reparse(meta: &fs::Metadata) -> bool {
 fn sha256_file(path: &Path) -> Result<String, String> {
     let mut f = fs::File::open(path).map_err(|e| format!("读取失败：{e}"))?;
     let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = f.read(&mut buf).map_err(|e| format!("读取失败：{e}"))?;
         if n == 0 {
@@ -247,18 +247,18 @@ fn desktop_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Ok(p) = std::env::var("PUBLIC") {
         if !p.trim().is_empty() {
-            v.push(PathBuf::from(format!("{p}\\Desktop")));
+            push_unique_dir(&mut v, PathBuf::from(format!("{p}\\Desktop")));
         }
     }
     if let Ok(sd) = std::env::var("SystemDrive") {
         if !sd.trim().is_empty() {
-            v.push(PathBuf::from(format!("{sd}\\Users\\Public\\Desktop")));
+            push_unique_dir(&mut v, PathBuf::from(format!("{sd}\\Users\\Public\\Desktop")));
         }
     }
-    v.push(PathBuf::from(r"C:\Users\Public\Desktop"));
+    push_unique_dir(&mut v, PathBuf::from(r"C:\Users\Public\Desktop"));
     if let Ok(up) = std::env::var("USERPROFILE") {
         if !up.trim().is_empty() {
-            v.push(PathBuf::from(format!("{up}\\Desktop")));
+            push_unique_dir(&mut v, PathBuf::from(format!("{up}\\Desktop")));
         }
     }
     // 常见情况 Public/用户桌面已存在，直接复用，省掉两次 PowerShell 冷启动；
@@ -648,6 +648,36 @@ fn is_blocked_dir(path: &Path) -> bool {
     )
 }
 
+/// 归一化真实路径用于包含关系判断；Windows 路径不区分大小写，统一小写与分隔符。
+fn normalize_key(path: &Path) -> String {
+    let mut s = path.to_string_lossy().replace('/', "\\");
+    while s.len() > 1 && s.ends_with('\\') {
+        s.pop();
+    }
+    s.to_ascii_lowercase()
+}
+
+fn path_key(path: &Path) -> Option<String> {
+    path.canonicalize().ok().map(|real| normalize_key(&real))
+}
+
+fn same_or_within(child: &str, parent: &str) -> bool {
+    child == parent
+        || child
+            .strip_prefix(parent)
+            .map(|rest| rest.starts_with('\\'))
+            .unwrap_or(false)
+}
+
+fn push_unique_dir(v: &mut Vec<PathBuf>, p: PathBuf) {
+    if !v
+        .iter()
+        .any(|x| x.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+    {
+        v.push(p);
+    }
+}
+
 fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
     let out = cmd(program).args(args).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).to_string())
@@ -822,9 +852,22 @@ pub extern "C" fn qw_install_run(
             .and_then(|p| p.canonicalize().ok())
             .map(|p| p.join(to.file_name().unwrap_or_default()))
     };
-    if let Some(real) = resolved {
-        if is_blocked_dir(&real) {
+    if let Some(real) = &resolved {
+        if is_blocked_dir(real) {
             return fail("安装路径解析后落在系统目录，已拒绝");
+        }
+    }
+    // 拒绝源/目标互相包含：否则 copy_tree 会边拷贝边写入源树（自递归），
+    // 或覆盖安装时把正在读取的安装源删掉。
+    if let Some(src_key) = path_key(&from) {
+        let dst_key = resolved
+            .as_ref()
+            .map(|p| normalize_key(p))
+            .or_else(|| path_key(&to));
+        if let Some(dst_key) = dst_key {
+            if same_or_within(&dst_key, &src_key) || same_or_within(&src_key, &dst_key) {
+                return fail("安装目标不能与安装源相同，也不能互相包含");
+            }
         }
     }
 
@@ -1389,5 +1432,19 @@ mod tests {
         write_manifest(&d, &[("../a.dll", &ha)]);
         assert!(verify_manifest(&d, true).is_err());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rejects_same_or_nested_source_target() {
+        let root = tmpdir("contain");
+        let child = root.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let rk = path_key(&root).unwrap();
+        let ck = path_key(&child).unwrap();
+        assert!(same_or_within(&rk, &rk));
+        assert!(same_or_within(&ck, &rk));
+        assert!(!same_or_within(&rk, &ck));
+        assert!(!same_or_within(&rk, r"d:\other-root"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

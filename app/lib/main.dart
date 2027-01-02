@@ -24,8 +24,11 @@ String _argValue(List<String> args, String prefix) {
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Ui.load();
-  if (Platform.isWindows) { await GlassShader.load(); }
+  // 偏好读取与 Windows 玻璃 shader 编译互不依赖，并行启动省一截首帧等待。
+  await Future.wait<void>([
+    Ui.load(),
+    if (Platform.isWindows) GlassShader.load(),
+  ]);
 
   // 同一份二进制按参数 / 文件名分流：安装向导、卸载向导、主程序。
   if (Platform.isWindows) {
