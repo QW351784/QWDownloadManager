@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -135,21 +135,46 @@ fn load_state(target: &Path) -> Option<BuiltinState> {
     serde_json::from_str(&raw).ok()
 }
 
+static STATE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn save_state(target: &Path, state: &BuiltinState) -> Result<(), String> {
     let path = state_path(target);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let data = serde_json::to_vec(state).map_err(|error| error.to_string())?;
+    let seq = STATE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(".tmp.{}.{}", std::process::id(), seq));
     let tmp = PathBuf::from(tmp_name);
-    fs::write(&tmp, data).map_err(|error| error.to_string())?;
-    if fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&path);
-        fs::rename(&tmp, &path).map_err(|error| error.to_string())?;
+    let result = (|| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|error| error.to_string())?;
+        file.write_all(&data).map_err(|error| error.to_string())?;
+        // 先确保旁车内容真正落盘，再原子替换正式文件，避免断电后读到半截 JSON。
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
+        if let Err(first_error) = fs::rename(&tmp, &path) {
+            if path.exists() {
+                let _ = fs::remove_file(&path);
+                fs::rename(&tmp, &path).map_err(|error| error.to_string())?;
+            } else {
+                return Err(first_error.to_string());
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return result;
+    }
+    if let Some(parent) = parent {
+        // 目录项同步失败（如 Windows 不支持打开目录）不影响已完成的状态文件。
+        let _ = File::open(parent).and_then(|dir| dir.sync_all());
     }
     Ok(())
 }
@@ -198,11 +223,16 @@ fn strong_validator(headers: &HeaderMap) -> Option<String> {
 
 fn retry_after_duration(headers: &HeaderMap) -> Option<Duration> {
     let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
-    let secs = raw.parse::<f64>().ok()?;
-    if secs < 0.0 || !secs.is_finite() {
-        return None;
+    if let Ok(secs) = raw.parse::<f64>() {
+        if secs < 0.0 || !secs.is_finite() {
+            return None;
+        }
+        return Some(Duration::from_secs_f64(secs).min(RETRY_AFTER_CAP));
     }
-    Some(Duration::from_secs_f64(secs).min(RETRY_AFTER_CAP))
+    // Retry-After 也允许 HTTP-date（RFC 9110）；已过期按立即重试处理。
+    let when = httpdate::parse_http_date(raw).ok()?;
+    let delay = when.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO);
+    Some(delay.min(RETRY_AFTER_CAP))
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
@@ -376,25 +406,61 @@ impl ProgressReporter {
     }
 }
 
-fn throttle(eng: &Arc<Engine>, bytes: usize, conns: u64) {
-    let limit = eng.limit_kbps.load(Ordering::Relaxed);
-    if limit == 0 || bytes == 0 {
-        return;
+struct LimiterState {
+    next_slot: Instant,
+    kbps: u64,
+}
+
+/// 全局限速器：所有 worker 共享同一条时间轴。
+/// 旧实现按总连接数静态均分带宽，尾部只剩 1 个 worker 时只能跑 1/conns 的限速额度；
+/// 共享时间轴既能在多线程间平滑分配，也能在单线程收尾时用满整个限速额度。
+struct BandwidthLimiter {
+    state: Mutex<LimiterState>,
+}
+
+impl BandwidthLimiter {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(LimiterState {
+                next_slot: Instant::now(),
+                kbps: 0,
+            }),
+        }
     }
-    let per_conn = (limit as f64 * 1024.0) / conns.max(1) as f64;
-    if per_conn <= 0.0 {
-        return;
-    }
-    let secs = bytes as f64 / per_conn;
-    if secs > 0.002 {
-        thread::sleep(Duration::from_secs_f64(secs));
+
+    fn reserve(&self, eng: &Arc<Engine>, bytes: usize) -> Option<Duration> {
+        let limit = eng.limit_kbps.load(Ordering::Relaxed);
+        if limit == 0 || bytes == 0 {
+            return None;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        if state.kbps != limit || state.next_slot < now {
+            state.next_slot = now;
+            state.kbps = limit;
+        }
+        let delay = state.next_slot.saturating_duration_since(now);
+        let bytes_per_second = limit as f64 * 1024.0;
+        state.next_slot += Duration::from_secs_f64(bytes as f64 / bytes_per_second);
+        if delay > Duration::from_millis(2) {
+            Some(delay)
+        } else {
+            None
+        }
     }
 }
 
-fn sleep_interruptible(duration: Duration, t: &Task, abort: &AtomicBool) {
+fn throttle_wait(eng: &Arc<Engine>, bytes: usize, limiter: &BandwidthLimiter, t: &Task, abort: Option<&AtomicBool>) {
+    if let Some(delay) = limiter.reserve(eng, bytes) {
+        sleep_interruptible(delay, t, abort);
+    }
+}
+
+fn sleep_interruptible(duration: Duration, t: &Task, abort: Option<&AtomicBool>) {
     let started = Instant::now();
     while started.elapsed() < duration {
-        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) {
+        let aborted = abort.map(|flag| flag.load(Ordering::Relaxed)).unwrap_or(false);
+        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) || aborted {
             break;
         }
         let remaining = duration.saturating_sub(started.elapsed());
@@ -412,15 +478,17 @@ fn set_fatal(fatal: &Mutex<Option<String>>, abort: &AtomicBool, message: String)
 
 fn response_matches_validator(headers: &HeaderMap, validator: &str) -> bool {
     if validator.starts_with('"') {
-        return match headers.get(ETAG).and_then(|value| value.to_str().ok()) {
-            Some(etag) => etag.trim() == validator,
-            None => true,
-        };
+        return headers
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(|etag| etag.trim() == validator)
+            .unwrap_or(false);
     }
-    match headers.get(LAST_MODIFIED).and_then(|value| value.to_str().ok()) {
-        Some(modified) => modified.trim() == validator,
-        None => true,
-    }
+    headers
+        .get(LAST_MODIFIED)
+        .and_then(|value| value.to_str().ok())
+        .map(|modified| modified.trim() == validator)
+        .unwrap_or(false)
 }
 
 /// 单次 Range 请求。只有 206 + 合法 `Content-Range` + 起点匹配才允许写盘。
@@ -433,7 +501,9 @@ fn attempt_range_chunk(
     total: u64,
     validator: Option<&str>,
     progress: &ProgressReporter,
-    conns: u64,
+    limiter: &BandwidthLimiter,
+    abort: &AtomicBool,
+    buf: &mut [u8],
 ) -> AttemptResult {
     let (pos, end) = {
         let segs = t.segs.lock().unwrap_or_else(|error| error.into_inner());
@@ -506,13 +576,12 @@ fn attempt_range_chunk(
     }
     let expected = (range_end - range_start + 1).min(want);
     let mut body = resp.take(expected);
-    let mut buf = vec![0u8; CHUNK_BUFFER];
     let mut wrote = 0u64;
     loop {
         if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) || wrote >= expected {
             break;
         }
-        match body.read(&mut buf) {
+        match body.read(buf) {
             Ok(0) => break,
             Ok(n) => {
                 let (seg_start, cur_end, written) = {
@@ -544,7 +613,7 @@ fn attempt_range_chunk(
                 t.done.fetch_add(allow as u64, Ordering::Relaxed);
                 wrote += allow as u64;
                 progress.report(eng, t, file);
-                throttle(eng, allow, conns);
+                throttle_wait(eng, allow, limiter, t, Some(abort));
             }
             Err(error) => {
                 if wrote > 0 {
@@ -579,7 +648,7 @@ fn run_range_worker(
     range_ignored: Arc<AtomicBool>,
     fatal: Arc<Mutex<Option<String>>>,
     progress: Arc<ProgressReporter>,
-    conns: u64,
+    limiter: Arc<BandwidthLimiter>,
 ) {
     let path = PathBuf::from(&t.dir).join(t.output_name());
     let mut file = match OpenOptions::new().read(true).write(true).open(&path) {
@@ -589,6 +658,8 @@ fn run_range_worker(
             return;
         }
     };
+    // 每个 worker 复用一块读缓冲，避免每 1 MiB 分片都重新分配 64 KiB。
+    let mut read_buf = vec![0u8; CHUNK_BUFFER];
     loop {
         if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) {
             break;
@@ -625,7 +696,9 @@ fn run_range_worker(
                 total,
                 validator.as_deref(),
                 &progress,
-                conns,
+                &limiter,
+                &abort,
+                &mut read_buf,
             ) {
                 AttemptResult::Wrote(n) => {
                     if n == 0 {
@@ -650,7 +723,7 @@ fn run_range_worker(
                         break;
                     }
                     let delay = retry_after.unwrap_or_else(|| backoff_delay(failures - 1));
-                    sleep_interruptible(delay, &t, &abort);
+                    sleep_interruptible(delay, &t, Some(&abort));
                 }
                 AttemptResult::Fatal(message) => {
                     set_fatal(&fatal, &abort, message);
@@ -672,6 +745,8 @@ fn run_range_worker(
 fn run_sequential(eng: &Arc<Engine>, t: &Arc<Task>, path: &Path, client: &Client) {
     t.segs.lock().unwrap_or_else(|error| error.into_inner()).clear();
     t.done.store(0, Ordering::Relaxed);
+    // 单流从头开始，旧探测总长已失效；按本次响应重新确定，未知长度时结束时回填实际字节数。
+    t.total.store(0, Ordering::Relaxed);
     t.speed.store(0, Ordering::Relaxed);
     remove_state(path);
     let mut file = match OpenOptions::new().create(true).write(true).truncate(true).open(path) {
@@ -710,7 +785,15 @@ fn run_sequential(eng: &Arc<Engine>, t: &Arc<Task>, path: &Path, client: &Client
     };
     if let Some(length) = resp.content_length() {
         t.total.store(length, Ordering::Relaxed);
+        if length > 0 {
+            // 顺序流同样在拿到总长后预先分配连续空间，降低末尾碎片和写到一半才暴露空间不足的风险。
+            if let Err(error) = file.set_len(length) {
+                fail_builtin(eng, t, format!("预分配文件失败: {error}"));
+                return;
+            }
+        }
     }
+    let limiter = BandwidthLimiter::new();
     let mut last = Instant::now();
     let mut last_done = 0u64;
     let mut buf = vec![0u8; STREAM_BUFFER];
@@ -739,7 +822,7 @@ fn run_sequential(eng: &Arc<Engine>, t: &Arc<Task>, path: &Path, client: &Client
                     let _ = file.sync_data();
                     eng.save(t);
                 }
-                throttle(eng, n, 1);
+                throttle_wait(eng, n, &limiter, t, None);
             }
             Err(error) => {
                 if !t.stop.load(Ordering::Relaxed) && !t.pause.load(Ordering::Relaxed) {
@@ -866,7 +949,9 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
     let range_ignored = Arc::new(AtomicBool::new(false));
     let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let progress = Arc::new(ProgressReporter::new());
-    let validator = if resume { probe_info.validator.clone() } else { None };
+    let limiter = Arc::new(BandwidthLimiter::new());
+    // 新下载也必须携带强校验器逐片校验：服务器中途换文件时立即降级重下，避免新旧内容拼接。
+    let validator = probe_info.validator.clone();
     let mut handles = Vec::new();
     for worker in 0..conns {
         let eng2 = eng.clone();
@@ -876,6 +961,7 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
         let range_ignored2 = range_ignored.clone();
         let fatal2 = fatal.clone();
         let progress2 = progress.clone();
+        let limiter2 = limiter.clone();
         let validator2 = validator.clone();
         let wid = (worker + 1) as u16;
         let handle = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
@@ -890,7 +976,7 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
                 range_ignored2,
                 fatal2,
                 progress2,
-                conns as u64,
+                limiter2,
             );
         });
         match handle {
@@ -1006,6 +1092,39 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_supports_seconds_and_http_date_with_cap() {
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("0.5"));
+        let delay = retry_after_duration(&headers).unwrap();
+        assert!(
+            delay >= Duration::from_millis(490) && delay <= Duration::from_millis(510),
+            "{delay:?}"
+        );
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("999"));
+        assert_eq!(retry_after_duration(&headers), Some(RETRY_AFTER_CAP));
+        let future = SystemTime::now() + Duration::from_secs(60);
+        let raw = httpdate::fmt_http_date(future);
+        headers.insert(RETRY_AFTER, HeaderValue::from_str(&raw).unwrap());
+        assert_eq!(retry_after_duration(&headers), Some(RETRY_AFTER_CAP));
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("not-a-date"));
+        assert_eq!(retry_after_duration(&headers), None);
+    }
+
+    #[test]
+    fn validator_matching_requires_present_and_equal_header() {
+        let empty = HeaderMap::new();
+        assert!(!response_matches_validator(&empty, "\"v1\""));
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_static("\"v1\""));
+        assert!(response_matches_validator(&headers, "\"v1\""));
+        assert!(!response_matches_validator(&headers, "\"v2\""));
+        headers.remove(ETAG);
+        headers.insert(LAST_MODIFIED, HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"));
+        assert!(response_matches_validator(&headers, "Wed, 21 Oct 2015 07:28:00 GMT"));
+        assert!(!response_matches_validator(&empty, "Wed, 21 Oct 2015 07:28:00 GMT"));
+    }
+
+    #[test]
     fn resume_requires_matching_validator_and_written_prefix() {
         let probe = ProbeInfo {
             total: 1000,
@@ -1075,6 +1194,13 @@ mod tests {
         save_state(&target, &state).unwrap();
         assert_eq!(load_state(&target), Some(state));
         assert!(state_path(&target).exists());
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "状态文件写完不应残留临时文件: {leftovers:?}");
         remove_state(&target);
         assert!(!state_path(&target).exists());
         assert!(target.exists(), "删除旁车状态不能删除用户文件");
@@ -1220,6 +1346,82 @@ mod tests {
         assert!(ok, "task did not finish: {:?}", eng.list());
         let got = fs::read(dir.join("file.bin")).unwrap();
         assert_eq!(got, body);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_http_restarts_when_validator_changes_after_probe() {
+        let old_body: Vec<u8> = (0..300_000u32).map(|i| (i % 241) as u8).collect();
+        let new_body: Vec<u8> = (0..280_000u32).map(|i| ((i * 3) % 239) as u8).collect();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = {
+            let stop = stop.clone();
+            let old_body = old_body.clone();
+            let new_body = new_body.clone();
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(100)) else {
+                        continue;
+                    };
+                    let range = req
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.equiv("Range"))
+                        .map(|header| header.value.as_str().to_string());
+                    let is_probe = range.as_deref() == Some("bytes=0-0");
+                    let (body, etag) = if is_probe {
+                        (&old_body, "\"etag-v1\"")
+                    } else {
+                        (&new_body, "\"etag-v2\"")
+                    };
+                    let mut resp = if let Some(spec) = range.as_deref().and_then(|value| value.strip_prefix("bytes=")) {
+                        let mut parts = spec.split('-');
+                        let start = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                        let end = parts
+                            .next()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(body.len().saturating_sub(1))
+                            .min(body.len().saturating_sub(1));
+                        tiny_http::Response::from_data(body[start..=end].to_vec())
+                            .with_status_code(206)
+                            .with_header(
+                                tiny_http::Header::from_bytes(
+                                    &b"Content-Range"[..],
+                                    format!("bytes {start}-{end}/{}", body.len()).as_bytes(),
+                                )
+                                .unwrap(),
+                            )
+                    } else {
+                        tiny_http::Response::from_data(body.clone())
+                    };
+                    resp = resp.with_header(tiny_http::Header::from_bytes(&b"ETag"[..], etag.as_bytes()).unwrap());
+                    let _ = req.respond(resp);
+                }
+            })
+        };
+        let dir = temp_dir("validator-change");
+        let db = dir.join("tasks.db");
+        let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let id = eng.add(
+            &format!("{addr}/file.bin"),
+            dir.to_str().unwrap(),
+            "file.bin",
+            2,
+            "http",
+            "builtin",
+        );
+        eng.start(id);
+        let ok = wait_done(&eng, id);
+        stop.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
+        assert!(
+            ok,
+            "validator change should fall back to a fresh single stream: {:?}",
+            eng.list()
+        );
+        assert_eq!(fs::read(dir.join("file.bin")).unwrap(), new_body);
         let _ = fs::remove_dir_all(&dir);
     }
 }
