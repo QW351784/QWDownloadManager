@@ -261,7 +261,11 @@ fn desktop_dirs() -> Vec<PathBuf> {
             v.push(PathBuf::from(format!("{up}\\Desktop")));
         }
     }
-    // Win11 把桌面重定向到 OneDrive / 中文用户名时，上面几条可能落空。
+    // 常见情况 Public/用户桌面已存在，直接复用，省掉两次 PowerShell 冷启动；
+    // 只有上面候选全部不存在（Win11 桌面被重定向到 OneDrive/中文用户名）时才回退查询。
+    if v.iter().any(|p| p.is_dir()) {
+        return v;
+    }
     for script in [
         "[Environment]::GetFolderPath('Desktop')",
         "[Environment]::ExpandEnvironmentVariables((Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders').Desktop)",
@@ -312,24 +316,50 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn make_shortcut(lnk: &Path, target: &Path, workdir: &Path, desc: &str) -> Result<(), String> {
-    let lnk_s = lnk.to_string_lossy().replace('\'', "''");
-    let tgt_s = target.to_string_lossy().replace('\'', "''");
-    let wd_s = workdir.to_string_lossy().replace('\'', "''");
-    let desc_s = desc.replace('\'', "''");
-    let script = format!(
-        "$ws=New-Object -ComObject WScript.Shell;\
-         $s=$ws.CreateShortcut('{lnk_s}');\
-         $s.TargetPath='{tgt_s}';\
-         $s.WorkingDirectory='{wd_s}';\
-         $s.IconLocation='{tgt_s},0';\
-         $s.Description='{desc_s}';\
-         $s.Save()"
-    );
+/// 一次 PowerShell 进程批量创建多个快捷方式（开始菜单 + 桌面），
+/// 避免每建一个就冷启动一次 PowerShell。返回顺序与 `specs` 一致。
+fn make_shortcuts(specs: &[(PathBuf, PathBuf, PathBuf, String)]) -> Vec<Result<(), String>> {
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let mut script = String::from("$ws=New-Object -ComObject WScript.Shell;");
+    for (i, (lnk, target, workdir, desc)) in specs.iter().enumerate() {
+        let lnk_s = ps_quote(&lnk.to_string_lossy());
+        let tgt_s = ps_quote(&target.to_string_lossy());
+        let icon_s = ps_quote(&format!("{},0", target.to_string_lossy()));
+        let wd_s = ps_quote(&workdir.to_string_lossy());
+        let desc_s = ps_quote(desc);
+        script.push_str(&format!(
+            "try {{$s=$ws.CreateShortcut({lnk_s});$s.TargetPath={tgt_s};\
+             $s.WorkingDirectory={wd_s};$s.IconLocation={icon_s};\
+             $s.Description={desc_s};$s.Save();Write-Output 'SH{i}|ok'}}\
+             catch {{Write-Output ('SH{i}|' + $_.Exception.Message)}};"
+        ));
+    }
     match powershell_timeout(&script, 15) {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-        Err(e) => Err(e),
+        Ok(o) if o.status.success() => {
+            let out = String::from_utf8_lossy(&o.stdout).replace('\r', "");
+            (0..specs.len())
+                .map(|i| {
+                    let tag = format!("SH{i}|");
+                    match out.lines().find_map(|l| l.trim().strip_prefix(&tag)) {
+                        Some("ok") => Ok(()),
+                        Some(msg) => Err(msg.to_string()),
+                        None => Err("快捷方式创建没有返回结果".to_string()),
+                    }
+                })
+                .collect()
+        }
+        Ok(o) => {
+            let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            let msg = if msg.is_empty() {
+                "PowerShell 执行失败".to_string()
+            } else {
+                msg
+            };
+            vec![Err(msg); specs.len()]
+        }
+        Err(e) => vec![Err(e); specs.len()],
     }
 }
 
@@ -344,24 +374,45 @@ fn reg_del(key: &str, value: Option<&str>) {
 }
 
 /// 把所有可能被写过的注册表位置清一遍，避免卸载后控制面板/启动页残留。
+/// 一次 PowerShell 注册表提供程序调用完成全部清理（原先要串行启动 12 次 reg.exe，
+/// 冷启动开销接近 1 秒）；PowerShell 不可用时再退回 reg.exe 逐条删除。
 fn purge_registry() {
+    if !cfg!(windows) {
+        return;
+    }
     const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const RUN_APPROVED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    const UNINST_HKCU: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager";
-    const UNINST_HKLM: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager";
-    const IS1: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E1B7D2A-4C93-4F17-9A6E-2D5C8B0F3A71}_is1";
+    const RUN_APPROVED: &str =
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     const APP_PATH: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\QWDownloadManager.exe";
+    const IS1_TAIL: &str =
+        r"Microsoft\Windows\CurrentVersion\Uninstall\{8E1B7D2A-4C93-4F17-9A6E-2D5C8B0F3A71}_is1";
 
+    let script = concat!(
+        "$ErrorActionPreference='SilentlyContinue';",
+        "Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'QWDownloadManager' -ErrorAction SilentlyContinue;",
+        "Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run' -Name 'QWDownloadManager' -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QWDownloadManager' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QWDownloadManager' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E1B7D2A-4C93-4F17-9A6E-2D5C8B0F3A71}_is1' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E1B7D2A-4C93-4F17-9A6E-2D5C8B0F3A71}_is1' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E1B7D2A-4C93-4F17-9A6E-2D5C8B0F3A71}_is1' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\QWDownloadManager.exe' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKCU:\\Software\\QWDownloadManager' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKLM:\\Software\\QWDownloadManager' -Recurse -Force -ErrorAction SilentlyContinue;",
+        "Remove-Item -Path 'HKLM:\\Software\\WOW6432Node\\QWDownloadManager' -Recurse -Force -ErrorAction SilentlyContinue;",
+    );
+    let done = matches!(powershell_timeout(script, 15), Ok(o) if o.status.success());
+    if done {
+        return;
+    }
+    // 回退：逐条 reg.exe 清理（覆盖 HKCU/HKLM/WOW6432Node 与旧 Inno AppId）。
     reg_del(RUN, Some("QWDownloadManager"));
     reg_del(RUN_APPROVED, Some("QWDownloadManager"));
-    reg_del(UNINST_HKCU, None);
-    reg_del(UNINST_HKLM, None);
-    reg_del(&format!(r"HKCU\{IS1}"), None);
-    reg_del(&format!(r"HKLM\{IS1}"), None);
-    reg_del(
-        r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{8E1B7D2A-4C93-4F17-9A6E-2D5C8B0F3A71}_is1",
-        None,
-    );
+    reg_del(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager", None);
+    reg_del(r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\QWDownloadManager", None);
+    reg_del(&format!(r"HKCU\Software\{IS1_TAIL}"), None);
+    reg_del(&format!(r"HKLM\Software\{IS1_TAIL}"), None);
+    reg_del(&format!(r"HKLM\Software\WOW6432Node\{IS1_TAIL}"), None);
     reg_del(APP_PATH, None);
     reg_del(r"HKCU\Software\QWDownloadManager", None);
     reg_del(r"HKLM\Software\QWDownloadManager", None);
@@ -819,45 +870,58 @@ pub extern "C" fn qw_install_run(
 
     set_progress(0.95, "正在创建快捷方式", "", total_files, total_files);
     let exe = to.join(EXE_NAME);
+    // 开始菜单与桌面快捷方式合并到一次 PowerShell 调用，省掉一次冷启动。
+    let mut specs: Vec<(PathBuf, PathBuf, PathBuf, String)> = Vec::new();
+    let mut start_added = false;
+    let mut start_err: Option<String> = None;
     if let Ok(appdata) = std::env::var("APPDATA") {
         let start = Path::new(&appdata)
             .join("Microsoft\\Windows\\Start Menu\\Programs")
             .join(APP_NAME);
-        let _ = fs::create_dir_all(&start);
-        if let Err(e) = make_shortcut(
-            &start.join(format!("{APP_NAME}.lnk")),
-            &exe,
-            &to,
-            APP_NAME,
-        ) {
-            warnings.push(format!("开始菜单快捷方式失败：{e}"));
+        match fs::create_dir_all(&start) {
+            Ok(_) => {
+                specs.push((
+                    start.join(format!("{APP_NAME}.lnk")),
+                    exe.clone(),
+                    to.clone(),
+                    APP_NAME.to_string(),
+                ));
+                start_added = true;
+            }
+            Err(e) => start_err = Some(e.to_string()),
+        }
+    } else {
+        start_err = Some("缺少 APPDATA 环境变量".to_string());
+    }
+    let mut desktop_added = false;
+    if desktop_icon != 0 {
+        if let Some(dir) = desktop_dirs().into_iter().find(|d| d.is_dir()) {
+            specs.push((
+                dir.join(format!("{APP_NAME}.lnk")),
+                exe.clone(),
+                to.clone(),
+                APP_NAME.to_string(),
+            ));
+            desktop_added = true;
         }
     }
-
-    if desktop_icon != 0 {
-        let mut okd = false;
-        let mut last_err = String::new();
-        for dir in desktop_dirs() {
-            if !dir.exists() {
-                continue;
-            }
-            match make_shortcut(&dir.join(format!("{APP_NAME}.lnk")), &exe, &to, APP_NAME) {
-                Ok(_) => {
-                    okd = true;
-                    break;
-                }
-                Err(e) => last_err = e,
-            }
+    let shortcut_results = make_shortcuts(&specs);
+    let mut ri = 0usize;
+    if start_added {
+        if let Err(e) = &shortcut_results[ri] {
+            warnings.push(format!("开始菜单快捷方式失败：{e}"));
         }
-        if !okd {
-            warnings.push(format!(
-                "桌面快捷方式没建成（{}）",
-                if last_err.is_empty() {
-                    "没有可写的桌面目录".to_string()
-                } else {
-                    last_err
-                }
-            ));
+        ri += 1;
+    } else if let Some(e) = start_err {
+        warnings.push(format!("开始菜单快捷方式失败：{e}"));
+    }
+    if desktop_icon != 0 {
+        if desktop_added {
+            if let Err(e) = &shortcut_results[ri] {
+                warnings.push(format!("桌面快捷方式没建成（{e}）"));
+            }
+        } else {
+            warnings.push("桌面快捷方式没建成（没有可写的桌面目录）".to_string());
         }
     }
 
@@ -1157,7 +1221,7 @@ pub extern "C" fn qw_uninstall_run(
     let app = app.canonicalize().unwrap_or(app);
 
     kill_holders(&app);
-    std::thread::sleep(Duration::from_millis(900));
+    std::thread::sleep(Duration::from_millis(300));
 
     let mut removed = 0u64;
     for _ in 0..3 {

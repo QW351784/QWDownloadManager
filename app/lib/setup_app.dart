@@ -72,6 +72,12 @@ Map<String, dynamic> _updateWorker(Map<String, Object?> a) {
   return QwBridge.instance.checkUpdate(a['repo']! as String, a['current']! as String);
 }
 
+/// 推荐目录要枚举磁盘并起 PowerShell，放到后台 isolate；
+/// 交互式安装先显示默认目录，推荐结果回来后再无感更新，避免首屏卡 1~2 秒。
+Map<String, dynamic> _recommendWorker(Map<String, Object?> _) {
+  return SetupApi.instance.recommendDir();
+}
+
 /// 卸载同样放后台 isolate：taskkill、模块枚举和删目录会阻塞数秒，
 /// 留在 UI isolate 会让卸载窗口在 Windows 上被标成“未响应”。
 Map<String, dynamic> _uninstallWorker(Map<String, Object?> a) {
@@ -92,6 +98,9 @@ class _SetupAppState extends State<SetupApp> {
 
   /// 首次算出来的推荐路径，用来看当前是不是还被用户改过
   String _recDir = '';
+
+  /// 用户是否手动确认过目录；改过之后迟到的推荐结果不允许覆盖
+  bool _dirTouched = false;
   bool _desktopIcon = true;
   // 安装过程不再询问自启动，装完在设置里开（默认保持关闭，不偷偷写注册表）
   bool _autostart = false;
@@ -183,6 +192,9 @@ class _SetupAppState extends State<SetupApp> {
         ? (t['data']['dark'] == true)
         : false;
     String dir = _dir;
+    final pf = Platform.environment['ProgramFiles']?.trim() ?? '';
+    final defaultDir = pf.isNotEmpty ? '$pf\\QWDownloadManager' : _dir;
+    var needAsyncRecommend = false;
     final forced = widget.initialDir?.trim() ?? '';
     if (forced.isNotEmpty) {
       // 覆盖升级必须装回原位置，不能按“推荐盘符”另装一份
@@ -190,24 +202,19 @@ class _SetupAppState extends State<SetupApp> {
     } else if (widget.uninstall) {
       // 卸载当前正在运行的这份安装，而不是按推荐盘符另找一个目录
       dir = File(Platform.resolvedExecutable).parent.path;
-    } else {
+    } else if (widget.silent) {
+      // 静默安装没有界面，直接同步拿推荐盘符即可（自动更新通常带 --dir，不会走到这里）
+      dir = defaultDir;
       final rec = SetupApi.instance.recommendDir();
       if (rec['success'] == true && rec['data'] is Map) {
         final p = (rec['data'] as Map)['path']?.toString() ?? '';
-        if (p.isNotEmpty) {
-          // 新版 Rust 返回排名第一的磁盘根目录 + QWDownloadManager（NVMe/SSD 优先、
-          // 同档避开系统盘、剩余空间最大）；旧 DLL 只返回盘符根，兼容再拼。
-          dir = resolveInstallDir(p, uninstall: false);
-        }
+        if (p.isNotEmpty) dir = resolveInstallDir(p, uninstall: false);
       }
-      // 推荐接口失败时仍装系统程序目录；安装器已经在管理员上下文里，
-      // 不再退回 LocalAppData，避免“安装、卸载、主程序全程提权”变成一半普通权限。
-      if (dir == _dir) {
-        final pf = Platform.environment['ProgramFiles']?.trim() ?? '';
-        if (pf.isNotEmpty) {
-          dir = '$pf\\QWDownloadManager';
-        }
-      }
+    } else {
+      // 交互式安装：先用系统程序目录把向导画出来，磁盘枚举放后台，
+      // 推荐结果回来后只在用户没手动选目录时更新。
+      dir = defaultDir;
+      needAsyncRecommend = true;
     }
     if (!mounted) return;
     // 先把界面放出来，再异步套材质：绝不能在首屏前 await DWM/插件回调，
@@ -222,6 +229,10 @@ class _SetupAppState extends State<SetupApp> {
     if (!widget.silent) {
       unawaited(_applyWindowMaterial(dark)
           .timeout(const Duration(seconds: 3), onTimeout: () {}));
+    }
+
+    if (needAsyncRecommend) {
+      unawaited(_loadRecommendedDir());
     }
 
     // 安装器自己启动时检查最新 Release；静默升级和卸载不查，
@@ -242,6 +253,28 @@ class _SetupAppState extends State<SetupApp> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _doUninstall();
       });
+    }
+  }
+
+  /// 后台拿推荐目录；只改还没被用户手动选择、且仍停留在欢迎页的目录。
+  Future<void> _loadRecommendedDir() async {
+    try {
+      final rec = await compute<Map<String, Object?>, Map<String, dynamic>>(
+        _recommendWorker,
+        const <String, Object?>{},
+      );
+      if (!mounted || _dirTouched || _busy || _step > 1) return;
+      if (rec['success'] != true || rec['data'] is! Map) return;
+      final p = (rec['data'] as Map)['path']?.toString() ?? '';
+      if (p.isEmpty) return;
+      final dir = resolveInstallDir(p, uninstall: false);
+      if (dir == _dir) return;
+      setState(() {
+        _dir = dir;
+        _recDir = dir;
+      });
+    } catch (_) {
+      // 推荐失败保留默认 Program Files 目录，不影响安装。
     }
   }
 
@@ -275,7 +308,12 @@ class _SetupAppState extends State<SetupApp> {
     if (ok != true) return;
     final p = ctrl.text.trim();
     if (p.isEmpty) return;
-    if (mounted) setState(() => _dir = p);
+    if (mounted) {
+      setState(() {
+        _dir = p;
+        _dirTouched = true;
+      });
+    }
   }
 
   /// 安装器启动时查一次 GitHub Release。网络失败、限流、没有新版本都静默跳过，
