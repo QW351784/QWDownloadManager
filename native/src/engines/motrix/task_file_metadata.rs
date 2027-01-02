@@ -76,8 +76,7 @@ struct Entry {
     loading: Option<Arc<Notify>>,
 }
 
-type GetFilesFn =
-    Arc<dyn Fn(String) -> BoxFuture<'static, Result<Vec<Aria2RawFile>, String>> + Send + Sync>;
+type GetFilesFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Vec<Aria2RawFile>, String>> + Send + Sync>;
 
 /// 元数据缓存：60s 成功读 TTL、1s 失败重试、失效/保留语义与上游一致。
 pub struct TaskFileMetadata {
@@ -136,11 +135,7 @@ impl TaskFileMetadata {
         self.hydrate_at(raw, now_ms())
     }
 
-    pub fn hydrate_at(
-        &self,
-        raw: Aria2RawStatus,
-        now: u64,
-    ) -> BoxFuture<'static, Option<Aria2PolledStatus>> {
+    pub fn hydrate_at(&self, raw: Aria2RawStatus, now: u64) -> BoxFuture<'static, Option<Aria2PolledStatus>> {
         let entries = Arc::clone(&self.entries);
         let get_files = Arc::clone(&self.get_files);
         Box::pin(async move {
@@ -209,8 +204,7 @@ impl TaskFileMetadata {
                                 entry.metadata = Some(project_files(&files));
                             }
                             // 空/预元数据文件结构不能让 magnet/HTTP 身份发现延迟一分钟。
-                            let complete =
-                                !files.is_empty() && files.iter().all(|f| !f.path.is_empty());
+                            let complete = !files.is_empty() && files.iter().all(|f| !f.path.is_empty());
                             entry.refresh_at = now
                                 + if complete {
                                     REFRESH_INTERVAL_MS
@@ -230,11 +224,7 @@ impl TaskFileMetadata {
                     let notified = notify.notified();
                     let still_loading = {
                         let entry = current.lock().unwrap();
-                        entry
-                            .loading
-                            .as_ref()
-                            .map(|n| Arc::ptr_eq(n, &notify))
-                            .unwrap_or(false)
+                        entry.loading.as_ref().map(|n| Arc::ptr_eq(n, &notify)).unwrap_or(false)
                     };
                     if !still_loading {
                         break;
@@ -246,9 +236,7 @@ impl TaskFileMetadata {
 
             let is_current = {
                 let map = entries.lock().unwrap();
-                map.get(&gid)
-                    .map(|entry| Arc::ptr_eq(entry, &current))
-                    .unwrap_or(false)
+                map.get(&gid).map(|entry| Arc::ptr_eq(entry, &current)).unwrap_or(false)
             };
             if !is_current {
                 return None;
@@ -314,11 +302,7 @@ mod tests {
         assert_eq!(projected.file_count, 3);
         assert_eq!(
             projected.uris,
-            vec![
-                "http://example.com/1",
-                "http://example.com/3",
-                "http://example.com/4"
-            ]
+            vec!["http://example.com/1", "http://example.com/3", "http://example.com/4"]
         );
         assert_eq!(projected.selected_files, vec![0, 3]);
     }
@@ -385,9 +369,8 @@ mod tests {
 
     #[tokio::test]
     async fn invalidate_and_retain_grace_semantics() {
-        let metadata = TaskFileMetadata::new_with_get_files(Arc::new(|_| {
-            Box::pin(async { Ok(vec![files("/a", "1", "true")]) })
-        }));
+        let metadata =
+            TaskFileMetadata::new_with_get_files(Arc::new(|_| Box::pin(async { Ok(vec![files("/a", "1", "true")]) })));
         let polled = metadata.hydrate_at(raw("g1"), 1000).await.unwrap();
         assert_eq!(polled.file_metadata.file_count, 1);
         let mut keep = HashSet::new();
@@ -427,10 +410,7 @@ mod tests {
         })));
         let m1 = Arc::clone(&metadata);
         let m2 = Arc::clone(&metadata);
-        let (a, b) = tokio::join!(
-            m1.hydrate_at(raw("g1"), 1000),
-            m2.hydrate_at(raw("g1"), 1000)
-        );
+        let (a, b) = tokio::join!(m1.hydrate_at(raw("g1"), 1000), m2.hydrate_at(raw("g1"), 1000));
         assert_eq!(a.unwrap().file_metadata.file_count, 1);
         assert_eq!(b.unwrap().file_metadata.file_count, 1);
         assert_eq!(*calls.lock().unwrap(), 1);

@@ -14,8 +14,7 @@ use serde_json::Value;
 use super::task::TaskOptions;
 
 pub const DEFAULT_CLIENT_PROFILE: &str = "auto";
-pub const IDENTITY_PRESET_REQUIRED_KEYS: [&str; 4] =
-    ["name", "clientProfile", "userAgent", "hosts"];
+pub const IDENTITY_PRESET_REQUIRED_KEYS: [&str; 4] = ["name", "clientProfile", "userAgent", "hosts"];
 
 fn default_enabled() -> bool {
     true
@@ -148,10 +147,7 @@ pub fn extract_host(url: &str) -> String {
 
 /// 对应 `app/client.py::matchIdentityPreset`：
 /// 跳过停用预设；`*.suffix` 匹配 `suffix` 本身及其任意子域名，其余模式精确匹配。
-pub fn match_identity_preset<'a>(
-    host: &str,
-    presets: &'a [IdentityPreset],
-) -> Option<&'a IdentityPreset> {
+pub fn match_identity_preset<'a>(host: &str, presets: &'a [IdentityPreset]) -> Option<&'a IdentityPreset> {
     if host.is_empty() {
         return None;
     }
@@ -244,13 +240,8 @@ pub fn current_identity_presets() -> Vec<IdentityPreset> {
         .unwrap_or_else(|_| default_identity_presets())
 }
 
-pub fn update_identity_presets(
-    presets: Vec<IdentityPreset>,
-) -> Result<Vec<IdentityPreset>, String> {
-    let path = presets_path_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+pub fn update_identity_presets(presets: Vec<IdentityPreset>) -> Result<Vec<IdentityPreset>, String> {
+    let path = presets_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
         write_identity_presets_file(&path, &presets).map_err(|error| error.to_string())?;
     }
@@ -281,13 +272,7 @@ mod tests {
     fn match_skips_disabled_and_supports_exact_hosts() {
         let presets = vec![
             IdentityPreset::new("off", "raw", "off", vec!["*.example.com".into()], false),
-            IdentityPreset::new(
-                "exact",
-                "chrome",
-                "ua",
-                vec!["files.example.com".into()],
-                true,
-            ),
+            IdentityPreset::new("exact", "chrome", "ua", vec!["files.example.com".into()], true),
         ];
         let matched = match_identity_preset("files.example.com", &presets).unwrap();
         assert_eq!(matched.name, "exact");
@@ -347,16 +332,13 @@ mod tests {
         use super::super::http::HttpTaskStep;
         let presets = default_identity_presets();
         let mut options = TaskOptions::new("https://pan.pcs.baidu.com/file.bin");
-        options.headers.insert(
-            "user-agent".to_string(),
-            "Mozilla/5.0 Chrome/131".to_string(),
-        );
+        options
+            .headers
+            .insert("user-agent".to_string(), "Mozilla/5.0 Chrome/131".to_string());
         options
             .headers
             .insert("sec-ch-ua".to_string(), "\"Chromium\"".to_string());
-        options
-            .headers
-            .insert("x-keep".to_string(), "1".to_string());
+        options.headers.insert("x-keep".to_string(), "1".to_string());
         let applied = to_preset_options(&options, &presets);
         assert_eq!(applied.client_profile, "raw");
         assert_eq!(applied.user_agent, "pan.baidu.com");
@@ -366,12 +348,8 @@ mod tests {
         step.headers = applied.headers;
         let (headers, ua) = step.client_identity();
         assert_eq!(ua, "pan.baidu.com");
-        assert!(!headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case("user-agent")));
-        assert!(!headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case("sec-ch-ua")));
+        assert!(!headers.keys().any(|key| key.eq_ignore_ascii_case("user-agent")));
+        assert!(!headers.keys().any(|key| key.eq_ignore_ascii_case("sec-ch-ua")));
         assert_eq!(headers.get("x-keep").map(String::as_str), Some("1"));
     }
 
@@ -388,10 +366,7 @@ mod tests {
         write_identity_presets_file(&path, &presets).unwrap();
         assert_eq!(read_identity_presets_file(&path), presets);
         std::fs::write(&path, "{broken").unwrap();
-        assert_eq!(
-            read_identity_presets_file(&path),
-            default_identity_presets()
-        );
+        assert_eq!(read_identity_presets_file(&path), default_identity_presets());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

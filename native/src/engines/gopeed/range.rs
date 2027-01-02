@@ -21,19 +21,13 @@ use reqwest::header::CONTENT_RANGE;
 
 use crate::engines::gopeed::base::Request;
 use crate::engines::gopeed::checksum::verify_checksum;
-use crate::engines::gopeed::fetcher::{
-    SlowStartController, CONN_READ_BUFFER_SIZE, READ_TIMEOUT, STEAL_MIN_CHUNK_SIZE,
-};
+use crate::engines::gopeed::fetcher::{SlowStartController, CONN_READ_BUFFER_SIZE, READ_TIMEOUT, STEAL_MIN_CHUNK_SIZE};
 use crate::engines::gopeed::helper::validate_range_response;
 use crate::engines::gopeed::http::{format_range_header, Config, RequestError};
 use crate::engines::gopeed::prefetch::Prefetch;
 use crate::engines::gopeed::resolve::{build_client, send_once};
-use crate::engines::gopeed::resume::{
-    remove_snapshot, save_snapshot, RangeSpan, ResumeSnapshot, SNAPSHOT_VERSION,
-};
-use crate::engines::gopeed::start::{
-    Progress, StartError, StartOptions, StartOutcome, ERR_INCOMPLETE_RESPONSE,
-};
+use crate::engines::gopeed::resume::{remove_snapshot, save_snapshot, RangeSpan, ResumeSnapshot, SNAPSHOT_VERSION};
+use crate::engines::gopeed::start::{Progress, StartError, StartOptions, StartOutcome, ERR_INCOMPLETE_RESPONSE};
 use crate::engines::timeout_reader::TimeoutReader;
 
 pub const ERR_RANGE_REQUEST_IGNORED: &str = "server ignored HTTP range request";
@@ -211,11 +205,7 @@ impl Job {
     /// 上游 `commitResolveTakeover`：首个 Range 响应校验通过后，停止仍在
     /// 读取的 Resolve 响应并复制前缀；预取在请求期间可能已经越过
     /// `requested_start`，返回需要从 Range 响应体丢弃的重叠字节数。
-    fn commit_resolve_takeover(
-        &self,
-        conn: &Arc<Conn>,
-        requested_start: i64,
-    ) -> Result<i64, StartError> {
+    fn commit_resolve_takeover(&self, conn: &Arc<Conn>, requested_start: i64) -> Result<i64, StartError> {
         if conn.id != 0 || !self.fallback.swap(false, Ordering::SeqCst) {
             return Ok(0);
         }
@@ -352,15 +342,7 @@ pub fn start_ranges(
     progress: Arc<Progress>,
     cancelled: Arc<AtomicBool>,
 ) -> Result<StartOutcome, StartError> {
-    start_ranges_with_options(
-        req,
-        meta,
-        config,
-        target,
-        progress,
-        cancelled,
-        &StartOptions::default(),
-    )
+    start_ranges_with_options(req, meta, config, target, progress, cancelled, &StartOptions::default())
 }
 
 pub fn start_ranges_with_options(
@@ -497,9 +479,7 @@ fn start_ranges_inner(
         Some(snapshot) => snapshot.downloaded(),
         None => start_offset,
     };
-    progress
-        .downloaded
-        .store(initial_downloaded, Ordering::SeqCst);
+    progress.downloaded.store(initial_downloaded, Ordering::SeqCst);
     progress.set_prefetched(initial_downloaded);
 
     if let Some(snapshot) = &resume {
@@ -815,11 +795,7 @@ fn allocate_connections(job: &Job, batch: usize) -> Vec<Arc<Conn>> {
                 continue;
             };
             let remain = chunk.remain();
-            if remain > STEAL_MIN_CHUNK_SIZE * 2
-                && best
-                    .map(|(_, best_remain)| remain > best_remain)
-                    .unwrap_or(true)
-            {
+            if remain > STEAL_MIN_CHUNK_SIZE * 2 && best.map(|(_, best_remain)| remain > best_remain).unwrap_or(true) {
                 best = Some((index, remain));
             }
         }
@@ -863,11 +839,7 @@ fn try_steal(job: &Job, self_conn: &Arc<Conn>) -> bool {
         let chunk = conn.snapshot();
         let Some(_) = chunk.end else { continue };
         let remain = chunk.remain();
-        if remain > STEAL_MIN_CHUNK_SIZE * 2
-            && best
-                .map(|(_, best_remain)| remain > best_remain)
-                .unwrap_or(true)
-        {
+        if remain > STEAL_MIN_CHUNK_SIZE * 2 && best.map(|(_, best_remain)| remain > best_remain).unwrap_or(true) {
             best = Some((index, remain));
         }
     }
@@ -892,12 +864,7 @@ fn try_steal(job: &Job, self_conn: &Arc<Conn>) -> bool {
     true
 }
 
-fn run_worker(
-    job: Arc<Job>,
-    conn: Arc<Conn>,
-    ready: Sender<usize>,
-    gate: Arc<(Mutex<bool>, Condvar)>,
-) {
+fn run_worker(job: Arc<Job>, conn: Arc<Conn>, ready: Sender<usize>, gate: Arc<(Mutex<bool>, Condvar)>) {
     let mut signal = ReadySignal {
         tx: Some(ready),
         id: conn.id,
@@ -1005,13 +972,7 @@ fn run_worker(
                 .unwrap_or("")
                 .to_string();
             let content_length = response.content_length().map(|value| value as i64);
-            match validate_range_response(
-                &content_range,
-                content_length,
-                position,
-                requested_end,
-                job.size(),
-            ) {
+            match validate_range_response(&content_range, content_length, position, requested_end, job.size()) {
                 Ok((_length, total)) => {
                     if requested_end.is_none() {
                         // 开放式 Range 揭示总长度：补 end，并把总大小告诉所有人。
@@ -1033,9 +994,7 @@ fn run_worker(
                     signal.fire();
                     wait_gate(&gate);
                     retries = 0;
-                    if let Err(error) =
-                        read_chunk_body(&job, &mut file, response, &conn, &mut buffer, &mut discard)
-                    {
+                    if let Err(error) = read_chunk_body(&job, &mut file, response, &conn, &mut buffer, &mut discard) {
                         if error.cancelled {
                             break;
                         }
@@ -1093,10 +1052,7 @@ fn run_worker(
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().strip_prefix("bytes */"))
                 .and_then(|value| value.trim().parse::<i64>().ok());
-            if total_hint
-                .map(|total| total == job.start_offset)
-                .unwrap_or(true)
-            {
+            if total_hint.map(|total| total == job.start_offset).unwrap_or(true) {
                 signal.fire();
                 wait_gate(&gate);
                 job.confirm_size(job.start_offset);
@@ -1120,9 +1076,7 @@ fn run_worker(
                     let _ = job.stop_prefetch_and_copy();
                     job.takeover.store(false, Ordering::SeqCst);
                 }
-                if let Err(error) =
-                    read_sequential_fallback(&job, &mut file, response, &conn, &mut buffer)
-                {
+                if let Err(error) = read_sequential_fallback(&job, &mut file, response, &conn, &mut buffer) {
                     if !error.cancelled {
                         job.fail(error.message);
                     }
@@ -1169,9 +1123,7 @@ fn wait_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
     if *open {
         return;
     }
-    let (guard, _) = cv
-        .wait_timeout(open, GATE_TIMEOUT)
-        .expect("gate mutex poisoned");
+    let (guard, _) = cv.wait_timeout(open, GATE_TIMEOUT).expect("gate mutex poisoned");
     open = guard;
     let _ = *open;
 }
@@ -1190,9 +1142,7 @@ fn build_range_request(job: &Job, start: i64, end: Option<i64>) -> Request {
         .header
         .insert("Range".to_string(), format_range_header(start, end));
     if !job.if_range.is_empty() {
-        extra
-            .header
-            .insert("If-Range".to_string(), job.if_range.clone());
+        extra.header.insert("If-Range".to_string(), job.if_range.clone());
     }
     req
 }
@@ -1361,15 +1311,9 @@ mod tests {
                 match range.and_then(|value| parse_test_range(&value, total)) {
                     Some((start, end)) => {
                         let slice = body[start as usize..=end as usize].to_vec();
-                        let response = TinyResponse::from_data(slice)
-                            .with_status_code(206)
-                            .with_header(
-                                Header::from_bytes(
-                                    "Content-Range",
-                                    format!("bytes {start}-{end}/{total}"),
-                                )
-                                .unwrap(),
-                            );
+                        let response = TinyResponse::from_data(slice).with_status_code(206).with_header(
+                            Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{total}")).unwrap(),
+                        );
                         let _ = request.respond(response);
                     }
                     None => {
@@ -1385,11 +1329,7 @@ mod tests {
     }
 
     /// 严格服务器：Range 请求必须带匹配的 If-Range 才回 206，否则回整份 200。
-    fn serve_strict_if_range(
-        body: Vec<u8>,
-        expected: String,
-        seen: Arc<Mutex<Vec<String>>>,
-    ) -> String {
+    fn serve_strict_if_range(body: Vec<u8>, expected: String, seen: Arc<Mutex<Vec<String>>>) -> String {
         let server = Server::http("127.0.0.1:0").unwrap();
         let address = format!("http://{}", server.server_addr());
         std::thread::spawn(move || {
@@ -1408,19 +1348,11 @@ mod tests {
                     .find(|header| header.field.equiv("Range"))
                     .map(|header| header.value.to_string());
                 if if_range == expected {
-                    if let Some((start, end)) =
-                        range.and_then(|value| parse_test_range(&value, total))
-                    {
+                    if let Some((start, end)) = range.and_then(|value| parse_test_range(&value, total)) {
                         let slice = body[start as usize..=end as usize].to_vec();
-                        let response = TinyResponse::from_data(slice)
-                            .with_status_code(206)
-                            .with_header(
-                                Header::from_bytes(
-                                    "Content-Range",
-                                    format!("bytes {start}-{end}/{total}"),
-                                )
-                                .unwrap(),
-                            );
+                        let response = TinyResponse::from_data(slice).with_status_code(206).with_header(
+                            Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{total}")).unwrap(),
+                        );
                         let _ = request.respond(response);
                         continue;
                     }
@@ -1447,11 +1379,7 @@ mod tests {
         let value = value.strip_prefix("bytes=")?;
         let (start, end) = value.split_once('-')?;
         let start: i64 = start.parse().ok()?;
-        let end: i64 = if end.is_empty() {
-            total - 1
-        } else {
-            end.parse().ok()?
-        };
+        let end: i64 = if end.is_empty() { total - 1 } else { end.parse().ok()? };
         if start > end || start < 0 || end >= total {
             return None;
         }
@@ -1770,17 +1698,12 @@ mod tests {
                     }
                     let total = body.len() as i64;
                     let (chunk, delay) = slow.unwrap_or((usize::MAX, Duration::ZERO));
-                    if let Some((start, end)) =
-                        range.and_then(|value| parse_test_range(&value, total))
-                    {
+                    if let Some((start, end)) = range.and_then(|value| parse_test_range(&value, total)) {
                         let slice = body[start as usize..=end as usize].to_vec();
                         let len = slice.len();
                         let headers = vec![
-                            Header::from_bytes(
-                                "Content-Range",
-                                format!("bytes {start}-{end}/{total}").as_bytes(),
-                            )
-                            .unwrap(),
+                            Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{total}").as_bytes())
+                                .unwrap(),
                             Header::from_bytes("ETag", validator.as_bytes()).unwrap(),
                             Header::from_bytes("Accept-Ranges", &b"bytes"[..]).unwrap(),
                         ];
@@ -1790,13 +1713,7 @@ mod tests {
                             chunk,
                             delay,
                         };
-                        let response = TinyResponse::new(
-                            tiny_http::StatusCode(206),
-                            headers,
-                            reader,
-                            Some(len),
-                            None,
-                        );
+                        let response = TinyResponse::new(tiny_http::StatusCode(206), headers, reader, Some(len), None);
                         let _ = request.respond(response);
                         return;
                     }
@@ -1811,13 +1728,7 @@ mod tests {
                         chunk,
                         delay,
                     };
-                    let response = TinyResponse::new(
-                        tiny_http::StatusCode(200),
-                        headers,
-                        reader,
-                        Some(len),
-                        None,
-                    );
+                    let response = TinyResponse::new(tiny_http::StatusCode(200), headers, reader, Some(len), None);
                     let _ = request.respond(response);
                 });
             }
@@ -1825,11 +1736,7 @@ mod tests {
         address
     }
 
-    fn resume_meta(
-        url: &str,
-        total: i64,
-        validator: &str,
-    ) -> crate::engines::gopeed::resolve::ResolveMeta {
+    fn resume_meta(url: &str, total: i64, validator: &str) -> crate::engines::gopeed::resolve::ResolveMeta {
         let req = Request {
             raw_url: url.to_string(),
             url: url.to_string(),
@@ -1928,9 +1835,7 @@ mod tests {
             log.if_ranges
         );
         assert!(
-            log.ranges
-                .iter()
-                .all(|value| !value.starts_with("bytes=0-")),
+            log.ranges.iter().all(|value| !value.starts_with("bytes=0-")),
             "恢复后不应从字节 0 重下: {:?}",
             log.ranges
         );
@@ -2023,11 +1928,7 @@ mod tests {
                         let response = TinyResponse::from_data(slice)
                             .with_status_code(206)
                             .with_header(
-                                Header::from_bytes(
-                                    "Content-Range",
-                                    format!("bytes {start}-{end}/{total}"),
-                                )
-                                .unwrap(),
+                                Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{total}")).unwrap(),
                             )
                             .with_header(Header::from_bytes("ETag", "\"prefetch-v1\"").unwrap());
                         let _ = request.respond(response);
@@ -2045,13 +1946,7 @@ mod tests {
                         chunk: 4 * 1024,
                         delay: first_chunk_delay,
                     };
-                    let response = TinyResponse::new(
-                        tiny_http::StatusCode(200),
-                        headers,
-                        reader,
-                        Some(len),
-                        None,
-                    );
+                    let response = TinyResponse::new(tiny_http::StatusCode(200), headers, reader, Some(len), None);
                     let _ = request.respond(response);
                 });
             }
@@ -2076,12 +1971,8 @@ mod tests {
             url: url.clone(),
             ..Request::default()
         };
-        let mut outcome = crate::engines::gopeed::resolve::resolve(
-            &req,
-            &Config::default(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let mut outcome =
+            crate::engines::gopeed::resolve::resolve(&req, &Config::default(), &AtomicBool::new(false)).unwrap();
         assert!(outcome.meta.resource.range);
         // 测试服务器用 chunked 200；补成已知总长的常见场景以覆盖
         // requested_end = Some(total - 1) 的 Range 校验路径。
@@ -2138,12 +2029,8 @@ mod tests {
             url: url.clone(),
             ..Request::default()
         };
-        let outcome = crate::engines::gopeed::resolve::resolve(
-            &req,
-            &Config::default(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let outcome =
+            crate::engines::gopeed::resolve::resolve(&req, &Config::default(), &AtomicBool::new(false)).unwrap();
         let prefetch = outcome.prefetch.as_ref().expect("Range 资源应启动预取");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while prefetch.prefetched() < 4 * 1024 && std::time::Instant::now() < deadline {
@@ -2188,12 +2075,8 @@ mod tests {
             url: url.clone(),
             ..Request::default()
         };
-        let outcome = crate::engines::gopeed::resolve::resolve(
-            &req,
-            &Config::default(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let outcome =
+            crate::engines::gopeed::resolve::resolve(&req, &Config::default(), &AtomicBool::new(false)).unwrap();
         let prefetch = outcome.prefetch.as_ref().expect("Range 资源应启动预取");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !prefetch.is_done() && std::time::Instant::now() < deadline {
@@ -2274,8 +2157,7 @@ mod tests {
         let result = handle.join().unwrap();
         let error = result.expect_err("暂停应返回 cancelled 错误");
         assert!(error.cancelled, "错误应为 cancelled: {}", error.message);
-        let snapshot = crate::engines::gopeed::resume::read_snapshot(&target)
-            .expect("暂停后应写出 .gopeed 续传快照");
+        let snapshot = crate::engines::gopeed::resume::read_snapshot(&target).expect("暂停后应写出 .gopeed 续传快照");
         assert_eq!(snapshot.size, total);
         assert_eq!(snapshot.validator, validator);
         assert!(

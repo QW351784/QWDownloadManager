@@ -72,11 +72,7 @@ impl PartAllocation {
     }
 
     pub fn is_active(&self) -> bool {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).active
     }
 
     pub fn failure(&self) -> Option<String> {

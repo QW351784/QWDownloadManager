@@ -44,11 +44,7 @@ impl MagnetSelectionQueue {
         if self.current.as_deref() == Some(id) || !is_pending(id) {
             return None;
         }
-        if self.current.is_some()
-            || self.reading
-            || !self.waiting.is_empty()
-            || !can_open
-        {
+        if self.current.is_some() || self.reading || !self.waiting.is_empty() || !can_open {
             if !self.waiting.iter().any(|queued| queued == id) {
                 self.waiting.push_back(id.to_string());
             }
@@ -164,9 +160,7 @@ mod tests {
         queue.offer(&selection("a"), |_| true, true).unwrap();
         queue.offer(&selection("b"), |_| true, true);
         queue.dismiss();
-        assert!(queue
-            .open_next(|| false, |_| true, |_| Ok(None), |_, _| {})
-            .is_none());
+        assert!(queue.open_next(|| false, |_| true, |_| Ok(None), |_, _| {}).is_none());
         assert_eq!(queue.waiting_ids(), vec!["b".to_string()]);
         let selection = queue
             .open_next(|| true, |_| true, |_| Ok(Some(selection("b"))), |_, _| {})

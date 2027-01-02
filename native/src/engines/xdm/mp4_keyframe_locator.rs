@@ -85,9 +85,7 @@ pub fn walk(bytes: &[u8], at: i64, target: &str) -> Walk {
         }
         if size == 1 {
             if p + 16 > bytes.len() {
-                return Walk::Next {
-                    offset: at + p as i64,
-                };
+                return Walk::Next { offset: at + p as i64 };
             }
             size = read_u64(bytes, p + 8).unwrap_or(0) as i64;
         } else if size == 0 {
@@ -126,9 +124,7 @@ pub fn walk(bytes: &[u8], at: i64, target: &str) -> Walk {
         }
         p = next as usize;
     }
-    Walk::Next {
-        offset: at + p as i64,
-    }
+    Walk::Next { offset: at + p as i64 }
 }
 
 /// 上游 `Mp4KeyframeLocator.videoTrack`：`moov`（含盒头）的首条视频轨；
@@ -290,12 +286,7 @@ pub fn fragments(sidx: &Sidx, count: usize) -> Vec<Fragment> {
 
 /// 上游 `Mp4KeyframeLocator.firstSample`：`moof`（完整盒，读自 `moof_offset`）中该轨道首采样的位置；
 /// 分片没有该轨道采样时为 None。
-pub fn first_sample(
-    moof: &[u8],
-    moof_offset: i64,
-    track: &VideoTrack,
-    time_us: i64,
-) -> Option<Keyframe> {
+pub fn first_sample(moof: &[u8], moof_offset: i64, track: &VideoTrack, time_us: i64) -> Option<Keyframe> {
     let mut result: Option<Keyframe> = None;
     for_each_box(moof, 8, moof.len(), |kind, s, e| {
         if kind != "traf" || result.is_some() {
@@ -610,11 +601,7 @@ fn sample_entry(b: &[u8], stsd: usize, stsd_end: usize) -> Option<Entry> {
         };
         entry = Some(Entry {
             codec,
-            description: if kind == "vpcC" {
-                None
-            } else {
-                Some(body.to_vec())
-            },
+            description: if kind == "vpcC" { None } else { Some(body.to_vec()) },
             width,
             height,
         });
@@ -890,10 +877,7 @@ mod tests {
         assert_eq!(track.timescale, 1000);
         assert_eq!(track.track_id, 1);
         assert!(!track.fragmented);
-        assert_eq!(
-            track.description.as_deref(),
-            Some(&[1u8, 0x64, 0x00, 0x1f, 0xff][..])
-        );
+        assert_eq!(track.description.as_deref(), Some(&[1u8, 0x64, 0x00, 0x1f, 0xff][..]));
         let plan = plan(&moov, &track, 2).unwrap();
         assert_eq!(plan.duration_us, 4_000_000);
         // targets: 1s and 3s; keyframes at 0s (sample 0) and 2s (sample 2).

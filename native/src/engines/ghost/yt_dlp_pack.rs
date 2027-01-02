@@ -25,22 +25,16 @@ use super::pack::build_step;
 use super::runner::{RunHooks, RunOutcome};
 use super::task::{RemoteFile, TaskError, TaskOptions, TaskStatus};
 use super::yt_dlp::{
-    build_format_pair, extract_error_message, field_int, field_num, field_str, formats_of,
-    parse_languages, value_to_id, YtDlpTaskOptions,
+    build_format_pair, extract_error_message, field_int, field_num, field_str, formats_of, parse_languages,
+    value_to_id, YtDlpTaskOptions,
 };
 
 pub const YOUTUBE_HOSTS: &[&str] = &["youtube.com", "youtu.be"];
 pub const OEMBED_URL: &str = "https://www.youtube.com/oembed";
-pub const AUTH_COOKIE_NAMES: &[&str] = &[
-    "LOGIN_INFO",
-    "SAPISID",
-    "__Secure-1PAPISID",
-    "__Secure-3PAPISID",
-];
+pub const AUTH_COOKIE_NAMES: &[&str] = &["LOGIN_INFO", "SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
 /// 上游 4.7.3：Cookie 仅接受 YouTube 域；SID 系列名字用于判断登录态。
 pub const YOUTUBE_COOKIE_HOSTS: &[&str] = &["youtube.com", "www.youtube.com"];
-pub const AUTH_SID_COOKIE_NAMES: &[&str] =
-    &["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
+pub const AUTH_SID_COOKIE_NAMES: &[&str] = &["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
 
 /// 上游 4.7.3 `parseCookies`：解析 Netscape cookie 文件或 `Cookie:` 请求头，
 /// 过滤非 YouTube 域、过期和非法行；同名 Cookie 保留首次出现值并保持顺序。
@@ -50,8 +44,7 @@ pub fn parse_cookies(raw: &str) -> Vec<(String, String)> {
         return Vec::new();
     }
     let mut netscape: Vec<(String, String)> = Vec::new();
-    let mut is_netscape = text.starts_with("# Netscape HTTP Cookie File")
-        || text.starts_with("# HTTP Cookie File");
+    let mut is_netscape = text.starts_with("# Netscape HTTP Cookie File") || text.starts_with("# HTTP Cookie File");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
@@ -79,9 +72,7 @@ pub fn parse_cookies(raw: &str) -> Vec<(String, String)> {
         let expires_text = parts[4];
         let name = parts[5].trim();
         let value = parts[6].trim();
-        if !include_subdomains.eq_ignore_ascii_case("TRUE")
-            && !include_subdomains.eq_ignore_ascii_case("FALSE")
-        {
+        if !include_subdomains.eq_ignore_ascii_case("TRUE") && !include_subdomains.eq_ignore_ascii_case("FALSE") {
             continue;
         }
         if !secure.eq_ignore_ascii_case("TRUE") && !secure.eq_ignore_ascii_case("FALSE") {
@@ -111,11 +102,7 @@ pub fn parse_cookies(raw: &str) -> Vec<(String, String)> {
         return netscape;
     }
 
-    let cleaned = text
-        .replace('\t', " ")
-        .lines()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let cleaned = text.replace('\t', " ").lines().collect::<Vec<_>>().join(" ");
     let mut cleaned = cleaned.trim().to_string();
     if cleaned.to_lowercase().starts_with("cookie:") {
         cleaned = cleaned
@@ -142,9 +129,9 @@ pub fn has_auth_cookies(cookies: &[(String, String)]) -> bool {
     let has_login = cookies
         .iter()
         .any(|(name, value)| name == "LOGIN_INFO" && !value.is_empty());
-    let has_sid = cookies.iter().any(|(name, value)| {
-        AUTH_SID_COOKIE_NAMES.contains(&name.as_str()) && !value.is_empty()
-    });
+    let has_sid = cookies
+        .iter()
+        .any(|(name, value)| AUTH_SID_COOKIE_NAMES.contains(&name.as_str()) && !value.is_empty());
     has_login && has_sid
 }
 
@@ -300,10 +287,7 @@ pub fn current_yt_dlp_config() -> YtDlpConfig {
 
 pub fn update_yt_dlp_config(config: YtDlpConfig) -> Result<YtDlpConfig, String> {
     let normalized = config.normalized();
-    let path = ytdlp_config_path_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+    let path = ytdlp_config_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
         write_yt_dlp_config_file(&path, &normalized).map_err(|error| error.to_string())?;
     }
@@ -313,26 +297,7 @@ pub fn update_yt_dlp_config(config: YtDlpConfig) -> Result<YtDlpConfig, String> 
     Ok(normalized)
 }
 
-fn find_executable(install_folder: &Path, name: &str) -> String {
-    let exe_name = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
-    let candidate = install_folder.join(&exe_name);
-    if candidate.is_file() {
-        return candidate.to_string_lossy().into_owned();
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for folder in std::env::split_paths(&paths) {
-            let candidate = folder.join(&exe_name);
-            if candidate.is_file() {
-                return candidate.to_string_lossy().into_owned();
-            }
-        }
-    }
-    String::new()
-}
+use super::ffmpeg::find_executable;
 
 /// 对应 `config.py::YouTubeRuntime`：独立 yt-dlp 可执行文件查找与安装入口。
 #[derive(Clone, Debug)]
@@ -375,11 +340,7 @@ impl YtDlpRuntime {
     }
 
     pub fn is_app_managed(&self) -> bool {
-        let exe_name = if cfg!(windows) {
-            "yt-dlp.exe"
-        } else {
-            "yt-dlp"
-        };
+        let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
         self.install_folder.join(exe_name).is_file()
     }
 
@@ -427,13 +388,7 @@ impl YtDlpRuntime {
         Some(path)
     }
 
-    fn run_json(
-        &self,
-        url: &str,
-        playlist: bool,
-        use_cookies: bool,
-        config: &YtDlpConfig,
-    ) -> Result<Value, String> {
+    fn run_json(&self, url: &str, playlist: bool, use_cookies: bool, config: &YtDlpConfig) -> Result<Value, String> {
         let path = self.path();
         if path.is_empty() {
             return Err("yt-dlp 未安装".to_string());
@@ -449,10 +404,7 @@ impl YtDlpRuntime {
         } else {
             command.arg("--no-playlist");
         }
-        command
-            .arg("-J")
-            .arg("--no-warnings")
-            .arg("--no-check-certificate");
+        command.arg("-J").arg("--no-warnings").arg("--no-check-certificate");
         let qjs = self.qjs_path();
         if !qjs.is_empty() {
             command.arg("--js-runtimes").arg(format!("quickjs:{qjs}"));
@@ -491,9 +443,8 @@ impl YtDlpRuntime {
             Err(first_error) => {
                 let lower = first_error.to_lowercase().replace('\u{2019}', "'");
                 let has_cookie = !config.user_cookie.trim().is_empty();
-                let should_retry_without_cookies = has_cookie
-                    && lower.contains(FORMAT_UNAVAILABLE_NEEDLE)
-                    && !super::yt_dlp::has_error_hint(&lower);
+                let should_retry_without_cookies =
+                    has_cookie && lower.contains(FORMAT_UNAVAILABLE_NEEDLE) && !super::yt_dlp::has_error_hint(&lower);
                 if should_retry_without_cookies {
                     return match self.run_json(url, false, false, config) {
                         Ok(info) => Ok(info),
@@ -503,17 +454,16 @@ impl YtDlpRuntime {
                         }
                     };
                 }
-                Err(TaskError::new(extract_error_message(&first_error, &[]))
-                    .with_param("detail", first_error))
+                Err(TaskError::new(extract_error_message(&first_error, &[])).with_param("detail", first_error))
             }
         }
     }
 
     /// 对应 `probePlaylist`：返回 `(id, title, duration)`。
     pub fn probe_playlist(&self, url: &str, config: &YtDlpConfig) -> Result<Vec<Value>, TaskError> {
-        let info = self.run_json(url, true, true, config).map_err(|error| {
-            TaskError::new("获取播放列表失败：{detail}").with_param("detail", error)
-        })?;
+        let info = self
+            .run_json(url, true, true, config)
+            .map_err(|error| TaskError::new("获取播放列表失败：{detail}").with_param("detail", error))?;
         let entries = info
             .get("entries")
             .and_then(Value::as_array)
@@ -521,13 +471,7 @@ impl YtDlpRuntime {
             .unwrap_or_default();
         Ok(entries
             .into_iter()
-            .filter(|entry| {
-                !entry
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .is_empty()
-            })
+            .filter(|entry| !entry.get("id").and_then(Value::as_str).unwrap_or("").is_empty())
             .map(|entry| {
                 json!({
                     "id": entry.get("id").and_then(Value::as_str).unwrap_or(""),
@@ -615,11 +559,7 @@ impl YtDlpParser {
             .and_then(|response| response.error_for_status())
             .and_then(|response| response.json::<Value>());
         match response {
-            Ok(data) => data
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+            Ok(data) => data.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             Err(_) => String::new(),
         }
     }
@@ -627,9 +567,8 @@ impl YtDlpParser {
     /// 对应 `YouTubeParser.parse`。
     pub fn parse(&self, options: &TaskOptions) -> Result<YouTubeTask, TaskError> {
         let url = options.url.trim().to_string();
-        let parsed = url::Url::parse(&url).map_err(|error| {
-            TaskError::new("无效的 YouTube 链接：{detail}").with_param("detail", error)
-        })?;
+        let parsed = url::Url::parse(&url)
+            .map_err(|error| TaskError::new("无效的 YouTube 链接：{detail}").with_param("detail", error))?;
         let is_playlist = parsed
             .query_pairs()
             .any(|(key, value)| key == "list" && !value.is_empty());
@@ -784,12 +723,7 @@ impl YouTubeTask {
     }
 
     /// 对应 `setTracks`。
-    pub fn set_tracks(
-        &mut self,
-        is_video_enabled: bool,
-        is_audio_enabled: bool,
-        is_cover_enabled: bool,
-    ) {
+    pub fn set_tracks(&mut self, is_video_enabled: bool, is_audio_enabled: bool, is_cover_enabled: bool) {
         if (is_video_enabled, is_audio_enabled, is_cover_enabled)
             == (
                 self.options.is_video_enabled,
@@ -840,11 +774,7 @@ impl YouTubeTask {
 
     /// 对应 `setVideos`：播放列表条目生成文件并做重名去重。
     pub fn set_videos(&mut self, videos: &[Value]) {
-        let extension = if self.options.is_video_enabled {
-            "mp4"
-        } else {
-            "m4a"
-        };
+        let extension = if self.options.is_video_enabled { "mp4" } else { "m4a" };
         let mut taken = std::collections::HashSet::new();
         self.files.clear();
         for (i, video) in videos.iter().enumerate() {
@@ -881,11 +811,7 @@ impl YouTubeTask {
     }
 
     pub fn update_steps(&mut self) {
-        let extension = if self.options.is_video_enabled {
-            "mp4"
-        } else {
-            "m4a"
-        };
+        let extension = if self.options.is_video_enabled { "mp4" } else { "m4a" };
         for file in &mut self.files {
             let (stem, _) = split_stem_ext(&file.relative_path);
             file.relative_path = format!("{stem}.{extension}");
@@ -923,21 +849,13 @@ fn format_http_headers(fmt: &Value) -> std::collections::HashMap<String, String>
         .and_then(Value::as_object)
         .map(|map| {
             map.iter()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|text| (key.clone(), text.to_string()))
-                })
+                .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_string())))
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn resource_path(
-    task: &YouTubeTask,
-    file_index: i32,
-    role: &str,
-    language: &str,
-    extension: &str,
-) -> PathBuf {
+fn resource_path(task: &YouTubeTask, file_index: i32, role: &str, language: &str, extension: &str) -> PathBuf {
     let extension = if extension.is_empty() {
         if language.is_empty() {
             String::new()
@@ -984,13 +902,7 @@ fn build_resource_step(
     step_index: i32,
     spec: &ResourceSpec,
 ) -> FFmpegResourceStep {
-    let path = resource_path(
-        task,
-        file_index,
-        &spec.role,
-        &spec.language,
-        &spec.extension,
-    );
+    let path = resource_path(task, file_index, &spec.role, &spec.language, &spec.extension);
     let remote = RemoteFile::new(
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -1021,12 +933,7 @@ fn build_resource_step(
     step
 }
 
-fn build_subtitle_step(
-    task: &YouTubeTask,
-    file_index: i32,
-    step_index: i32,
-    language: &str,
-) -> HttpTaskStep {
+fn build_subtitle_step(task: &YouTubeTask, file_index: i32, step_index: i32, language: &str) -> HttpTaskStep {
     let mut options = task.http.clone();
     options.output_folder = task.output_folder.clone();
     let mut step = build_step(step_index, "", &options, None);
@@ -1063,16 +970,8 @@ fn create_chapters_file(part_dir: &Path, chapters: &Value) -> Result<Option<Path
     };
     let mut lines = vec![";FFMETADATA1".to_string()];
     for chapter in entries {
-        let start = (chapter
-            .get("start_time")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-            * 1000.0) as i64;
-        let end = (chapter
-            .get("end_time")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-            * 1000.0) as i64;
+        let start = (chapter.get("start_time").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0) as i64;
+        let end = (chapter.get("end_time").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0) as i64;
         let title = chapter
             .get("title")
             .and_then(Value::as_str)
@@ -1096,9 +995,8 @@ fn create_chapters_file(part_dir: &Path, chapters: &Value) -> Result<Option<Path
             .map(|time| time.as_nanos())
             .unwrap_or(0)
     ));
-    std::fs::write(&path, lines.join("\n") + "\n").map_err(|error| {
-        TaskError::new("写入章节文件失败：{detail}").with_param("detail", error)
-    })?;
+    std::fs::write(&path, lines.join("\n") + "\n")
+        .map_err(|error| TaskError::new("写入章节文件失败：{detail}").with_param("detail", error))?;
     Ok(Some(path))
 }
 
@@ -1148,11 +1046,7 @@ fn run_ffmpeg_with_metadata(
     } else {
         0.0
     };
-    let chapters_file = if !chapters
-        .as_array()
-        .map(|entries| entries.is_empty())
-        .unwrap_or(true)
-    {
+    let chapters_file = if !chapters.as_array().map(|entries| entries.is_empty()).unwrap_or(true) {
         create_chapters_file(part_dir, chapters)?
     } else {
         None
@@ -1180,12 +1074,7 @@ fn run_ffmpeg_with_metadata(
             chapters_file.to_string_lossy().into_owned(),
         ]);
     }
-    args.extend([
-        "-c".into(),
-        "copy".into(),
-        "-strict".into(),
-        "unofficial".into(),
-    ]);
+    args.extend(["-c".into(), "copy".into(), "-strict".into(), "unofficial".into()]);
     if trimmed && duration > 0.0 {
         args.extend(["-t".into(), format!("{duration}")]);
     }
@@ -1332,8 +1221,7 @@ where
             return Ok(RunOutcome::Cancelled);
         }
         let (start_time, end_time) = task.time_range(file_index);
-        let video_url = if let Some(file) = task.files.iter().find(|file| file.index == file_index)
-        {
+        let video_url = if let Some(file) = task.files.iter().find(|file| file.index == file_index) {
             if !file.video_id.is_empty() {
                 format!("https://www.youtube.com/watch?v={}", file.video_id)
             } else {
@@ -1480,13 +1368,12 @@ where
                     });
                 let subtitle = formats.and_then(|formats| {
                     formats.as_array().and_then(|items| {
-                        items.iter().find(|fmt| {
-                            field_str(fmt, "ext") == "vtt" && !field_str(fmt, "url").is_empty()
-                        })
+                        items
+                            .iter()
+                            .find(|fmt| field_str(fmt, "ext") == "vtt" && !field_str(fmt, "url").is_empty())
                     })
                 });
-                let mut step =
-                    build_subtitle_step(task, file_index, 10 + sub_index as i32, language);
+                let mut step = build_subtitle_step(task, file_index, 10 + sub_index as i32, language);
                 if let Some(subtitle) = subtitle {
                     step.url = field_str(subtitle, "url").to_string();
                     let cookie = to_cookie_header(&parse_cookies(&config.user_cookie));
@@ -1509,14 +1396,8 @@ where
             let audio_path = audio_spec
                 .as_ref()
                 .map(|spec| resource_path(task, file_index, "audio", "", &spec.extension));
-            let has_video = video_path
-                .as_ref()
-                .map(|path| path.exists())
-                .unwrap_or(false);
-            let has_audio = audio_path
-                .as_ref()
-                .map(|path| path.exists())
-                .unwrap_or(false);
+            let has_video = video_path.as_ref().map(|path| path.exists()).unwrap_or(false);
+            let has_audio = audio_path.as_ref().map(|path| path.exists()).unwrap_or(false);
             let output_path = task.file_path(file_index);
             if let Some(parent) = output_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -1552,10 +1433,7 @@ where
             };
             let has_range = start_time > 0 || end_time > 0;
             let has_metadata = !metadata_title.is_empty()
-                || chapters
-                    .as_array()
-                    .map(|items| !items.is_empty())
-                    .unwrap_or(false)
+                || chapters.as_array().map(|items| !items.is_empty()).unwrap_or(false)
                 || has_range;
             if has_video && has_audio {
                 let video_path = video_path.clone().unwrap();
@@ -1580,14 +1458,8 @@ where
                 } else {
                     let mut merge = FFmpegStep::new(0);
                     merge.base.output_path = output_path.to_string_lossy().into_owned();
-                    merge.video_extension = video_spec
-                        .as_ref()
-                        .map(|s| s.extension.clone())
-                        .unwrap_or_default();
-                    merge.audio_extension = audio_spec
-                        .as_ref()
-                        .map(|s| s.extension.clone())
-                        .unwrap_or_default();
+                    merge.video_extension = video_spec.as_ref().map(|s| s.extension.clone()).unwrap_or_default();
+                    merge.audio_extension = audio_spec.as_ref().map(|s| s.extension.clone()).unwrap_or_default();
                     merge.resource_video_path = video_path.clone();
                     merge.resource_audio_path = Some(audio_path.clone());
                     let fake_video = FFmpegResourceStep {
@@ -1624,16 +1496,13 @@ where
                 }
             } else if let Some(single) = video_path.clone().or(audio_path.clone()) {
                 if single.exists() {
-                    let same_container = single
-                        .extension()
-                        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+                    let same_container = single.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase())
                         == output_path
                             .extension()
                             .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
                     if same_container && !has_metadata {
                         if let Err(error) = std::fs::rename(&single, &output_path) {
-                            return Err(TaskError::new("写入文件失败：{detail}")
-                                .with_param("detail", error));
+                            return Err(TaskError::new("写入文件失败：{detail}").with_param("detail", error));
                         }
                     } else {
                         let outcome = run_ffmpeg_with_metadata(
@@ -1658,15 +1527,7 @@ where
                 delete_placeholder(&output_path);
             }
             done_steps += 1;
-            update_progress(
-                task,
-                &hooks,
-                total_steps,
-                done_steps,
-                100.0,
-                total_received,
-                0,
-            );
+            update_progress(task, &hooks, total_steps, done_steps, 100.0, total_received, 0);
         }
     }
     // 封面步骤。
@@ -1793,10 +1654,7 @@ pub fn apply_youtube_options_json(task: &mut YouTubeTask, options: &Value) {
     if let Some(value) = options.get("subtitleLanguages").and_then(Value::as_str) {
         task.subtitle_languages = value.to_string();
     }
-    if let Some(value) = options
-        .get("shouldIncludeAutoSubs")
-        .and_then(Value::as_bool)
-    {
+    if let Some(value) = options.get("shouldIncludeAutoSubs").and_then(Value::as_bool) {
         task.should_include_auto_subs = value;
     }
     if let Some(value) = options.get("coverUrl").and_then(Value::as_str) {
@@ -1875,11 +1733,7 @@ mod tests {
             for req in server.incoming_requests().take(1) {
                 let _ = req.respond(
                     tiny_http::Response::from_string(r#"{"title":"测试 视频 / 1"}"#).with_header(
-                        tiny_http::Header::from_bytes(
-                            &b"Content-Type"[..],
-                            &b"application/json"[..],
-                        )
-                        .unwrap(),
+                        tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap(),
                     ),
                 );
             }
@@ -1887,10 +1741,9 @@ mod tests {
         let parser = YtDlpParser::new(YtDlpRuntime::default()).with_oembed_url(addr);
         let mut options = TaskOptions::new("https://www.youtube.com/watch?v=abc&list=PL1");
         options.output_folder = dir.clone();
-        options.headers.insert(
-            "Cookie".to_string(),
-            "LOGIN_INFO=xyz; SAPISID=abc".to_string(),
-        );
+        options
+            .headers
+            .insert("Cookie".to_string(), "LOGIN_INFO=xyz; SAPISID=abc".to_string());
         let task = parser.parse(&options).unwrap();
         th.join().unwrap();
         assert!(task.is_playlist);
@@ -1899,10 +1752,7 @@ mod tests {
         assert_eq!(task.options.max_video_height, 0);
         assert_eq!(task.options.video_codec, "auto");
         assert!(task.options.is_video_enabled && task.options.is_audio_enabled);
-        assert_eq!(
-            current_yt_dlp_config().user_cookie,
-            "LOGIN_INFO=xyz; SAPISID=abc"
-        );
+        assert_eq!(current_yt_dlp_config().user_cookie, "LOGIN_INFO=xyz; SAPISID=abc");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1942,16 +1792,12 @@ mod tests {
         let netscape = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tabc\n.other.com\tTRUE\t/\tTRUE\t0\tSAPISID\tbad\n.www.youtube.com\tFALSE\t/\tTRUE\t0\tSAPISID\txyz\n";
         let parsed = parse_cookies(netscape);
         assert!(has_auth_cookies(&parsed));
-        assert_eq!(
-            to_cookie_header(&parsed),
-            "LOGIN_INFO=abc; SAPISID=xyz"
-        );
+        assert_eq!(to_cookie_header(&parsed), "LOGIN_INFO=abc; SAPISID=xyz");
     }
 
     #[test]
     fn set_tracks_videos_and_side_paths_match_upstream() {
-        let mut task =
-            YouTubeTask::new("Demo.mp4", "https://youtu.be/x", PathBuf::from("/tmp/out"));
+        let mut task = YouTubeTask::new("Demo.mp4", "https://youtu.be/x", PathBuf::from("/tmp/out"));
         task.set_tracks(true, true, false);
         task.set_videos(&[
             json!({"id":"a","title":"one","duration":10}),
@@ -1965,18 +1811,12 @@ mod tests {
         assert_eq!(task.files[1].relative_path, "one(1).mp4");
         assert_eq!(task.files[2].relative_path, "two.mp4");
         assert_eq!(task.file_path(0), PathBuf::from("/tmp/out/Demo/one.mp4"));
-        assert_eq!(
-            task.side_path(0, "en.vtt"),
-            PathBuf::from("/tmp/out/Demo/one.en.vtt")
-        );
+        assert_eq!(task.side_path(0, "en.vtt"), PathBuf::from("/tmp/out/Demo/one.en.vtt"));
         assert_eq!(task.part_dir(), PathBuf::from("/tmp/out/.Demo.ytdlp-parts"));
         task.set_tracks(false, true, false);
         assert_eq!(task.files[0].relative_path, "one.m4a");
         task.set_subtitle_languages("en, zh-Hans", true);
-        assert_eq!(
-            parse_languages(&task.subtitle_languages),
-            vec!["en", "zh-Hans"]
-        );
+        assert_eq!(parse_languages(&task.subtitle_languages), vec!["en", "zh-Hans"]);
         let json = youtube_options_json(&task);
         assert_eq!(json["isVideoEnabled"], false);
         assert_eq!(json["isAudioEnabled"], true);
@@ -2008,9 +1848,7 @@ mod tests {
             user_cookie: "LOGIN_INFO=abc".into(),
             ..YtDlpConfig::default()
         };
-        let info = runtime
-            .probe_formats("https://youtu.be/x", &config)
-            .unwrap();
+        let info = runtime.probe_formats("https://youtu.be/x", &config).unwrap();
         assert_eq!(info["formats"][0]["format_id"], "18");
         let empty = YtDlpRuntime::new(&dir).with_executable("");
         assert!(empty.probe_formats("https://youtu.be/x", &config).is_err());
@@ -2036,15 +1874,9 @@ mod tests {
                     } else {
                         b"WEBVTT\n".to_vec()
                     };
-                    let _ = req.respond(
-                        Response::from_data(body).with_header(
-                            Header::from_bytes(
-                                &b"Content-Type"[..],
-                                &b"application/octet-stream"[..],
-                            )
-                            .unwrap(),
-                        ),
-                    );
+                    let _ = req.respond(Response::from_data(body).with_header(
+                        Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap(),
+                    ));
                 }
             }
         });
@@ -2088,22 +1920,13 @@ mod tests {
         let info = sample_info();
         let info_for_result = info.clone();
         let info_for_extract = info.clone();
-        let outcome = run_youtube_task_with_extractor(
-            &mut task,
-            &runtime,
-            &ff,
-            &config,
-            RunHooks::default(),
-            move |_url| {
+        let outcome =
+            run_youtube_task_with_extractor(&mut task, &runtime, &ff, &config, RunHooks::default(), move |_url| {
                 let mut value = info_for_extract.clone();
                 let addr_for_thread = addr.clone();
                 if let Some(formats) = value.get_mut("formats").and_then(Value::as_array_mut) {
                     for fmt in formats {
-                        let path = if fmt["ext"] == "mp4" {
-                            "/v.mp4"
-                        } else {
-                            "/a.m4a"
-                        };
+                        let path = if fmt["ext"] == "mp4" { "/v.mp4" } else { "/a.m4a" };
                         fmt["url"] = json!(format!("{addr_for_thread}{path}"));
                     }
                 }
@@ -2117,18 +1940,14 @@ mod tests {
                     }
                 }
                 Ok(value)
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         stop.store(true, Ordering::Relaxed);
         let _ = th.join();
         assert_eq!(outcome, RunOutcome::Completed);
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(std::fs::read(dir.join("out/Demo.mp4")).unwrap(), b"MERGED");
-        assert_eq!(
-            std::fs::read(dir.join("out/Demo.en.vtt")).unwrap(),
-            b"WEBVTT\n"
-        );
+        assert_eq!(std::fs::read(dir.join("out/Demo.en.vtt")).unwrap(), b"WEBVTT\n");
         let _ = info_for_result;
         let _ = std::fs::remove_dir_all(&dir);
     }

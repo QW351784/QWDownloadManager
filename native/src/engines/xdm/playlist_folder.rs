@@ -99,10 +99,7 @@ impl PlaylistFolder {
             let located = locate(&segment.file);
             let is_init = segment.init
                 || located
-                    .map(|found| {
-                        found.container == Container::Mp4
-                            && is_init_segment(&segment.file, found.offset)
-                    })
+                    .map(|found| found.container == Container::Mp4 && is_init_segment(&segment.file, found.offset))
                     .unwrap_or(false);
             inits[index] = is_init;
             let ext = match located.map(|found| found.container) {
@@ -137,15 +134,10 @@ impl PlaylistFolder {
         let target_duration = durations
             .iter()
             .copied()
-            .fold(None::<f64>, |max, value| {
-                Some(max.map_or(value, |m| m.max(value)))
-            })
+            .fold(None::<f64>, |max, value| Some(max.map_or(value, |m| m.max(value))))
             .unwrap_or(1.0)
             .ceil() as i64;
-        playlist.push_str(&format!(
-            "#EXT-X-TARGETDURATION:{}\n",
-            target_duration.max(1)
-        ));
+        playlist.push_str(&format!("#EXT-X-TARGETDURATION:{}\n", target_duration.max(1)));
         playlist.push_str("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n");
         let mut section = segments.first().map(|segment| segment.section);
         for index in 0..segments.len() {
@@ -157,19 +149,12 @@ impl PlaylistFolder {
                 playlist.push_str(&format!("#EXT-X-MAP:URI=\"{}\"\n", names[index]));
                 continue;
             }
-            playlist.push_str(&format!(
-                "#EXTINF:{:.3},\n{}\n",
-                durations[index], names[index]
-            ));
+            playlist.push_str(&format!("#EXTINF:{:.3},\n{}\n", durations[index], names[index]));
         }
         playlist.push_str("#EXT-X-ENDLIST\n");
         let bytes = files
             .iter()
-            .map(|file| {
-                fs::metadata(file)
-                    .map(|meta| meta.len() as i64)
-                    .unwrap_or(0)
-            })
+            .map(|file| fs::metadata(file).map(|meta| meta.len() as i64).unwrap_or(0))
             .sum();
         Ok(Rendition {
             playlist,
@@ -181,13 +166,7 @@ impl PlaylistFolder {
 
 fn durations(segments: &[PlaylistSegment], files: &[PathBuf], inits: &[bool]) -> Vec<f64> {
     let mut out: Vec<f64> = (0..segments.len())
-        .map(|index| {
-            if inits[index] {
-                0.0
-            } else {
-                segments[index].duration
-            }
-        })
+        .map(|index| if inits[index] { 0.0 } else { segments[index].duration })
         .collect();
     if out
         .iter()
@@ -375,9 +354,7 @@ fn is_init_segment(file: &Path, from: i64) -> bool {
     let Ok(mut handle) = File::open(file) else {
         return false;
     };
-    let length = fs::metadata(file)
-        .map(|meta| meta.len() as i64)
-        .unwrap_or(0);
+    let length = fs::metadata(file).map(|meta| meta.len() as i64).unwrap_or(0);
     let mut pos = from;
     let mut moov = false;
     let mut header = [0u8; 8];
@@ -387,10 +364,8 @@ fn is_init_segment(file: &Path, from: i64) -> bool {
         {
             break;
         }
-        let size = ((header[0] as i64) << 24)
-            | ((header[1] as i64) << 16)
-            | ((header[2] as i64) << 8)
-            | header[3] as i64;
+        let size =
+            ((header[0] as i64) << 24) | ((header[1] as i64) << 16) | ((header[2] as i64) << 8) | header[3] as i64;
         match &header[4..8] {
             b"moov" => moov = true,
             b"moof" | b"mdat" => return false,
@@ -633,9 +608,7 @@ mod tests {
                             b.boxed("stsd", |b| {
                                 b.full_box_header(0, 0);
                                 b.u32(1);
-                                b.bytes(&[
-                                    0, 0, 0, 16, b'a', b'v', b'c', b'1', 0, 0, 0, 0, 0, 0, 0, 0,
-                                ]);
+                                b.bytes(&[0, 0, 0, 16, b'a', b'v', b'c', b'1', 0, 0, 0, 0, 0, 0, 0, 0]);
                             });
                         });
                     });

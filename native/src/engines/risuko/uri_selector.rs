@@ -90,11 +90,7 @@ pub fn pick(
     if uris.is_empty() {
         return None;
     }
-    let host_of = |uri: &str| {
-        Url::parse(uri)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_string))
-    };
+    let host_of = |uri: &str| Url::parse(uri).ok().and_then(|u| u.host_str().map(str::to_string));
 
     (0..uris.len())
         .filter(|i| !failed_in_this_attempt.contains(i))

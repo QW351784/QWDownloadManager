@@ -188,10 +188,7 @@ pub mod link_status {
         (ERROR_FILE_NOT_FOUND, "ERROR_FILE_NOT_FOUND"),
         (ERROR_PREMIUM, "ERROR_PREMIUM"),
         (ERROR_DOWNLOAD_INCOMPLETE, "ERROR_DOWNLOAD_INCOMPLETE"),
-        (
-            ERROR_TEMPORARILY_UNAVAILABLE,
-            "ERROR_TEMPORARILY_UNAVAILABLE",
-        ),
+        (ERROR_TEMPORARILY_UNAVAILABLE, "ERROR_TEMPORARILY_UNAVAILABLE"),
         (
             ERROR_HOSTER_TEMPORARILY_UNAVAILABLE,
             "ERROR_HOSTER_TEMPORARILY_UNAVAILABLE",
@@ -434,10 +431,7 @@ pub enum AccountExceptionKind {
 }
 
 impl AccountExceptionKind {
-    pub fn from_plugin_exception(
-        exception: &PluginException,
-        unavailable_timeout_ms: Option<i64>,
-    ) -> Self {
+    pub fn from_plugin_exception(exception: &PluginException, unavailable_timeout_ms: Option<i64>) -> Self {
         Self::Plugin {
             status: exception.link_status.status,
             message: exception.message().map(str::to_string),
@@ -703,8 +697,7 @@ impl DownloadLink {
     /// 对应 `DownloadLink.getTempProperties()`：首次调用懒创建临时属性表并返回可变引用，
     /// 之后返回同一张表。
     pub fn get_temp_properties(&mut self) -> &mut TempProperties {
-        self.temp_properties
-            .get_or_insert_with(TempProperties::default)
+        self.temp_properties.get_or_insert_with(TempProperties::default)
     }
 
     /// 对应 `DownloadLink.hasTempProperties()`。
@@ -877,9 +870,7 @@ impl DownloadLink {
         };
         let parsed = ExtractionStatus::from_name(&value);
         match parsed {
-            Some(status)
-                if status != ExtractionStatus::Na && status != ExtractionStatus::Running =>
-            {
+            Some(status) if status != ExtractionStatus::Na && status != ExtractionStatus::Running => {
                 self.extraction_status = Some(status);
                 Some(status)
             }
@@ -1018,10 +1009,7 @@ impl DownloadLink {
     /// 对应 `DownloadLink.setFinalLinkState(FinalLinkState)`：状态变化时按已完成/未完成
     /// 清断点与完成时间、OFFLINE 联动可用性、非 FAILED_FATAL 清自定义消息，返回旧状态。
     /// 未建模：HashRetryEnabled 触发 DownloadWatchDog.reset 与通知监听器。
-    pub fn set_final_link_state(
-        &mut self,
-        final_link_state: Option<FinalLinkState>,
-    ) -> Option<FinalLinkState> {
+    pub fn set_final_link_state(&mut self, final_link_state: Option<FinalLinkState>) -> Option<FinalLinkState> {
         let old = self.final_link_state;
         self.final_link_state = final_link_state;
         if old == final_link_state {
@@ -1115,10 +1103,7 @@ impl DownloadLink {
                 self.remove_property(PROPERTY_MIME_HINT);
             }
             Some(extension) => {
-                self.set_property(
-                    PROPERTY_MIME_HINT,
-                    PropertyValue::Str(extension.name().to_string()),
-                );
+                self.set_property(PROPERTY_MIME_HINT, PropertyValue::Str(extension.name().to_string()));
             }
         }
     }
@@ -1137,9 +1122,7 @@ impl DownloadLink {
     /// 仅当 `archivePart != FALSE` 或文件名有合法扩展名时才处理；若为 FALSE 且
     /// `getLinkInfo().getExtension()` 与归档扩展名同组，则归为 null（无法确定不是分卷）。
     pub fn set_part_of_an_archive(&mut self, archive_part: Option<bool>) {
-        if archive_part != Some(false)
-            || super::link_info::get_extension(Some(&self.get_name())).is_some()
-        {
+        if archive_part != Some(false) || super::link_info::get_extension(Some(&self.get_name())).is_some() {
             let archive_group = self
                 .get_link_info()
                 .and_then(|info| info.get_extension())
@@ -1197,10 +1180,7 @@ impl DownloadLink {
         if priority == Priority::Default {
             self.remove_property(PROPERTY_PRIORITY);
         } else {
-            self.set_property(
-                PROPERTY_PRIORITY,
-                PropertyValue::Str(priority.as_str().to_string()),
-            );
+            self.set_property(PROPERTY_PRIORITY, PropertyValue::Str(priority.as_str().to_string()));
         }
         true
     }
@@ -1209,12 +1189,9 @@ impl DownloadLink {
     /// 按上游 JSON 串（枚举名数组）比较，变化才写 `VARIANTS` 属性并清临时列表缓存。
     pub fn set_variants(&mut self, list: &[GenericVariants]) {
         let variants_string = serialize_generic_variants(list);
-        if self.get_string_property(PROPERTY_VARIANTS, None).as_deref()
-            != Some(variants_string.as_str())
-        {
+        if self.get_string_property(PROPERTY_VARIANTS, None).as_deref() != Some(variants_string.as_str()) {
             self.set_property(PROPERTY_VARIANTS, PropertyValue::Str(variants_string));
-            self.get_temp_properties()
-                .remove_property(PROPERTY_VARIANTS);
+            self.get_temp_properties().remove_property(PROPERTY_VARIANTS);
         }
     }
 
@@ -1262,9 +1239,7 @@ impl DownloadLink {
     /// 优先返回非空临时缓存；否则解析 `VARIANTS` JSON 并缓存；非法 JSON 返回 None。
     pub fn get_variants(&mut self) -> Option<Vec<GenericVariants>> {
         let cached = match self.get_temp_properties().get_property(PROPERTY_VARIANTS) {
-            Some(TempPropertyValue::Variants(variants)) if !variants.is_empty() => {
-                Some(variants.clone())
-            }
+            Some(TempPropertyValue::Variants(variants)) if !variants.is_empty() => Some(variants.clone()),
             _ => None,
         };
         if let Some(variants) = cached {
@@ -1272,19 +1247,15 @@ impl DownloadLink {
         }
         let variants_id = self.get_string_property(PROPERTY_VARIANTS, None)?;
         let parsed = parse_generic_variants(&variants_id)?;
-        self.get_temp_properties().set_property(
-            PROPERTY_VARIANTS,
-            Some(TempPropertyValue::Variants(parsed.clone())),
-        );
+        self.get_temp_properties()
+            .set_property(PROPERTY_VARIANTS, Some(TempPropertyValue::Variants(parsed.clone())));
         Some(parsed)
     }
 
     /// 对应 `DownloadLink.getVariant(Class<T>)` 的 `T = LinkVariant`：
     /// 先查临时缓存，再按 `VARIANT` 属性 ID 在 `getVariants` 结果中匹配并缓存。
     pub fn get_variant(&mut self) -> Option<GenericVariants> {
-        if let Some(TempPropertyValue::Variant(variant)) =
-            self.get_temp_properties().get_property(PROPERTY_VARIANT)
-        {
+        if let Some(TempPropertyValue::Variant(variant)) = self.get_temp_properties().get_property(PROPERTY_VARIANT) {
             return Some(*variant);
         }
         let variant_id = self.get_string_property(PROPERTY_VARIANT, None)?;
@@ -1308,10 +1279,7 @@ impl DownloadLink {
         match path {
             Some(value) if !value.is_empty() => {
                 let changed = self.get_relative_download_folder_path() != Some(value);
-                self.set_property(
-                    RELATIVE_DOWNLOAD_FOLDER_PATH,
-                    PropertyValue::Str(value.to_string()),
-                );
+                self.set_property(RELATIVE_DOWNLOAD_FOLDER_PATH, PropertyValue::Str(value.to_string()));
                 changed
             }
             _ => self.remove_property_checked(RELATIVE_DOWNLOAD_FOLDER_PATH),
@@ -1433,11 +1401,7 @@ impl DownloadLink {
         let cleaned = file_name
             .filter(|value| !value.is_empty())
             .map(|value| self.fix_filename(value));
-        set_link_url_property(
-            self,
-            PROPERTY_CUSTOM_LOCALFILENAMEAPPEND,
-            cleaned.as_deref(),
-        )
+        set_link_url_property(self, PROPERTY_CUSTOM_LOCALFILENAMEAPPEND, cleaned.as_deref())
     }
 
     /// 对应 `DownloadLink.getComment()` / `setComment(String)`。
@@ -1462,15 +1426,10 @@ impl DownloadLink {
 
     /// 对应 `DownloadLink.setDownloadPassword(String, Boolean)`：相同或双方为空时直接返回；
     /// `isPasswordProtected` 非空时同步写入保护标记。
-    pub fn set_download_password(
-        &mut self,
-        pass: Option<&str>,
-        is_password_protected: Option<bool>,
-    ) {
+    pub fn set_download_password(&mut self, pass: Option<&str>, is_password_protected: Option<bool>) {
         let old_password = self.get_download_password().map(str::to_string);
         let is_empty = |value: Option<&str>| value.is_none_or(|value| value.is_empty());
-        if pass == old_password.as_deref() || (is_empty(pass) && is_empty(old_password.as_deref()))
-        {
+        if pass == old_password.as_deref() || (is_empty(pass) && is_empty(old_password.as_deref())) {
             return;
         }
         match pass {
@@ -1616,10 +1575,7 @@ impl DownloadLink {
         let Some(progress) = progress else {
             return;
         };
-        let position = self
-            .plugin_progress
-            .iter()
-            .position(|item| item.ptr_eq(&progress));
+        let position = self.plugin_progress.iter().position(|item| item.ptr_eq(&progress));
         match position {
             None => self.plugin_progress.insert(0, progress),
             Some(0) => {}
@@ -1641,11 +1597,7 @@ impl DownloadLink {
         let Some(remove) = remove else {
             return false;
         };
-        let Some(position) = self
-            .plugin_progress
-            .iter()
-            .position(|item| item.ptr_eq(remove))
-        else {
+        let Some(position) = self.plugin_progress.iter().position(|item| item.ptr_eq(remove)) else {
             return false;
         };
         self.plugin_progress.remove(position);
@@ -1659,9 +1611,7 @@ impl DownloadLink {
 
     /// 对应 `DownloadLink.hasPluginProgress(PluginProgress)`：按身份判断是否在列表中。
     pub fn has_plugin_progress(&self, contains: &PluginProgressRef) -> bool {
-        self.plugin_progress
-            .iter()
-            .any(|item| item.ptr_eq(contains))
+        self.plugin_progress.iter().any(|item| item.ptr_eq(contains))
     }
 
     /// 测试/诊断用：返回当前插件进度列表（最新在前）。
@@ -1693,10 +1643,7 @@ impl DownloadLink {
     pub fn set_hash_info(&mut self, hash_info: Option<HashInfo>) {
         let is_forced = hash_info.as_ref().is_some_and(HashInfo::is_forced);
         if !is_forced {
-            if self
-                .get_hash_info()
-                .is_some_and(|existing| existing.is_forced())
-            {
+            if self.get_hash_info().is_some_and(|existing| existing.is_forced()) {
                 return;
             }
         }
@@ -1708,10 +1655,7 @@ impl DownloadLink {
                 self.remove_property(PROPERTY_HASHINFO);
             }
             Some(info) => {
-                self.set_property(
-                    PROPERTY_HASHINFO,
-                    PropertyValue::Str(info.export_as_string()),
-                );
+                self.set_property(PROPERTY_HASHINFO, PropertyValue::Str(info.export_as_string()));
             }
         }
     }
@@ -1724,22 +1668,12 @@ impl DownloadLink {
 
     /// 对应 `DownloadLink.setSha1Hash(String)`。
     pub fn set_sha1_hash(&mut self, sha1: &str) {
-        self.set_hash_info(HashInfo::new_instance_safe(
-            sha1,
-            HashType::Sha1,
-            true,
-            false,
-        ));
+        self.set_hash_info(HashInfo::new_instance_safe(sha1, HashType::Sha1, true, false));
     }
 
     /// 对应 `DownloadLink.setSha256Hash(String)`。
     pub fn set_sha256_hash(&mut self, sha256: &str) {
-        self.set_hash_info(HashInfo::new_instance_safe(
-            sha256,
-            HashType::Sha256,
-            true,
-            false,
-        ));
+        self.set_hash_info(HashInfo::new_instance_safe(sha256, HashType::Sha256, true, false));
     }
 
     /// 对应 `DownloadLink.setHashInfos(Object)`：支持单个 HashInfo、字符串或列表；
@@ -1829,11 +1763,7 @@ impl DownloadLink {
         }
     }
 
-    pub fn set_content_url_with(
-        &mut self,
-        plugin: Option<&dyn HostPlugin>,
-        url: Option<&str>,
-    ) -> bool {
+    pub fn set_content_url_with(&mut self, plugin: Option<&dyn HostPlugin>, url: Option<&str>) -> bool {
         match plugin {
             Some(plugin) => plugin.set_plugin_content_url(self, url),
             None => self.set_content_url(url),
@@ -1869,11 +1799,7 @@ impl DownloadLink {
     }
 
     /// 对应 `DownloadLink.setCustomURL(String)`：使用默认插件分派。
-    pub fn set_custom_url_with(
-        &mut self,
-        default_plugin: Option<&dyn HostPlugin>,
-        url: Option<&str>,
-    ) -> bool {
+    pub fn set_custom_url_with(&mut self, default_plugin: Option<&dyn HostPlugin>, url: Option<&str>) -> bool {
         match default_plugin {
             Some(plugin) => plugin.set_plugin_custom_url(self, url),
             None => set_link_url_property(self, URL_CUSTOM, url),
@@ -1894,11 +1820,7 @@ impl DownloadLink {
     }
 
     /// 对应 `DownloadLink.setContainerUrl(String)`。
-    pub fn set_container_url_with(
-        &mut self,
-        plugin: Option<&dyn HostPlugin>,
-        url: Option<&str>,
-    ) -> bool {
+    pub fn set_container_url_with(&mut self, plugin: Option<&dyn HostPlugin>, url: Option<&str>) -> bool {
         match plugin {
             Some(plugin) => plugin.set_plugin_container_url(self, url),
             None => set_link_url_property(self, URL_CONTAINER, url),
@@ -1931,11 +1853,7 @@ impl DownloadLink {
 
     /// 对应 `DownloadLink.getServiceHost(boolean)`：绑定默认插件时优先
     /// `PluginForHost.getHost(this, null, includeSubdomain)`，插件返回 null（Rust 侧空串）时回退链接 host。
-    pub fn get_service_host(
-        &self,
-        plugin: Option<&dyn HostPlugin>,
-        include_subdomain: bool,
-    ) -> String {
+    pub fn get_service_host(&self, plugin: Option<&dyn HostPlugin>, include_subdomain: bool) -> String {
         if let Some(plugin) = plugin {
             let ret = plugin.get_host(self, None, include_subdomain);
             if !ret.is_empty() {
@@ -2000,11 +1918,7 @@ impl DownloadLink {
     /// 对应 `DownloadLink.setPluginPatternMatcher(String)`：相同值直接返回；修改后若
     /// 原链接 ID 为空（插件返回 null 语义）且原 pattern 非空，则把原 pattern 写为 linkID。
     /// 上游 null 入参在 Rust 侧以 `None` 表示（清空为 `""`）。
-    pub fn set_plugin_pattern_matcher(
-        &mut self,
-        plugin: Option<&dyn HostPlugin>,
-        plugin_pattern: Option<&str>,
-    ) {
+    pub fn set_plugin_pattern_matcher(&mut self, plugin: Option<&dyn HostPlugin>, plugin_pattern: Option<&str>) {
         let previous_url = self.plugin_pattern_matcher.clone();
         let previous_link_id = self.get_link_id_with(plugin);
         let next_pattern = plugin_pattern.unwrap_or("").to_string();
@@ -2012,10 +1926,7 @@ impl DownloadLink {
             return;
         }
         self.plugin_pattern_matcher = next_pattern;
-        if previous_link_id.is_empty()
-            && !previous_url.is_empty()
-            && previous_url != self.plugin_pattern_matcher
-        {
+        if previous_link_id.is_empty() && !previous_url.is_empty() && previous_url != self.plugin_pattern_matcher {
             self.set_link_id_with(plugin, Some(&previous_url));
         }
     }
@@ -2064,9 +1975,7 @@ impl DownloadLink {
 
     /// 对应 `DownloadLink.isNameSet()`：raw/forced/final 任一存在即 true。
     pub fn is_name_set(&self) -> bool {
-        self.get_raw_name().is_some()
-            || self.get_forced_file_name().is_some()
-            || self.get_final_file_name().is_some()
+        self.get_raw_name().is_some() || self.get_forced_file_name().is_some() || self.get_final_file_name().is_some()
     }
 
     /// 对应 `DownloadLink.getName(boolean ignoreUnsafe, boolean ignoreForcedFilename)`：
@@ -2074,11 +1983,7 @@ impl DownloadLink {
     /// > `unknownFileName`。forced 分支上游不做 `replaceCustomExtension`，其余分支会替换。
     /// 对应 `DownloadLink.getName(ignoreUnsafe, ignoreForcedFilename)` 的精确可空语义：
     /// 忽略 forced/final 后若 `ignoreUnsafe` 为 true，上游返回 null（不是 `unknownFileName`）。
-    pub fn get_name_opt_with(
-        &self,
-        ignore_unsafe: bool,
-        ignore_forced_filename: bool,
-    ) -> Option<String> {
+    pub fn get_name_opt_with(&self, ignore_unsafe: bool, ignore_forced_filename: bool) -> Option<String> {
         if !ignore_forced_filename {
             if let Some(forced) = self.get_forced_file_name() {
                 if !forced.is_empty() {
@@ -2088,10 +1993,7 @@ impl DownloadLink {
         }
         if let Some(final_name) = self.get_final_file_name() {
             if !final_name.is_empty() {
-                return Some(
-                    self.replace_custom_extension(Some(final_name))
-                        .unwrap_or_default(),
-                );
+                return Some(self.replace_custom_extension(Some(final_name)).unwrap_or_default());
             }
         }
         if ignore_unsafe {
@@ -2106,10 +2008,7 @@ impl DownloadLink {
         if !url.is_empty() {
             if let Some(url_name) = super::plugin::extract_file_name_from_url(Some(&url)) {
                 if !url_name.is_empty() {
-                    return Some(
-                        self.replace_custom_extension(Some(&url_name))
-                            .unwrap_or_default(),
-                    );
+                    return Some(self.replace_custom_extension(Some(&url_name)).unwrap_or_default());
                 }
             }
         }
@@ -2363,10 +2262,7 @@ impl DownloadLink {
     pub fn set_custom_extension(&mut self, extension: Option<&str>) {
         match extension {
             Some(value) => {
-                self.set_property(
-                    PROPERTY_CUSTOMEXTENSION,
-                    PropertyValue::Str(value.to_string()),
-                );
+                self.set_property(PROPERTY_CUSTOMEXTENSION, PropertyValue::Str(value.to_string()));
             }
             None => {
                 self.remove_property(PROPERTY_CUSTOMEXTENSION);
@@ -2439,13 +2335,8 @@ impl DownloadLink {
         }
     }
 
-    pub fn set_string_set_property(
-        &mut self,
-        key: impl Into<String>,
-        values: std::collections::HashSet<String>,
-    ) {
-        self.properties
-            .insert(key.into(), PropertyValue::StringSet(values));
+    pub fn set_string_set_property(&mut self, key: impl Into<String>, values: std::collections::HashSet<String>) {
+        self.properties.insert(key.into(), PropertyValue::StringSet(values));
     }
 
     pub fn get_pairs_property(&self, key: &str) -> Option<Vec<(String, String)>> {
@@ -2456,8 +2347,7 @@ impl DownloadLink {
     }
 
     pub fn set_pairs_property(&mut self, key: impl Into<String>, values: Vec<(String, String)>) {
-        self.properties
-            .insert(key.into(), PropertyValue::Pairs(values));
+        self.properties.insert(key.into(), PropertyValue::Pairs(values));
     }
 
     pub fn get_long_property(&self, key: &str, default: i64) -> i64 {
@@ -2650,21 +2540,12 @@ impl AccountView {
 /// - 未知大小（downloadSize <= 0）-> true；
 /// - 剩余流量不足（trafficLeft - max(0, downloadSize - bytesLoaded) <= 0）：
 ///   trafficRefill -> 计算 `max(1024, downloadLeft - trafficLeft)` 等待量，否则 false。
-pub fn enough_traffic_for_account(
-    link: &DownloadLink,
-    account: Option<&AccountView>,
-) -> EnoughTrafficOutcome {
-    enough_traffic_for_view(
-        link,
-        account.and_then(|account| account.traffic_view.as_ref()),
-    )
+pub fn enough_traffic_for_account(link: &DownloadLink, account: Option<&AccountView>) -> EnoughTrafficOutcome {
+    enough_traffic_for_view(link, account.and_then(|account| account.traffic_view.as_ref()))
 }
 
 /// 对应 `PluginForHost.enoughTrafficFor` 使用 `getAccountTrafficView(account)` 后的核心判断。
-pub fn enough_traffic_for_view(
-    link: &DownloadLink,
-    view: Option<&AccountTrafficView>,
-) -> EnoughTrafficOutcome {
+pub fn enough_traffic_for_view(link: &DownloadLink, view: Option<&AccountTrafficView>) -> EnoughTrafficOutcome {
     let Some(view) = view else {
         return EnoughTrafficOutcome::Enough;
     };
@@ -2705,8 +2586,7 @@ pub fn enough_traffic_for_view(
 fn valid_email_address_regex() -> &'static regex::Regex {
     static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     PATTERN.get_or_init(|| {
-        regex::Regex::new(r"\A[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\z")
-            .expect("valid email validation regex")
+        regex::Regex::new(r"\A[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\z").expect("valid email validation regex")
     })
 }
 
@@ -2718,13 +2598,10 @@ pub fn looks_like_valid_email_address(value: Option<&str>) -> bool {
 /// 对应 `PluginForHost.AUTOCAPTCHAMAP`：按账号（以 hoster+username 标识）分组的
 /// `(插件 host, 账号类型, 链接 host) -> hasCaptcha` 缓存。上游 WeakHashMap 以 Account
 /// 对象身份为键；Rust 侧无对象身份引用，以账号唯一名称近似，语义在单账号生命周期内一致。
-fn captcha_cache() -> &'static std::sync::Mutex<
-    std::collections::HashMap<Option<String>, std::collections::HashMap<String, bool>>,
-> {
+fn captcha_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<Option<String>, std::collections::HashMap<String, bool>>> {
     static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<
-            std::collections::HashMap<Option<String>, std::collections::HashMap<String, bool>>,
-        >,
+        std::sync::Mutex<std::collections::HashMap<Option<String>, std::collections::HashMap<String, bool>>>,
     > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
@@ -2766,10 +2643,7 @@ pub trait HostPlugin {
         self.features().contains(&feature)
     }
 
-    fn request_file_information(
-        &self,
-        link: &mut DownloadLink,
-    ) -> Result<AvailableStatus, PluginException>;
+    fn request_file_information(&self, link: &mut DownloadLink) -> Result<AvailableStatus, PluginException>;
 
     fn handle_free(&self, link: &mut DownloadLink) -> Result<(), PluginException>;
 
@@ -2780,20 +2654,11 @@ pub trait HostPlugin {
     /// 对应 `PluginForHost.resumeDownloadlink(DownloadLink)`：默认无操作。
     fn resume_download_link(&mut self, _link: &mut DownloadLink) {}
 
-    fn handle_premium(
-        &self,
-        _link: &mut DownloadLink,
-        _account: &AccountView,
-    ) -> Result<(), PluginException> {
+    fn handle_premium(&self, _link: &mut DownloadLink, _account: &AccountView) -> Result<(), PluginException> {
         Err(PluginException::new(link_status::ERROR_PLUGIN_DEFECT))
     }
 
-    fn get_host(
-        &self,
-        _link: &DownloadLink,
-        _account: Option<&AccountView>,
-        _include_subdomain: bool,
-    ) -> String {
+    fn get_host(&self, _link: &DownloadLink, _account: Option<&AccountView>, _include_subdomain: bool) -> String {
         self.host()
     }
 
@@ -2810,11 +2675,7 @@ pub trait HostPlugin {
     }
 
     /// 插件可按 link 覆盖并发上限（如 DirectHTTP 的 PROPERTY_MAX_CONCURRENT）。
-    fn max_simultan_download_override(
-        &self,
-        _link: &DownloadLink,
-        _account: Option<&AccountView>,
-    ) -> Option<i32> {
+    fn max_simultan_download_override(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> Option<i32> {
         None
     }
 
@@ -2861,10 +2722,7 @@ pub trait HostPlugin {
 
     /// 对应 `PluginForHost.getAccountTrafficView(Account)`：默认返回 `AccountView.traffic_view`
     /// （由 `AccountInfo` 构造）；插件可覆盖以提供自定义流量视图。
-    fn get_account_traffic_view(
-        &self,
-        account: Option<&AccountView>,
-    ) -> Option<AccountTrafficView> {
+    fn get_account_traffic_view(&self, account: Option<&AccountView>) -> Option<AccountTrafficView> {
         account.and_then(|account| account.traffic_view)
     }
 
@@ -2932,10 +2790,7 @@ pub trait HostPlugin {
         if link_id.is_empty() {
             return link.get_plugin_pattern_matcher().to_string();
         }
-        if link
-            .get_string_property(PROPERTY_ORG_LINK_ID, None)
-            .is_some()
-        {
+        if link.get_string_property(PROPERTY_ORG_LINK_ID, None).is_some() {
             return link_id
                 .strip_suffix("_ORIGINAL")
                 .unwrap_or(link_id.as_str())
@@ -2965,17 +2820,11 @@ pub trait HostPlugin {
                 self.set_link_id(download_link, Some(&org_link_id));
             }
         } else if let Some(org_link_id) = org_link_id {
-            self.set_link_id(
-                download_link,
-                Some(&format!("{}_{}", org_link_id, variant.as_str())),
-            );
+            self.set_link_id(download_link, Some(&format!("{}_{}", org_link_id, variant.as_str())));
         } else {
             let link_id = self.get_link_id(download_link);
             download_link.set_property(PROPERTY_ORG_LINK_ID, PropertyValue::Str(link_id.clone()));
-            self.set_link_id(
-                download_link,
-                Some(&format!("{}_{}", link_id, variant.as_str())),
-            );
+            self.set_link_id(download_link, Some(&format!("{}_{}", link_id, variant.as_str())));
         }
     }
 
@@ -3003,10 +2852,9 @@ pub trait HostPlugin {
             let name = download_link.get_name();
             let exten = super::link_info::get_extension(Some(&name));
             if let Some(exten) = exten {
-                let is_video =
-                    super::filetype::group_extensions(super::filetype::FiletypeGroup::Video)
-                        .iter()
-                        .any(|extension| extension.pattern_regex().is_match(&exten));
+                let is_video = super::filetype::group_extensions(super::filetype::FiletypeGroup::Video)
+                    .iter()
+                    .any(|extension| extension.pattern_regex().is_match(&exten));
                 if is_video {
                     return Some(vec![GenericVariants::DemuxGenericAudio]);
                 }
@@ -3016,18 +2864,12 @@ pub trait HostPlugin {
     }
 
     /// 对应 `PluginForHost.getVariantsByLink(DownloadLink)`（`GenericVariants` 类型）。
-    fn get_variants_by_link(
-        &self,
-        download_link: &mut DownloadLink,
-    ) -> Option<Vec<GenericVariants>> {
+    fn get_variants_by_link(&self, download_link: &mut DownloadLink) -> Option<Vec<GenericVariants>> {
         download_link.get_variants()
     }
 
     /// 对应 `PluginForHost.getActiveVariantByLink(DownloadLink)`。
-    fn get_active_variant_by_link(
-        &self,
-        download_link: &mut DownloadLink,
-    ) -> Option<GenericVariants> {
+    fn get_active_variant_by_link(&self, download_link: &mut DownloadLink) -> Option<GenericVariants> {
         download_link.get_variant()
     }
 
@@ -3069,8 +2911,7 @@ pub trait HostPlugin {
                 _ => false,
             }
         }
-        same_ref(download_proxy_selector, candidate_proxy_selector)
-            && same_ref(download_account, candidate_account)
+        same_ref(download_proxy_selector, candidate_proxy_selector) && same_ref(download_account, candidate_account)
     }
 
     /// 对应 `PluginForHost.getPluginContentURL(DownloadLink)`。
@@ -3112,11 +2953,7 @@ pub trait HostPlugin {
     }
 
     /// 对应 `PluginForHost.buildExternalDownloadURL(DownloadLink, PluginForHost)`。
-    fn build_external_download_url(
-        &self,
-        link: &DownloadLink,
-        _build_for_this_plugin: &dyn HostPlugin,
-    ) -> String {
+    fn build_external_download_url(&self, link: &DownloadLink, _build_for_this_plugin: &dyn HostPlugin) -> String {
         link.get_plugin_pattern_matcher().to_string()
     }
 
@@ -3139,11 +2976,7 @@ pub trait HostPlugin {
 
     /// 对应 `PluginForHost.buildContainerDownloadURL(DownloadLink, PluginForHost)`：
     /// contentUrl 优先，缺失时退回 pluginPatternMatcher。
-    fn build_container_download_url(
-        &self,
-        link: &DownloadLink,
-        _build_for_this_plugin: &dyn HostPlugin,
-    ) -> String {
+    fn build_container_download_url(&self, link: &DownloadLink, _build_for_this_plugin: &dyn HostPlugin) -> String {
         link.get_content_url()
             .unwrap_or_else(|| link.get_plugin_pattern_matcher())
             .to_string()
@@ -3160,13 +2993,7 @@ pub trait HostPlugin {
     where
         Self: Sized,
     {
-        super::plugin::auto_filename_correction(
-            self,
-            original_filename,
-            download_link,
-            links,
-            registry,
-        )
+        super::plugin::auto_filename_correction(self, original_filename, download_link, links, registry)
     }
 
     /// 对应 `PluginForHost.onPluginAssigned(DownloadLink)`：插件绑定后修正链接，默认无操作。
@@ -3206,9 +3033,7 @@ pub trait HostPlugin {
     ) -> Result<(), PluginException> {
         let interval = self.get_start_interval(link, account);
         let progress = Arc::new(super::connection_throttle::WaitForNextStartProgress::new());
-        progress
-            .base()
-            .set_progress_source(Some(Arc::new(self.host())));
+        progress.base().set_progress_source(Some(Arc::new(self.host())));
         queue.wait_for_next_start_allowed(link, interval, progress, is_aborting, now)
     }
 
@@ -3221,20 +3046,12 @@ pub trait HostPlugin {
         is_aborting: &dyn Fn() -> bool,
         now: &dyn Fn() -> i64,
     ) -> Result<(), super::connection_throttle::ConnectionWaitError> {
-        queue.wait_for_next_connection_allowed(
-            self.get_timegap_between_connections(),
-            is_aborting,
-            now,
-        )
+        queue.wait_for_next_connection_allowed(self.get_timegap_between_connections(), is_aborting, now)
     }
 
     /// 对应 `PluginForHost.handleMultiHost(DownloadLink, Account)` 默认实现：
     /// 直接抛 `ERROR_PLUGIN_DEFECT`（只有覆盖该方法的 multihost 插件才处理）。
-    fn handle_multihost(
-        &self,
-        _link: &mut DownloadLink,
-        _account: &AccountView,
-    ) -> Result<(), PluginException> {
+    fn handle_multihost(&self, _link: &mut DownloadLink, _account: &AccountView) -> Result<(), PluginException> {
         Err(PluginException::new(link_status::ERROR_PLUGIN_DEFECT))
     }
 
@@ -3252,15 +3069,11 @@ pub trait HostPlugin {
                 ret.push(path);
             }
         };
-        if let Some(output) =
-            link.get_file_output_for_plugin(session, fallback_directory, false, false)
-        {
+        if let Some(output) = link.get_file_output_for_plugin(session, fallback_directory, false, false) {
             push(PathBuf::from(format!("{output}.part")));
             push(PathBuf::from(output));
         }
-        if let Some(output) =
-            link.get_file_output_for_plugin(session, fallback_directory, false, true)
-        {
+        if let Some(output) = link.get_file_output_for_plugin(session, fallback_directory, false, true) {
             push(PathBuf::from(output));
         }
         ret
@@ -3280,11 +3093,7 @@ pub trait HostPlugin {
         download_links
     }
 
-    fn get_available_status_timeout(
-        &self,
-        _link: &DownloadLink,
-        available_status: Option<AvailableStatus>,
-    ) -> i64 {
+    fn get_available_status_timeout(&self, _link: &DownloadLink, available_status: Option<AvailableStatus>) -> i64 {
         match available_status {
             Some(AvailableStatus::True) | Some(AvailableStatus::False) => 5 * 60 * 1000,
             Some(AvailableStatus::Unchecked) | Some(AvailableStatus::Uncheckable) => 2 * 60 * 1000,
@@ -3334,11 +3143,7 @@ pub trait HostPlugin {
     /// 对应 `PluginForHost.preHandle(DownloadLink, DownloadLinkDownloadable)` 的纯逻辑部分：
     /// 链接主机与插件 host 不区分大小写相等，且同时具备 generic variant 支持与 variant 支持时，
     /// 取当前 variant 执行 `runPreDownload`（FFmpeg 可用性由调用方以 `ffmpeg_available` 传入）。
-    fn pre_handle(
-        &self,
-        download_link: &mut DownloadLink,
-        ffmpeg_available: bool,
-    ) -> Result<(), SkipReason> {
+    fn pre_handle(&self, download_link: &mut DownloadLink, ffmpeg_available: bool) -> Result<(), SkipReason> {
         if !download_link.get_host().eq_ignore_ascii_case(&self.host()) {
             return Ok(());
         }
@@ -3415,9 +3220,7 @@ pub trait HostPlugin {
 
     /// 对应 `PluginForHost.validateLogins(Account)`：仅离线预校验凭据格式/Cookie，不发请求。
     fn validate_logins(&self, account: &Account) -> Result<(), String> {
-        if self.has_feature(Feature::UsernameIsEmail)
-            && !looks_like_valid_email_address(account.get_user())
-        {
+        if self.has_feature(Feature::UsernameIsEmail) && !looks_like_valid_email_address(account.get_user()) {
             return Err("输入不是有效的邮箱地址".to_string());
         }
         if self.has_feature(Feature::CookieLoginOnly) {
@@ -3460,10 +3263,7 @@ pub trait HostPlugin {
         if account.get_account_info().is_none() {
             account.set_account_info(Some(AccountInfo::new()));
         }
-        let info = account
-            .get_account_info()
-            .cloned()
-            .unwrap_or_else(AccountInfo::new);
+        let info = account.get_account_info().cloned().unwrap_or_else(AccountInfo::new);
         let set_temp_disabled = |account: &mut Account, timeout_ms: i64, message: &str| {
             account.set_error(
                 Some(AccountError::TempDisabled),
@@ -3513,13 +3313,7 @@ pub trait HostPlugin {
                         set_temp_disabled(account, timeout, &error_message);
                     } else {
                         let error_message = message_or(message, "Logins wrong");
-                        account.set_error(
-                            Some(AccountError::Invalid),
-                            -1,
-                            Some(&error_message),
-                            true,
-                            now_ms,
-                        );
+                        account.set_error(Some(AccountError::Invalid), -1, Some(&error_message), true, now_ms);
                     }
                 } else if *status == link_status::ERROR_PLUGIN_DEFECT {
                     let error_message = message_or(message, "Plugin defect");
@@ -3540,10 +3334,7 @@ pub trait HostPlugin {
                 set_temp_disabled(account, 60 * 60 * 1000, &error_message);
             }
         }
-        account
-            .get_account_info()
-            .cloned()
-            .unwrap_or(AccountInfo::new())
+        account.get_account_info().cloned().unwrap_or(AccountInfo::new())
     }
 
     fn has_captcha(&self, _link: &DownloadLink, _account: Option<&AccountView>) -> bool {
@@ -3557,15 +3348,11 @@ pub trait HostPlugin {
         let id = format!(
             "{}_{}_{}",
             self.host(),
-            account
-                .map(|account| account.account_type.as_str())
-                .unwrap_or(""),
+            account.map(|account| account.account_type.as_str()).unwrap_or(""),
             link.get_host()
         );
         {
-            let cache = captcha_cache()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let cache = captcha_cache().lock().unwrap_or_else(|error| error.into_inner());
             if let Some(map) = cache.get(&account_key) {
                 if let Some(value) = map.get(&id) {
                     return Some(*value);
@@ -3578,24 +3365,15 @@ pub trait HostPlugin {
     /// 对应 `PluginForHost.setHasCaptcha(DownloadLink, Account, Boolean)`：
     /// `has_captcha == None` 删除缓存键，空 map 时删除账号条目；仅在已有账号 map 或
     /// 写入 `true` 时创建账号 map（上游在 `map == null && FALSE` 时不落缓存的原样语义）。
-    fn set_has_captcha(
-        &self,
-        link: &DownloadLink,
-        account: Option<&AccountView>,
-        has_captcha: Option<bool>,
-    ) {
+    fn set_has_captcha(&self, link: &DownloadLink, account: Option<&AccountView>, has_captcha: Option<bool>) {
         let account_key = captcha_cache_account_key(account);
         let id = format!(
             "{}_{}_{}",
             self.host(),
-            account
-                .map(|account| account.account_type.as_str())
-                .unwrap_or(""),
+            account.map(|account| account.account_type.as_str()).unwrap_or(""),
             link.get_host()
         );
-        let mut cache = captcha_cache()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut cache = captcha_cache().lock().unwrap_or_else(|error| error.into_inner());
         if !cache.contains_key(&account_key) && has_captcha == Some(true) {
             cache.insert(account_key.clone(), std::collections::HashMap::new());
         }
@@ -3690,21 +3468,16 @@ impl HostPluginRegistry {
                 .descriptor()
                 .names
                 .iter()
-                .any(|name| {
-                    name.eq_ignore_ascii_case(&host) || plugin.host().eq_ignore_ascii_case(&host)
-                })
+                .any(|name| name.eq_ignore_ascii_case(&host) || plugin.host().eq_ignore_ascii_case(&host))
                 .then_some(plugin.as_ref())
         })
     }
 
     /// 对应 `HostPluginController.get(host)` 的 host 精确匹配（忽略大小写，不做 `www.` 归一化）。
     pub fn find_exact_host(&self, host: &str) -> Option<&dyn HostPlugin> {
-        self.plugins.iter().find_map(|plugin| {
-            plugin
-                .host()
-                .eq_ignore_ascii_case(host)
-                .then_some(plugin.as_ref())
-        })
+        self.plugins
+            .iter()
+            .find_map(|plugin| plugin.host().eq_ignore_ascii_case(host).then_some(plugin.as_ref()))
     }
 
     pub fn find_by_url(&self, url: &str) -> Option<&dyn HostPlugin> {
@@ -3736,10 +3509,7 @@ mod tests {
             &self.descriptor
         }
 
-        fn request_file_information(
-            &self,
-            _link: &mut DownloadLink,
-        ) -> Result<AvailableStatus, PluginException> {
+        fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
             Ok(AvailableStatus::True)
         }
 
@@ -3826,33 +3596,21 @@ mod tests {
 
         let mut free_account = AccountView::new("Dummy", "u");
         // Account.MAX_SIMULTAN_DOWNLOADS=0 时回退废旧接口：premium 默认 -1 → 不限。
-        assert_eq!(
-            plugin.max_simultan_download(&link, Some(&free_account)),
-            i32::MAX
-        );
+        assert_eq!(plugin.max_simultan_download(&link, Some(&free_account)), i32::MAX);
         free_account.max_simultan_downloads = 7;
         assert_eq!(plugin.max_simultan_download(&link, Some(&free_account)), 7);
         free_account.max_simultan_downloads = -1;
-        assert_eq!(
-            plugin.max_simultan_download(&link, Some(&free_account)),
-            i32::MAX
-        );
+        assert_eq!(plugin.max_simultan_download(&link, Some(&free_account)), i32::MAX);
         free_account.max_simultan_downloads = -2;
         assert_eq!(plugin.max_simultan_download(&link, Some(&free_account)), 0);
         let mut custom = DownloadLink::new("b", "https://dummy.example/b", "dummy.example");
         custom.set_property("PROPERTY_RESUMEABLE", PropertyValue::Bool(true));
         assert!(plugin.is_resumeable(&custom, None));
 
-        assert_eq!(
-            plugin.rewrite_host(Some("Dummy")),
-            Some("Dummy".to_string())
-        );
+        assert_eq!(plugin.rewrite_host(Some("Dummy")), Some("Dummy".to_string()));
         assert_eq!(plugin.rewrite_host(Some("Other")), None);
         assert_eq!(plugin.rewrite_host(None), None);
-        assert_eq!(
-            plugin.update_account_password("a<dummy:EMPTY>b<DUMMY:EMPTY>"),
-            "ab"
-        );
+        assert_eq!(plugin.update_account_password("a<dummy:EMPTY>b<DUMMY:EMPTY>"), "ab");
         assert!(!plugin.is_handling_multiple_hosts());
     }
 
@@ -3863,10 +3621,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.0.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -3897,21 +3652,14 @@ mod tests {
         let mut registry = HostPluginRegistry::new();
         registry.register(Box::new(dummy()));
         assert!(registry.find_by_host("www.dummy").is_some());
-        assert!(registry
-            .find_by_url("https://dummy.example/file.zip")
-            .is_some());
-        assert!(registry
-            .find_by_url("https://other.example/file.zip")
-            .is_none());
+        assert!(registry.find_by_url("https://dummy.example/file.zip").is_some());
+        assert!(registry.find_by_url("https://other.example/file.zip").is_none());
     }
 
     #[test]
     fn link_id_defaults_to_pattern_and_migrates_original_suffix() {
         let mut link = DownloadLink::new("file.bin", "https://dummy.example/file.bin", "dummy");
-        assert_eq!(
-            link.get_link_id_with(None),
-            "https://dummy.example/file.bin"
-        );
+        assert_eq!(link.get_link_id_with(None), "https://dummy.example/file.bin");
         assert_eq!(link.get_set_link_id(), None);
 
         link.set_link_id_with(None, Some("abc"));
@@ -3940,18 +3688,12 @@ mod tests {
         assert_eq!(link.get_set_link_id(), None);
         link.set_link_id_with(None, Some("x"));
         link.set_link_id_with(None, None);
-        assert_eq!(
-            link.get_link_id_with(None),
-            "https://dummy.example/file.bin"
-        );
+        assert_eq!(link.get_link_id_with(None), "https://dummy.example/file.bin");
 
         // 显式存放空串时按 StringUtils.isEmpty 回退到 pluginPatternMatcher。
         link.set_property(PROPERTY_LINKDUPEID, PropertyValue::Str(String::new()));
         assert_eq!(link.get_set_link_id().as_deref(), Some(""));
-        assert_eq!(
-            link.get_link_id_with(None),
-            "https://dummy.example/file.bin"
-        );
+        assert_eq!(link.get_link_id_with(None), "https://dummy.example/file.bin");
     }
 
     #[test]
@@ -3961,10 +3703,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.0.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -3983,10 +3722,7 @@ mod tests {
         let mut link = DownloadLink::new("a", "https://dummy.example/a", "dummy");
         assert_eq!(link.get_link_id_with(Some(&plugin)), "custom-");
         link.set_link_id_with(Some(&plugin), Some("id-7"));
-        assert_eq!(
-            link.get_string_property("PLUGIN_ID", None).as_deref(),
-            Some("id-7")
-        );
+        assert_eq!(link.get_string_property("PLUGIN_ID", None).as_deref(), Some("id-7"));
         assert_eq!(link.get_set_link_id(), None);
         assert_eq!(link.get_link_id_with(Some(&plugin)), "custom-");
 
@@ -4004,10 +3740,7 @@ mod tests {
         let plugin = dummy();
         let mut link = DownloadLink::new("a", "https://dummy.example/a", "dummy");
         assert_eq!(link.get_content_url(), None);
-        assert_eq!(
-            link.get_content_url_or_pattern_matcher(),
-            "https://dummy.example/a"
-        );
+        assert_eq!(link.get_content_url_or_pattern_matcher(), "https://dummy.example/a");
 
         assert!(link.set_content_url(Some("https://cdn.example/content")));
         assert_eq!(link.get_content_url(), Some("https://cdn.example/content"));
@@ -4016,10 +3749,7 @@ mod tests {
             Some("https://cdn.example/content")
         );
         assert!(!link.set_content_url(Some("https://cdn.example/content")));
-        assert_eq!(
-            link.get_content_url_or_pattern_matcher(),
-            "https://cdn.example/content"
-        );
+        assert_eq!(link.get_content_url_or_pattern_matcher(), "https://cdn.example/content");
         // 空串与 null 等价：删除属性。
         assert!(link.set_content_url(Some("")));
         assert_eq!(link.get_content_url(), None);
@@ -4028,10 +3758,7 @@ mod tests {
         // 直接写空串属性后，ContentUrlOrPatternMatcher 按 isNotEmpty 回退。
         link.set_property(URL_CONTENT, PropertyValue::Str(String::new()));
         assert_eq!(link.get_content_url(), Some(""));
-        assert_eq!(
-            link.get_content_url_or_pattern_matcher(),
-            "https://dummy.example/a"
-        );
+        assert_eq!(link.get_content_url_or_pattern_matcher(), "https://dummy.example/a");
         // buildContainerDownloadURL 只判 null，空串原样返回。
         assert_eq!(plugin.build_container_download_url(&link, &plugin), "");
 
@@ -4047,10 +3774,7 @@ mod tests {
         assert_eq!(link.get_custom_url(), None);
 
         assert!(link.set_container_url_with(None, Some("https://crawler.example/page")));
-        assert_eq!(
-            link.get_container_url(),
-            Some("https://crawler.example/page")
-        );
+        assert_eq!(link.get_container_url(), Some("https://crawler.example/page"));
         assert_eq!(
             link.get_container_url_with(None).as_deref(),
             Some("https://crawler.example/page")
@@ -4067,10 +3791,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.0.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -4092,10 +3813,7 @@ mod tests {
                 ))
             }
             fn set_plugin_custom_url(&self, link: &mut DownloadLink, url: Option<&str>) -> bool {
-                link.set_property(
-                    "PLUGIN_CUSTOM",
-                    PropertyValue::Str(url.unwrap_or("NONE").to_string()),
-                );
+                link.set_property("PLUGIN_CUSTOM", PropertyValue::Str(url.unwrap_or("NONE").to_string()));
                 true
             }
             fn get_plugin_container_url(&self, link: &DownloadLink) -> Option<String> {
@@ -4128,8 +3846,7 @@ mod tests {
         assert_eq!(link.get_content_url(), None);
 
         assert_eq!(
-            link.get_custom_url_with(Some(&plugin), Some(&plugin))
-                .as_deref(),
+            link.get_custom_url_with(Some(&plugin), Some(&plugin)).as_deref(),
             Some("custom:t1")
         );
         assert_eq!(
@@ -4149,8 +3866,7 @@ mod tests {
         );
         assert!(link.set_container_url_with(Some(&plugin), None));
         assert_eq!(
-            link.get_string_property("PLUGIN_CONTAINER", None)
-                .as_deref(),
+            link.get_string_property("PLUGIN_CONTAINER", None).as_deref(),
             Some("NONE")
         );
 
@@ -4159,23 +3875,14 @@ mod tests {
         let mut raw = DownloadLink::new("b", "https://dummy.example/b", "dummy");
         assert_eq!(base.get_plugin_content_url(&raw), None);
         assert!(base.set_plugin_content_url(&mut raw, Some("https://c")));
-        assert_eq!(
-            base.get_plugin_content_url(&raw).as_deref(),
-            Some("https://c")
-        );
+        assert_eq!(base.get_plugin_content_url(&raw).as_deref(), Some("https://c"));
         assert!(!base.set_plugin_content_url(&mut raw, Some("https://c")));
         assert!(base.set_plugin_content_url(&mut raw, Some("")));
         assert_eq!(base.get_plugin_content_url(&raw), None);
         assert!(base.set_plugin_custom_url(&mut raw, Some("https://u")));
-        assert_eq!(
-            base.get_plugin_custom_url(&raw).as_deref(),
-            Some("https://u")
-        );
+        assert_eq!(base.get_plugin_custom_url(&raw).as_deref(), Some("https://u"));
         assert!(base.set_plugin_container_url(&mut raw, Some("https://k")));
-        assert_eq!(
-            base.get_plugin_container_url(&raw).as_deref(),
-            Some("https://k")
-        );
+        assert_eq!(base.get_plugin_container_url(&raw).as_deref(), Some("https://k"));
     }
 
     #[test]
@@ -4189,15 +3896,7 @@ mod tests {
         ] {
             assert!(looks_like_valid_email_address(Some(valid)), "{valid}");
         }
-        for invalid in [
-            "",
-            "a@b.c",
-            "a@b",
-            "a b@example.com",
-            "a@b.com\n",
-            "@b.com",
-            "a@@b.com",
-        ] {
+        for invalid in ["", "a@b.c", "a@b", "a b@example.com", "a@b.com\n", "@b.com", "a@@b.com"] {
             assert!(!looks_like_valid_email_address(Some(invalid)), "{invalid}");
         }
         assert!(!looks_like_valid_email_address(None));
@@ -4214,10 +3913,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.base.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -4259,10 +3955,7 @@ mod tests {
         assert!(plain.validate_logins(&cookie_account).is_err());
 
         // COOKIE_LOGIN_OPTIONAL 之后才会进入 API_KEY_LOGIN 的 else-if 分支。
-        let api_plugin = make(
-            vec![Feature::CookieLoginOptional, Feature::ApiKeyLogin],
-            true,
-        );
+        let api_plugin = make(vec![Feature::CookieLoginOptional, Feature::ApiKeyLogin], true);
         let bad_key = Account::new("user", "bad");
         assert!(api_plugin.validate_logins(&bad_key).is_err());
         let good_key = Account::new("user", "KEY-123");
@@ -4394,10 +4087,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.base.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -4421,8 +4111,7 @@ mod tests {
         // NoGateWay：补建 AccountInfo，5 分钟临时禁用，不触碰挑战状态。
         let mut plugin = make();
         let mut account = Account::new("user", "pass");
-        let info =
-            plugin.handle_account_exception(&mut account, &AccountExceptionKind::NoGateway, now);
+        let info = plugin.handle_account_exception(&mut account, &AccountExceptionKind::NoGateway, now);
         assert!(account.get_account_info().is_some());
         // 新建 AccountInfo 的原始 trafficLeft=-1，getTrafficLeft 按 Math.max(0, x) 返回 0。
         assert_eq!(info.get_traffic_left(), 0);
@@ -4527,11 +4216,8 @@ mod tests {
         assert_eq!(account.get_tmp_disabled_timeout(), now + 60 * 60 * 1000);
 
         // from_plugin_exception 映射 value/消息/timeout。
-        let mut exc = PluginException::with_value(
-            link_status::ERROR_PREMIUM,
-            Some("busy"),
-            VALUE_ID_PREMIUM_TEMP_DISABLE,
-        );
+        let mut exc =
+            PluginException::with_value(link_status::ERROR_PREMIUM, Some("busy"), VALUE_ID_PREMIUM_TEMP_DISABLE);
         exc.reason = Some("ignored".to_string());
         let kind = AccountExceptionKind::from_plugin_exception(&exc, Some(1234));
         assert_eq!(
@@ -4568,10 +4254,7 @@ mod tests {
             link.replace_custom_extension(Some("a.b.c")),
             Some("a.b.mkv".to_string())
         );
-        assert_eq!(
-            link.replace_custom_extension(Some(".hidden")),
-            Some(".mkv".to_string())
-        );
+        assert_eq!(link.replace_custom_extension(Some(".hidden")), Some(".mkv".to_string()));
         link.set_custom_extension(None);
         assert_eq!(link.get_custom_extension(), None);
 
@@ -4587,16 +4270,10 @@ mod tests {
         assert!(!link.clear_final_file_name());
 
         assert_eq!(link.get_forced_file_name(), None);
-        link.set_property(
-            PROPERTY_FORCEDFILENAME,
-            PropertyValue::Str("forced.mp4".to_string()),
-        );
+        link.set_property(PROPERTY_FORCEDFILENAME, PropertyValue::Str("forced.mp4".to_string()));
         assert_eq!(link.get_forced_file_name(), Some("forced.mp4"));
 
-        link.set_property(
-            PROPERTY_PWLIST,
-            PropertyValue::Str("single-pass".to_string()),
-        );
+        link.set_property(PROPERTY_PWLIST, PropertyValue::Str("single-pass".to_string()));
         assert_eq!(
             link.get_source_plugin_password_list(),
             Some(vec!["single-pass".to_string()])
@@ -4621,10 +4298,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.base.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -4637,10 +4311,7 @@ mod tests {
             fn set_link_id(&self, link: &mut DownloadLink, link_id: Option<&str>) {
                 match link_id {
                     Some(value) if !value.is_empty() => {
-                        link.set_property(
-                            PROPERTY_LINKDUPEID,
-                            PropertyValue::Str(value.to_string()),
-                        );
+                        link.set_property(PROPERTY_LINKDUPEID, PropertyValue::Str(value.to_string()));
                     }
                     _ => {
                         link.remove_property(PROPERTY_LINKDUPEID);
@@ -4651,10 +4322,7 @@ mod tests {
         let mut link = DownloadLink::new("file.bin", "https://example.com/old.bin", "example.com");
         // 相同值直接返回。
         link.set_plugin_pattern_matcher(None, Some("https://example.com/old.bin"));
-        assert_eq!(
-            link.get_plugin_pattern_matcher(),
-            "https://example.com/old.bin"
-        );
+        assert_eq!(link.get_plugin_pattern_matcher(), "https://example.com/old.bin");
 
         // 默认无插件：previousLinkID 非空（退回 pattern），不写 LINKDUPEID。
         link.set_plugin_pattern_matcher(None, Some("https://example.com/new.bin"));
@@ -4683,20 +4351,14 @@ mod tests {
         assert_eq!(link.get_conditional_skip_reason(), None);
         let reason = WaitingSkipReason::with_timeout_timestamp(WaitingCause::RetryIn, 5_000, None);
         let reason_value: LinkConditionalSkipReason = reason.clone().into();
-        assert_eq!(
-            link.set_conditional_skip_reason(Some(reason.clone().into())),
-            None
-        );
+        assert_eq!(link.set_conditional_skip_reason(Some(reason.clone().into())), None);
         assert_eq!(link.get_conditional_skip_reason(), Some(&reason_value));
         let mut plugins: Vec<&mut dyn HostPlugin> = Vec::new();
         link.resume(&mut plugins);
         assert_eq!(link.get_conditional_skip_reason(), None);
 
         link.set_conditional_skip_reason(Some(reason.clone().into()));
-        assert_eq!(
-            link.set_conditional_skip_reason(None),
-            Some(reason_value.clone())
-        );
+        assert_eq!(link.set_conditional_skip_reason(None), Some(reason_value.clone()));
         link.set_conditional_skip_reason(Some(reason.into()));
         link.reset(&mut plugins);
         assert_eq!(link.get_conditional_skip_reason(), None);
@@ -4719,10 +4381,7 @@ mod tests {
         let history = link.get_history();
         assert_eq!(history.len(), 11);
         assert_eq!(history.first().unwrap().get_create_time(), 1);
-        assert_eq!(
-            link.get_latest_history_entry().unwrap().get_create_time(),
-            11
-        );
+        assert_eq!(link.get_latest_history_entry().unwrap().get_create_time(), 11);
         link.clear_history();
         assert!(link.get_history().is_empty());
 
@@ -4737,20 +4396,9 @@ mod tests {
 
     #[test]
     fn mime_hint_is_stored_and_used_by_link_info_cache() {
-        let mut link = DownloadLink::new(
-            "blob.unknownpart",
-            "https://example.com/blob",
-            "example.com",
-        );
+        let mut link = DownloadLink::new("blob.unknownpart", "https://example.com/blob", "example.com");
         // 先用无 hint 缓存空扩展名分组。
-        assert_eq!(
-            link.get_link_info()
-                .unwrap()
-                .get_extension()
-                .unwrap()
-                .name(),
-            ""
-        );
+        assert_eq!(link.get_link_info().unwrap().get_extension().unwrap().name(), "");
         assert!(link.get_set_link_info().is_some());
 
         link.set_property(PROPERTY_MIME_HINT, PropertyValue::Str("MP4".into()));
@@ -4777,11 +4425,7 @@ mod tests {
 
     #[test]
     fn link_info_cache_tracks_display_name_and_archive_flag() {
-        let mut link = DownloadLink::new(
-            "archive.part01.rar",
-            "https://example.com/a.rar",
-            "example.com",
-        );
+        let mut link = DownloadLink::new("archive.part01.rar", "https://example.com/a.rar", "example.com");
         assert_eq!(link.get_set_link_info(), None);
         let info = link.get_link_info().unwrap().clone();
         assert_eq!(info.get_part_num(), 1);
@@ -4830,10 +4474,7 @@ mod tests {
         assert_eq!(link.get_priority_enum(), Priority::Default);
         assert!(link.set_priority_enum(Some(Priority::High)));
         assert_eq!(link.get_priority_enum(), Priority::High);
-        assert_eq!(
-            link.get_string_property("PRIORITY2", None).as_deref(),
-            Some("HIGH")
-        );
+        assert_eq!(link.get_string_property("PRIORITY2", None).as_deref(), Some("HIGH"));
         assert!(!link.set_priority_enum(Some(Priority::High)));
         link.set_property("PRIORITY2", PropertyValue::Str("BOGUS".into()));
         assert_eq!(link.get_priority_enum(), Priority::Default);
@@ -4860,8 +4501,7 @@ mod tests {
         assert_eq!(link.get_variants(), Some(variants.to_vec()));
 
         // 无效 JSON（新链接尚无临时缓存）：返回 None，不写缓存。
-        let mut invalid =
-            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        let mut invalid = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
         invalid.set_property("VARIANTS", PropertyValue::Str("not-json".into()));
         assert_eq!(invalid.get_variants(), None);
 
@@ -4870,20 +4510,13 @@ mod tests {
         assert_eq!(link.get_variant(), Some(GenericVariants::DemuxMp3));
         assert!(link.has_variant_support());
         assert_eq!(
-            link.get_string_property(super::PROPERTY_ORG_LINK_ID, None)
-                .as_deref(),
+            link.get_string_property(super::PROPERTY_ORG_LINK_ID, None).as_deref(),
             Some("https://example.com/clip.mp4")
         );
-        assert_eq!(
-            link.get_link_id_with(None),
-            "https://example.com/clip.mp4_DEMUX_MP3"
-        );
+        assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4_DEMUX_MP3");
         // 再切到其它变体使用保留的 ORG_LINKID 作为基址。
         link.set_variant(GenericVariants::DemuxM4a, None);
-        assert_eq!(
-            link.get_link_id_with(None),
-            "https://example.com/clip.mp4_DEMUX_M4A"
-        );
+        assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4_DEMUX_M4A");
         // ORIGINAL 恢复 ORG_LINKID。
         link.set_variant(GenericVariants::Original, None);
         assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4");
@@ -4900,10 +4533,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -4928,8 +4558,7 @@ mod tests {
         link.set_property("VARIANT", PropertyValue::Str("ORIGINAL".into()));
         link.set_variant(GenericVariants::DemuxMp3, Some(&plugin));
         assert_eq!(
-            link.get_string_property(PROPERTY_LINKDUPEID, None)
-                .as_deref(),
+            link.get_string_property(PROPERTY_LINKDUPEID, None).as_deref(),
             Some("custom-DEMUX_MP3")
         );
         assert_eq!(link.get_variant(), Some(GenericVariants::DemuxMp3));
@@ -4941,10 +4570,7 @@ mod tests {
         let _ = link.get_link_info();
         assert!(link.get_set_link_info().is_some());
         link.set_extraction_status(Some(ExtractionStatus::Successful));
-        assert_eq!(
-            link.get_extraction_status(),
-            Some(ExtractionStatus::Successful)
-        );
+        assert_eq!(link.get_extraction_status(), Some(ExtractionStatus::Successful));
         let mut plugins: Vec<&mut dyn HostPlugin> = Vec::new();
         link.reset(&mut plugins);
         assert!(link.get_set_link_info().is_none());
@@ -4962,10 +4588,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -5029,10 +4652,7 @@ mod tests {
             Some(GenericVariants::DemuxMp3)
         );
         assert_eq!(link.get_custom_extension(), Some("mp3"));
-        assert_eq!(
-            link.get_link_id_with(None),
-            "https://example.com/clip.mp4_DEMUX_MP3"
-        );
+        assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4_DEMUX_MP3");
         with_converts.set_active_variant_by_link(&mut link, GenericVariants::Original);
         assert_eq!(link.get_custom_extension(), None);
         assert_eq!(link.get_link_id_with(None), "https://example.com/clip.mp4");
@@ -5049,10 +4669,7 @@ mod tests {
         link.set_property("OLD", PropertyValue::Str("drop".into()));
 
         let mut incoming = HashMap::new();
-        incoming.insert(
-            PROPERTY_COMMENT.to_string(),
-            PropertyValue::Str("replace".into()),
-        );
+        incoming.insert(PROPERTY_COMMENT.to_string(), PropertyValue::Str("replace".into()));
         incoming.insert("NEW".to_string(), PropertyValue::Str("fresh".into()));
         link.set_properties(incoming);
         // 保护键 COMMENT/PASS/JOB_ID 保留旧值；未保护 OLD 被整表替换移除；NEW 写入。
@@ -5060,26 +4677,17 @@ mod tests {
             link.get_string_property(PROPERTY_COMMENT, None).as_deref(),
             Some("keep me")
         );
-        assert_eq!(
-            link.get_string_property(PROPERTY_PASS, None).as_deref(),
-            Some("secret")
-        );
+        assert_eq!(link.get_string_property(PROPERTY_PASS, None).as_deref(), Some("secret"));
         assert_eq!(link.get_job_id(), 7);
         assert_eq!(link.get_property("OLD"), None);
-        assert_eq!(
-            link.get_string_property("NEW", None).as_deref(),
-            Some("fresh")
-        );
+        assert_eq!(link.get_string_property("NEW", None).as_deref(), Some("fresh"));
 
         // 显式空保护列表：不保护任何键，整表替换。
         let mut incoming = HashMap::new();
         incoming.insert("NEW2".to_string(), PropertyValue::Str("only".into()));
         link.set_properties_with_do_not_change(incoming, Some(&[]));
         assert_eq!(link.get_string_property(PROPERTY_COMMENT, None), None);
-        assert_eq!(
-            link.get_string_property("NEW2", None).as_deref(),
-            Some("only")
-        );
+        assert_eq!(link.get_string_property("NEW2", None).as_deref(), Some("only"));
         assert_eq!(link.get_property("NEW"), None);
 
         // 旧表为空直接替换。
@@ -5097,10 +4705,7 @@ mod tests {
         incoming.insert(PROPERTY_PASS.to_string(), PropertyValue::Str("new".into()));
         link.set_properties_with_do_not_change(incoming, Some(&[PROPERTY_JOB_ID]));
         assert_eq!(link.get_job_id(), 9);
-        assert_eq!(
-            link.get_string_property(PROPERTY_PASS, None).as_deref(),
-            Some("new")
-        );
+        assert_eq!(link.get_string_property(PROPERTY_PASS, None).as_deref(), Some("new"));
         assert_eq!(DEFAULT_DO_NOT_CHANGE_EXISTING_KEYS.len(), 13);
     }
 
@@ -5160,10 +4765,7 @@ mod tests {
         assert_eq!(link.get_finished_date(), 888);
 
         // 未完成状态会清 finishedDate；FAILED_FATAL 保留自定义消息。
-        link.set_property(
-            PROPERTY_CUSTOM_MESSAGE,
-            PropertyValue::Str("fatal detail".to_string()),
-        );
+        link.set_property(PROPERTY_CUSTOM_MESSAGE, PropertyValue::Str("fatal detail".to_string()));
         link.set_final_link_state(Some(FinalLinkState::FailedFatal));
         assert_eq!(link.get_finished_date(), -1);
         assert_eq!(link.get_custom_message(), Some("fatal detail"));
@@ -5194,10 +4796,7 @@ mod tests {
         link.set_chunks_progress(Some(vec![3]));
         link.set_final_link_state_unsafe(Some(FinalLinkState::FailedWhirlpool));
         assert_eq!(link.get_chunks_progress(), None);
-        assert_eq!(
-            link.get_final_link_state(),
-            Some(FinalLinkState::FailedWhirlpool)
-        );
+        assert_eq!(link.get_final_link_state(), Some(FinalLinkState::FailedWhirlpool));
     }
 
     #[test]
@@ -5239,27 +4838,13 @@ mod tests {
 
         assert_eq!(link.get_extraction_status(), None);
         // 缓存为 NA 后直接返回 None，不覆盖字段行为与上游一致。
-        link.set_property(
-            PROPERTY_EXTRACTION_STATUS,
-            PropertyValue::Str("IDLE".to_string()),
-        );
+        link.set_property(PROPERTY_EXTRACTION_STATUS, PropertyValue::Str("IDLE".to_string()));
         assert_eq!(link.get_extraction_status(), None);
-        let mut fresh =
-            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
-        fresh.set_property(
-            PROPERTY_EXTRACTION_STATUS,
-            PropertyValue::Str("ERROR_CRC".to_string()),
-        );
-        assert_eq!(
-            fresh.get_extraction_status(),
-            Some(ExtractionStatus::ErrorCrc)
-        );
-        let mut running =
-            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
-        running.set_property(
-            PROPERTY_EXTRACTION_STATUS,
-            PropertyValue::Str("RUNNING".to_string()),
-        );
+        let mut fresh = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        fresh.set_property(PROPERTY_EXTRACTION_STATUS, PropertyValue::Str("ERROR_CRC".to_string()));
+        assert_eq!(fresh.get_extraction_status(), Some(ExtractionStatus::ErrorCrc));
+        let mut running = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        running.set_property(PROPERTY_EXTRACTION_STATUS, PropertyValue::Str("RUNNING".to_string()));
         assert_eq!(running.get_extraction_status(), None);
         // getExtractionStatus 已把 RUNNING 缓存成 NA，因此再 set NA 视为相同值直接返回。
         assert!(!running.set_extraction_status(Some(ExtractionStatus::Na)));
@@ -5277,10 +4862,7 @@ mod tests {
         assert!(!running.set_extraction_status(None));
         // 未读取缓存时直接 set NA：删除已有属性。
         let mut na = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
-        na.set_property(
-            PROPERTY_EXTRACTION_STATUS,
-            PropertyValue::Str("IDLE".to_string()),
-        );
+        na.set_property(PROPERTY_EXTRACTION_STATUS, PropertyValue::Str("IDLE".to_string()));
         assert!(na.set_extraction_status(Some(ExtractionStatus::Na)));
         assert_eq!(na.get_property(PROPERTY_EXTRACTION_STATUS), None);
         assert_eq!(
@@ -5328,11 +4910,7 @@ mod tests {
 
     #[test]
     fn name_setters_clean_and_forced_semantics_match_upstream() {
-        let mut link = DownloadLink::new(
-            "raw.bin",
-            "https://example.com/dir/original.zip?token=1",
-            "example.com",
-        );
+        let mut link = DownloadLink::new("raw.bin", "https://example.com/dir/original.zip?token=1", "example.com");
         assert!(link.set_name("bad:name?.mp4"));
         assert_eq!(link.get_raw_name(), Some("bad;name\u{00BF}.mp4"));
         assert!(!link.set_name("bad:name?.mp4"));
@@ -5347,8 +4925,7 @@ mod tests {
         assert!(tmp.set_internal_tmp_filename_append(Some(".part:1")));
         assert_eq!(tmp.get_internal_tmp_filename_append(), Some(".part;1"));
 
-        let mut forced =
-            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        let mut forced = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
         assert!(!forced.set_forced_file_name(Some("")));
         assert!(!forced.set_forced_file_name(Some("clip.mp4")));
         assert_eq!(forced.get_forced_file_name(), None);
@@ -5414,10 +4991,7 @@ mod tests {
         assert_eq!(link.get_name_with(false, true), "raw.mkv");
         link.set_final_file_name("final.mp4");
 
-        link.set_property(
-            PROPERTY_FORCEDFILENAME,
-            PropertyValue::Str("forced.avi".to_string()),
-        );
+        link.set_property(PROPERTY_FORCEDFILENAME, PropertyValue::Str("forced.avi".to_string()));
         assert_eq!(link.get_name(), "forced.avi");
         assert_eq!(link.get_name_with(false, true), "final.mkv");
         // ignoreUnsafe 只跳过 raw/URL 不安全名，final/forced 仍优先。
@@ -5425,10 +4999,7 @@ mod tests {
 
         // 无任何名称且 content URL 无文件名时退回 unknownFileName。
         let mut bare = DownloadLink::new(UNKNOWN_FILE_NAME, "https://example.com/", "example.com");
-        bare.set_property(
-            URL_CONTENT,
-            PropertyValue::Str("https://example.com/".to_string()),
-        );
+        bare.set_property(URL_CONTENT, PropertyValue::Str("https://example.com/".to_string()));
         assert_eq!(bare.get_name(), UNKNOWN_FILE_NAME);
         assert_eq!(bare.get_name_with(true, false), UNKNOWN_FILE_NAME);
 
@@ -5569,16 +5140,12 @@ mod tests {
         // forced 摘要保护：非 forced 新值（含 null）全部忽略。
         let forced = HashInfo::new(md5_hex, HashType::Md5, true, true).unwrap();
         link.set_hash_info(Some(forced.clone()));
-        link.set_hash_info(Some(
-            HashInfo::new(sha256_hex, HashType::Sha256, true, false).unwrap(),
-        ));
+        link.set_hash_info(Some(HashInfo::new(sha256_hex, HashType::Sha256, true, false).unwrap()));
         link.set_hash_info(None);
         link.set_md5_hash("bad");
         assert_eq!(link.get_hash_info(), Some(forced));
         // forced 新值可覆盖 forced 旧值；forced 的 NONE 摘要走删除分支。
-        link.set_hash_info(Some(
-            HashInfo::new(sha256_hex, HashType::Sha256, true, true).unwrap(),
-        ));
+        link.set_hash_info(Some(HashInfo::new(sha256_hex, HashType::Sha256, true, true).unwrap()));
         assert_eq!(link.get_sha256_hash().as_deref(), Some(sha256_hex));
         link.set_hash_info(Some(HashInfo::new("", HashType::None, true, true).unwrap()));
         assert_eq!(link.get_property(PROPERTY_HASHINFO), None);
@@ -5621,18 +5188,12 @@ mod tests {
         // 列表文本项保留上游误用整个 List.toString() 的 bug：`[hex]` 解析为 None。
         // 文本入参写入的是 forced 摘要，setHashInfo(null) 被 forced 保护忽略。
         link.set_hash_infos(HashInfosInput::Text(md5_hex.to_string()));
-        link.set_hash_infos(HashInfosInput::List(vec![HashInfoInput::Text(
-            md5_hex.to_string(),
-        )]));
+        link.set_hash_infos(HashInfosInput::List(vec![HashInfoInput::Text(md5_hex.to_string())]));
         assert_eq!(link.get_md5_hash().as_deref(), Some(md5_hex));
         // 换成非 forced 摘要后，同一列表文本项解析失败会走删除 HASHINFO 分支。
         link.remove_property(PROPERTY_HASHINFO);
-        link.set_hash_info(Some(
-            HashInfo::new(md5_hex, HashType::Md5, true, false).unwrap(),
-        ));
-        link.set_hash_infos(HashInfosInput::List(vec![HashInfoInput::Text(
-            md5_hex.to_string(),
-        )]));
+        link.set_hash_info(Some(HashInfo::new(md5_hex, HashType::Md5, true, false).unwrap()));
+        link.set_hash_infos(HashInfosInput::List(vec![HashInfoInput::Text(md5_hex.to_string())]));
         assert_eq!(link.get_property(PROPERTY_HASHINFO), None);
 
         // 空列表不进入循环，保留原值。
@@ -5649,12 +5210,14 @@ mod tests {
         link.add_plugin_progress(None);
         assert!(link.plugin_progress_entries().is_empty());
 
-        let first = PluginProgressRef::from_progress(
-            super::super::plugin_progress::SleepPluginProgress::new(1000, Some("first")),
-        );
-        let second = PluginProgressRef::from_progress(
-            super::super::plugin_progress::SleepPluginProgress::new(1000, Some("second")),
-        );
+        let first = PluginProgressRef::from_progress(super::super::plugin_progress::SleepPluginProgress::new(
+            1000,
+            Some("first"),
+        ));
+        let second = PluginProgressRef::from_progress(super::super::plugin_progress::SleepPluginProgress::new(
+            1000,
+            Some("second"),
+        ));
         link.add_plugin_progress(Some(first.clone()));
         assert_eq!(
             link.get_plugin_progress()
@@ -5695,10 +5258,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.base.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -5777,10 +5337,7 @@ mod tests {
             &self.descriptor
         }
 
-        fn request_file_information(
-            &self,
-            _link: &mut DownloadLink,
-        ) -> Result<AvailableStatus, PluginException> {
+        fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
             Ok(AvailableStatus::True)
         }
 
@@ -5812,11 +5369,7 @@ mod tests {
             "https://captchatest.example/file.bin",
             "captchatest.example",
         );
-        let other_host = DownloadLink::new(
-            "file.bin",
-            "https://other.example/file.bin",
-            "other.example",
-        );
+        let other_host = DownloadLink::new("file.bin", "https://other.example/file.bin", "other.example");
         let account = AccountView::new("captchatest.example", "alice").with_account_type("PREMIUM");
         assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(true));
         // 无已有 map 时写入 false 不落缓存（上游 `map == null && TRUE` 才创建）。
@@ -5826,10 +5379,7 @@ mod tests {
         assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(true));
         plugin.set_has_captcha(&link, Some(&account), Some(false));
         assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(false));
-        assert_eq!(
-            plugin.expect_captcha(&other_host, Some(&account)),
-            Some(true)
-        );
+        assert_eq!(plugin.expect_captcha(&other_host, Some(&account)), Some(true));
         plugin.set_has_captcha(&link, Some(&account), None);
         assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(true));
 
@@ -5841,15 +5391,11 @@ mod tests {
         assert_eq!(plugin.expect_captcha(&link, Some(&fresh)), Some(true));
 
         // 账号类型属于缓存键，null 账号单独成键。
-        let free_same_user =
-            AccountView::new("captchatest.example", "alice").with_account_type("FREE");
+        let free_same_user = AccountView::new("captchatest.example", "alice").with_account_type("FREE");
         plugin.set_has_captcha(&link, Some(&account), Some(true));
         plugin.set_has_captcha(&link, Some(&account), Some(false));
         assert_eq!(plugin.expect_captcha(&link, Some(&account)), Some(false));
-        assert_eq!(
-            plugin.expect_captcha(&link, Some(&free_same_user)),
-            Some(true)
-        );
+        assert_eq!(plugin.expect_captcha(&link, Some(&free_same_user)), Some(true));
         assert_eq!(plugin.expect_captcha(&link, None), Some(true));
         clear_captcha_cache_for_tests();
     }
@@ -5903,10 +5449,7 @@ mod tests {
         link.set_name_unsafe(None);
         assert_eq!(link.get_raw_name(), Some(""));
         link.set_internal_tmp_filename_append(Some(".tmp"));
-        assert!(link
-            .get_file_output_part(&dir)
-            .unwrap()
-            .ends_with(".tmp.part"));
+        assert!(link.get_file_output_part(&dir).unwrap().ends_with(".tmp.part"));
         assert!(!link.get_final_file_output(&dir).unwrap().ends_with(".tmp"));
     }
     #[test]
@@ -5916,10 +5459,7 @@ mod tests {
         link.set_download_size(5_000);
         link.set_download_current(1_000);
         let no_view = AccountView::new("dummy.example", "alice");
-        assert_eq!(
-            enough_traffic_for_account(&link, None),
-            EnoughTrafficOutcome::Enough
-        );
+        assert_eq!(enough_traffic_for_account(&link, None), EnoughTrafficOutcome::Enough);
         assert_eq!(
             enough_traffic_for_account(&link, Some(&no_view)),
             EnoughTrafficOutcome::Enough
@@ -5927,9 +5467,8 @@ mod tests {
         assert!(plugin.enough_traffic_for(&link, Some(&no_view)));
 
         let view = |left, max, unlimited, refill, special| {
-            AccountView::new("dummy.example", "alice").with_traffic_view(Some(
-                AccountTrafficView::new(left, max, unlimited, refill, special),
-            ))
+            AccountView::new("dummy.example", "alice")
+                .with_traffic_view(Some(AccountTrafficView::new(left, max, unlimited, refill, special)))
         };
         // 不限流量与特殊流量优先于 trafficLeft=0。
         assert_eq!(
@@ -5950,8 +5489,7 @@ mod tests {
             EnoughTrafficOutcome::WaitForTraffic { required: 4_000 }
         );
         assert!(!plugin.enough_traffic_for(&link, Some(&view(0, 0, false, true, false))));
-        let mut unknown =
-            DownloadLink::new("u.bin", "https://dummy.example/u.bin", "dummy.example");
+        let mut unknown = DownloadLink::new("u.bin", "https://dummy.example/u.bin", "dummy.example");
         unknown.set_download_current(0);
         assert_eq!(
             enough_traffic_for_account(&unknown, Some(&view(0, 0, false, true, false))),
@@ -5991,8 +5529,7 @@ mod tests {
             enough_traffic_for_account(&link, Some(&view(4_000, 4_000, false, false, false))),
             EnoughTrafficOutcome::NotEnough
         );
-        let mut big =
-            DownloadLink::new("big.bin", "https://dummy.example/big.bin", "dummy.example");
+        let mut big = DownloadLink::new("big.bin", "https://dummy.example/big.bin", "dummy.example");
         big.set_download_size(10_000);
         big.set_download_current(1_000);
         assert_eq!(
@@ -6010,20 +5547,14 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
                 Ok(())
             }
             fn reset_download_link(&mut self, _link: &mut DownloadLink) {}
-            fn get_account_traffic_view(
-                &self,
-                _account: Option<&AccountView>,
-            ) -> Option<AccountTrafficView> {
+            fn get_account_traffic_view(&self, _account: Option<&AccountView>) -> Option<AccountTrafficView> {
                 self.view
             }
         }
@@ -6042,10 +5573,7 @@ mod tests {
         };
         assert!(!empty.enough_traffic_for(&link, Some(&account)));
         assert_eq!(
-            enough_traffic_for_view(
-                &link,
-                Some(&AccountTrafficView::new(0, 0, false, true, false))
-            ),
+            enough_traffic_for_view(&link, Some(&AccountTrafficView::new(0, 0, false, true, false))),
             EnoughTrafficOutcome::WaitForTraffic { required: 10_000 }
         );
     }
@@ -6061,9 +5589,7 @@ mod tests {
 
         let empty_user = AccountView::new("dummy.example", "");
         assert_eq!(
-            plugin
-                .build_account_check_download_link(&empty_user)
-                .get_name(),
+            plugin.build_account_check_download_link(&empty_user).get_name(),
             "Account ()@dummy.example"
         );
 
@@ -6077,10 +5603,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.0.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -6192,10 +5715,7 @@ mod tests {
         let err = plugin.update(&link, Some(&mut account), 999).unwrap_err();
         assert_eq!(account.get_account_info().unwrap().get_traffic_left(), 0);
         assert_eq!(err.timeout, 5 * 60 * 1000);
-        assert_eq!(
-            err.plugin_exception.link_status.status,
-            link_status::ERROR_PREMIUM
-        );
+        assert_eq!(err.plugin_exception.link_status.status, link_status::ERROR_PREMIUM);
         assert_eq!(err.plugin_exception.value, VALUE_ID_PREMIUM_TEMP_DISABLE);
         assert_eq!(err.plugin_exception.message(), Some("No traffic left"));
 
@@ -6262,32 +5782,22 @@ mod tests {
             temp.set_property("flag", Some(TempPropertyValue::Bool(true)));
             temp.set_property("count", Some(TempPropertyValue::Int(7)));
             temp.set_property("text", Some(TempPropertyValue::Str("v".into())));
-            temp.set_property(
-                "list",
-                Some(TempPropertyValue::StrList(vec!["a".into(), "b".into()])),
-            );
+            temp.set_property("list", Some(TempPropertyValue::StrList(vec!["a".into(), "b".into()])));
             assert!(temp.has_property("flag"));
             assert_eq!(temp.get_property("count"), Some(&TempPropertyValue::Int(7)));
             assert_eq!(temp.size(), 4);
             // setProperty(key, null) 删除键。
             temp.set_property("flag", None);
             assert!(!temp.has_property("flag"));
-            assert_eq!(
-                temp.remove_property("text"),
-                Some(TempPropertyValue::Str("v".into()))
-            );
+            assert_eq!(temp.remove_property("text"), Some(TempPropertyValue::Str("v".into())));
             assert!(temp.remove_property("text").is_none());
         }
         assert!(link.has_temp_properties());
         assert_eq!(link.temp_properties_ref().unwrap().size(), 2);
 
         // getVariants 解析 VARIANTS 属性后写入临时表；无缓存时懒创建临时属性表。
-        let mut variants_link =
-            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
-        variants_link.set_property(
-            "VARIANTS",
-            PropertyValue::Str("[\"ORIGINAL\",\"DEMUX_MP3\"]".into()),
-        );
+        let mut variants_link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        variants_link.set_property("VARIANTS", PropertyValue::Str("[\"ORIGINAL\",\"DEMUX_MP3\"]".into()));
         assert!(!variants_link.has_temp_properties());
         assert_eq!(
             variants_link.get_variants().unwrap(),
@@ -6295,19 +5805,14 @@ mod tests {
         );
         assert!(variants_link.has_temp_properties());
         assert_eq!(
-            variants_link
-                .temp_properties_ref()
-                .unwrap()
-                .get_property("VARIANTS"),
+            variants_link.temp_properties_ref().unwrap().get_property("VARIANTS"),
             Some(&TempPropertyValue::Variants(vec![
                 GenericVariants::Original,
                 GenericVariants::DemuxMp3
             ]))
         );
         // 清掉临时 VARIANTS 缓存后可重新解析属性。
-        variants_link
-            .get_temp_properties()
-            .remove_property("VARIANTS");
+        variants_link.get_temp_properties().remove_property("VARIANTS");
         assert_eq!(
             variants_link.get_variants().unwrap(),
             vec![GenericVariants::Original, GenericVariants::DemuxMp3]
@@ -6317,41 +5822,25 @@ mod tests {
         variants_link.set_property("VARIANT", PropertyValue::Str("ORIGINAL".into()));
         assert_eq!(variants_link.get_variant(), Some(GenericVariants::Original));
         assert_eq!(
-            variants_link
-                .temp_properties_ref()
-                .unwrap()
-                .get_property("VARIANT"),
+            variants_link.temp_properties_ref().unwrap().get_property("VARIANT"),
             Some(&TempPropertyValue::Variant(GenericVariants::Original))
         );
         variants_link.set_variant(GenericVariants::DemuxMp3, None);
-        assert!(!variants_link
-            .temp_properties_ref()
-            .unwrap()
-            .has_property("VARIANT"));
+        assert!(!variants_link.temp_properties_ref().unwrap().has_property("VARIANT"));
         // set_variants 内容变化时清掉临时 VARIANTS 缓存。
-        assert!(variants_link
-            .temp_properties_ref()
-            .unwrap()
-            .has_property("VARIANTS"));
+        assert!(variants_link.temp_properties_ref().unwrap().has_property("VARIANTS"));
         variants_link.set_variants(&[GenericVariants::DemuxMp3]);
-        assert!(!variants_link
-            .temp_properties_ref()
-            .unwrap()
-            .has_property("VARIANTS"));
+        assert!(!variants_link.temp_properties_ref().unwrap().has_property("VARIANTS"));
         // 属性未变化时提前返回，不触碰临时表。
         variants_link.get_temp_properties().set_property(
             "VARIANTS",
             Some(TempPropertyValue::Variants(vec![GenericVariants::DemuxMp3])),
         );
         variants_link.set_variants(&[GenericVariants::DemuxMp3]);
-        assert!(variants_link
-            .temp_properties_ref()
-            .unwrap()
-            .has_property("VARIANTS"));
+        assert!(variants_link.temp_properties_ref().unwrap().has_property("VARIANTS"));
 
         // 上游在 setVariant 变化分支无条件 getTempProperties()，即便旧缓存为空也会创建临时表。
-        let mut fresh =
-            DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
+        let mut fresh = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
         assert!(!fresh.has_temp_properties());
         fresh.set_variant(GenericVariants::DemuxMp3, None);
         assert!(fresh.has_temp_properties());
@@ -6362,29 +5851,19 @@ mod tests {
 
     #[test]
     fn domain_info_cache_set_override_and_plugin_service_host_match_upstream() {
-        let mut link = DownloadLink::new(
-            "clip.mp4",
-            "https://Sub.Example.COM/clip.mp4",
-            "sub.example.com",
-        );
+        let mut link = DownloadLink::new("clip.mp4", "https://Sub.Example.COM/clip.mp4", "sub.example.com");
         let info = link.get_domain_info().unwrap();
         assert_eq!(info.get_tld(), "sub.example.com");
         assert_eq!(info.get_domain(), "sub.example.com");
         // 缓存后修改 host 不失效，仍返回首次缓存的 DomainInfo。
         link.set_host("other.example");
-        assert!(std::sync::Arc::ptr_eq(
-            &link.get_domain_info().unwrap(),
-            &info
-        ));
+        assert!(std::sync::Arc::ptr_eq(&link.get_domain_info().unwrap(), &info));
         // setDomainInfo(null) 清空缓存，下次按新 host 重新计算。
         link.set_domain_info(None);
         assert_eq!(link.get_domain_info().unwrap().get_tld(), "other.example");
         let replacement = DomainInfo::get_instance(Some("replacement.example")).unwrap();
         link.set_domain_info(Some(replacement.clone()));
-        assert!(std::sync::Arc::ptr_eq(
-            &link.get_domain_info().unwrap(),
-            &replacement
-        ));
+        assert!(std::sync::Arc::ptr_eq(&link.get_domain_info().unwrap(), &replacement));
 
         // 默认插件可覆盖 getServiceHost(true)。
         struct DomainPlugin(DummyPlugin);
@@ -6392,10 +5871,7 @@ mod tests {
             fn descriptor(&self) -> &HostPluginDescriptor {
                 &self.0.descriptor
             }
-            fn request_file_information(
-                &self,
-                _link: &mut DownloadLink,
-            ) -> Result<AvailableStatus, PluginException> {
+            fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
                 Ok(AvailableStatus::True)
             }
             fn handle_free(&self, _link: &mut DownloadLink) -> Result<(), PluginException> {
@@ -6416,13 +5892,9 @@ mod tests {
             }
         }
         let plugin = DomainPlugin(dummy());
-        let mut plugin_link =
-            DownloadLink::new("clip.mp4", "https://cdn.example/clip.mp4", "cdn.example");
+        let mut plugin_link = DownloadLink::new("clip.mp4", "https://cdn.example/clip.mp4", "cdn.example");
         assert_eq!(
-            plugin_link
-                .get_domain_info_with(Some(&plugin))
-                .unwrap()
-                .get_tld(),
+            plugin_link.get_domain_info_with(Some(&plugin)).unwrap().get_tld(),
             "plugin-domain.example"
         );
     }
@@ -6488,12 +5960,8 @@ mod tests {
         // preHandle 写入 tmp append 后创建临时文件；postHandle 调用 FFmpeg 命令并把输出改为终态名。
         let mut link = make_link("dummy");
         assert!(plugin.pre_handle(&mut link, true).is_ok());
-        let tmp_file = link
-            .get_file_output(dir.to_str().unwrap(), false, false)
-            .unwrap();
-        let final_file = link
-            .get_file_output(dir.to_str().unwrap(), false, true)
-            .unwrap();
+        let tmp_file = link.get_file_output(dir.to_str().unwrap(), false, false).unwrap();
+        let final_file = link.get_file_output(dir.to_str().unwrap(), false, true).unwrap();
         std::fs::write(&tmp_file, b"source").unwrap();
         let calls = Rc::new(RefCell::new(Vec::new()));
         let mut runner = Runner {
@@ -6519,26 +5987,17 @@ mod tests {
     #[test]
     fn host_plugin_default_throttle_process_files_and_multihost_match_upstream() {
         let plugin = dummy();
-        let mut link = DownloadLink::new(
-            "name.mp4",
-            "https://dummy.example/name.mp4",
-            "dummy.example",
-        );
+        let mut link = DownloadLink::new("name.mp4", "https://dummy.example/name.mp4", "dummy.example");
         link.set_internal_tmp_filename(Some("name.mp4"));
-        let custom = link
-            .get_file_output_for_plugin(None, "/d", false, false)
-            .unwrap();
-        let display = link
-            .get_file_output_for_plugin(None, "/d", false, true)
-            .unwrap();
+        let custom = link.get_file_output_for_plugin(None, "/d", false, false).unwrap();
+        let display = link.get_file_output_for_plugin(None, "/d", false, true).unwrap();
         assert_eq!(custom, display);
         let files = plugin.list_process_files(&link, None, "/d");
         assert_eq!(files.len(), 2);
         assert_eq!(files[0], PathBuf::from("/d/name.mp4.part"));
         assert_eq!(files[1], PathBuf::from("/d/name.mp4"));
 
-        let mut session =
-            crate::engines::jdownloader::single_download_controller::SingleDownloadSession::new();
+        let mut session = crate::engines::jdownloader::single_download_controller::SingleDownloadSession::new();
         session.set_session_download_directory(Some("/session"));
         session.set_session_download_filename(Some("session.mp4"));
         let files = plugin.list_process_files(&link, Some(&session), "/d");
@@ -6555,15 +6014,8 @@ mod tests {
             AccountView::new("dummy.example", "a"),
         ];
         assert_eq!(plugin.sort_accounts(&link, accounts.clone()), accounts);
-        let links = vec![DownloadLink::new(
-            "a",
-            "https://dummy.example/a",
-            "dummy.example",
-        )];
-        assert_eq!(
-            plugin.sort_download_links(Some(&account), links.clone()),
-            links
-        );
+        let links = vec![DownloadLink::new("a", "https://dummy.example/a", "dummy.example")];
+        assert_eq!(plugin.sort_download_links(Some(&account), links.clone()), links);
 
         let queue = crate::engines::jdownloader::connection_throttle::WaitingQueueItem::new();
         plugin

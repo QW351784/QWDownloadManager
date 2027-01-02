@@ -82,10 +82,7 @@ enum GlobToken {
     Star,
     Any,
     Literal(char),
-    Class {
-        negated: bool,
-        ranges: Vec<(char, char)>,
-    },
+    Class { negated: bool, ranges: Vec<(char, char)> },
 }
 
 fn parse_glob_tokens(pat: &[char]) -> Option<Vec<GlobToken>> {
@@ -259,12 +256,7 @@ mod tests {
         let rules = vec![rule("r1", "Movies", "*.mkv", "/Movies", true)];
         let mut cats = HashMap::new();
         cats.insert("music".into(), "/Music".into());
-        let dec = resolve_routing(
-            &rules,
-            strip_part_suffix("movie.mkv.part"),
-            "/Downloads",
-            &cats,
-        );
+        let dec = resolve_routing(&rules, strip_part_suffix("movie.mkv.part"), "/Downloads", &cats);
         assert_eq!(dec.dir, "/Movies");
         let dec = resolve_routing(&[], strip_part_suffix("song.mp3.part"), "/Downloads", &cats);
         assert_eq!(dec.dir, "/Music");

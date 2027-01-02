@@ -16,9 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::candidate_selector::DownloadLinkCandidate;
-use super::contract::{
-    current_time_millis, link_status, DownloadLink, LinkStatus, PluginException,
-};
+use super::contract::{current_time_millis, link_status, DownloadLink, LinkStatus, PluginException};
 use super::download_session::{DownloadSession, SessionController};
 use super::download_speed_manager::ThrottledConnection;
 use super::hash::HashResult;
@@ -90,10 +88,7 @@ impl DownloadThrowable {
     pub fn forces_offline(&self) -> bool {
         matches!(
             self,
-            Self::NoInternetConnection
-                | Self::UnknownHost(_)
-                | Self::NoGatewayException
-                | Self::SocketException(_)
+            Self::NoInternetConnection | Self::UnknownHost(_) | Self::NoGatewayException | Self::SocketException(_)
         )
     }
 }
@@ -238,12 +233,7 @@ impl SingleDownloadSession {
     /// 对应 `SingleDownloadController.getFileOutput(ignoreUnsafe, ignoreCustom)`：
     /// 会话文件名非空优先；否则回退 `downloadLink.getName(ignoreUnsafe, true)`，null 返回 null。
     /// `ignoreCustom` 为 false 时临时文件名替换显示名，随后追加 `internalTmpFilenameAppend`。
-    pub fn get_file_output(
-        &self,
-        link: &DownloadLink,
-        ignore_unsafe: bool,
-        ignore_custom: bool,
-    ) -> Option<String> {
+    pub fn get_file_output(&self, link: &DownloadLink, ignore_unsafe: bool, ignore_custom: bool) -> Option<String> {
         let mut name = match self.download_filename.as_deref() {
             Some(value) if !value.is_empty() => value.to_string(),
             _ => link.get_name_opt_with(ignore_unsafe, true)?,
@@ -261,12 +251,7 @@ impl SingleDownloadSession {
             }
         }
         let directory = self.download_directory.as_deref().unwrap_or("");
-        Some(
-            Path::new(directory)
-                .join(name)
-                .to_string_lossy()
-                .into_owned(),
-        )
+        Some(Path::new(directory).join(name).to_string_lossy().into_owned())
     }
 }
 
@@ -354,8 +339,7 @@ impl SingleDownloadController {
     }
 
     pub fn set_session_download_directory(&mut self, download_directory: Option<&str>) {
-        self.session_options
-            .set_session_download_directory(download_directory);
+        self.session_options.set_session_download_directory(download_directory);
     }
 
     pub fn get_session_download_directory(&self) -> Option<&str> {
@@ -363,22 +347,15 @@ impl SingleDownloadController {
     }
 
     pub fn set_session_download_filename(&mut self, download_filename: Option<&str>) -> bool {
-        self.session_options
-            .set_session_download_filename(download_filename)
+        self.session_options.set_session_download_filename(download_filename)
     }
 
     pub fn get_session_download_filename(&self) -> Option<&str> {
         self.session_options.get_session_download_filename()
     }
 
-    pub fn get_file_output(
-        &self,
-        link: &DownloadLink,
-        ignore_unsafe: bool,
-        ignore_custom: bool,
-    ) -> Option<String> {
-        self.session_options
-            .get_file_output(link, ignore_unsafe, ignore_custom)
+    pub fn get_file_output(&self, link: &DownloadLink, ignore_unsafe: bool, ignore_custom: bool) -> Option<String> {
+        self.session_options.get_file_output(link, ignore_unsafe, ignore_custom)
     }
 
     pub fn get_processing_plugin(&self) -> Option<String> {
@@ -538,8 +515,7 @@ impl SingleDownloadController {
                         DownloadThrowable::Plugin(exception) => {
                             *self.link_status.lock().unwrap() = exception.link_status.clone();
                         }
-                        DownloadThrowable::SkipReason(_)
-                        | DownloadThrowable::ConditionalSkip(_) => {
+                        DownloadThrowable::SkipReason(_) | DownloadThrowable::ConditionalSkip(_) => {
                             let mut status = self.link_status.lock().unwrap();
                             status.status = link_status::ERROR_RETRY;
                             status.error_message = error.message();
@@ -596,8 +572,7 @@ mod tests {
     #[test]
     fn session_filename_and_file_output_match_upstream() {
         let link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
-        let expected =
-            |dir: &str, name: &str| Path::new(dir).join(name).to_string_lossy().into_owned();
+        let expected = |dir: &str, name: &str| Path::new(dir).join(name).to_string_lossy().into_owned();
         let mut link = link;
         let mut session = SingleDownloadSession::new();
         session.set_session_download_directory(Some("/session"));
@@ -646,10 +621,7 @@ mod tests {
             session.get_file_output(&link, false, true),
             Some("final.mp4".to_string())
         );
-        assert_eq!(
-            link.get_name_opt_with(true, true),
-            Some("final.mp4".to_string())
-        );
+        assert_eq!(link.get_name_opt_with(true, true), Some("final.mp4".to_string()));
         let bare = DownloadLink::new("", "https://example.com/", "example.com");
         assert_eq!(bare.get_name_opt_with(true, false), None);
         assert_eq!(bare.get_name_with(true, false), UNKNOWN_FILE_NAME);
@@ -660,8 +632,7 @@ mod tests {
     fn controller_abort_and_download_return_state_follow_upstream() {
         let session = Arc::new(DownloadSession::new());
         let candidate = DownloadLinkCandidate::new(Some(42), false);
-        let controller =
-            SingleDownloadController::new(candidate.clone(), session.clone(), 42, None, Some("/d"));
+        let controller = SingleDownloadController::new(candidate.clone(), session.clone(), 42, None, Some("/d"));
         let mut link = DownloadLink::new("a.bin", "https://example.com/a.bin", "example.com");
         link.set_download_current(10);
         assert!(controller.get_session_controller().id > 0);
@@ -678,22 +649,13 @@ mod tests {
         assert!(controller.get_start_timestamp() > 0);
 
         let session2 = Arc::new(DownloadSession::new());
-        let controller2 = SingleDownloadController::new(
-            DownloadLinkCandidate::new(Some(43), true),
-            session2,
-            43,
-            None,
-            None,
-        );
+        let controller2 =
+            SingleDownloadController::new(DownloadLinkCandidate::new(Some(43), true), session2, 43, None, None);
         controller2.abort();
         assert!(controller2.is_aborting());
         assert!(!controller2.is_active());
-        assert_eq!(
-            controller2.get_link_status().status,
-            link_status::ERROR_RETRY
-        );
-        let state =
-            controller2.download_with(&link, None, |_, _| Err(DownloadThrowable::Interrupted));
+        assert_eq!(controller2.get_link_status().status, link_status::ERROR_RETRY);
+        let state = controller2.download_with(&link, None, |_, _| Err(DownloadThrowable::Interrupted));
         assert!(state.is_aborting());
         assert!(matches!(
             state.get_caught_throwable(),
@@ -703,13 +665,8 @@ mod tests {
         assert_eq!(controller2.get_processing_plugin(), None);
 
         let session3 = Arc::new(DownloadSession::new());
-        let controller3 = SingleDownloadController::new(
-            DownloadLinkCandidate::new(Some(44), false),
-            session3,
-            44,
-            None,
-            None,
-        );
+        let controller3 =
+            SingleDownloadController::new(DownloadLinkCandidate::new(Some(44), false), session3, 44, None, None);
         controller3.add_job_after_detach("refresh");
         controller3.add_task("plugin task");
         assert_eq!(controller3.get_jobs_after_detach(), vec!["refresh"]);

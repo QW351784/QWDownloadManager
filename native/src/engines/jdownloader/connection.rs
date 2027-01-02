@@ -8,8 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::contract::{DownloadLink, PropertyValue};
 use super::direct_http::{
-    DirectHttp, PROPERTY_AUTO_REFERER, PROPERTY_DISABLE_PREFIX, PROPERTY_ENABLE_PREFIX,
-    PROPERTY_REQUEST_TYPE,
+    DirectHttp, PROPERTY_AUTO_REFERER, PROPERTY_DISABLE_PREFIX, PROPERTY_ENABLE_PREFIX, PROPERTY_REQUEST_TYPE,
 };
 
 pub const SESSION_TRUST_HEAD: &str = "SESSION_TRUST_HEAD";
@@ -96,15 +95,11 @@ impl DirectHttp {
             });
         let mut headers = self.build_request_headers(link, Some(option_set));
         let mut temporary_range_header = false;
-        if (link.get_property(PROPERTY_STREAM_MOD).is_some()
-            || option_set.contains(PROPERTY_STREAM_MOD))
+        if (link.get_property(PROPERTY_STREAM_MOD).is_some() || option_set.contains(PROPERTY_STREAM_MOD))
             && !option_set.contains(OPTION_AVOID_OPEN_RANGE)
         {
             temporary_range_header = true;
-            headers.insert(
-                OPEN_RANGE_HEADER_NAME.to_string(),
-                OPEN_RANGE_HEADER_VALUE.to_string(),
-            );
+            headers.insert(OPEN_RANGE_HEADER_NAME.to_string(), OPEN_RANGE_HEADER_VALUE.to_string());
         }
         let post_data = link.get_string_property("post", None);
         let trust_head_request = match self.get_session_value(link, SESSION_TRUST_HEAD) {
@@ -140,9 +135,7 @@ impl DirectHttp {
     ) -> PrepareResponseAction {
         if matches!(response_code, 403 | 404 | 405) {
             let mut retry = false;
-            if link
-                .get_string_property(PROPERTY_AUTO_REFERER, None)
-                .is_some()
+            if link.get_string_property(PROPERTY_AUTO_REFERER, None).is_some()
                 && option_set.insert(format!("{PROPERTY_DISABLE_PREFIX}{PROPERTY_AUTO_REFERER}"))
             {
                 retry = true;
@@ -171,10 +164,7 @@ impl DirectHttp {
 
     /// 对应 `prepareConnection` 的 `catch (IOException)` 回退分类；`download_url` 是
     /// 进入本次 `prepareConnection` 时 `getDownloadURL(downloadLink)` 的值。
-    pub fn prepare_io_error_action(
-        request_method: RequestMethod,
-        download_url: &str,
-    ) -> PrepareIoAction {
+    pub fn prepare_io_error_action(request_method: RequestMethod, download_url: &str) -> PrepareIoAction {
         let can_upgrade = upgrade_http_to_https(download_url).is_some();
         if request_method == RequestMethod::Head {
             PrepareIoAction::TryGet {
@@ -191,11 +181,7 @@ impl DirectHttp {
     /// + `putSessionValue(downloadLink, SESSION_TRUST_HEAD, Boolean.FALSE)`。
     pub fn remember_head_fallback_to_get(&self, link: &mut DownloadLink) {
         link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
-        self.put_session_value(
-            link,
-            Some(SESSION_TRUST_HEAD),
-            Some(PropertyValue::Bool(false)),
-        );
+        self.put_session_value(link, Some(SESSION_TRUST_HEAD), Some(PropertyValue::Bool(false)));
     }
 }
 
@@ -240,10 +226,7 @@ mod tests {
         // 显式 GET/POST 与 post 属性。
         dl.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
         assert_eq!(
-            plugin
-                .plan_prepare_connection(&dl, &options)
-                .unwrap()
-                .method,
+            plugin.plan_prepare_connection(&dl, &options).unwrap().method,
             RequestMethod::Get
         );
         dl.set_property("post", PropertyValue::Str("a=1&b=2".to_string()));
@@ -251,10 +234,7 @@ mod tests {
         assert_eq!(plan.method, RequestMethod::Post);
         assert_eq!(plan.post_data.as_deref(), Some("a=1&b=2"));
         dl.remove_property("post");
-        dl.set_property(
-            PROPERTY_REQUEST_TYPE,
-            PropertyValue::Str("POST".to_string()),
-        );
+        dl.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("POST".to_string()));
         let plan = plugin.plan_prepare_connection(&dl, &options).unwrap();
         assert_eq!(plan.method, RequestMethod::Post);
         assert_eq!(plan.post_data, None);
@@ -263,34 +243,22 @@ mod tests {
         dl.remove_property(PROPERTY_STREAM_MOD);
         dl.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
         let mut stream_options = HashSet::from([PROPERTY_STREAM_MOD.to_string()]);
-        let plan = plugin
-            .plan_prepare_connection(&dl, &stream_options)
-            .unwrap();
+        let plan = plugin.plan_prepare_connection(&dl, &stream_options).unwrap();
         assert_eq!(plan.method, RequestMethod::Get);
         assert!(plan.temporary_range_header);
         stream_options.clear();
 
         // 会话 trust=false 时 HEAD 变 GET；avoidHeadRequest 选项让默认变 GET。
         dl.remove_property(PROPERTY_REQUEST_TYPE);
-        plugin.put_session_value(
-            &dl,
-            Some(SESSION_TRUST_HEAD),
-            Some(PropertyValue::Bool(false)),
-        );
+        plugin.put_session_value(&dl, Some(SESSION_TRUST_HEAD), Some(PropertyValue::Bool(false)));
         assert_eq!(
-            plugin
-                .plan_prepare_connection(&dl, &options)
-                .unwrap()
-                .method,
+            plugin.plan_prepare_connection(&dl, &options).unwrap().method,
             RequestMethod::Get
         );
         plugin.put_session_value(&dl, Some(SESSION_TRUST_HEAD), None);
         DirectHttp::set_prefer_head_request(Some(&mut options), false);
         assert_eq!(
-            plugin
-                .plan_prepare_connection(&dl, &options)
-                .unwrap()
-                .method,
+            plugin.plan_prepare_connection(&dl, &options).unwrap().method,
             RequestMethod::Get
         );
         plugin.put_session_value(&dl, None, None);
@@ -350,11 +318,7 @@ mod tests {
         );
         // trustHeadRequest=TRUE 时即使 404/500 也不降级 GET（但仍先消耗 referer 重试）。
         let mut options4 = HashSet::new();
-        plugin.put_session_value(
-            &dl3,
-            Some(SESSION_TRUST_HEAD),
-            Some(PropertyValue::Bool(true)),
-        );
+        plugin.put_session_value(&dl3, Some(SESSION_TRUST_HEAD), Some(PropertyValue::Bool(true)));
         assert_eq!(
             plugin.classify_prepare_response(&dl3, &mut options4, RequestMethod::Head, 500),
             PrepareResponseAction::Return
@@ -391,15 +355,10 @@ mod tests {
         );
         let plugin = DirectHttp::default();
         let mut dl = link("https://io.example.com/a");
-        plugin.put_session_value(
-            &dl,
-            Some(SESSION_TRUST_HEAD),
-            Some(PropertyValue::Bool(true)),
-        );
+        plugin.put_session_value(&dl, Some(SESSION_TRUST_HEAD), Some(PropertyValue::Bool(true)));
         plugin.remember_head_fallback_to_get(&mut dl);
         assert_eq!(
-            dl.get_string_property(PROPERTY_REQUEST_TYPE, None)
-                .as_deref(),
+            dl.get_string_property(PROPERTY_REQUEST_TYPE, None).as_deref(),
             Some("GET")
         );
         assert!(matches!(

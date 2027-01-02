@@ -75,9 +75,7 @@ pub fn is_link_expired_status(code: i32, www_authenticate: Option<&str>) -> bool
         403 | 410 | 419 | 440 | 498 => true,
         401 => {
             let challenge = www_authenticate.unwrap_or("").to_ascii_lowercase();
-            !(challenge.contains("basic")
-                || challenge.contains("ntlm")
-                || challenge.contains("negotiate"))
+            !(challenge.contains("basic") || challenge.contains("ntlm") || challenge.contains("negotiate"))
         }
         _ => false,
     }
@@ -92,10 +90,7 @@ pub fn classify(
 ) -> Option<Trouble> {
     if code == 401 {
         let challenge = www_authenticate.unwrap_or("").to_ascii_lowercase();
-        if challenge.contains("basic")
-            || challenge.contains("ntlm")
-            || challenge.contains("negotiate")
-        {
+        if challenge.contains("basic") || challenge.contains("ntlm") || challenge.contains("negotiate") {
             return None;
         }
     }
@@ -119,11 +114,7 @@ pub fn retry_after_ms(value: Option<&str>, now_millis: i64) -> Option<i64> {
         return None;
     }
     if let Ok(seconds) = value.parse::<i64>() {
-        return if seconds > 0 {
-            Some(seconds * 1000)
-        } else {
-            None
-        };
+        return if seconds > 0 { Some(seconds * 1000) } else { None };
     }
     let date = httpdate::parse_http_date(value).ok()?;
     let millis = date.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64;
@@ -295,9 +286,7 @@ impl PartRetry {
             if left <= 0 {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(
-                left.min(self.timings.step_ms).max(1) as u64
-            ));
+            std::thread::sleep(Duration::from_millis(left.min(self.timings.step_ms).max(1) as u64));
         }
     }
 }
@@ -308,9 +297,7 @@ mod tests {
     use std::sync::atomic::AtomicI64;
 
     fn fake_clock(now: Arc<AtomicI64>) -> Arc<DownloadClock> {
-        Arc::new(DownloadClock::with_now(Arc::new(move || {
-            now.load(Ordering::SeqCst)
-        })))
+        Arc::new(DownloadClock::with_now(Arc::new(move || now.load(Ordering::SeqCst))))
     }
 
     #[test]
@@ -324,10 +311,7 @@ mod tests {
             "Retry-After 让拒绝变成忙碌"
         );
         assert_eq!(classify(401, Some("Basic realm=x"), false, false), None);
-        assert_eq!(
-            classify(401, Some("Bearer"), false, false),
-            Some(Trouble::Refused)
-        );
+        assert_eq!(classify(401, Some("Bearer"), false, false), Some(Trouble::Refused));
         assert_eq!(classify(404, None, false, true), Some(Trouble::Refused));
     }
 
@@ -366,14 +350,8 @@ mod tests {
         );
 
         now.store(20_000, Ordering::SeqCst);
-        assert!(matches!(
-            retry.next(Trouble::Network, None),
-            RetryDecision::Wait { .. }
-        ));
-        assert!(matches!(
-            retry.next(Trouble::Network, None),
-            RetryDecision::Wait { .. }
-        ));
+        assert!(matches!(retry.next(Trouble::Network, None), RetryDecision::Wait { .. }));
+        assert!(matches!(retry.next(Trouble::Network, None), RetryDecision::Wait { .. }));
         assert_eq!(
             retry.next(Trouble::Network, None),
             RetryDecision::GiveUp(DownloadError::NetworkError)

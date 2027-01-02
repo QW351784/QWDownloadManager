@@ -10,8 +10,8 @@ use reqwest::StatusCode;
 use reqwest::Url;
 
 use super::upload_sink::{
-    ensure_local_readable, validate_remote_base_path, validate_remote_relative, Heartbeat,
-    UploadControl, UploadError, UploadFile, UploadSink, WebdavConfig,
+    ensure_local_readable, validate_remote_base_path, validate_remote_relative, Heartbeat, UploadControl, UploadError,
+    UploadFile, UploadSink, WebdavConfig,
 };
 use super::util::ERROR_SNIPPET_BYTES;
 
@@ -57,10 +57,7 @@ struct ProgressReader {
 impl std::io::Read for ProgressReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.ctl.cancel.is_cancelled() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "cancelled",
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
         let n = std::io::Read::read(&mut self.file, buf)?;
         if n > 0 {
@@ -85,8 +82,7 @@ impl WebdavSink {
             return Err("WebDAV endpoint is empty".into());
         }
 
-        let base_url = Url::parse(&format!("{endpoint}/"))
-            .map_err(|e| format!("Invalid WebDAV endpoint URL: {e}"))?;
+        let base_url = Url::parse(&format!("{endpoint}/")).map_err(|e| format!("Invalid WebDAV endpoint URL: {e}"))?;
 
         validate_remote_base_path(&cfg.base_path)?;
         let client = Client::builder()
@@ -97,11 +93,7 @@ impl WebdavSink {
             .build()
             .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
-        Ok(Self {
-            cfg,
-            client,
-            base_url,
-        })
+        Ok(Self { cfg, client, base_url })
     }
 
     fn auth_header(&self) -> Option<String> {
@@ -142,8 +134,8 @@ impl WebdavSink {
         let path: PathBuf = file.local_path.clone();
         let total = file.size;
         let hb = Heartbeat::new();
-        let opened = std::fs::File::open(&path)
-            .map_err(|e| UploadError::fatal(format!("open {}: {e}", path.display())))?;
+        let opened =
+            std::fs::File::open(&path).map_err(|e| UploadError::fatal(format!("open {}: {e}", path.display())))?;
         let reader = ProgressReader {
             file: opened,
             sent: 0,
@@ -198,9 +190,7 @@ impl WebdavSink {
             if let Some(auth) = self.auth_header() {
                 req = req.header("authorization", auth);
             }
-            let resp = req
-                .send()
-                .map_err(|e| UploadError::transient(format!("MKCOL: {e}")))?;
+            let resp = req.send().map_err(|e| UploadError::transient(format!("MKCOL: {e}")))?;
             let status = resp.status();
             if !matches!(
                 status,
@@ -219,9 +209,7 @@ impl WebdavSink {
 
 impl UploadSink for WebdavSink {
     fn upload(&self, file: &UploadFile, ctl: &UploadControl) -> Result<String, UploadError> {
-        let target = self
-            .resolve(&file.remote_relative)
-            .map_err(UploadError::fatal)?;
+        let target = self.resolve(&file.remote_relative).map_err(UploadError::fatal)?;
 
         if ctl.cancel.is_cancelled() {
             return Err(UploadError::fatal("cancelled"));
@@ -341,11 +329,7 @@ mod tests {
     fn resolve_percent_encodes_special_chars() {
         let s = WebdavSink::new(cfg("https://dav.example.com", "")).unwrap();
         let u = s.resolve("dir/hello world.mp4").unwrap();
-        assert!(
-            u.as_str().contains("hello%20world.mp4"),
-            "got {}",
-            u.as_str()
-        );
+        assert!(u.as_str().contains("hello%20world.mp4"), "got {}", u.as_str());
     }
 
     #[test]
@@ -385,11 +369,10 @@ mod tests {
         )));
         std::fs::create_dir_all(dir.path()).unwrap();
         let sink = WebdavSink::new(cfg("http://127.0.0.1:9", "")).unwrap();
-        let tx =
-            super::super::mirror::watch::Sender::new(super::super::upload_sink::UploadProgress {
-                uploaded: 0,
-                total: 0,
-            });
+        let tx = super::super::mirror::watch::Sender::new(super::super::upload_sink::UploadProgress {
+            uploaded: 0,
+            total: 0,
+        });
         let ctl = UploadControl {
             cancel: super::super::mirror::CancelToken::new(),
             progress: tx,
@@ -410,9 +393,6 @@ mod tests {
         c.username = "Aladdin".into();
         c.password = "open sesame".into();
         let s = WebdavSink::new(c).unwrap();
-        assert_eq!(
-            s.auth_header().unwrap(),
-            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
-        );
+        assert_eq!(s.auth_header().unwrap(), "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
     }
 }

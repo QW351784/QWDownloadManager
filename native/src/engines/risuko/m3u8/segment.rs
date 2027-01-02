@@ -104,11 +104,7 @@ fn unique_temp_path(output_path: &Path) -> PathBuf {
     output_path.with_file_name(name)
 }
 
-fn write_decrypted_segment(
-    out_path: &Path,
-    plaintext: &[u8],
-    cancel_token: &CancelToken,
-) -> Result<(), AttemptError> {
+fn write_decrypted_segment(out_path: &Path, plaintext: &[u8], cancel_token: &CancelToken) -> Result<(), AttemptError> {
     if cancel_token.is_cancelled() {
         return Err(AttemptError::Cancelled);
     }
@@ -293,13 +289,7 @@ pub(super) fn download_segments(
             let handle = thread::spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     ctx_worker.connections.fetch_add(1, Ordering::Relaxed);
-                    let result = download_single_segment(
-                        &ctx_worker,
-                        &segment,
-                        seq,
-                        &seg_path,
-                        &worker_cancel,
-                    );
+                    let result = download_single_segment(&ctx_worker, &segment, seq, &seg_path, &worker_cancel);
                     ctx_worker.connections.fetch_sub(1, Ordering::Relaxed);
                     let bytes = result?;
                     let estimate = ctx_worker.stats.record(bytes, ctx_worker.total_segments);
@@ -403,14 +393,7 @@ fn download_single_segment(
             return Err("cancelled".to_string());
         }
         let mut added: u64 = 0;
-        match attempt_segment_download(
-            ctx,
-            segment,
-            sequence_number,
-            output_path,
-            &mut added,
-            cancel_token,
-        ) {
+        match attempt_segment_download(ctx, segment, sequence_number, output_path, &mut added, cancel_token) {
             Ok(bytes) => {
                 util::atomic_saturating_sub(&ctx.completed, added);
                 ctx.completed.fetch_add(bytes, Ordering::Relaxed);
@@ -484,9 +467,7 @@ fn attempt_segment_download(
         }
     }
 
-    let mut resp = request
-        .send()
-        .map_err(|e| format!("Segment request failed: {e}"))?;
+    let mut resp = request.send().map_err(|e| format!("Segment request failed: {e}"))?;
 
     if !resp.status().is_success() {
         return Err(format!("Segment HTTP {}", resp.status()).into());
@@ -505,10 +486,7 @@ fn attempt_segment_download(
         }
     }
 
-    let encryption = segment
-        .encryption
-        .as_ref()
-        .filter(|enc| enc.method == "AES-128");
+    let encryption = segment.encryption.as_ref().filter(|enc| enc.method == "AES-128");
 
     let expected = expected_body_len(remaining, resp.content_length());
     if encryption.is_some() && expected > MAX_ENCRYPTED_SEGMENT_BYTES as u64 {
@@ -521,8 +499,7 @@ fn attempt_segment_download(
         }
         Some(std::io::BufWriter::with_capacity(
             256 * 1024,
-            std::fs::File::create(output_path)
-                .map_err(|e| format!("Failed to create segment file: {e}"))?,
+            std::fs::File::create(output_path).map_err(|e| format!("Failed to create segment file: {e}"))?,
         ))
     } else {
         None
@@ -547,9 +524,7 @@ fn attempt_segment_download(
         }
         let mut chunk = &buf[..n];
         if let Some(left) = remaining.as_mut() {
-            let keep = chunk
-                .len()
-                .min(usize::try_from(*left).unwrap_or(usize::MAX));
+            let keep = chunk.len().min(usize::try_from(*left).unwrap_or(usize::MAX));
             chunk = &chunk[..keep];
             *left -= keep as u64;
         }
@@ -585,9 +560,7 @@ fn attempt_segment_download(
             return Err(AttemptError::Cancelled);
         }
         let cell = ctx.key_cache.lock().cell(&enc.key_uri);
-        let key = key_from_cell(&cell, || {
-            fetch_decryption_key(&enc.key_uri, client, &ctx.headers)
-        })?;
+        let key = key_from_cell(&cell, || fetch_decryption_key(&enc.key_uri, client, &ctx.headers))?;
         let iv = match &enc.iv {
             Some(iv_bytes) => {
                 let mut iv = [0u8; 16];
@@ -607,9 +580,7 @@ fn attempt_segment_download(
         write_decrypted_segment(output_path, &plaintext, cancel_token)?;
         bytes_written = plaintext.len() as u64;
     } else if let Some(mut writer) = file {
-        writer
-            .flush()
-            .map_err(|e| format!("Failed to flush segment: {e}"))?;
+        writer.flush().map_err(|e| format!("Failed to flush segment: {e}"))?;
     }
 
     Ok(bytes_written)
@@ -662,8 +633,7 @@ mod tests {
                 thread::spawn(move || {
                     let mut buf = [0u8; 4096];
                     let _ = stream.read(&mut buf);
-                    let head =
-                        format!("HTTP/1.1 200 OK\r\nContent-Length: {content_length}\r\n\r\n");
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {content_length}\r\n\r\n");
                     let _ = stream.write_all(head.as_bytes());
                     thread::sleep(Duration::from_secs(120));
                 });

@@ -46,11 +46,7 @@ pub struct DashInitInfo {
 fn dash_chunk(id: i64, sequence: i64, segment: &DashSegment, tag: &str) -> Arc<StreamingChunk> {
     Arc::new(
         StreamingChunk::new(id, sequence, segment.url.clone(), tag)
-            .with_byte_range(
-                segment
-                    .range
-                    .map(|(offset, length)| (offset as i64, length as i64)),
-            )
+            .with_byte_range(segment.range.map(|(offset, length)| (offset as i64, length as i64)))
             .with_duration(segment.duration)
             .with_init(segment.init),
     )
@@ -64,29 +60,14 @@ pub fn make_dash_context(spec: &DashTaskSpec, config_dir: &str) -> DashTaskConte
     }
     let mut chunks = Vec::new();
     for (index, segment) in spec.audio_segments.iter().enumerate() {
-        chunks.push(dash_chunk(
-            unique_chunk_id(),
-            index as i64,
-            segment,
-            "AUDIO",
-        ));
+        chunks.push(dash_chunk(unique_chunk_id(), index as i64, segment, "AUDIO"));
     }
     for (index, segment) in spec.video_segments.iter().enumerate() {
-        chunks.push(dash_chunk(
-            unique_chunk_id(),
-            index as i64,
-            segment,
-            "VIDEO",
-        ));
+        chunks.push(dash_chunk(unique_chunk_id(), index as i64, segment, "VIDEO"));
     }
     if let Some(subtitle) = spec.subtitles.first() {
         for (index, segment) in subtitle.segments.iter().enumerate() {
-            chunks.push(dash_chunk(
-                unique_chunk_id(),
-                index as i64,
-                segment,
-                SUBS_TAG,
-            ));
+            chunks.push(dash_chunk(unique_chunk_id(), index as i64, segment, SUBS_TAG));
         }
     }
     let context = DashTaskContext::new(
@@ -108,10 +89,7 @@ pub fn make_dash_context(spec: &DashTaskSpec, config_dir: &str) -> DashTaskConte
 /// 上游 `DashDownloaderTask.fileExt()`：由音视频 MIME 推导容器，返回带点的扩展名。
 pub fn dash_file_ext(context: &DashTaskContext) -> String {
     let container = MuxContainer::for_streams(
-        &[
-            Some(context.video_mime.as_str()),
-            Some(context.audio_mime.as_str()),
-        ],
+        &[Some(context.video_mime.as_str()), Some(context.audio_mime.as_str())],
         &[],
     );
     format!(".{container}")
@@ -214,12 +192,7 @@ mod tests {
         assert_eq!(context.video_mime, "video/mp4");
         assert_eq!(context.cookie.as_deref(), Some("sid=1"));
         assert_eq!(
-            context
-                .headers
-                .as_ref()
-                .unwrap()
-                .get("X-Test")
-                .map(String::as_str),
+            context.headers.as_ref().unwrap().get("X-Test").map(String::as_str),
             Some("1")
         );
         assert!(context.has_separate_streams.load(Ordering::SeqCst));

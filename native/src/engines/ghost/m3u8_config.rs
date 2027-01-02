@@ -99,10 +99,8 @@ impl M3U8Config {
     pub fn normalized(mut self) -> Self {
         self.output_format = pick_option(&self.output_format, M3U8_OUTPUT_FORMATS, "mp4");
         self.subtitle_format = pick_option(&self.subtitle_format, M3U8_SUBTITLE_FORMATS, "SRT");
-        self.default_audio_selection =
-            pick_option(&self.default_audio_selection, M3U8_AUDIO_SELECTIONS, "all");
-        self.decryption_engine =
-            pick_option(&self.decryption_engine, M3U8_DECRYPTION_ENGINES, "FFmpeg");
+        self.default_audio_selection = pick_option(&self.default_audio_selection, M3U8_AUDIO_SELECTIONS, "all");
+        self.decryption_engine = pick_option(&self.decryption_engine, M3U8_DECRYPTION_ENGINES, "FFmpeg");
         self.thread_count = clamp_value(self.thread_count, 1, 64);
         self.retry_count = clamp_value(self.retry_count, 0, 20);
         self.request_timeout = clamp_value(self.request_timeout, 5, 600);
@@ -245,9 +243,7 @@ impl M3U8Runtime {
 
     pub fn installed_paths(&self) -> Vec<PathBuf> {
         let suffix = if cfg!(windows) { ".exe" } else { "" };
-        vec![self
-            .install_folder
-            .join(format!("{M3U8_BINARY_NAME}{suffix}"))]
+        vec![self.install_folder.join(format!("{M3U8_BINARY_NAME}{suffix}"))]
     }
 
     /// 对应 `M3U8Runtime.install()` 的平台目标与资产后缀选择。
@@ -259,16 +255,10 @@ impl M3U8Runtime {
         } else if cfg!(target_os = "linux") {
             "linux"
         } else {
-            return Err(
-                TaskError::new("当前平台暂不支持一键安装 N_m3u8DL-RE: {platform}")
-                    .with_param("platform", std::env::consts::OS),
-            );
+            return Err(TaskError::new("当前平台暂不支持一键安装 N_m3u8DL-RE: {platform}")
+                .with_param("platform", std::env::consts::OS));
         };
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x64"
-        };
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
         Ok(format!("{platform}-{arch}"))
     }
 
@@ -290,8 +280,7 @@ impl M3U8Runtime {
         {
             return Ok(name.as_str());
         }
-        Err(TaskError::new("未找到适配 {target} 的 N_m3u8DL-RE 安装包")
-            .with_param("target", target))
+        Err(TaskError::new("未找到适配 {target} 的 N_m3u8DL-RE 安装包").with_param("target", target))
     }
 
     /// 对应 `M3U8Runtime.fetchLatestVersion()`。
@@ -300,32 +289,16 @@ impl M3U8Runtime {
     }
 
     /// 对应 `M3U8Runtime.install()`：下载 release 压缩包并解压到安装目录。
-    pub fn install(
-        &self,
-        _version: &str,
-        on_progress: &mut dyn FnMut(f64),
-    ) -> Result<(), TaskError> {
+    pub fn install(&self, _version: &str, on_progress: &mut dyn FnMut(f64)) -> Result<(), TaskError> {
         let release = fetch_latest_release(M3U8_REPO, Some(M3U8_MIRROR_REPO))?;
-        let names: Vec<String> = release
-            .assets
-            .iter()
-            .map(|asset| asset.name.clone())
-            .collect();
+        let names: Vec<String> = release.assets.iter().map(|asset| asset.name.clone()).collect();
         let asset_name = self.select_asset(&names)?.to_string();
         self.install_release(
             &release.version,
             &asset_name,
             on_progress,
             &mut |tag, asset, path, progress| {
-                fetch_release_asset(
-                    M3U8_REPO,
-                    Some(M3U8_MIRROR_REPO),
-                    tag,
-                    asset,
-                    path,
-                    progress,
-                )
-                .map(|_| ())
+                fetch_release_asset(M3U8_REPO, Some(M3U8_MIRROR_REPO), tag, asset, path, progress).map(|_| ())
             },
         )
     }
@@ -338,8 +311,7 @@ impl M3U8Runtime {
         on_progress: &mut dyn FnMut(f64),
         fetch: &mut dyn FnMut(&str, &str, &Path, &mut dyn FnMut(f64)) -> Result<(), TaskError>,
     ) -> Result<(), TaskError> {
-        std::fs::create_dir_all(&self.install_folder)
-            .map_err(|error| TaskError::new(error.to_string()))?;
+        std::fs::create_dir_all(&self.install_folder).map_err(|error| TaskError::new(error.to_string()))?;
         let archive = self.install_folder.join(asset_name);
         fetch(tag, asset_name, &archive, on_progress)?;
         install_archive(&archive, &self.install_folder)
@@ -381,16 +353,9 @@ impl Release {
                 items
                     .iter()
                     .map(|item| ReleaseAsset {
-                        name: item
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
+                        name: item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                         size: item.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
-                        download_count: item
-                            .get("download_count")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
+                        download_count: item.get("download_count").and_then(|v| v.as_u64()).unwrap_or(0),
                         download_url: item
                             .get("browser_download_url")
                             .and_then(|v| v.as_str())
@@ -412,20 +377,9 @@ impl Release {
                 .or_else(|| data.get("created_at").and_then(|v| v.as_str()))
                 .unwrap_or("")
                 .to_string(),
-            body: data
-                .get("body")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            page_url: data
-                .get("html_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            prerelease: data
-                .get("prerelease")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            body: data.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            page_url: data.get("html_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            prerelease: data.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false),
             assets,
         }
     }
@@ -498,25 +452,16 @@ pub(crate) fn fetch_latest_release(repo: &str, mirror: Option<&str>) -> Result<R
             continue;
         };
         match &chosen {
-            Some(current) if parse_version(&release.version) <= parse_version(&current.version) => {
-            }
+            Some(current) if parse_version(&release.version) <= parse_version(&current.version) => {}
             _ => chosen = Some(release),
         }
     }
     chosen.ok_or_else(|| TaskError::new("无法获取 {name} 的最新 release").with_param("name", repo))
 }
 
-fn build_download_url(
-    repo: &str,
-    mirror: Option<&str>,
-    tag: &str,
-    asset: &str,
-    source: &str,
-) -> Option<String> {
+fn build_download_url(repo: &str, mirror: Option<&str>, tag: &str, asset: &str, source: &str) -> Option<String> {
     if source == "github" {
-        return Some(format!(
-            "https://github.com/{repo}/releases/download/{tag}/{asset}"
-        ));
+        return Some(format!("https://github.com/{repo}/releases/download/{tag}/{asset}"));
     }
     mirror.map(|name| format!("https://gitcode.com/{name}/releases/download/{tag}/{asset}"))
 }
@@ -545,13 +490,7 @@ pub(crate) fn fetch_release_asset(
             .timeout(Duration::from_secs(10))
             .build()
             .ok()
-            .and_then(|probe_client| {
-                probe_client
-                    .get(candidate)
-                    .header("Range", "bytes=0-0")
-                    .send()
-                    .ok()
-            });
+            .and_then(|probe_client| probe_client.get(candidate).header("Range", "bytes=0-0").send().ok());
         if let Some(response) = probe {
             if response.status().is_success() {
                 chosen = Some(candidate.clone());
@@ -616,11 +555,7 @@ fn safe_member_path(folder: &Path, name: &str) -> Result<Option<PathBuf>, TaskEr
     Ok(Some(folder.join(clean)))
 }
 
-fn install_stream(
-    source: &mut dyn Read,
-    target: &Path,
-    mode: Option<u32>,
-) -> Result<(), TaskError> {
+fn install_stream(source: &mut dyn Read, target: &Path, mode: Option<u32>) -> Result<(), TaskError> {
     if let Some(parent) = target.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -630,17 +565,13 @@ fn install_stream(
         .unwrap_or_default();
     let download_path = target.with_file_name(format!("{file_name}.download"));
     let result = (|| -> Result<(), TaskError> {
-        let mut file =
-            File::create(&download_path).map_err(|error| TaskError::new(error.to_string()))?;
+        let mut file = File::create(&download_path).map_err(|error| TaskError::new(error.to_string()))?;
         std::io::copy(source, &mut file).map_err(|error| TaskError::new(error.to_string()))?;
         drop(file);
         #[cfg(unix)]
         if let Some(mode) = mode {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                &download_path,
-                std::fs::Permissions::from_mode(mode & 0o777),
-            );
+            let _ = std::fs::set_permissions(&download_path, std::fs::Permissions::from_mode(mode & 0o777));
         }
         #[cfg(not(unix))]
         let _ = mode;
@@ -671,12 +602,9 @@ pub fn install_archive(archive: &Path, folder: &Path) -> Result<(), TaskError> {
             .unwrap_or_default();
         if name.ends_with(".zip") || name.ends_with(".whl") {
             let file = File::open(archive).map_err(|error| TaskError::new(error.to_string()))?;
-            let mut zip =
-                zip::ZipArchive::new(file).map_err(|error| TaskError::new(error.to_string()))?;
+            let mut zip = zip::ZipArchive::new(file).map_err(|error| TaskError::new(error.to_string()))?;
             for index in 0..zip.len() {
-                let mut entry = zip
-                    .by_index(index)
-                    .map_err(|error| TaskError::new(error.to_string()))?;
+                let mut entry = zip.by_index(index).map_err(|error| TaskError::new(error.to_string()))?;
                 if entry.is_dir() {
                     continue;
                 }
@@ -691,9 +619,7 @@ pub fn install_archive(archive: &Path, folder: &Path) -> Result<(), TaskError> {
             let file = File::open(archive).map_err(|error| TaskError::new(error.to_string()))?;
             let decoder = flate2::read::GzDecoder::new(file);
             let mut tar = tar::Archive::new(decoder);
-            let entries = tar
-                .entries()
-                .map_err(|error| TaskError::new(error.to_string()))?;
+            let entries = tar.entries().map_err(|error| TaskError::new(error.to_string()))?;
             for item in entries {
                 let mut entry = item.map_err(|error| TaskError::new(error.to_string()))?;
                 if !entry.header().entry_type().is_file() {
@@ -711,9 +637,7 @@ pub fn install_archive(archive: &Path, folder: &Path) -> Result<(), TaskError> {
                 install_stream(&mut entry, &target, mode)?;
             }
         } else {
-            return Err(
-                TaskError::new("不支持的压缩格式：{name}").with_param("name", archive.display())
-            );
+            return Err(TaskError::new("不支持的压缩格式：{name}").with_param("name", archive.display()));
         }
         Ok(())
     })();
@@ -721,26 +645,7 @@ pub fn install_archive(archive: &Path, folder: &Path) -> Result<(), TaskError> {
     result
 }
 
-fn find_executable(install_folder: &Path, name: &str) -> String {
-    let exe_name = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
-    let candidate = install_folder.join(&exe_name);
-    if candidate.is_file() {
-        return candidate.to_string_lossy().into_owned();
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for folder in std::env::split_paths(&paths) {
-            let candidate = folder.join(&exe_name);
-            if candidate.is_file() {
-                return candidate.to_string_lossy().into_owned();
-            }
-        }
-    }
-    String::new()
-}
+use super::ffmpeg::find_executable;
 
 #[cfg(test)]
 mod tests {
@@ -841,10 +746,7 @@ mod tests {
         assert!(release.prerelease);
         let empty = Release::from_response(&serde_json::json!({"name": "x"}));
         assert_eq!(empty.version, "x");
-        assert_eq!(
-            Release::from_response(&serde_json::json!({})).version,
-            "Unknown"
-        );
+        assert_eq!(Release::from_response(&serde_json::json!({})).version, "Unknown");
     }
 
     #[test]
@@ -870,41 +772,29 @@ mod tests {
         let member = M3U8Runtime::new(dir.path().join("install"))
             .installed_paths()
             .pop()
-            .and_then(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
+            .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
             .unwrap();
         assert!(member.starts_with(M3U8_BINARY_NAME));
         {
             let file = File::create(&source).unwrap();
             let mut writer = ZipWriter::new(file);
-            writer
-                .start_file(&member, SimpleFileOptions::default())
-                .unwrap();
+            writer.start_file(&member, SimpleFileOptions::default()).unwrap();
             writer.write_all(b"nm3u8dlre-binary").unwrap();
             writer.finish().unwrap();
         }
         let runtime = M3U8Runtime::new(dir.path().join("install"));
         let mut progress = Vec::new();
         let payload = source.clone();
-        let mut fetch =
-            |tag: &str, asset: &str, target: &Path, on_progress: &mut dyn FnMut(f64)| {
-                assert_eq!(tag, "v9.9.9");
-                assert_eq!(asset, "release.zip");
-                on_progress(0.25);
-                std::fs::copy(&payload, target)
-                    .map_err(|error| TaskError::new(error.to_string()))?;
-                on_progress(1.0);
-                Ok(())
-            };
+        let mut fetch = |tag: &str, asset: &str, target: &Path, on_progress: &mut dyn FnMut(f64)| {
+            assert_eq!(tag, "v9.9.9");
+            assert_eq!(asset, "release.zip");
+            on_progress(0.25);
+            std::fs::copy(&payload, target).map_err(|error| TaskError::new(error.to_string()))?;
+            on_progress(1.0);
+            Ok(())
+        };
         runtime
-            .install_release(
-                "v9.9.9",
-                "release.zip",
-                &mut |value| progress.push(value),
-                &mut fetch,
-            )
+            .install_release("v9.9.9", "release.zip", &mut |value| progress.push(value), &mut fetch)
             .unwrap();
         assert_eq!(progress, vec![0.25, 1.0]);
         let binary = runtime.installed_paths().pop().unwrap();
@@ -916,10 +806,9 @@ mod tests {
     fn install_release_propagates_fetch_error_and_stops_before_extract() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = M3U8Runtime::new(dir.path().join("install"));
-        let mut fetch =
-            |_tag: &str, _asset: &str, _target: &Path, _on_progress: &mut dyn FnMut(f64)| {
-                Err(TaskError::new("网络不可用"))
-            };
+        let mut fetch = |_tag: &str, _asset: &str, _target: &Path, _on_progress: &mut dyn FnMut(f64)| {
+            Err(TaskError::new("网络不可用"))
+        };
         let error = runtime
             .install_release("v1", "x.zip", &mut |_| {}, &mut fetch)
             .unwrap_err();
@@ -953,10 +842,7 @@ mod tests {
         let installed = folder.join("sub/N_m3u8DL-RE");
         assert_eq!(std::fs::read(&installed).unwrap(), data);
         use std::os::unix::fs::PermissionsExt;
-        assert_ne!(
-            std::fs::metadata(&installed).unwrap().permissions().mode() & 0o111,
-            0
-        );
+        assert_ne!(std::fs::metadata(&installed).unwrap().permissions().mode() & 0o111, 0);
     }
 }
 
@@ -979,9 +865,7 @@ mod config_json_tests {
         let mut expected = config.normalized();
         assert_eq!(parsed, expected);
 
-        let partial =
-            parse_config_json(r#"{"output_format":"avi","thread_count":0,"request_timeout":1}"#)
-                .unwrap();
+        let partial = parse_config_json(r#"{"output_format":"avi","thread_count":0,"request_timeout":1}"#).unwrap();
         assert_eq!(partial.output_format, "mp4");
         assert_eq!(partial.thread_count, 1);
         assert_eq!(partial.request_timeout, 5);
@@ -989,10 +873,7 @@ mod config_json_tests {
         assert!(partial.should_concurrent_download);
 
         expected.thread_count = 64;
-        assert_eq!(
-            parse_config_json(&config_to_json(&expected)).unwrap(),
-            expected
-        );
+        assert_eq!(parse_config_json(&config_to_json(&expected)).unwrap(), expected);
         assert!(parse_config_json("{bad").is_err());
     }
 

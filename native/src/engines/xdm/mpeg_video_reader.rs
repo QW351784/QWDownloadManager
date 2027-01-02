@@ -26,8 +26,7 @@ const NO_TS: i64 = i64::MIN;
 const PAR: [(i32, i32); 5] = [(1, 1), (12, 11), (10, 11), (16, 11), (40, 33)];
 /// MPEG-1 pel aspect ratio（height/width，1..14，11172-2 2.4.3.2）。
 const MPEG1_PEL_ASPECT: [f64; 14] = [
-    1.0, 0.6735, 0.7031, 0.7615, 0.8055, 0.8437, 0.8935, 0.9157, 0.9815, 1.0255, 1.0695, 1.0950,
-    1.1575, 1.2015,
+    1.0, 0.6735, 0.7031, 0.7615, 0.8055, 0.8437, 0.8935, 0.9157, 0.9815, 1.0255, 1.0695, 1.0950, 1.1575, 1.2015,
 ];
 
 /// 上游 `MpegVideoReader`。
@@ -72,11 +71,7 @@ pub struct MpegVideoReader {
 
 impl MpegVideoReader {
     pub fn new(sink: Box<dyn SampleSink>, mpeg4: bool) -> Self {
-        let track = Track::new(if mpeg4 {
-            Codec::Mpeg4Visual
-        } else {
-            Codec::MpegVideo
-        });
+        let track = Track::new(if mpeg4 { Codec::Mpeg4Visual } else { Codec::MpegVideo });
         let dts_inference = DtsInference::new(track.samples.clone());
         Self {
             sink,
@@ -154,11 +149,7 @@ impl MpegVideoReader {
     /// 一个单元，`00 00 01 code ...`，位于 `b[s..e]`。
     fn on_unit(&mut self, b: &[u8], s: usize, e: usize) {
         let code = b[s + 3];
-        let is_picture = if self.mpeg4 {
-            code == 0xB6
-        } else {
-            code == 0x00
-        };
+        let is_picture = if self.mpeg4 { code == 0xB6 } else { code == 0x00 };
         // 图像之后的流头（sequence/GOP、VOS/VO/VOL/GOV）开启下一幅图像的单元。
         let is_header = if self.mpeg4 {
             code == 0xB0 || code == 0xB3 || code == 0xB5 || code <= 0x2F
@@ -256,9 +247,7 @@ impl MpegVideoReader {
             }
             self.last_pts = p;
             self.last_dts = d;
-            let at = self
-                .sink
-                .write_sample_data(&self.picture.buffer, 0, self.picture.size);
+            let at = self.sink.write_sample_data(&self.picture.buffer, 0, self.picture.size);
             self.track.samples.add(
                 at,
                 self.picture.size as i32,
@@ -710,16 +699,10 @@ mod tests {
         assert_eq!(track.object_type_indication, OTI_MPEG2_VIDEO);
         // MPEG-2 4:3 720x480 -> SAR = 4*480 : 3*720 = 1920:2160 = 8:9
         assert_eq!((track.sar_num, track.sar_den), (8, 9));
-        assert_eq!(
-            track.decoder_config_record.as_deref(),
-            Some(headers.as_slice())
-        );
+        assert_eq!(track.decoder_config_record.as_deref(), Some(headers.as_slice()));
         assert_eq!(track.samples.size(), 2);
         // 第一幅采样含流头（上游 picture 缓冲行为），第二幅仅图像单元。
-        assert_eq!(
-            track.samples.sample_size(0) as usize,
-            headers.len() + pic1.len()
-        );
+        assert_eq!(track.samples.sample_size(0) as usize, headers.len() + pic1.len());
         assert_eq!(track.samples.sample_size(1) as usize, pic2.len());
         assert_eq!(track.samples.pts(0), 90_000);
         // 首帧带 PTS 但 PES 未给 DTS：DtsInference 推断 dts = pts。
@@ -751,10 +734,7 @@ mod tests {
         assert_eq!(track.object_type_indication, OTI_MPEG4_VISUAL);
         assert_eq!((track.sar_num, track.sar_den), (1, 1));
         assert_eq!(track.samples.size(), 2);
-        assert_eq!(
-            track.samples.sample_size(0) as usize,
-            headers.len() + vop1.len()
-        );
+        assert_eq!(track.samples.sample_size(0) as usize, headers.len() + vop1.len());
         assert_eq!(track.samples.pts(0), 90_000);
         assert_eq!(track.samples.dts(0), 87_000);
         assert_eq!(track.samples.pts(1), 93_600);

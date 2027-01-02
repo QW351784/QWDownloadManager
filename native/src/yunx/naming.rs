@@ -83,11 +83,7 @@ pub fn sanitize_path(relative_path: &str, fallback_name: &str) -> Option<SafePat
     } else {
         &parts[..parts.len() - 1]
     };
-    let safe_directory = dir_parts
-        .iter()
-        .map(|p| sanitize_name(p))
-        .collect::<Vec<_>>()
-        .join("/");
+    let safe_directory = dir_parts.iter().map(|p| sanitize_name(p)).collect::<Vec<_>>().join("/");
     Some(SafePath {
         file_name: safe_name,
         relative_directory: safe_directory,
@@ -98,17 +94,64 @@ pub fn sanitize_path(relative_path: &str, fallback_name: &str) -> Option<SafePat
 // DownloadFileNames
 // ---------------------------------------------------------------------------
 
-static CONFLICT_SUFFIX_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(.+?)[\s\u{3000}]*[（(](\d{1,3})[)）]$").unwrap());
+static CONFLICT_SUFFIX_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(.+?)[\s\u{3000}]*[（(](\d{1,3})[)）]$").unwrap());
 static TXT_OVER_TEXT_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)^(.+)\.([A-Za-z][A-Za-z0-9]{0,7})\.txt$").unwrap());
 
 const TEXT_EXTENSIONS: &[&str] = &[
-    "md", "markdown", "txt", "text", "json", "jsonl", "log", "ini", "cfg", "conf", "properties",
-    "csv", "tsv", "yml", "yaml", "xml", "html", "htm", "css", "scss", "less", "js", "mjs", "cjs",
-    "ts", "jsx", "tsx", "vue", "kt", "kts", "java", "py", "rb", "php", "go", "rs", "c", "h", "cc",
-    "cpp", "hpp", "cs", "sh", "bash", "zsh", "bat", "ps1", "sql", "toml", "gradle", "pro",
-    "gitignore", "lock",
+    "md",
+    "markdown",
+    "txt",
+    "text",
+    "json",
+    "jsonl",
+    "log",
+    "ini",
+    "cfg",
+    "conf",
+    "properties",
+    "csv",
+    "tsv",
+    "yml",
+    "yaml",
+    "xml",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "less",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "jsx",
+    "tsx",
+    "vue",
+    "kt",
+    "kts",
+    "java",
+    "py",
+    "rb",
+    "php",
+    "go",
+    "rs",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "cs",
+    "sh",
+    "bash",
+    "zsh",
+    "bat",
+    "ps1",
+    "sql",
+    "toml",
+    "gradle",
+    "pro",
+    "gitignore",
+    "lock",
 ];
 
 fn strip_redundant_txt(name: &str) -> String {
@@ -139,11 +182,7 @@ fn restore_conflict_suffix(name: &str) -> String {
     };
     let stem = &base[..dot];
     let ext = &base[dot + 1..];
-    if stem.trim().is_empty()
-        || ext
-            .chars()
-            .any(|c| c.is_whitespace() || c == '(' || c == '（')
-    {
+    if stem.trim().is_empty() || ext.chars().any(|c| c.is_whitespace() || c == '(' || c == '（') {
         return name.to_string();
     }
     format!("{stem} ({index}).{ext}")
@@ -188,10 +227,7 @@ pub fn sniff_image_extension(head: &[u8]) -> Option<&'static str> {
     {
         return Some("png");
     }
-    if head.len() >= 12
-        && &head[0..4] == b"RIFF"
-        && &head[8..12] == b"WEBP"
-    {
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
         return Some("webp");
     }
     if head.len() >= 4 && &head[0..3] == b"GIF" {
@@ -330,14 +366,8 @@ fn format_publish_time(seconds: i64) -> String {
 }
 
 fn extension_of(media: &VideoMedia) -> String {
-    let raw = media
-        .file_name
-        .rsplit_once('.')
-        .map(|(_, e)| e)
-        .unwrap_or("");
-    let ok = !raw.is_empty()
-        && raw.chars().count() <= 5
-        && raw.chars().all(|c| c.is_alphanumeric());
+    let raw = media.file_name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let ok = !raw.is_empty() && raw.chars().count() <= 5 && raw.chars().all(|c| c.is_alphanumeric());
     if ok {
         raw.to_ascii_lowercase()
     } else {
@@ -519,11 +549,15 @@ mod tests {
         let n = &det.medias[0].file_name;
         assert!(n.starts_with("bili_作者A(@123)_"), "n={n}");
         assert!(n.contains("_motion_1.jpg"), "n={n}");
-        assert!(!n.chars().any(|c| matches!(c, ':' | '/' | '?' | '*' | '"' | '\\' | '<' | '>' | '|')));
+        assert!(!n
+            .chars()
+            .any(|c| matches!(c, ':' | '/' | '?' | '*' | '"' | '\\' | '<' | '>' | '|')));
         let n2 = &det.medias[1].file_name;
         assert!(n2.ends_with("_photo_2.png"), "n2={n2}");
         assert_ne!(n, n2);
-        assert!(detailed(&VideoParseResult::new(VideoSite::Weibo, "t")).medias.is_empty());
+        assert!(detailed(&VideoParseResult::new(VideoSite::Weibo, "t"))
+            .medias
+            .is_empty());
 
         // 序号按总张数补零
         r.medias = (0..12)

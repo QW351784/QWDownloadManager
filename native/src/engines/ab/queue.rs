@@ -284,20 +284,12 @@ impl DownloadQueue {
         }
     }
 
-    pub fn set_max_concurrent(
-        &mut self,
-        value: i64,
-        control: &mut dyn QueueControl,
-    ) -> ShakeResult {
+    pub fn set_max_concurrent(&mut self, value: i64, control: &mut dyn QueueControl) -> ShakeResult {
         self.model.max_concurrent = if value <= 0 { i64::MAX } else { value };
         self.actual_shake(control, true)
     }
 
-    pub fn set_stop_queue_on_empty(
-        &mut self,
-        enabled: bool,
-        control: &mut dyn QueueControl,
-    ) -> ShakeResult {
+    pub fn set_stop_queue_on_empty(&mut self, enabled: bool, control: &mut dyn QueueControl) -> ShakeResult {
         self.model.stop_queue_on_empty = enabled;
         self.actual_shake(control, true)
     }
@@ -394,12 +386,7 @@ impl DownloadQueue {
     }
 
     pub fn swap_queue_item(&mut self, item: i64, to_position: usize) {
-        if let Some(current) = self
-            .model
-            .queue_items
-            .iter()
-            .position(|value| *value == item)
-        {
+        if let Some(current) = self.model.queue_items.iter().position(|value| *value == item) {
             if to_position < self.model.queue_items.len() {
                 self.model.queue_items.swap(current, to_position);
             }
@@ -407,10 +394,7 @@ impl DownloadQueue {
     }
 
     pub fn get_order(&self, item: i64) -> Option<usize> {
-        self.model
-            .queue_items
-            .iter()
-            .position(|value| *value == item)
+        self.model.queue_items.iter().position(|value| *value == item)
     }
 
     pub fn get_queue_item_from_order(&self, order: usize) -> Option<i64> {
@@ -418,11 +402,7 @@ impl DownloadQueue {
     }
 
     /// 上游 `actualShake`：返回本次需要启动/停止的任务。
-    pub fn actual_shake(
-        &mut self,
-        control: &mut dyn QueueControl,
-        item_change_happened: bool,
-    ) -> ShakeResult {
+    pub fn actual_shake(&mut self, control: &mut dyn QueueControl, item_change_happened: bool) -> ShakeResult {
         let mut result = ShakeResult::default();
         if !self.is_active {
             return result;
@@ -456,11 +436,11 @@ impl DownloadQueue {
     }
 
     fn get_downloadable_item(&self, control: &mut dyn QueueControl) -> Option<i64> {
-        self.model.queue_items.iter().copied().find(|id| {
-            !self.active.contains(id)
-                && !self.canceled.contains(id)
-                && control.can_activate_job(*id)
-        })
+        self.model
+            .queue_items
+            .iter()
+            .copied()
+            .find(|id| !self.active.contains(id) && !self.canceled.contains(id) && control.can_activate_job(*id))
     }
 
     fn remove_an_active_item(&mut self, control: &mut dyn QueueControl) -> Option<i64> {
@@ -510,11 +490,7 @@ impl ManualDownloadQueue {
         }
     }
 
-    pub fn set_max_concurrent(
-        &mut self,
-        value: i64,
-        control: &mut dyn QueueControl,
-    ) -> ShakeResult {
+    pub fn set_max_concurrent(&mut self, value: i64, control: &mut dyn QueueControl) -> ShakeResult {
         self.max_concurrent = if value <= 0 { i64::MAX } else { value };
         self.actual_shake(control)
     }
@@ -732,8 +708,7 @@ pub fn current_local_time_snapshot() -> LocalTimeSnapshot {
     #[cfg(windows)]
     {
         let local = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        let seconds_of_day =
-            local.wHour as i64 * 3600 + local.wMinute as i64 * 60 + local.wSecond as i64;
+        let seconds_of_day = local.wHour as i64 * 3600 + local.wMinute as i64 * 60 + local.wSecond as i64;
         LocalTimeSnapshot {
             now_ms,
             weekday: (local.wDayOfWeek as usize + 6) % 7,
@@ -878,11 +853,7 @@ impl QueueRuntime {
     }
 
     /// 上游 `actualShake` + 事件投递。
-    fn run_actual_shake(
-        &mut self,
-        item_change_happened: bool,
-        control: &mut dyn QueueControl,
-    ) -> RuntimeTick {
+    fn run_actual_shake(&mut self, item_change_happened: bool, control: &mut dyn QueueControl) -> RuntimeTick {
         let result = self.queue.actual_shake(control, item_change_happened);
         let mut events = Vec::new();
         if result.became_empty {
@@ -890,10 +861,7 @@ impl QueueRuntime {
                 queue_id: self.queue_id(),
             });
         }
-        RuntimeTick {
-            events,
-            shake: result,
-        }
+        RuntimeTick { events, shake: result }
     }
 
     /// 推进定时器与防抖 shake；调用方按需每 100~250ms 调一次。
@@ -1366,8 +1334,6 @@ mod tests {
             LocalTimeSnapshot::from_epoch_ms_with_offset(base + 1600, 0),
             &mut control,
         );
-        assert!(tick
-            .events
-            .contains(&QueueEvent::OnQueueBecomesEmpty { queue_id: 2 }));
+        assert!(tick.events.contains(&QueueEvent::OnQueueBecomesEmpty { queue_id: 2 }));
     }
 }

@@ -33,9 +33,7 @@ pub enum PathFailureReason {
 impl PathFailureReason {
     pub fn label(self) -> &'static str {
         match self {
-            PathFailureReason::PathSegmentTooLong => {
-                "A segment of path is too long to be used [in the current OS]"
-            }
+            PathFailureReason::PathSegmentTooLong => "A segment of path is too long to be used [in the current OS]",
             PathFailureReason::PathTooLong => "Total length of path is too long",
             PathFailureReason::PermissionProblem => "Permission to write to path is not given",
             PathFailureReason::FileAlreadyExists => "File already exists",
@@ -64,11 +62,7 @@ impl BadFilePathException {
         Self::with_reason_and_index(file, reason, -1)
     }
 
-    pub fn with_reason_and_index(
-        file: impl Into<PathBuf>,
-        reason: PathFailureReason,
-        index: i32,
-    ) -> Self {
+    pub fn with_reason_and_index(file: impl Into<PathBuf>, reason: PathFailureReason, index: i32) -> Self {
         Self {
             file: file.into(),
             reason,
@@ -144,10 +138,7 @@ pub fn create_folder_path(file: &Path) -> Result<(), BadFilePathException> {
 }
 
 /// 对应 `createFilePath(File, CheckFlag...)`。
-pub fn create_file_path_with_flags(
-    file: &Path,
-    flags: &[CheckFlag],
-) -> Result<(), BadFilePathException> {
+pub fn create_file_path_with_flags(file: &Path, flags: &[CheckFlag]) -> Result<(), BadFilePathException> {
     let mut is_file = false;
     let mut check_file_write = false;
     let mut check_folder_create = false;
@@ -227,10 +218,7 @@ pub fn create_file_path_with_flags(
                 break;
             }
             let this_folder = &path_list[index_usize];
-            if !this_folder.exists()
-                && fs::create_dir(this_folder).is_err()
-                && !this_folder.is_dir()
-            {
+            if !this_folder.exists() && fs::create_dir(this_folder).is_err() && !this_folder.is_dir() {
                 if cfg!(windows) && looks_like_too_long_windows_path_or_filename(this_folder) {
                     return Err(BadFilePathException::with_reason_and_index(
                         this_folder,
@@ -261,10 +249,10 @@ pub fn create_file_path_with_flags(
                     path_list.len() as i32 - 1,
                 ));
             }
-            let write_test2 = file.parent().unwrap_or_else(|| Path::new("")).join(format!(
-                "jd_accessCheck_{}",
-                UniqueAlltimeID::new().get_id()
-            ));
+            let write_test2 = file
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .join(format!("jd_accessCheck_{}", UniqueAlltimeID::new().get_id()));
             if write_test2.exists() {
                 return Err(BadFilePathException::with_reason_and_index(
                     file,
@@ -305,11 +293,7 @@ fn validate_path(file: &Path) -> Result<(), BadFilePathException> {
                     && components[3] == user_name
                 {
                     if components.len() > 4 {
-                        Some(
-                            Path::new("/run/media")
-                                .join(&user_name)
-                                .join(&components[4]),
-                        )
+                        Some(Path::new("/run/media").join(&user_name).join(&components[4]))
                     } else {
                         None
                     }
@@ -342,10 +326,7 @@ fn validate_path(file: &Path) -> Result<(), BadFilePathException> {
     if cfg!(windows) {
         let absolute = file.to_string_lossy();
         if absolute.length_utf16() > 259 {
-            return Err(BadFilePathException::with_reason(
-                file,
-                PathFailureReason::PathTooLong,
-            ));
+            return Err(BadFilePathException::with_reason(file, PathFailureReason::PathTooLong));
         }
         let components = path_components_for_validation(file);
         let checking: Option<PathBuf> = if let Some(root) = components.first() {
@@ -355,10 +336,7 @@ fn validate_path(file: &Path) -> Result<(), BadFilePathException> {
             if drive_like {
                 Some(PathBuf::from(root))
             } else if root == "\\\\" && components.len() >= 3 {
-                Some(PathBuf::from(format!(
-                    "{}{}\\{}",
-                    root, components[1], components[2]
-                )))
+                Some(PathBuf::from(format!("{}{}\\{}", root, components[1], components[2])))
             } else {
                 None
             }
@@ -407,9 +385,7 @@ fn path_components_for_validation(file: &Path) -> Vec<String> {
     for component in file.components() {
         match component {
             Component::RootDir => ret.push("/".to_string()),
-            Component::Prefix(prefix) => {
-                ret.push(prefix.as_os_str().to_string_lossy().into_owned())
-            }
+            Component::Prefix(prefix) => ret.push(prefix.as_os_str().to_string_lossy().into_owned()),
             Component::CurDir => {}
             Component::ParentDir => ret.push("..".to_string()),
             Component::Normal(part) => ret.push(part.to_string_lossy().into_owned()),
@@ -430,17 +406,10 @@ impl Utf16Len for str {
 
 /// 对应 `fileWriteCheck(File)`：以读写方式创建/打开文件并立即关闭，再删除；删除失败抛 IO 错。
 pub fn file_write_check(file: &Path) -> io::Result<()> {
-    let handle = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(file)?;
+    let handle = OpenOptions::new().read(true).write(true).create(true).open(file)?;
     drop(handle);
     if fs::remove_file(file).is_err() {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            "Failed to delete written file",
-        ));
+        return Err(io::Error::new(io::ErrorKind::Other, "Failed to delete written file"));
     }
     Ok(())
 }
@@ -502,21 +471,15 @@ mod tests {
         let existing_dir = dir.join("folder");
         fs::create_dir(&existing_dir).unwrap();
         let err = create_file_path(&existing_dir).unwrap_err();
-        assert_eq!(
-            err.get_reason(),
-            PathFailureReason::FileAlreadyExistsAsFolder
-        );
+        assert_eq!(err.get_reason(), PathFailureReason::FileAlreadyExistsAsFolder);
         assert_eq!(err.get_index(), -1);
         assert!(format!("{err}").contains("directory with the same name"));
 
         let existing_file = dir.join("exists.bin");
         fs::write(&existing_file, b"x").unwrap();
         create_file_path(&existing_file).unwrap();
-        let err = create_file_path_with_flags(
-            &existing_file,
-            &[CheckFlag::IsFile, CheckFlag::ErrorOnAlreadyExist],
-        )
-        .unwrap_err();
+        let err = create_file_path_with_flags(&existing_file, &[CheckFlag::IsFile, CheckFlag::ErrorOnAlreadyExist])
+            .unwrap_err();
         assert_eq!(err.get_reason(), PathFailureReason::FileAlreadyExists);
         assert_eq!(err.get_file(), existing_file);
 

@@ -46,8 +46,7 @@ pub fn decrypt_with_iv(bytes: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Option<Ve
         return None;
     }
     let mut buffer = bytes.to_vec();
-    if let Ok(plain) = Aes128CbcDec::new(key.into(), iv.into()).decrypt_padded::<Pkcs7>(&mut buffer)
-    {
+    if let Ok(plain) = Aes128CbcDec::new(key.into(), iv.into()).decrypt_padded::<Pkcs7>(&mut buffer) {
         return Some(plain.to_vec());
     }
     let mut buffer = bytes.to_vec();
@@ -79,9 +78,7 @@ pub fn base64_decode_fast(input: &str) -> Option<Vec<u8>> {
     while padded.len() % 4 != 0 {
         padded.push('=');
     }
-    base64::engine::general_purpose::STANDARD
-        .decode(padded.as_bytes())
-        .ok()
+    base64::engine::general_purpose::STANDARD.decode(padded.as_bytes()).ok()
 }
 
 #[cfg(test)]
@@ -96,10 +93,7 @@ mod tests {
         let encrypted = encrypt("hello", &KEY).unwrap();
         assert_eq!(base64_encode(&encrypted), "Hf6DbfcOiTEKlwox+jNR/Q==");
         assert_eq!(decrypt_string(&encrypted, &KEY).as_deref(), Some("hello"));
-        assert_eq!(
-            base64_decode_fast("Hf6DbfcOiTEKlwox+jNR/Q").unwrap(),
-            encrypted
-        );
+        assert_eq!(base64_decode_fast("Hf6DbfcOiTEKlwox+jNR/Q").unwrap(), encrypted);
         // Unicode 明文按 UTF-8 编解码。
         let text = "中文链接 https://example.test/文件.bin";
         let encrypted = encrypt(text, &KEY).unwrap();

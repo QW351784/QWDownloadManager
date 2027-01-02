@@ -51,14 +51,8 @@ pub const HOP_BY_HOP_HEADERS: &[&str] = &[
 pub const AUTH_REQUIRED: &[u8] = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"gd\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 fn pem_section(pem: &str, begin: &str, end: &str) -> Vec<u8> {
-    let start = pem
-        .find(begin)
-        .map(|index| index + begin.len())
-        .unwrap_or(0);
-    let finish = pem[start..]
-        .find(end)
-        .map(|index| start + index)
-        .unwrap_or(pem.len());
+    let start = pem.find(begin).map(|index| index + begin.len()).unwrap_or(0);
+    let finish = pem[start..].find(end).map(|index| start + index).unwrap_or(pem.len());
     let mut encoded = String::new();
     for line in pem[start..finish].lines() {
         let line = line.trim();
@@ -180,8 +174,7 @@ impl ProxyState {
             builder = builder.user_agent(self.source_user_agent.clone());
         }
         if let Some(pem) = extra_root {
-            let cert = reqwest::Certificate::from_pem(pem)
-                .map_err(|error| format!("附加根证书失败：{error}"))?;
+            let cert = reqwest::Certificate::from_pem(pem).map_err(|error| format!("附加根证书失败：{error}"))?;
             builder = builder.add_root_certificate(cert);
         }
         let mut headers = reqwest::header::HeaderMap::new();
@@ -288,8 +281,7 @@ fn parse_method(name: &str) -> Option<Method> {
 }
 
 fn write_502(writer: &mut dyn Write, reason: &str) {
-    let response =
-        format!("HTTP/1.1 502 {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let response = format!("HTTP/1.1 502 {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let _ = writer.write_all(response.as_bytes());
     let _ = writer.flush();
 }
@@ -312,9 +304,7 @@ fn forward_request(
         return false;
     }
     let Some(method) = parse_method(&method_name) else {
-        let _ = stream.write_all(
-            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
+        let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let _ = stream.flush();
         return false;
     };
@@ -397,16 +387,10 @@ fn forward_request(
         if lowered == "content-length" {
             has_content_length = true;
         }
-        lines.push(format!(
-            "{}: {}",
-            name.as_str(),
-            decode_header_value(value.as_bytes())
-        ));
+        lines.push(format!("{}: {}", name.as_str(), decode_header_value(value.as_bytes())));
     }
-    let has_body = method_name != "HEAD"
-        && status_code != 204
-        && status_code != 304
-        && !(100..200).contains(&status_code);
+    let has_body =
+        method_name != "HEAD" && status_code != 204 && status_code != 304 && !(100..200).contains(&status_code);
     let is_chunked = has_body && !has_content_length;
     if is_chunked {
         lines.push("Transfer-Encoding: chunked".to_string());
@@ -451,12 +435,7 @@ fn forward_request(
 
     let connection_tokens: HashSet<String> = header_map
         .get("connection")
-        .map(|value| {
-            value
-                .split(',')
-                .map(|token| token.trim().to_lowercase())
-                .collect()
-        })
+        .map(|value| value.split(',').map(|token| token.trim().to_lowercase()).collect())
         .unwrap_or_default();
     !connection_tokens.contains("close")
 }
@@ -541,13 +520,7 @@ impl ProxyHandle {
         report_speed: SpeedCallback,
         wait_for_speed_limit: WaitCallback,
     ) -> Result<Self, String> {
-        Self::start_internal(
-            headers,
-            read_timeout,
-            report_speed,
-            wait_for_speed_limit,
-            None,
-        )
+        Self::start_internal(headers, read_timeout, report_speed, wait_for_speed_limit, None)
     }
 
     fn start_internal(
@@ -603,13 +576,8 @@ impl ProxyHandle {
             ..base
         });
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
-        let port = listener
-            .local_addr()
-            .map_err(|error| error.to_string())?
-            .port();
+        listener.set_nonblocking(true).map_err(|error| error.to_string())?;
+        let port = listener.local_addr().map_err(|error| error.to_string())?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
         let thread_state = state.clone();
@@ -700,9 +668,7 @@ mod tests {
                             }
                             lines.push(line);
                         }
-                        let has_range = lines
-                            .iter()
-                            .any(|l| l.to_ascii_lowercase().starts_with("range:"));
+                        let has_range = lines.iter().any(|l| l.to_ascii_lowercase().starts_with("range:"));
                         let has_accept = lines
                             .iter()
                             .any(|l| l.to_ascii_lowercase().starts_with("accept-encoding:"));
@@ -737,22 +703,13 @@ mod tests {
         let reported = Arc::new(std::sync::Mutex::new(0usize));
         let reported_clone = reported.clone();
         let handle = ProxyHandle::start(
-            Some(&HashMap::from([(
-                "User-Agent".to_string(),
-                "QW-UA".to_string(),
-            )])),
+            Some(&HashMap::from([("User-Agent".to_string(), "QW-UA".to_string())])),
             Some(5),
             Arc::new(move |n| *reported_clone.lock().unwrap() += n),
             Arc::new(|| {}),
         )
         .unwrap();
-        let port = handle
-            .url
-            .rsplit(':')
-            .next()
-            .unwrap()
-            .parse::<u16>()
-            .unwrap();
+        let port = handle.url.rsplit(':').next().unwrap().parse::<u16>().unwrap();
 
         // 无认证 -> 407
         let mut unauthorized = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -772,10 +729,7 @@ mod tests {
         authorized.write_all(request.as_bytes()).unwrap();
         let text = read_http_response(&mut authorized);
         assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
-        assert!(
-            text.contains("range=true;accept=true;ua=user-agent: QW-UA"),
-            "{text}"
-        );
+        assert!(text.contains("range=true;accept=true;ua=user-agent: QW-UA"), "{text}");
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while *reported.lock().unwrap() == 0 && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
@@ -784,9 +738,7 @@ mod tests {
 
         // 不支持的方法 -> 405
         let mut invalid = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let request = format!(
-            "TRACE {origin}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Authorization: {auth}\r\n\r\n"
-        );
+        let request = format!("TRACE {origin}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Authorization: {auth}\r\n\r\n");
         invalid.write_all(request.as_bytes()).unwrap();
         let text = read_http_response(&mut invalid);
         assert!(text.starts_with("HTTP/1.1 405 Method Not Allowed"));
@@ -920,16 +872,10 @@ VV0hBwin5FrOpzHnycQzbwvDv6rIFJd9rRNVMsTzGZmo/P1KZkFavUB6
             .and_then(|response| response.text());
         stop.store(true, Ordering::SeqCst);
         let _ = origin.join();
-        let head = head_rx
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap_or_default();
-        let body =
-            result.unwrap_or_else(|error| panic!("HTTPS CONNECT failed: {error}; head={head}"));
+        let head = head_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+        let body = result.unwrap_or_else(|error| panic!("HTTPS CONNECT failed: {error}; head={head}"));
         assert!(head.starts_with("GET /secure HTTP/1.1"), "{head}");
-        assert!(
-            head.to_ascii_lowercase().contains("host: 127.0.0.1"),
-            "{head}"
-        );
+        assert!(head.to_ascii_lowercase().contains("host: 127.0.0.1"), "{head}");
         assert_eq!(body, "https-ok");
     }
 
@@ -986,17 +932,10 @@ VV0hBwin5FrOpzHnycQzbwvDv6rIFJd9rRNVMsTzGZmo/P1KZkFavUB6
         });
         let handle = ProxyHandle::start(None, Some(5), Arc::new(|_| {}), Arc::new(|| {})).unwrap();
         let auth = String::from_utf8(handle.auth.clone()).unwrap();
-        let proxy_port = handle
-            .url
-            .rsplit(':')
-            .next()
-            .unwrap()
-            .parse::<u16>()
-            .unwrap();
+        let proxy_port = handle.url.rsplit(':').next().unwrap().parse::<u16>().unwrap();
         let run = || -> Result<(), String> {
             // 客户端未带 Accept-Encoding：代理自动要求 gzip 并解压后回写。
-            let mut plain =
-                TcpStream::connect(("127.0.0.1", proxy_port)).map_err(|e| e.to_string())?;
+            let mut plain = TcpStream::connect(("127.0.0.1", proxy_port)).map_err(|e| e.to_string())?;
             let _ = plain.set_read_timeout(Some(Duration::from_secs(3)));
             plain
                 .write_all(
@@ -1015,8 +954,7 @@ VV0hBwin5FrOpzHnycQzbwvDv6rIFJd9rRNVMsTzGZmo/P1KZkFavUB6
             }
 
             // 客户端自带 Accept-Encoding：按身份编码原样透传压缩体。
-            let mut raw =
-                TcpStream::connect(("127.0.0.1", proxy_port)).map_err(|e| e.to_string())?;
+            let mut raw = TcpStream::connect(("127.0.0.1", proxy_port)).map_err(|e| e.to_string())?;
             let _ = raw.set_read_timeout(Some(Duration::from_secs(3)));
             raw.write_all(
                 format!(
@@ -1039,10 +977,7 @@ VV0hBwin5FrOpzHnycQzbwvDv6rIFJd9rRNVMsTzGZmo/P1KZkFavUB6
                 .position(|w| w == b"\r\n\r\n")
                 .ok_or_else(|| "无响应头".to_string())?;
             let header = String::from_utf8_lossy(&bytes[..header_end]).to_string();
-            if !header
-                .to_ascii_lowercase()
-                .contains("content-encoding: gzip")
-            {
+            if !header.to_ascii_lowercase().contains("content-encoding: gzip") {
                 return Err(format!("透传响应缺少 Content-Encoding：{header}"));
             }
             let body = &bytes[header_end + 4..];

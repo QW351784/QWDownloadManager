@@ -108,11 +108,7 @@ pub struct FfmpegInstallPlatform {
 
 impl FfmpegInstallPlatform {
     pub fn new(os: FfmpegInstallOs, arch: FfmpegInstallArch, is_64_bit: bool) -> Self {
-        Self {
-            os,
-            arch,
-            is_64_bit,
-        }
+        Self { os, arch, is_64_bit }
     }
 }
 
@@ -161,13 +157,10 @@ impl FfmpegExtensionPackage {
             Self::MacSnowLeopard => platform.os.is_minimum(FfmpegInstallOs::MacSnowLeopard),
             Self::MacLeopard => {
                 platform.os.is_mac()
-                    && (!platform.os.is_minimum(FfmpegInstallOs::MacSnowLeopard)
-                        || !platform.is_64_bit)
+                    && (!platform.os.is_minimum(FfmpegInstallOs::MacSnowLeopard) || !platform.is_64_bit)
             }
             Self::Linux => platform.os.is_linux() && platform.arch == FfmpegInstallArch::X86,
-            Self::Windows => {
-                platform.os.is_windows() && platform.os.is_minimum(FfmpegInstallOs::WindowsVista)
-            }
+            Self::Windows => platform.os.is_windows() && platform.os.is_minimum(FfmpegInstallOs::WindowsVista),
             Self::WindowsXp => platform.os == FfmpegInstallOs::WindowsXp,
             Self::Generic => platform.os.is_linux() || platform.os.is_bsd(),
         }
@@ -175,9 +168,7 @@ impl FfmpegExtensionPackage {
 
     /// 对应 `getExtension()`：按声明顺序返回首个支持的扩展包。
     pub fn get_extension(platform: FfmpegInstallPlatform) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|extension| extension.is_supported(platform))
+        Self::ALL.into_iter().find(|extension| extension.is_supported(platform))
     }
 
     /// 对应 `getBundledBinaryPath(BINARY)`；`is_file` 仅用于 Windows x64 探测
@@ -276,23 +267,16 @@ impl BundledFfmpegBinaries {
 }
 
 /// 对应 `run()`：先取扩展包，再分别拼 ffmpeg/ffprobe 路径；文件不存在置 None。
-pub fn resolve_bundled_binaries<F>(
-    platform: FfmpegInstallPlatform,
-    mut is_file: F,
-) -> BundledFfmpegBinaries
+pub fn resolve_bundled_binaries<F>(platform: FfmpegInstallPlatform, mut is_file: F) -> BundledFfmpegBinaries
 where
     F: FnMut(&str) -> bool,
 {
     let extension = FfmpegExtensionPackage::get_extension(platform);
     let ffmpeg = extension
-        .and_then(|ext| {
-            ext.bundled_binary_path(platform, FfmpegInstallBinary::Ffmpeg, &mut is_file)
-        })
+        .and_then(|ext| ext.bundled_binary_path(platform, FfmpegInstallBinary::Ffmpeg, &mut is_file))
         .filter(|path| is_file(path));
     let ffprobe = extension
-        .and_then(|ext| {
-            ext.bundled_binary_path(platform, FfmpegInstallBinary::Ffprobe, &mut is_file)
-        })
+        .and_then(|ext| ext.bundled_binary_path(platform, FfmpegInstallBinary::Ffprobe, &mut is_file))
         .filter(|path| is_file(path));
     BundledFfmpegBinaries {
         extension,
@@ -324,11 +308,7 @@ pub fn evaluate_ffmpeg_check(
         FfmpegInstallBinary::Ffprobe => SkipReason::FfprobeMissing,
     };
     if available_before {
-        return if compatible_before {
-            Ok(())
-        } else {
-            Err(missing)
-        };
+        return if compatible_before { Ok(()) } else { Err(missing) };
     }
     if !handler_present {
         // 上游记录 warning：Please set FFmpeg/FFProbe: BinaryPath in advanced options。
@@ -378,14 +358,7 @@ mod tests {
         );
         // 不可用且没有 UpdateHandler。
         assert_eq!(
-            evaluate_ffmpeg_check(
-                FfmpegInstallBinary::Ffprobe,
-                false,
-                false,
-                false,
-                true,
-                true
-            ),
+            evaluate_ffmpeg_check(FfmpegInstallBinary::Ffprobe, false, false, false, true, true),
             Err(SkipReason::FfprobeMissing)
         );
         // 安装后仍不可用但扩展包在 pending installs 中 -> 需要重启更新。
@@ -395,34 +368,19 @@ mod tests {
         );
         // 安装后仍不可用且无 pending install -> 缺失。
         assert_eq!(
-            evaluate_ffmpeg_check(
-                FfmpegInstallBinary::Ffprobe,
-                false,
-                false,
-                true,
-                false,
-                false
-            ),
+            evaluate_ffmpeg_check(FfmpegInstallBinary::Ffprobe, false, false, true, false, false),
             Err(SkipReason::FfprobeMissing)
         );
         // 安装后可用即通过，上游此分支不复查兼容性。
         assert_eq!(
-            evaluate_ffmpeg_check(
-                FfmpegInstallBinary::Ffprobe,
-                false,
-                false,
-                true,
-                true,
-                false
-            ),
+            evaluate_ffmpeg_check(FfmpegInstallBinary::Ffprobe, false, false, true, true, false),
             Ok(())
         );
     }
 
     #[test]
     fn extension_selection_order_and_ids_match_upstream() {
-        let mac_arm =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::MacBigSur, FfmpegInstallArch::Arm, true);
+        let mac_arm = FfmpegInstallPlatform::new(FfmpegInstallOs::MacBigSur, FfmpegInstallArch::Arm, true);
         // MAC_BIG_SUR_AS 上游固定 false，落到 Yosemite 包。
         assert_eq!(
             FfmpegExtensionPackage::get_extension(mac_arm),
@@ -430,136 +388,89 @@ mod tests {
         );
         assert_eq!(get_ffmpeg_extension_name(mac_arm), Some("ffmpeg_10.10+"));
         assert_eq!(
-            FfmpegExtensionPackage::MacLeopard.bundled_binary_path(
-                mac_arm,
-                FfmpegInstallBinary::Ffmpeg,
-                no_files
-            ),
+            FfmpegExtensionPackage::MacLeopard.bundled_binary_path(mac_arm, FfmpegInstallBinary::Ffmpeg, no_files),
             Some("tools/mac/ffmpeg_10.5.x-/ffmpeg".to_string())
         );
 
-        let mac_snow_leopard_32 = FfmpegInstallPlatform::new(
-            FfmpegInstallOs::MacSnowLeopard,
-            FfmpegInstallArch::X86,
-            false,
-        );
+        let mac_snow_leopard_32 =
+            FfmpegInstallPlatform::new(FfmpegInstallOs::MacSnowLeopard, FfmpegInstallArch::X86, false);
         assert_eq!(
             FfmpegExtensionPackage::get_extension(mac_snow_leopard_32),
             Some(FfmpegExtensionPackage::MacSnowLeopard)
         );
-        let mac_leopard =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::MacLeopard, FfmpegInstallArch::X86, false);
+        let mac_leopard = FfmpegInstallPlatform::new(FfmpegInstallOs::MacLeopard, FfmpegInstallArch::X86, false);
         assert_eq!(
             FfmpegExtensionPackage::get_extension(mac_leopard),
             Some(FfmpegExtensionPackage::MacLeopard)
         );
 
-        let linux_x86 =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::Linux, FfmpegInstallArch::X86, false);
+        let linux_x86 = FfmpegInstallPlatform::new(FfmpegInstallOs::Linux, FfmpegInstallArch::X86, false);
         assert_eq!(
             FfmpegExtensionPackage::get_extension(linux_x86),
             Some(FfmpegExtensionPackage::Linux)
         );
         assert_eq!(
-            FfmpegExtensionPackage::Linux.bundled_binary_path(
-                linux_x86,
-                FfmpegInstallBinary::Ffprobe,
-                no_files
-            ),
+            FfmpegExtensionPackage::Linux.bundled_binary_path(linux_x86, FfmpegInstallBinary::Ffprobe, no_files),
             Some("tools/linux/ffmpeg/i386/ffprobe".to_string())
         );
 
         // Linux ARM 不在 LINUX 分支（仅 X86），落到 GENERIC。
-        let linux_arm64 =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::Linux, FfmpegInstallArch::Arm, true);
+        let linux_arm64 = FfmpegInstallPlatform::new(FfmpegInstallOs::Linux, FfmpegInstallArch::Arm, true);
         assert_eq!(
             FfmpegExtensionPackage::get_extension(linux_arm64),
             Some(FfmpegExtensionPackage::Generic)
         );
         assert_eq!(
-            FfmpegExtensionPackage::Generic.bundled_binary_path(
-                linux_arm64,
-                FfmpegInstallBinary::Ffmpeg,
-                no_files
-            ),
+            FfmpegExtensionPackage::Generic.bundled_binary_path(linux_arm64, FfmpegInstallBinary::Ffmpeg, no_files),
             Some("tools/linux/ffmpeg/arm64/ffmpeg".to_string())
         );
         assert_eq!(get_ffmpeg_extension_name(linux_arm64), None);
 
-        let bsd_riscv32 =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::Bsd, FfmpegInstallArch::Riscv, false);
+        let bsd_riscv32 = FfmpegInstallPlatform::new(FfmpegInstallOs::Bsd, FfmpegInstallArch::Riscv, false);
         assert_eq!(
-            FfmpegExtensionPackage::Generic.bundled_binary_path(
-                bsd_riscv32,
-                FfmpegInstallBinary::Ffprobe,
-                no_files
-            ),
+            FfmpegExtensionPackage::Generic.bundled_binary_path(bsd_riscv32, FfmpegInstallBinary::Ffprobe, no_files),
             Some("tools/bsd/ffmpeg/riscv32/ffprobe".to_string())
         );
 
-        let windows_arm =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::WindowsVista, FfmpegInstallArch::Arm, true);
+        let windows_arm = FfmpegInstallPlatform::new(FfmpegInstallOs::WindowsVista, FfmpegInstallArch::Arm, true);
         assert_eq!(
             FfmpegExtensionPackage::get_extension(windows_arm),
             Some(FfmpegExtensionPackage::Windows)
         );
         assert_eq!(
-            FfmpegExtensionPackage::Windows.bundled_binary_path(
-                windows_arm,
-                FfmpegInstallBinary::Ffmpeg,
-                no_files
-            ),
+            FfmpegExtensionPackage::Windows.bundled_binary_path(windows_arm, FfmpegInstallBinary::Ffmpeg, no_files),
             None
         );
 
-        let windows_xp =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::WindowsXp, FfmpegInstallArch::X86, false);
+        let windows_xp = FfmpegInstallPlatform::new(FfmpegInstallOs::WindowsXp, FfmpegInstallArch::X86, false);
         assert_eq!(
             FfmpegExtensionPackage::get_extension(windows_xp),
             Some(FfmpegExtensionPackage::WindowsXp)
         );
         assert_eq!(get_ffmpeg_extension_name(windows_xp), None);
 
-        let other =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::Other, FfmpegInstallArch::X86, true);
+        let other = FfmpegInstallPlatform::new(FfmpegInstallOs::Other, FfmpegInstallArch::X86, true);
         assert_eq!(FfmpegExtensionPackage::get_extension(other), None);
     }
 
     #[test]
     fn windows_and_resolve_bundled_binaries_match_run_filtering() {
-        let win64 =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::WindowsVista, FfmpegInstallArch::X86, true);
+        let win64 = FfmpegInstallPlatform::new(FfmpegInstallOs::WindowsVista, FfmpegInstallArch::X86, true);
         // x64 文件存在则选 x64。
         let x64_exists = |path: &str| path.contains("/x64/");
         assert_eq!(
-            FfmpegExtensionPackage::Windows.bundled_binary_path(
-                win64,
-                FfmpegInstallBinary::Ffmpeg,
-                x64_exists
-            ),
+            FfmpegExtensionPackage::Windows.bundled_binary_path(win64, FfmpegInstallBinary::Ffmpeg, x64_exists),
             Some("tools/Windows/ffmpeg/x64/ffmpeg.exe".to_string())
         );
         // x64 不存在回退 i386。
         assert_eq!(
-            FfmpegExtensionPackage::Windows.bundled_binary_path(
-                win64,
-                FfmpegInstallBinary::Ffmpeg,
-                no_files
-            ),
+            FfmpegExtensionPackage::Windows.bundled_binary_path(win64, FfmpegInstallBinary::Ffmpeg, no_files),
             Some("tools/Windows/ffmpeg/i386/ffmpeg.exe".to_string())
         );
 
-        let win32 = FfmpegInstallPlatform::new(
-            FfmpegInstallOs::WindowsVista,
-            FfmpegInstallArch::X86,
-            false,
-        );
+        let win32 = FfmpegInstallPlatform::new(FfmpegInstallOs::WindowsVista, FfmpegInstallArch::X86, false);
         assert_eq!(
-            FfmpegExtensionPackage::Windows.bundled_binary_path(
-                win32,
-                FfmpegInstallBinary::Ffprobe,
-                |_| true
-            ),
+            FfmpegExtensionPackage::Windows.bundled_binary_path(win32, FfmpegInstallBinary::Ffprobe, |_| true),
             Some("tools/Windows/ffmpeg/i386/ffprobe.exe".to_string())
         );
 
@@ -567,29 +478,18 @@ mod tests {
         let only_ffmpeg = |path: &str| path.ends_with("/x64/ffmpeg.exe");
         let resolved = resolve_bundled_binaries(win64, only_ffmpeg);
         assert_eq!(resolved.extension, Some(FfmpegExtensionPackage::Windows));
-        assert_eq!(
-            resolved.ffmpeg.as_deref(),
-            Some("tools/Windows/ffmpeg/x64/ffmpeg.exe")
-        );
+        assert_eq!(resolved.ffmpeg.as_deref(), Some("tools/Windows/ffmpeg/x64/ffmpeg.exe"));
         assert_eq!(resolved.ffprobe, None);
         assert!(!resolved.is_successful());
 
-        let linux_x64 =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::Linux, FfmpegInstallArch::X86, true);
+        let linux_x64 = FfmpegInstallPlatform::new(FfmpegInstallOs::Linux, FfmpegInstallArch::X86, true);
         let resolved = resolve_bundled_binaries(linux_x64, |_| true);
         assert_eq!(resolved.extension, Some(FfmpegExtensionPackage::Linux));
-        assert_eq!(
-            resolved.ffmpeg.as_deref(),
-            Some("tools/linux/ffmpeg/x64/ffmpeg")
-        );
-        assert_eq!(
-            resolved.ffprobe.as_deref(),
-            Some("tools/linux/ffmpeg/x64/ffprobe")
-        );
+        assert_eq!(resolved.ffmpeg.as_deref(), Some("tools/linux/ffmpeg/x64/ffmpeg"));
+        assert_eq!(resolved.ffprobe.as_deref(), Some("tools/linux/ffmpeg/x64/ffprobe"));
         assert!(resolved.is_successful());
 
-        let unsupported =
-            FfmpegInstallPlatform::new(FfmpegInstallOs::Other, FfmpegInstallArch::X86, true);
+        let unsupported = FfmpegInstallPlatform::new(FfmpegInstallOs::Other, FfmpegInstallArch::X86, true);
         let resolved = resolve_bundled_binaries(unsupported, |_| true);
         assert_eq!(resolved.extension, None);
         assert!(!resolved.is_successful());

@@ -58,8 +58,7 @@ impl RequestHeaders {
         let mut headers = match cached {
             Some(cached) => cached,
             None => {
-                let computed =
-                    http::static_headers_for_uri(&self.base, url, &self.primary, &self.options);
+                let computed = http::static_headers_for_uri(&self.base, url, &self.primary, &self.options);
                 let mut cache = self.cache.lock();
                 if cache.len() < 64 {
                     cache.insert(key, computed.clone());
@@ -67,9 +66,7 @@ impl RequestHeaders {
                 computed
             }
         };
-        http::apply_netrc_auth_with(&mut headers, url, &self.options, |path| {
-            self.load_netrc_cached(path)
-        });
+        http::apply_netrc_auth_with(&mut headers, url, &self.options, |path| self.load_netrc_cached(path));
         headers
     }
 }
@@ -95,10 +92,7 @@ fn select_variant<'a>(variants: &'a [Variant], options: &Map<String, Value>) -> 
         }
     }
 
-    variants
-        .iter()
-        .max_by_key(|v| v.bandwidth)
-        .unwrap_or(&variants[0])
+    variants.iter().max_by_key(|v| v.bandwidth).unwrap_or(&variants[0])
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -203,19 +197,13 @@ impl Drop for M3u8StagingLeaseGuard {
 }
 
 impl M3u8StagingLeases {
-    pub(crate) fn try_acquire_single(
-        self: &Arc<Self>,
-        key: StagingLeaseKey,
-    ) -> Option<M3u8StagingLeaseGuard> {
+    pub(crate) fn try_acquire_single(self: &Arc<Self>, key: StagingLeaseKey) -> Option<M3u8StagingLeaseGuard> {
         let mut active = self.active.lock();
         if active.iter().any(|entry| entry.key.conflicts_with(&key)) {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        active.push(ActiveStagingLease {
-            id,
-            key: key.clone(),
-        });
+        active.push(ActiveStagingLease { id, key: key.clone() });
         Some(M3u8StagingLeaseGuard {
             leases: Arc::clone(self),
             entries: vec![(id, key)],
@@ -263,10 +251,7 @@ fn infer_filename_from_uri(uri: &str) -> String {
     let path = path.split('#').next().unwrap_or(path);
     let name = path.rsplit('/').next().unwrap_or("download");
 
-    if let Some(stem) = name
-        .strip_suffix(".m3u8")
-        .or_else(|| name.strip_suffix(".m3u"))
-    {
+    if let Some(stem) = name.strip_suffix(".m3u8").or_else(|| name.strip_suffix(".m3u")) {
         format!("{stem}.ts")
     } else if name.is_empty() {
         "download.ts".to_string()
@@ -292,18 +277,13 @@ fn playlist_hash(playlist_url: &str, segments: &[parser::Segment], media_sequenc
 const MAX_DIR_NAME_BYTES: usize = 255;
 
 fn gid_component(gid: &str) -> String {
-    gid.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>()
+    gid.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>()
 }
 
 fn temp_dir_file_component(filename: &str, gid: &str) -> String {
     let safe = crate::engines::risuko::filename::safe_filename(filename, "download");
     let fixed = ".m3u8_".len() + 1 + gid_component(gid).len() + 1 + 16;
-    crate::engines::risuko::filename::truncate_filename(
-        &safe,
-        MAX_DIR_NAME_BYTES.saturating_sub(fixed),
-    )
+    crate::engines::risuko::filename::truncate_filename(&safe, MAX_DIR_NAME_BYTES.saturating_sub(fixed))
 }
 
 fn temp_dir_name_for(
@@ -335,8 +315,7 @@ fn legacy_temp_dir_name_for(
 }
 
 fn is_real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
+    std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
 }
 
 fn path_is_absent(path: &Path) -> bool {
@@ -381,10 +360,7 @@ fn has_migration_marker(dir: &Path, expected: &str) -> bool {
 
 fn create_new_marker(marker: &Path, expected: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(marker)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(marker)?;
     if let Err(e) = file.write_all(expected.as_bytes()) {
         drop(file);
         let _ = std::fs::remove_file(marker);
@@ -439,18 +415,10 @@ fn is_valid_migration_dir_name(name: &str) -> bool {
     if comps.next().is_some() || seg.to_str() != Some(name) {
         return false;
     }
-    name.starts_with(".m3u8_")
-        && name
-            .rsplit_once('_')
-            .is_some_and(|(_, hash)| is_hash16(hash))
+    name.starts_with(".m3u8_") && name.rsplit_once('_').is_some_and(|(_, hash)| is_hash16(hash))
 }
 
-pub(crate) fn has_migration_marker_for(
-    dir: &str,
-    name: &str,
-    old_gid: &str,
-    new_gid: &str,
-) -> bool {
+pub(crate) fn has_migration_marker_for(dir: &str, name: &str, old_gid: &str, new_gid: &str) -> bool {
     if !is_valid_migration_dir_name(name) {
         return false;
     }
@@ -535,8 +503,7 @@ pub(crate) fn dir_case_insensitivity(dir: &Path) -> Option<bool> {
         if let Ok(file) = std::fs::File::open(dir) {
             let mut flags: libc::c_int = 0;
             // SAFETY: file descriptor is open and flags points to writable c_int storage
-            let ioctl_rc =
-                unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) };
+            let ioctl_rc = unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) };
             if ioctl_rc == 0 && (flags & FS_CASEFOLD_FL) != 0 {
                 return Some(true);
             }
@@ -547,8 +514,9 @@ pub(crate) fn dir_case_insensitivity(dir: &Path) -> Option<bool> {
                 #[allow(clippy::unnecessary_cast)]
                 let fs_type = (st.f_type as u64) & 0xFFFF_FFFF;
                 match fs_type {
-                    0x0000_4D44 | 0x2011_BAB0 | 0xFF53_4D42 | 0xFE53_4D42 | 0x0000_517B
-                    | 0x5346_544E | 0x7366_746E => return Some(true),
+                    0x0000_4D44 | 0x2011_BAB0 | 0xFF53_4D42 | 0xFE53_4D42 | 0x0000_517B | 0x5346_544E | 0x7366_746E => {
+                        return Some(true)
+                    }
                     0x0000_EF53 | 0xF2F5_2010 | 0x0102_1994 if ioctl_rc == 0 => {
                         return Some(false);
                     }
@@ -645,21 +613,13 @@ impl TempDirMigrationOutcome {
     }
 }
 
-pub fn migrate_temp_dirs(
-    old_gid: &str,
-    new_gid: &str,
-    dir: &str,
-    uri: &str,
-    out: &str,
-) -> TempDirMigrationOutcome {
+pub fn migrate_temp_dirs(old_gid: &str, new_gid: &str, dir: &str, uri: &str, out: &str) -> TempDirMigrationOutcome {
     let mut outcome = TempDirMigrationOutcome::default();
     let filename = resolved_filename(uri, out);
     let old_prefix = temp_dir_prefix_for_filename(old_gid, &filename);
     let new_prefix = temp_dir_prefix_for_filename(new_gid, &filename);
     let case_insensitive = dir_case_insensitivity(Path::new(dir)) == Some(true);
-    if old_prefix == new_prefix
-        || (case_insensitive && old_prefix.to_lowercase() == new_prefix.to_lowercase())
-    {
+    if old_prefix == new_prefix || (case_insensitive && old_prefix.to_lowercase() == new_prefix.to_lowercase()) {
         return outcome;
     }
     let entries = match std::fs::read_dir(dir) {
@@ -692,10 +652,7 @@ pub fn migrate_temp_dirs(
                 Ok(t) if t.is_dir() => old_entries.push((entry.path(), hash.to_string())),
                 Ok(_) => {}
                 Err(e) => {
-                    eprintln!(
-                        "[m3u8] Failed to inspect temp dir {}: {e}",
-                        entry.path().display()
-                    );
+                    eprintln!("[m3u8] Failed to inspect temp dir {}: {e}", entry.path().display());
                     outcome.failed += 1;
                 }
             }
@@ -705,9 +662,7 @@ pub fn migrate_temp_dirs(
             if !is_hash16(hash) {
                 continue;
             }
-            if entry.file_type().is_ok_and(|t| t.is_dir())
-                && has_migration_marker(&entry.path(), &expected_marker)
-            {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) && has_migration_marker(&entry.path(), &expected_marker) {
                 outcome.migrated_dirs.push(name.to_string());
             }
         }
@@ -728,10 +683,7 @@ pub fn migrate_temp_dirs(
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                eprintln!(
-                    "[m3u8] Failed to check migration target {}: {e}",
-                    target.display()
-                );
+                eprintln!("[m3u8] Failed to check migration target {}: {e}", target.display());
                 outcome.failed += 1;
                 continue;
             }
@@ -739,10 +691,7 @@ pub fn migrate_temp_dirs(
         let marker_created = match write_migration_marker(&old_path, &expected_marker) {
             Ok(created) => created,
             Err(e) => {
-                eprintln!(
-                    "[m3u8] Failed to write migration marker in {}: {e}",
-                    old_path.display()
-                );
+                eprintln!("[m3u8] Failed to write migration marker in {}: {e}", old_path.display());
                 outcome.failed += 1;
                 continue;
             }
@@ -796,13 +745,7 @@ pub(crate) fn remove_temp_dirs_for(
         (
             temp_dir_prefix_for_filename(gid, &filename),
             dirs.iter()
-                .map(|d| {
-                    if case_insensitive {
-                        d.to_lowercase()
-                    } else {
-                        d.clone()
-                    }
-                })
+                .map(|d| if case_insensitive { d.to_lowercase() } else { d.clone() })
                 .collect::<std::collections::HashSet<String>>(),
         )
     });
@@ -823,9 +766,9 @@ pub(crate) fn remove_temp_dirs_for(
             };
             key_matches && strip_prefix_case(name, prefix, case_insensitive).is_some_and(is_hash16)
         });
-        let by_legacy = legacy_prefix.as_deref().is_some_and(|prefix| {
-            strip_prefix_case(name, prefix, case_insensitive).is_some_and(is_hash16)
-        });
+        let by_legacy = legacy_prefix
+            .as_deref()
+            .is_some_and(|prefix| strip_prefix_case(name, prefix, case_insensitive).is_some_and(is_hash16));
         if !(by_prefix || by_exact || by_legacy) {
             continue;
         }
@@ -848,8 +791,7 @@ pub(crate) struct M3u8StagingResume {
     pub blocked_dirs: Vec<String>,
     pub can_adopt_source: bool,
     pub leases: Option<Arc<M3u8StagingLeases>>,
-    pub resolved_dir:
-        Option<Arc<crate::engines::risuko::mirror::Mutex<Option<ResolvedM3u8TempDir>>>>,
+    pub resolved_dir: Option<Arc<crate::engines::risuko::mirror::Mutex<Option<ResolvedM3u8TempDir>>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -891,8 +833,7 @@ pub(crate) fn resolve_m3u8_temp_dir(
     resume: Option<&M3u8StagingResume>,
 ) -> Result<(PathBuf, ResolvedM3u8TempDir, Option<M3u8StagingLeaseGuard>), String> {
     let new_name = temp_dir_name_for(gid, filename, media_playlist_url, segments, media_sequence);
-    let legacy_name =
-        legacy_temp_dir_name_for(filename, media_playlist_url, segments, media_sequence);
+    let legacy_name = legacy_temp_dir_name_for(filename, media_playlist_url, segments, media_sequence);
     let source_gid = resume.and_then(|r| r.source_gid.as_deref());
     let source_name = source_gid
         .map(|old| temp_dir_name_for(old, filename, media_playlist_url, segments, media_sequence))
@@ -1039,9 +980,11 @@ pub(crate) fn resolve_m3u8_temp_dir(
     }
 
     let guard = match leases {
-        Some(leases) => Some(leases.try_acquire_single(new_key).ok_or_else(|| {
-            format!("M3U8 staging directory {new_name} is already in use by another worker")
-        })?),
+        Some(leases) => Some(
+            leases
+                .try_acquire_single(new_key)
+                .ok_or_else(|| format!("M3U8 staging directory {new_name} is already in use by another worker"))?,
+        ),
         None => None,
     };
     if path_is_absent(&new_path) {
@@ -1137,10 +1080,7 @@ pub(crate) fn run_m3u8_download_with_resume(
 
     let split = options
         .get("split")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
         .unwrap_or(5)
         .max(1) as usize;
 
@@ -1163,10 +1103,7 @@ pub(crate) fn run_m3u8_download_with_resume(
         media_sequence,
         staging_resume.as_ref(),
     )?;
-    if let Some(slot) = staging_resume
-        .as_ref()
-        .and_then(|r| r.resolved_dir.as_ref())
-    {
+    if let Some(slot) = staging_resume.as_ref().and_then(|r| r.resolved_dir.as_ref()) {
         *slot.lock() = Some(resolved);
     }
 
@@ -1278,22 +1215,13 @@ mod temp_dir_tests {
 
     #[test]
     fn test_infer_filename_from_uri() {
-        assert_eq!(
-            infer_filename_from_uri("https://example.com/video.m3u8"),
-            "video.ts"
-        );
+        assert_eq!(infer_filename_from_uri("https://example.com/video.m3u8"), "video.ts");
         assert_eq!(
             infer_filename_from_uri("https://example.com/live/stream.m3u8?token=abc"),
             "stream.ts"
         );
-        assert_eq!(
-            infer_filename_from_uri("https://example.com/path/"),
-            "download.ts"
-        );
-        assert_eq!(
-            infer_filename_from_uri("https://example.com/video.m3u"),
-            "video.ts"
-        );
+        assert_eq!(infer_filename_from_uri("https://example.com/path/"), "download.ts");
+        assert_eq!(infer_filename_from_uri("https://example.com/video.m3u"), "video.ts");
     }
 
     fn seg(url: &str) -> parser::Segment {
@@ -1340,12 +1268,7 @@ mod temp_dir_tests {
         for d in [&mine, &legacy, &sibling, &other, &bad] {
             std::fs::create_dir_all(d).unwrap();
         }
-        remove_temp_dirs(
-            "gidone",
-            dir.to_str().unwrap(),
-            "https://e.com/p.m3u8",
-            "video.ts",
-        );
+        remove_temp_dirs("gidone", dir.to_str().unwrap(), "https://e.com/p.m3u8", "video.ts");
         assert!(!mine.exists());
         assert!(!legacy.exists());
         assert!(sibling.exists());
@@ -1361,12 +1284,8 @@ mod temp_dir_tests {
     #[test]
     fn temp_dir_names_fit_in_a_single_path_component() {
         let one = [seg("https://e.com/1.ts")];
-        for name in [
-            format!("{}.ts", "a".repeat(240)),
-            format!("{}.ts", "字".repeat(100)),
-        ] {
-            let dir_name =
-                temp_dir_name_for("0123456789abcdef", &name, "https://e.com/p.m3u8", &one, 0);
+        for name in [format!("{}.ts", "a".repeat(240)), format!("{}.ts", "字".repeat(100))] {
+            let dir_name = temp_dir_name_for("0123456789abcdef", &name, "https://e.com/p.m3u8", &one, 0);
             assert!(dir_name.len() <= MAX_DIR_NAME_BYTES, "{}", dir_name.len());
         }
     }
@@ -1378,9 +1297,7 @@ mod temp_dir_tests {
         let gid = "0123456789abcdef";
         let url = "https://e.com/p.m3u8";
         let long_name = format!("{}.ts", "a".repeat(240));
-        let temp = root
-            .path()
-            .join(temp_dir_name_for(gid, &long_name, url, &one, 0));
+        let temp = root.path().join(temp_dir_name_for(gid, &long_name, url, &one, 0));
         std::fs::create_dir_all(&temp).unwrap();
         remove_temp_dirs(gid, root.path().to_str().unwrap(), url, &long_name);
         assert!(!temp.exists());
@@ -1445,16 +1362,10 @@ mod temp_dir_tests {
         let root = TempDir::new();
         let url = "https://e.com/p.m3u8";
         let one = [seg("https://e.com/1.ts")];
-        let old_dir = root
+        let old_dir = root.path().join(temp_dir_name_for("old", "video.ts", url, &one, 0));
+        let new_dir = root
             .path()
-            .join(temp_dir_name_for("old", "video.ts", url, &one, 0));
-        let new_dir = root.path().join(temp_dir_name_for(
-            "0123456789abcdef",
-            "video.ts",
-            url,
-            &one,
-            0,
-        ));
+            .join(temp_dir_name_for("0123456789abcdef", "video.ts", url, &one, 0));
         std::fs::create_dir_all(&old_dir).unwrap();
         let victim = root.path().join("victim.txt");
         std::fs::write(&victim, b"untouched").unwrap();
@@ -1481,12 +1392,10 @@ mod temp_dir_tests {
         assert!(old_dir.exists());
         assert!(!new_dir.exists());
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
-        assert!(
-            std::fs::symlink_metadata(old_dir.join(MIGRATED_FROM_MARKER))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(std::fs::symlink_metadata(old_dir.join(MIGRATED_FROM_MARKER))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]
@@ -1494,25 +1403,13 @@ mod temp_dir_tests {
         let root = TempDir::new();
         let url = "https://e.com/p.m3u8";
         let missing = root.path().join("does-not-exist");
-        let missing_outcome = migrate_temp_dirs(
-            "old",
-            "0123456789abcdef",
-            missing.to_str().unwrap(),
-            url,
-            "video.ts",
-        );
+        let missing_outcome = migrate_temp_dirs("old", "0123456789abcdef", missing.to_str().unwrap(), url, "video.ts");
         assert_eq!(missing_outcome, TempDirMigrationOutcome::default());
         assert!(missing_outcome.is_complete());
 
         let not_a_dir = root.path().join("file-not-dir");
         std::fs::write(&not_a_dir, b"x").unwrap();
-        let read_err = migrate_temp_dirs(
-            "old",
-            "0123456789abcdef",
-            not_a_dir.to_str().unwrap(),
-            url,
-            "video.ts",
-        );
+        let read_err = migrate_temp_dirs("old", "0123456789abcdef", not_a_dir.to_str().unwrap(), url, "video.ts");
         assert_eq!(
             read_err,
             TempDirMigrationOutcome {
@@ -1529,9 +1426,7 @@ mod temp_dir_tests {
 
 // ---- 合并/转封装/输出预留/速度跟踪（阻塞版移植） ----
 
-pub(crate) fn check_cancelled(
-    cancel_token: &crate::engines::risuko::mirror::CancelToken,
-) -> Result<(), String> {
+pub(crate) fn check_cancelled(cancel_token: &crate::engines::risuko::mirror::CancelToken) -> Result<(), String> {
     if cancel_token.is_cancelled() {
         return Err("cancelled".to_string());
     }
@@ -1575,9 +1470,7 @@ fn client_headers(options: &Map<String, Value>) -> reqwest::header::HeaderMap {
     headers
 }
 
-pub(crate) fn build_client(
-    options: &Map<String, Value>,
-) -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn build_client(options: &Map<String, Value>) -> Result<reqwest::blocking::Client, String> {
     // 认证头/Cookie 已由 RequestHeaders 按请求源逐一条目注入，这里只保留通用客户端设置。
     let _ = client_headers(options);
     http::build_client(options, false, false, None)
@@ -1605,11 +1498,7 @@ fn final_path_candidate(dir: &Path, filename: &str, n: u32) -> PathBuf {
 pub(crate) fn reserve_unique_output_path(dir: &Path, filename: &str) -> Result<PathBuf, String> {
     for n in 0u32.. {
         let path = final_path_candidate(dir, filename, n);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Failed to reserve output file: {e}")),
@@ -1618,10 +1507,7 @@ pub(crate) fn reserve_unique_output_path(dir: &Path, filename: &str) -> Result<P
     Err("Failed to reserve output filename".to_string())
 }
 
-pub(crate) fn concatenate_segments(
-    segment_paths: &[PathBuf],
-    output_path: &Path,
-) -> Result<(), String> {
+pub(crate) fn concatenate_segments(segment_paths: &[PathBuf], output_path: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     use std::io::Read;
     use std::io::Write;
@@ -1633,12 +1519,11 @@ pub(crate) fn concatenate_segments(
     #[cfg(not(target_os = "linux"))]
     let mut buf = vec![0u8; 2 * 1024 * 1024];
     for path in segment_paths {
-        let mut seg_file = std::fs::File::open(path)
-            .map_err(|e| format!("Failed to open segment {}: {e}", path.display()))?;
+        let mut seg_file =
+            std::fs::File::open(path).map_err(|e| format!("Failed to open segment {}: {e}", path.display()))?;
         #[cfg(target_os = "linux")]
         {
-            std::io::copy(&mut seg_file, &mut output)
-                .map_err(|e| format!("Failed to write to output: {e}"))?;
+            std::io::copy(&mut seg_file, &mut output).map_err(|e| format!("Failed to write to output: {e}"))?;
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1655,9 +1540,7 @@ pub(crate) fn concatenate_segments(
             }
         }
     }
-    output
-        .flush()
-        .map_err(|e| format!("Failed to flush output: {e}"))
+    output.flush().map_err(|e| format!("Failed to flush output: {e}"))
 }
 
 pub(crate) fn concatenate_segments_unique(
@@ -1677,8 +1560,8 @@ pub(crate) fn remux_to_mp4(
     ts_path: &Path,
     cancel_token: &crate::engines::risuko::mirror::CancelToken,
 ) -> Result<PathBuf, String> {
-    let ffmpeg = crate::engines::risuko::media::find_ffmpeg()
-        .ok_or_else(|| "ffmpeg is not available in PATH".to_string())?;
+    let ffmpeg =
+        crate::engines::risuko::media::find_ffmpeg().ok_or_else(|| "ffmpeg is not available in PATH".to_string())?;
     let parent = ts_path
         .parent()
         .ok_or_else(|| "M3U8 output path has no parent directory".to_string())?;
@@ -1751,18 +1634,9 @@ mod output_tests {
     #[test]
     fn final_path_candidate_deduplicates_stem_and_extension() {
         let dir = Path::new("/tmp/out");
-        assert_eq!(
-            final_path_candidate(dir, "video.ts", 0),
-            dir.join("video.ts")
-        );
-        assert_eq!(
-            final_path_candidate(dir, "video.ts", 1),
-            dir.join("video.1.ts")
-        );
-        assert_eq!(
-            final_path_candidate(dir, "video.ts", 12),
-            dir.join("video.12.ts")
-        );
+        assert_eq!(final_path_candidate(dir, "video.ts", 0), dir.join("video.ts"));
+        assert_eq!(final_path_candidate(dir, "video.ts", 1), dir.join("video.1.ts"));
+        assert_eq!(final_path_candidate(dir, "video.ts", 12), dir.join("video.12.ts"));
         assert_eq!(final_path_candidate(dir, "video", 2), dir.join("video.2"));
     }
 

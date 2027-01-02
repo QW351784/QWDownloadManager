@@ -31,11 +31,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// 调度器所需的 `Aria2RpcClient` 最小面。
 pub trait PollingRpc: Send + Sync {
     fn multicall(&self, calls: Vec<JsonRpcCall>) -> BoxFuture<'_, Result<Vec<Value>, String>>;
-    fn tell_status(
-        &self,
-        gid: String,
-        fields: Vec<String>,
-    ) -> BoxFuture<'_, Result<Aria2RawStatus, String>>;
+    fn tell_status(&self, gid: String, fields: Vec<String>) -> BoxFuture<'_, Result<Aria2RawStatus, String>>;
     fn get_global_stat(&self) -> BoxFuture<'_, Result<Aria2RawGlobalStat, String>>;
     fn get_files(&self, gid: String) -> BoxFuture<'_, Result<Vec<Aria2RawFile>, String>>;
     fn on_task_metadata_changed(&self, handler: Arc<dyn Fn(Option<String>) + Send + Sync>);
@@ -47,9 +43,8 @@ pub enum PollingTaskUpdateSource {
     Notification,
 }
 
-pub type TasksUpdateFn = Arc<
-    dyn Fn(Vec<Aria2TaskStatus>, PollingTaskUpdateSource) -> BoxFuture<'static, ()> + Send + Sync,
->;
+pub type TasksUpdateFn =
+    Arc<dyn Fn(Vec<Aria2TaskStatus>, PollingTaskUpdateSource) -> BoxFuture<'static, ()> + Send + Sync>;
 pub type StatsFn = Arc<dyn Fn(GlobalStats) + Send + Sync>;
 pub type ActiveChangedFn = Arc<dyn Fn(bool) + Send + Sync>;
 
@@ -362,14 +357,11 @@ impl PollingScheduler {
             return Ok(());
         }
         let raw_stats: Aria2RawGlobalStat =
-            serde_json::from_value(results.first().cloned().unwrap_or(Value::Null))
-                .map_err(|e| e.to_string())?;
+            serde_json::from_value(results.first().cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
         let raw_active: Vec<Aria2RawStatus> =
-            serde_json::from_value(results.get(1).cloned().unwrap_or_else(|| json!([])))
-                .map_err(|e| e.to_string())?;
+            serde_json::from_value(results.get(1).cloned().unwrap_or_else(|| json!([]))).map_err(|e| e.to_string())?;
         let raw_waiting: Vec<Aria2RawStatus> =
-            serde_json::from_value(results.get(2).cloned().unwrap_or_else(|| json!([])))
-                .map_err(|e| e.to_string())?;
+            serde_json::from_value(results.get(2).cloned().unwrap_or_else(|| json!([]))).map_err(|e| e.to_string())?;
 
         // 通知只是提示：订阅前已有活动任务时，每次权威 stats 都校准节奏。
         if let Some(active) = raw_stats
@@ -379,11 +371,7 @@ impl PollingScheduler {
             .ok()
             .filter(|v| v.is_finite())
         {
-            self.switch_mode(if active > 0.0 {
-                Mode::Active
-            } else {
-                Mode::Idle
-            });
+            self.switch_mode(if active > 0.0 { Mode::Active } else { Mode::Idle });
         }
 
         (self.on_stats)(translate_global_stat(&raw_stats));
@@ -460,10 +448,7 @@ mod tests {
             assert_eq!(calls[0].method, "aria2.getGlobalStat");
             assert_eq!(calls[1].method, "aria2.tellActive");
             assert_eq!(calls[2].method, "aria2.tellWaiting");
-            assert_eq!(
-                calls[2].params,
-                vec![json!(0), json!(1000), json!(TASK_STATUS_FIELDS)]
-            );
+            assert_eq!(calls[2].params, vec![json!(0), json!(1000), json!(TASK_STATUS_FIELDS)]);
             self.stats_calls.fetch_add(1, Ordering::SeqCst);
             let stats = Aria2RawGlobalStat {
                 num_active: self.num_active.lock().unwrap().clone(),
@@ -479,11 +464,7 @@ mod tests {
             })
         }
 
-        fn tell_status(
-            &self,
-            gid: String,
-            _fields: Vec<String>,
-        ) -> BoxFuture<'_, Result<Aria2RawStatus, String>> {
+        fn tell_status(&self, gid: String, _fields: Vec<String>) -> BoxFuture<'_, Result<Aria2RawStatus, String>> {
             let active = self.active.lock().unwrap().clone();
             Box::pin(async move {
                 active
@@ -546,11 +527,7 @@ mod tests {
             rpc,
             Arc::new(move |s| r.stats.lock().unwrap().push(s)),
             Arc::new(move |tasks, source| {
-                updates_recorder
-                    .updates
-                    .lock()
-                    .unwrap()
-                    .push((tasks, source));
+                updates_recorder.updates.lock().unwrap().push((tasks, source));
                 Box::pin(async {})
             }),
             Arc::new(move |active| active_recorder.active.lock().unwrap().push(active)),
@@ -597,14 +574,13 @@ mod tests {
         // start 会立即 poll；等待其完成
         tokio::time::sleep(Duration::from_millis(80)).await;
         let before = rec.updates.lock().unwrap().len();
-        scheduler
-            .handle_notification("aria2.onDownloadStart", "g1")
-            .await;
+        scheduler.handle_notification("aria2.onDownloadStart", "g1").await;
         tokio::time::sleep(Duration::from_millis(80)).await;
         let updates = rec.updates.lock().unwrap();
-        assert!(updates.iter().skip(before).any(|(tasks, source)| {
-            *source == PollingTaskUpdateSource::Notification && tasks.len() == 1
-        }));
+        assert!(updates
+            .iter()
+            .skip(before)
+            .any(|(tasks, source)| { *source == PollingTaskUpdateSource::Notification && tasks.len() == 1 }));
         scheduler.stop_and_drain().await;
     }
 
@@ -617,9 +593,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         scheduler.stop_and_drain().await;
         let before = rec.updates.lock().unwrap().len();
-        scheduler
-            .handle_notification("aria2.onDownloadStart", "g1")
-            .await;
+        scheduler.handle_notification("aria2.onDownloadStart", "g1").await;
         assert_eq!(rec.updates.lock().unwrap().len(), before);
         assert_eq!(scheduler.get_mode(), "idle");
     }

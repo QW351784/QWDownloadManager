@@ -17,13 +17,7 @@ pub enum FfmpegMetaDataKey {
 }
 
 impl FfmpegMetaDataKey {
-    pub const ALL: [Self; 5] = [
-        Self::Title,
-        Self::Artist,
-        Self::Album,
-        Self::Comment,
-        Self::Date,
-    ];
+    pub const ALL: [Self; 5] = [Self::Title, Self::Artist, Self::Album, Self::Comment, Self::Date];
 
     /// 对应 `KEY.getKey()`。
     pub fn get_key(self) -> &'static str {
@@ -73,11 +67,7 @@ impl FfmpegMetaDataEntry {
     pub fn put(&mut self, key: impl Into<String>, value: Option<&str>) -> Option<String> {
         let key = key.into();
         let value = value.map(str::to_string);
-        if let Some((_, old)) = self
-            .fields
-            .iter_mut()
-            .find(|(entry_key, _)| *entry_key == key)
-        {
+        if let Some((_, old)) = self.fields.iter_mut().find(|(entry_key, _)| *entry_key == key) {
             return std::mem::replace(old, value);
         }
         self.fields.push((key, value));
@@ -179,9 +169,7 @@ impl FfmpegMetaData {
     pub fn set_value(&mut self, key: FfmpegMetaDataKey, value: Option<&str>) -> Option<String> {
         match value {
             None => self.remove_key(key),
-            Some(value) => {
-                std::mem::replace(&mut self.values[key.index()], Some(value.to_string()))
-            }
+            Some(value) => std::mem::replace(&mut self.values[key.index()], Some(value.to_string())),
         }
     }
 
@@ -281,10 +269,7 @@ mod tests {
         assert_eq!(metadata.get_title(), None);
         assert_eq!(metadata.set_title(Some("Title")), None);
         assert_eq!(metadata.set_artist(Some("Artist")), None);
-        assert_eq!(
-            metadata.set_value(FfmpegMetaDataKey::Album, Some("Album")),
-            None
-        );
+        assert_eq!(metadata.set_value(FfmpegMetaDataKey::Album, Some("Album")), None);
         assert_eq!(metadata.set_comment(Some("Comment")), None);
         assert_eq!(metadata.set_year(Some(2026)), None);
         assert!(!metadata.is_empty());
@@ -296,10 +281,7 @@ mod tests {
             metadata.get_ffmpeg_metadata(),
             ";FFMETADATA1\ntitle=Title\nartist=Artist\nalbum=Album\ncomment=Comment\ndate=2026\n"
         );
-        assert_eq!(
-            metadata.to_upstream_string(),
-            metadata.get_ffmpeg_metadata()
-        );
+        assert_eq!(metadata.to_upstream_string(), metadata.get_ffmpeg_metadata());
 
         // 覆盖保留原位置并返回旧值；null 删除键并返回旧值。
         assert_eq!(metadata.set_title(Some("New")), Some("Title".to_string()));
@@ -338,8 +320,8 @@ comment=plain\\\\path\n"
         assert_eq!(
             title_line.chars().collect::<Vec<_>>(),
             vec![
-                't', 'i', 't', 'l', 'e', '=', 'A', '\\', '=', 'B', '\\', ';', 'C', '\\', '#', 'D',
-                '\\', '\r', 'E', '\\', '\\', 'F', '\\', '\\', '\\', '=', 'G'
+                't', 'i', 't', 'l', 'e', '=', 'A', '\\', '=', 'B', '\\', ';', 'C', '\\', '#', 'D', '\\', '\r', 'E',
+                '\\', '\\', 'F', '\\', '\\', '\\', '=', 'G'
             ]
         );
     }

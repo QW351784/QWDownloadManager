@@ -95,76 +95,67 @@ pub use batch_models::{
 pub use batch_retriever::{BatchFileListener, BatchFileRetriever};
 pub use batch_state::{load_batch_state, save_batch_state, TRACKS_TAIL};
 pub use batch_task::{
-    delete_batch_files, delete_batch_part_files, delete_batch_tracks, BatchDownloaderTask,
-    BatchTaskConfig, MuxerFactory,
+    delete_batch_files, delete_batch_part_files, delete_batch_tracks, BatchDownloaderTask, BatchTaskConfig,
+    MuxerFactory,
 };
 pub use box_buf::{BoxBuf, TableOut};
 pub use client::ReqwestXdmClient;
 pub use codec_boxes::{CodecBoxes, EsdsRates};
 pub use container_writer::ContainerWriter;
 pub use dash::{
-    parse_mpd_manifest, parse_xs_duration, DashSegment, MpdEntry, Representation, SegmentBudget,
-    SubtitleTrack, XlinkResolver,
+    parse_mpd_manifest, parse_xs_duration, DashSegment, MpdEntry, Representation, SegmentBudget, SubtitleTrack,
+    XlinkResolver,
 };
 pub use dash_task::{
-    dash_file_ext, dash_is_independent_segment, init_dash_download, make_dash_context,
-    post_process_dash_chunks, DashInitInfo, DashTaskSpec,
+    dash_file_ext, dash_is_independent_segment, init_dash_download, make_dash_context, post_process_dash_chunks,
+    DashInitInfo, DashTaskSpec,
 };
 pub use dts_reader::DtsReader;
 pub use es_common::{ByteArrayBuilder, ElementaryStreamReader, FrameClock, SampleSink, Vui};
 pub use file_names::{
-    decode_file_name, get_extension, get_file_ext_from_url, get_file_name, get_file_name_auto,
-    get_file_name_keep, get_file_name_without_extension, get_name_from_content_disposition,
-    plain_download_ext, sanitize_file_name,
+    decode_file_name, get_extension, get_file_ext_from_url, get_file_name, get_file_name_auto, get_file_name_keep,
+    get_file_name_without_extension, get_name_from_content_disposition, plain_download_ext, sanitize_file_name,
 };
 pub use h264_reader::H264Reader;
 pub use h265_reader::H265Reader;
 pub use hls::{
-    parse_attributes, parse_master_playlist, parse_media_segments, resolve_uri, HlsKeyStore,
-    HlsMasterPlaylist, HlsMediaSegment, HlsPlaylist, HlsPlaylistStore, HlsSubtitleTrack,
+    parse_attributes, parse_master_playlist, parse_media_segments, resolve_uri, HlsKeyStore, HlsMasterPlaylist,
+    HlsMediaSegment, HlsPlaylist, HlsPlaylistStore, HlsSubtitleTrack,
 };
 pub use hls_task::{
-    chunk_temp_file_name, decrypt_hls_chunk, file_ext_from_url, init_hls_download,
-    make_hls_context, post_process_chunks, section_numbers, str_to_iv_bytes, unique_chunk_id,
-    HlsInitError, HlsInitInfo, HlsInitOutcome, HlsPostProcessError, HlsTaskSpec,
+    chunk_temp_file_name, decrypt_hls_chunk, file_ext_from_url, init_hls_download, make_hls_context,
+    post_process_chunks, section_numbers, str_to_iv_bytes, unique_chunk_id, HlsInitError, HlsInitInfo, HlsInitOutcome,
+    HlsPostProcessError, HlsTaskSpec,
 };
 pub use latm_reader::LatmReader;
 pub use manifest::{
-    download_manifest_bytes, fetch_with_retry, FetchFailureFlags, FetchRetryOutcome,
-    ManifestFetchResult, MAX_MANIFEST_BYTES,
+    download_manifest_bytes, fetch_with_retry, FetchFailureFlags, FetchRetryOutcome, ManifestFetchResult,
+    MAX_MANIFEST_BYTES,
 };
 pub use mime_types::fix_extension;
 pub use models::{
-    AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap,
-    HttpTaskContext, Refusal, RequestData,
+    AuthInfo, Chunk, ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap, HttpTaskContext, Refusal,
+    RequestData,
 };
-pub use mp4_init_probe::{
-    parse as parse_mp4_init, parse_sidx_box, segment_ranges, Mp4InitInfo, Sidx, SidxRef,
-};
+pub use mp4_init_probe::{parse as parse_mp4_init, parse_sidx_box, segment_ranges, Mp4InitInfo, Sidx, SidxRef};
 pub use mp4_keyframe_locator::{Fragment, Keyframe, Plan, VideoTrack, Walk};
 pub use mp4_preview_reader::{Frame, Mp4PreviewReader, Preview, UnavailableException};
 pub use mpeg_audio_reader::{parse_mpeg_audio_header, MpegAudioFrame, MpegAudioReader};
 pub use mpeg_video_reader::MpegVideoReader;
 pub use mux_container::MuxContainer;
-pub use remux_check::{
-    Check as RemuxCheckKind, Finding as RemuxFinding, RemuxCheck, RemuxCheckException,
-};
+pub use remux_check::{Check as RemuxCheckKind, Finding as RemuxFinding, RemuxCheck, RemuxCheckException};
 pub use response::{HttpResponseMeta, HttpResponseReader};
-pub use retriever::{
-    ChunkController, HttpChunkRetriever, RetrieverConfig, XdmClientError, XdmHttpClient,
-};
+pub use retriever::{ChunkController, HttpChunkRetriever, RetrieverConfig, XdmClientError, XdmHttpClient};
 pub use retry::{
-    classify, is_link_expired_status, retry_after_ms, DownloadClock, DownloadError, PartRetry,
-    RetryDecision, RetryTimings, Trouble,
+    classify, is_link_expired_status, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision,
+    RetryTimings, Trouble,
 };
 pub use sample_entries::{AudioInfo, SampleEntries};
-pub use streaming::{
-    DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG,
-};
+pub use streaming::{DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG};
 pub use subtitle::{subtitle_file_name, to_srt, Cue, TimestampMap};
 pub use subtitles::{
-    decode_subtitle, detect_subtitle_format, srt_bytes, srt_file_name, subtitle_cues,
-    subtitle_to_srt, summarize_subtitle, SubtitleFormat, SubtitleSummary,
+    decode_subtitle, detect_subtitle_format, srt_bytes, srt_file_name, subtitle_cues, subtitle_to_srt,
+    summarize_subtitle, SubtitleFormat, SubtitleSummary,
 };
 pub use ttml::{parse_ttml, ttml_language, ttml_time, TtmlRates};
 
@@ -189,23 +180,20 @@ pub use playlist_folder::{PlaylistFolder, PlaylistSegment, ENTRY as PLAYLIST_ENT
 pub use sample_codec::{Codec, DisplayMatrix};
 pub use sample_track::{upper_median, Sample, SampleSpill, SampleTable, Track};
 pub use segment_probe::{
-    extension_of as segment_extension_of, foreign as segment_foreign,
-    from_name as segment_from_name, locate as locate_segment, Container as SegmentContainer,
-    Foreign as ForeignContainer, Located as SegmentLocation,
+    extension_of as segment_extension_of, foreign as segment_foreign, from_name as segment_from_name,
+    locate as locate_segment, Container as SegmentContainer, Foreign as ForeignContainer, Located as SegmentLocation,
 };
 pub use stream_select::{
-    detect_stream_type, inspect_stream, select_dash, select_dash_with, select_hls, DashPreference,
-    DashSelection, DashTrackInfo, HlsSelection, HlsVariantInfo, StreamInspection, StreamKind,
+    detect_stream_type, inspect_stream, select_dash, select_dash_with, select_hls, DashPreference, DashSelection,
+    DashTrackInfo, HlsSelection, HlsVariantInfo, StreamInspection, StreamKind,
 };
 pub use streaming_task::StreamingDownloaderTask;
 pub use timeline::{
-    align_sections, assign_sample_durations, backward_jump, leading_window,
-    prepare as prepare_timeline, presentation_end, presentation_start, typical_step,
+    align_sections, assign_sample_durations, backward_jump, leading_window, prepare as prepare_timeline,
+    presentation_end, presentation_start, typical_step,
 };
 pub use transmux_io::{find_start_code, unescape_rbsp, ParsableBitArray, ParsableByteArray};
 pub use transmuxing_muxer::TransmuxingMuxer;
 pub use ts_demuxer::TsDemuxer;
 pub use ts_merge::{TsMerge, TsMergeInput};
-pub use ts_types::{
-    StreamMapping, StreamReader, StreamType, TimestampUnwrapper, UnsupportedCodecException,
-};
+pub use ts_types::{StreamMapping, StreamReader, StreamType, TimestampUnwrapper, UnsupportedCodecException};

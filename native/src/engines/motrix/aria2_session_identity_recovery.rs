@@ -84,11 +84,7 @@ pub struct SessionIdentityRecovery {
     pub quarantined_gids: Vec<String>,
 }
 
-pub fn parse_startup_entries(
-    conn: &Connection,
-    schema_version: i64,
-    task_count: usize,
-) -> usize {
+pub fn parse_startup_entries(conn: &Connection, schema_version: i64, task_count: usize) -> usize {
     const MAX_ENTRIES: usize = 100_000;
     if schema_version < 3 || task_count >= MAX_ENTRIES {
         return task_count;
@@ -216,8 +212,7 @@ impl<'a> BDecoder<'a> {
                 if self.pos >= self.input.len() || self.input[self.pos] != b':' {
                     return Err(());
                 }
-                let len_text =
-                    std::str::from_utf8(&self.input[start..self.pos]).map_err(|_| ())?;
+                let len_text = std::str::from_utf8(&self.input[start..self.pos]).map_err(|_| ())?;
                 if len_text.len() > 1 && len_text.starts_with('0') {
                     return Err(());
                 }
@@ -702,9 +697,7 @@ pub fn recover_aria2_session_identity(
         let parent = rows.iter().find(|candidate| candidate.gid == entry.gid);
         let history: Vec<(i64, String, Option<String>)> = {
             let mut stmt = db
-                .prepare(
-                    "SELECT id, status, followed_by FROM download_history WHERE gid = ? ORDER BY id DESC",
-                )
+                .prepare("SELECT id, status, followed_by FROM download_history WHERE gid = ? ORDER BY id DESC")
                 .map_err(|e| e.to_string())?;
             let mapped = stmt
                 .query_map([&entry.gid], |row| {
@@ -732,9 +725,7 @@ pub fn recover_aria2_session_identity(
             let parent_entry = parse_entry(&parent.serialized);
             let matches = match &parent_entry {
                 Some(parent_entry) => {
-                    parent_entry.source == entry.source
-                        && parent_entry.gid == parent.gid
-                        && verified_ancestor
+                    parent_entry.source == entry.source && parent_entry.gid == parent.gid && verified_ancestor
                 }
                 None => false,
             };
@@ -754,8 +745,8 @@ pub fn recover_aria2_session_identity(
             }
         }
 
-        let info_hash = parse_magnet_info_hash(&entry.source)
-            .map_err(|_| failure(&row.gid, "invalid magnet identity"))?;
+        let info_hash =
+            parse_magnet_info_hash(&entry.source).map_err(|_| failure(&row.gid, "invalid magnet identity"))?;
         let task = EngineSessionTask {
             engine_task_id: row.gid.clone(),
             metadata_task_id: entry.gid.clone(),
@@ -763,9 +754,7 @@ pub fn recover_aria2_session_identity(
             save_dir: entry.directory.clone(),
             info_hash: info_hash.clone(),
         };
-        let context = recovery_store
-            .as_deref()
-            .and_then(|store| store.get_context(&task));
+        let context = recovery_store.as_deref().and_then(|store| store.get_context(&task));
         let mut directory_missing = false;
         if !context.as_ref().map(|c| c.retired).unwrap_or(false) {
             match fs::metadata(&entry.directory) {
@@ -855,9 +844,7 @@ pub fn recover_aria2_session_identity(
             .iter()
             .filter(|line| {
                 let trimmed = line.trim_start_matches([' ', '\t']);
-                !(trimmed.starts_with("gid=")
-                    || trimmed.starts_with("pause=")
-                    || trimmed.starts_with("torrent-file="))
+                !(trimmed.starts_with("gid=") || trimmed.starts_with("pause=") || trimmed.starts_with("torrent-file="))
             })
             .collect();
         let mut serialized = format!("{metadata_text}\n gid={}\n", row.gid);
@@ -891,9 +878,7 @@ pub fn recover_aria2_session_identity(
     {
         let _ = tx.execute_batch("PRAGMA foreign_keys = ON");
         if !can_repair() || pragma_i64(&tx, "data_version")? != data_version {
-            return Err(
-                "aria2 session changed during recovery; retry with the engine stopped".into(),
-            );
+            return Err("aria2 session changed during recovery; retry with the engine stopped".into());
         }
         {
             let mut update = tx
@@ -1133,21 +1118,14 @@ mod tests {
         );
         let reported = AtomicUsize::new(0);
         let report = |count: usize| reported.store(count, Ordering::SeqCst);
-        let result = recover_aria2_session_identity(
-            &db_path,
-            &|| true,
-            Some(&mut store),
-            Some(&report),
-        )
-        .unwrap()
-        .unwrap();
+        let result = recover_aria2_session_identity(&db_path, &|| true, Some(&mut store), Some(&report))
+            .unwrap()
+            .unwrap();
         assert_eq!(result.repaired_gids, vec![child_gid.clone()]);
         assert_eq!(result.retired_metadata_gids, vec![parent_gid.clone()]);
         assert!(Path::new(&result.backup_path).exists());
         let conn = Connection::open(&db_path).unwrap();
-        let count: i64 = conn
-            .query_row("SELECT count(*) FROM task", [], |r| r.get(0))
-            .unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM task", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
         let serialized: String = conn
             .query_row("SELECT serialized FROM task WHERE gid = ?1", [&child_gid], |r| r.get(0))
@@ -1214,10 +1192,7 @@ mod tests {
         .unwrap();
         assert_eq!(result.quarantined_gids, vec![child_gid]);
         assert_eq!(store.quarantined.len(), 1);
-        assert_eq!(
-            store.quarantined[0].reason,
-            EngineSessionRecoveryReason::FilesMissing
-        );
+        assert_eq!(store.quarantined[0].reason, EngineSessionRecoveryReason::FilesMissing);
         assert_eq!(reported.load(Ordering::SeqCst), 2);
         let _ = fs::remove_dir_all(&base);
     }
@@ -1248,9 +1223,7 @@ mod tests {
         assert!(error.contains("matching saved torrent metadata is unavailable"));
         // 数据库未被修改。
         let conn = Connection::open(&db_path).unwrap();
-        let count: i64 = conn
-            .query_row("SELECT count(*) FROM task", [], |r| r.get(0))
-            .unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM task", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
         let _ = fs::remove_dir_all(&base);
     }
@@ -1265,12 +1238,7 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let db_path = base.join("aria2.db");
         let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
-        let serialized = session_entry(
-            magnet,
-            &gid(7),
-            &std::env::temp_dir().to_string_lossy(),
-            false,
-        );
+        let serialized = session_entry(magnet, &gid(7), &std::env::temp_dir().to_string_lossy(), false);
         create_db(&db_path, 5, &[(gid(8), "waiting".into(), serialized)]);
         let error = recover_aria2_session_identity(&db_path, &|| false, None, None).unwrap_err();
         assert!(error.contains("stopped engine"));

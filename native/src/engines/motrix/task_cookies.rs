@@ -11,8 +11,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::LazyLock;
 
-static TOKEN_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$").unwrap());
+static TOKEN_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$").unwrap());
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -105,10 +104,7 @@ struct Retained {
 }
 
 /// 解析并验证上游 JSON 形态的 cookie 数组；返回规范化 cookie 与废弃诊断。
-pub fn prepare_aria2_task_cookies(
-    cookies: &[Value],
-    now: i64,
-) -> Result<PreparedDownloadCookies, TaskCookieError> {
+pub fn prepare_aria2_task_cookies(cookies: &[Value], now: i64) -> Result<PreparedDownloadCookies, TaskCookieError> {
     let mut discarded: Vec<TaskCookieDiagnostic> = Vec::new();
     let mut retained: Vec<Retained> = Vec::new();
     let mut positions: HashMap<(String, String, String), usize> = HashMap::new();
@@ -286,9 +282,7 @@ pub fn prepare_aria2_task_cookies(
         )));
     }
     if retained.len() > 300 {
-        return Err(TaskCookieError::new(TaskCookieDiagnostic::new(
-            -1, "cookies", "count",
-        )));
+        return Err(TaskCookieError::new(TaskCookieDiagnostic::new(-1, "cookies", "count")));
     }
     let mut domains: HashMap<String, usize> = HashMap::new();
     for entry in &retained {
@@ -466,15 +460,8 @@ mod tests {
 
     #[test]
     fn enforces_byte_limits_without_truncating_multibyte_values() {
-        let long =
-            json!({"name":"sid","value":"a".repeat(4093),"domain":".example.com","path":"/"});
-        assert_eq!(
-            prepare_aria2_task_cookies(&[long], NOW)
-                .unwrap()
-                .cookies
-                .len(),
-            1
-        );
+        let long = json!({"name":"sid","value":"a".repeat(4093),"domain":".example.com","path":"/"});
+        assert_eq!(prepare_aria2_task_cookies(&[long], NOW).unwrap().cookies.len(), 1);
         let result = prepare_aria2_task_cookies(
             &[
                 cookie(),
@@ -506,11 +493,7 @@ mod tests {
         assert_eq!(result.cookies[0].value, "last");
         assert_eq!(result.cookies[0].domain, "example.com");
         assert_eq!(
-            result
-                .discarded
-                .iter()
-                .map(|d| d.reason.as_str())
-                .collect::<Vec<_>>(),
+            result.discarded.iter().map(|d| d.reason.as_str()).collect::<Vec<_>>(),
             vec!["duplicate", "expired", "expired"]
         );
     }
@@ -522,13 +505,7 @@ mod tests {
             .collect();
         let mut with_bad = fifty.clone();
         with_bad.push(json!({"name":"","value":"synthetic-secret","domain":".example.com"}));
-        assert_eq!(
-            prepare_aria2_task_cookies(&with_bad, NOW)
-                .unwrap()
-                .cookies
-                .len(),
-            50
-        );
+        assert_eq!(prepare_aria2_task_cookies(&with_bad, NOW).unwrap().cookies.len(), 50);
         let mut too_many = fifty.clone();
         too_many.push(cookie());
         assert!(prepare_aria2_task_cookies(&too_many, NOW).is_err());
@@ -537,13 +514,7 @@ mod tests {
                 json!({"name":format!("c{i}"),"value":"synthetic-secret","domain":format!("host{}.example.com", i / 50)})
             })
             .collect();
-        assert_eq!(
-            prepare_aria2_task_cookies(&many, NOW)
-                .unwrap()
-                .cookies
-                .len(),
-            300
-        );
+        assert_eq!(prepare_aria2_task_cookies(&many, NOW).unwrap().cookies.len(), 300);
         let mut overflow = many.clone();
         overflow.push(cookie());
         assert_eq!(

@@ -130,9 +130,7 @@ impl FrameClock {
     /// 对下一帧应用 PES PTS（90 kHz）；`frame_ticks` 约为轨道刻度下一帧时长。
     pub fn anchor(&mut self, pts90k: i64, timescale: i32, frame_ticks: i64) {
         let expected = pts90k * timescale as i64 / 90_000;
-        if self.next == FRAME_CLOCK_UNSET
-            || (expected - self.next).abs() > TOLERANCE_FRAMES * frame_ticks
-        {
+        if self.next == FRAME_CLOCK_UNSET || (expected - self.next).abs() > TOLERANCE_FRAMES * frame_ticks {
             if self.untimed && self.next != FRAME_CLOCK_UNSET {
                 if let Some(samples) = &self.samples {
                     if samples.size() > 0 {

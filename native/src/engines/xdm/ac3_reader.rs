@@ -183,14 +183,7 @@ impl Ac3Reader {
             // E-AC-3 流的 AC-3 核心：轨道是 ec-3，所以核心描述进 dec3（data_rate 由比特率码
             // 得来，bsid 9/10 时随采样率减半/四分之一，与 ffmpeg 一致）。
             let kbps = AC3_BIT_RATES.get(bit_rate_code).copied().unwrap_or(0) >> shift;
-            track.decoder_config_record = Some(Self::dec3(
-                fscod as i32,
-                bsid,
-                bsmod,
-                acmod as i32,
-                lfeon,
-                kbps,
-            ));
+            track.decoder_config_record = Some(Self::dec3(fscod as i32, bsid, bsmod, acmod as i32, lfeon, kbps));
             return true;
         }
         // dac3: fscod(2) bsid(5) bsmod(3) acmod(3) lfeon(1) bit_rate_code(5) reserved(5)
@@ -239,22 +232,14 @@ impl Ac3Reader {
         } else {
             0
         };
-        track.decoder_config_record =
-            Some(Self::dec3(fscod as i32, bsid, 0, acmod as i32, lfeon, kbps));
+        track.decoder_config_record = Some(Self::dec3(fscod as i32, bsid, 0, acmod as i32, lfeon, kbps));
         true
     }
 
     /// 单独立子流的 dec3（ETSI TS 102 366 F.6）：data_rate(13) num_ind_sub(3) = 0，
     /// 然后 fscod(2) bsid(5) reserved(1) asvc(1) bsmod(3) acmod(3) lfeon(1) reserved(3)
     /// num_dep_sub(4) reserved(1)。
-    fn dec3(
-        fscod: i32,
-        bsid: i32,
-        bsmod: i32,
-        acmod: i32,
-        lfeon: i32,
-        data_rate_kbps: i32,
-    ) -> Vec<u8> {
+    fn dec3(fscod: i32, bsid: i32, bsmod: i32, acmod: i32, lfeon: i32, data_rate_kbps: i32) -> Vec<u8> {
         let data_rate = data_rate_kbps.clamp(0, 0x1FFF);
         let b0 = ((data_rate >> 5) & 0xFF) as u8;
         let b1 = (((data_rate & 0x1F) << 3) | 0) as u8; // num_ind_sub - 1 = 0
@@ -276,9 +261,7 @@ impl Ac3Reader {
         if self.unit.size == 0 {
             return;
         }
-        let file_offset = self
-            .sink
-            .write_sample_data(&self.unit.buffer, 0, self.unit.size);
+        let file_offset = self.sink.write_sample_data(&self.unit.buffer, 0, self.unit.size);
         self.track.samples.add(
             file_offset,
             self.unit.size as i32,
@@ -400,8 +383,7 @@ impl Ac3Reader {
 
             // E-AC-3：dependent substream（strmtyp 1）或另一独立子流（substreamid > 0）
             // 属于 substream 0 已开启的 access unit。
-            let part_of_unit =
-                is_eac3 && (((buf[i + 2] >> 6) & 3) == 1 || ((buf[i + 2] >> 3) & 7) != 0);
+            let part_of_unit = is_eac3 && (((buf[i + 2] >> 6) & 3) == 1 || ((buf[i + 2] >> 3) & 7) != 0);
             if part_of_unit {
                 if self.unit.size > 0 {
                     self.unit.write(buf, i, frame_size);
@@ -422,17 +404,10 @@ impl Ac3Reader {
             } else {
                 SAMPLES_PER_FRAME as i32
             };
-            let anchor = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            let anchor = if i < pes_start { carry_anchor } else { pes_anchor };
             if anchor >= 0 {
-                self.clock.anchor(
-                    anchor,
-                    timescale,
-                    samples as i64 * timescale as i64 / self.rate as i64,
-                );
+                self.clock
+                    .anchor(anchor, timescale, samples as i64 * timescale as i64 / self.rate as i64);
                 if i < pes_start {
                     carry_anchor = -1;
                 } else {
@@ -449,11 +424,7 @@ impl Ac3Reader {
         let tail = end.saturating_sub(i);
         if (1..=MAX_FRAME).contains(&tail) {
             self.pending.write(buf, i, tail);
-            self.carried_pts = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            self.carried_pts = if i < pes_start { carry_anchor } else { pes_anchor };
         }
         self.pending_in_sync = in_sync;
     }
@@ -534,10 +505,7 @@ mod tests {
         assert_eq!(track.sample_rate, 48_000);
         assert_eq!(track.channel_count, 2);
         assert_eq!(track.timescale, 48_000);
-        assert_eq!(
-            track.decoder_config_record.as_deref(),
-            Some(&[0x10, 0x10, 0x00][..])
-        );
+        assert_eq!(track.decoder_config_record.as_deref(), Some(&[0x10, 0x10, 0x00][..]));
         assert_eq!(track.samples.size(), 2);
         assert_eq!(track.samples.pts(0), 48_000);
         assert_eq!(track.samples.pts(1), 49_536);

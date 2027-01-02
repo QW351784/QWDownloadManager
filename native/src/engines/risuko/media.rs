@@ -95,11 +95,7 @@ fn output_within(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
     };
     let stdout = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok(Output { status, stdout, stderr })
 }
 
 pub fn probe_output(program: impl AsRef<OsStr>, arg: &str) -> std::io::Result<Output> {
@@ -196,8 +192,7 @@ pub fn is_force_ytdlp(options: &Map<String, Value>) -> bool {
 }
 
 pub fn check_yt_dlp_available() -> Result<(), String> {
-    let output = probe_output("yt-dlp", "--version")
-        .map_err(|e| format!("yt-dlp is not available in PATH: {e}"))?;
+    let output = probe_output("yt-dlp", "--version").map_err(|e| format!("yt-dlp is not available in PATH: {e}"))?;
 
     if output.status.success() {
         Ok(())
@@ -257,17 +252,14 @@ fn apply_yt_dlp_network_options(
     options: &Map<String, Value>,
     target_url: &str,
 ) -> Result<(), String> {
-    if let Some(proxy_url) = option_non_empty_str(options, "all-proxy")
-        .or_else(|| option_non_empty_str(options, "proxy"))
+    if let Some(proxy_url) =
+        option_non_empty_str(options, "all-proxy").or_else(|| option_non_empty_str(options, "proxy"))
     {
-        let matcher = super::proxy::NoProxy::parse(
-            option_non_empty_str(options, "no-proxy").unwrap_or_default(),
-        );
+        let matcher = super::proxy::NoProxy::parse(option_non_empty_str(options, "no-proxy").unwrap_or_default());
         let bypassed = reqwest::Url::parse(target_url)
             .ok()
             .is_some_and(|target| matcher.matches_url(&target));
-        super::proxy::Proxy::all(proxy_url)
-            .map_err(|e| format!("Invalid configured proxy: {e}"))?;
+        super::proxy::Proxy::all(proxy_url).map_err(|e| format!("Invalid configured proxy: {e}"))?;
         if !bypassed {
             cmd.arg("--proxy").arg(proxy_url);
         }
@@ -284,8 +276,7 @@ fn apply_yt_dlp_network_options(
     if let Some(cookies_file) = option_non_empty_str(options, "cookies") {
         cmd.arg("--cookies").arg(cookies_file);
     } else if let Some(cookie_header) = option_non_empty_str(options, "cookie") {
-        cmd.arg("--add-header")
-            .arg(format!("Cookie: {cookie_header}"));
+        cmd.arg("--add-header").arg(format!("Cookie: {cookie_header}"));
     }
 
     Ok(())
@@ -322,10 +313,7 @@ fn yt_dlp_output_template(
             .join(dir)
     };
     let folder = folder.to_string_lossy().replace('%', "%%");
-    Ok(Path::new(&folder)
-        .join(template)
-        .to_string_lossy()
-        .into_owned())
+    Ok(Path::new(&folder).join(template).to_string_lossy().into_owned())
 }
 
 fn random_uuid_v4_simple() -> String {
@@ -373,8 +361,7 @@ impl Drop for YtDlpWorkDir {
 }
 
 fn yt_dlp_command() -> Result<(Command, YtDlpWorkDir), String> {
-    let home = YtDlpWorkDir::create()
-        .map_err(|e| format!("failed to create a working folder for yt-dlp: {e}"))?;
+    let home = YtDlpWorkDir::create().map_err(|e| format!("failed to create a working folder for yt-dlp: {e}"))?;
     let mut cmd = Command::new("yt-dlp");
     // yt-dlp reads yt-dlp.conf from its home folder, which is the working directory when -P is not given
     cmd.current_dir(home.path());
@@ -405,8 +392,7 @@ fn media_download_command(
         .arg("download:__YTPROG__%(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate)s %(progress.speed)s");
 
     if is_youtube_uri(url) {
-        cmd.arg("--extractor-args")
-            .arg("youtube:player_client=web,default");
+        cmd.arg("--extractor-args").arg("youtube:player_client=web,default");
     }
 
     apply_yt_dlp_network_options(&mut cmd, options, url)?;
@@ -431,14 +417,10 @@ fn media_download_command(
     if let Some(fmt) = format_opt {
         cmd.arg("--format").arg(fmt);
     } else if ffmpeg.is_none() {
-        cmd.arg("--format")
-            .arg("best[ext=mp4]/best[ext=webm]/best/b");
+        cmd.arg("--format").arg("best[ext=mp4]/best[ext=webm]/best/b");
     }
 
-    let task_rate_limit = options
-        .get("max-download-limit")
-        .map(parse_speed_limit)
-        .unwrap_or(0);
+    let task_rate_limit = options.get("max-download-limit").map(parse_speed_limit).unwrap_or(0);
     let rate_limit = min_nonzero_limit(task_rate_limit, global_rate_limit);
     if rate_limit > 0 {
         cmd.arg("--limit-rate").arg(rate_limit.to_string());
@@ -454,28 +436,22 @@ fn media_download_command(
     } else {
         std::borrow::Cow::Borrowed(out)
     };
-    cmd.arg("-o").arg(yt_dlp_output_template(
-        dir,
-        &effective_out,
-        std::env::current_dir,
-    )?);
+    cmd.arg("-o")
+        .arg(yt_dlp_output_template(dir, &effective_out, std::env::current_dir)?);
 
     let fragments = options
         .get("split")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
         .unwrap_or(8)
         .clamp(1, 16);
     cmd.arg("--concurrent-fragments").arg(fragments.to_string());
 
     cmd.arg("--no-playlist");
 
-    if let Some(tries) = options.get("max-tries").and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-    }) {
+    if let Some(tries) = options
+        .get("max-tries")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+    {
         let retries = yt_dlp_retries(tries);
         cmd.arg("--retries").arg(&retries);
         cmd.arg("--fragment-retries").arg(&retries);
@@ -503,8 +479,7 @@ pub fn run_media_download(
     ensure_yt_dlp()?;
 
     let ffmpeg = find_ffmpeg();
-    let (mut cmd, _home) =
-        media_download_command(url, dir, out, options, global_rate_limit, ffmpeg.as_deref())?;
+    let (mut cmd, _home) = media_download_command(url, dir, out, options, global_rate_limit, ffmpeg.as_deref())?;
     cmd.arg("--").arg(url);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -514,9 +489,7 @@ pub fn run_media_download(
         cmd.process_group(0);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to start yt-dlp: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("failed to start yt-dlp: {e}"))?;
 
     let stdout = child
         .stdout
@@ -609,11 +582,7 @@ pub fn run_media_download(
                     if parts.len() >= 2 {
                         let dl_bytes = parse_na_u64(parts[0]);
                         let total_bytes = parse_na_u64(parts[1]);
-                        let speed_bytes = if parts.len() >= 3 {
-                            parse_na_u64(parts[2])
-                        } else {
-                            None
-                        };
+                        let speed_bytes = if parts.len() >= 3 { parse_na_u64(parts[2]) } else { None };
 
                         if let Some(dl) = dl_bytes {
                             if dl < last_dl_bytes && last_dl_bytes > 65536 {
@@ -738,21 +707,9 @@ pub struct MediaInfo {
 
 fn extract_format(obj: &serde_json::Value) -> Option<MediaFormat> {
     let format_id = obj.get("format_id")?.as_str()?.to_string();
-    let ext = obj
-        .get("ext")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let vcodec = obj
-        .get("vcodec")
-        .and_then(|v| v.as_str())
-        .unwrap_or("none")
-        .to_string();
-    let acodec = obj
-        .get("acodec")
-        .and_then(|v| v.as_str())
-        .unwrap_or("none")
-        .to_string();
+    let ext = obj.get("ext").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let vcodec = obj.get("vcodec").and_then(|v| v.as_str()).unwrap_or("none").to_string();
+    let acodec = obj.get("acodec").and_then(|v| v.as_str()).unwrap_or("none").to_string();
     let resolution = obj
         .get("resolution")
         .and_then(|v| v.as_str())
@@ -797,18 +754,12 @@ fn extract_format(obj: &serde_json::Value) -> Option<MediaFormat> {
     })
 }
 
-fn media_info_command(
-    url: &str,
-    options: &Map<String, Value>,
-) -> Result<(Command, YtDlpWorkDir), String> {
+fn media_info_command(url: &str, options: &Map<String, Value>) -> Result<(Command, YtDlpWorkDir), String> {
     let (mut cmd, home) = yt_dlp_command()?;
-    cmd.arg("--dump-json")
-        .arg("--no-playlist")
-        .arg("--flat-playlist");
+    cmd.arg("--dump-json").arg("--no-playlist").arg("--flat-playlist");
 
     if is_youtube_uri(url) {
-        cmd.arg("--extractor-args")
-            .arg("youtube:player_client=web,default");
+        cmd.arg("--extractor-args").arg("youtube:player_client=web,default");
     }
 
     apply_yt_dlp_network_options(&mut cmd, options, url)?;
@@ -934,19 +885,19 @@ pub fn get_media_info(url: &str, options: &Map<String, Value>) -> Result<MediaIn
     let (mut cmd, _home) = media_info_command(url, options)?;
     cmd.arg("--").arg(url);
 
-    let (stdout_buf, stderr_buf, status) =
-        match run_capped_command(cmd, INFO_TIMEOUT, MAX_INFO_STDOUT, MAX_INFO_STDERR) {
-            Ok(res) => res,
-            Err(CappedCommandError::Spawn(e)) | Err(CappedCommandError::Wait(e)) => {
-                return Err(format!("failed to run yt-dlp: {e}"));
-            }
-            Err(CappedCommandError::TimedOut) => {
-                return Err("yt-dlp metadata lookup timed out".to_string());
-            }
-            Err(CappedCommandError::StdoutExceeded) => {
-                return Err("yt-dlp metadata output exceeded 8 MiB limit".to_string());
-            }
-        };
+    let (stdout_buf, stderr_buf, status) = match run_capped_command(cmd, INFO_TIMEOUT, MAX_INFO_STDOUT, MAX_INFO_STDERR)
+    {
+        Ok(res) => res,
+        Err(CappedCommandError::Spawn(e)) | Err(CappedCommandError::Wait(e)) => {
+            return Err(format!("failed to run yt-dlp: {e}"));
+        }
+        Err(CappedCommandError::TimedOut) => {
+            return Err("yt-dlp metadata lookup timed out".to_string());
+        }
+        Err(CappedCommandError::StdoutExceeded) => {
+            return Err("yt-dlp metadata output exceeded 8 MiB limit".to_string());
+        }
+    };
 
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr_buf);
@@ -965,8 +916,8 @@ pub fn get_media_info(url: &str, options: &Map<String, Value>) -> Result<MediaIn
         .find(|l| !l.trim().is_empty())
         .ok_or_else(|| "yt-dlp returned no output".to_string())?;
 
-    let json: serde_json::Value = serde_json::from_str(first_line)
-        .map_err(|e| format!("failed to parse yt-dlp JSON: {e}"))?;
+    let json: serde_json::Value =
+        serde_json::from_str(first_line).map_err(|e| format!("failed to parse yt-dlp JSON: {e}"))?;
 
     let formats: Vec<MediaFormat> = json
         .get("formats")
@@ -978,40 +929,19 @@ pub fn get_media_info(url: &str, options: &Map<String, Value>) -> Result<MediaIn
     let playlist_count = json
         .get("playlist_count")
         .and_then(|v| v.as_u64())
-        .or_else(|| {
-            json.get("entries")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len() as u64)
-        });
+        .or_else(|| json.get("entries").and_then(|v| v.as_array()).map(|a| a.len() as u64));
 
     Ok(MediaInfo {
-        id: json
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        title: json
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or(url)
-            .to_string(),
+        id: json.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        title: json.get("title").and_then(|v| v.as_str()).unwrap_or(url).to_string(),
         description: json
             .get("description")
             .and_then(|v| v.as_str())
             .map(|s| s.chars().take(500).collect()),
         duration: json.get("duration").and_then(|v| v.as_f64()),
-        uploader: json
-            .get("uploader")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        upload_date: json
-            .get("upload_date")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        thumbnail: json
-            .get("thumbnail")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
+        uploader: json.get("uploader").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        upload_date: json.get("upload_date").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        thumbnail: json.get("thumbnail").and_then(|v| v.as_str()).map(|s| s.to_string()),
         view_count: json.get("view_count").and_then(|v| v.as_u64()),
         channel: json
             .get("channel")
@@ -1223,11 +1153,8 @@ mod tests {
     }
 
     fn download_args(ffmpeg: Option<&Path>) -> Vec<String> {
-        let (cmd, _home) =
-            media_download_command("https://youtu.be/x", "", "", &Map::new(), 0, ffmpeg).unwrap();
-        cmd.get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
+        let (cmd, _home) = media_download_command("https://youtu.be/x", "", "", &Map::new(), 0, ffmpeg).unwrap();
+        cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect()
     }
 
     fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -1238,10 +1165,7 @@ mod tests {
     #[test]
     fn ffmpeg_location_is_only_a_path() {
         let absolute = PathBuf::from(format!("{ROOT}usr{S}bin{S}ffmpeg"));
-        assert_eq!(
-            yt_dlp_ffmpeg_location(Some(&absolute)),
-            Some(absolute.as_path())
-        );
+        assert_eq!(yt_dlp_ffmpeg_location(Some(&absolute)), Some(absolute.as_path()));
         assert_eq!(yt_dlp_ffmpeg_location(Some(Path::new("ffmpeg"))), None);
         assert_eq!(yt_dlp_ffmpeg_location(None), None);
     }
@@ -1296,11 +1220,7 @@ mod tests {
 
     fn folder_with_bad_config() -> TempDir {
         let folder = tempdir().unwrap();
-        std::fs::write(
-            folder.path().join("yt-dlp.conf"),
-            "--risuko-test-no-such-option\n",
-        )
-        .unwrap();
+        std::fs::write(folder.path().join("yt-dlp.conf"), "--risuko-test-no-such-option\n").unwrap();
         folder
     }
 
@@ -1328,8 +1248,7 @@ mod tests {
     fn download_ignores_a_config_file_in_the_save_folder() {
         let folder = folder_with_bad_config();
         let dir = folder.path().to_string_lossy();
-        let (cmd, _home) =
-            media_download_command(UNREACHABLE_URL, &dir, "", &Map::new(), 0, None).unwrap();
+        let (cmd, _home) = media_download_command(UNREACHABLE_URL, &dir, "", &Map::new(), 0, None).unwrap();
         assert_runs_without_the_config(cmd, folder.path());
     }
 
@@ -1377,19 +1296,9 @@ mod tests {
         };
         let folder = tempdir().unwrap();
         let dir = folder.path().to_string_lossy();
-        let (mut cmd, _home) = media_download_command(
-            UNREACHABLE_URL,
-            &dir,
-            "",
-            &Map::new(),
-            0,
-            Some(ffmpeg.as_path()),
-        )
-        .unwrap();
-        cmd.arg("--simulate")
-            .arg("-v")
-            .arg("--")
-            .arg(UNREACHABLE_URL);
+        let (mut cmd, _home) =
+            media_download_command(UNREACHABLE_URL, &dir, "", &Map::new(), 0, Some(ffmpeg.as_path())).unwrap();
+        cmd.arg("--simulate").arg("-v").arg("--").arg(UNREACHABLE_URL);
         let output = cmd.output().unwrap();
         let text = format!(
             "{}{}",

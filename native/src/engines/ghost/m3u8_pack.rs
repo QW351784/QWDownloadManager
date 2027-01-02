@@ -14,8 +14,7 @@ use super::filesystem::to_safe_filename;
 use super::m3u8_config::M3U8Config;
 use super::m3u8_manifest::{parse_manifest, update_manifest, Manifest};
 use super::m3u8_task::{
-    match_default_subtitles, strip_xml_namespace_attrs, M3U8SubtitleStep, M3U8Task, M3U8TaskStep,
-    MANIFEST_SUFFIXES,
+    match_default_subtitles, strip_xml_namespace_attrs, M3U8SubtitleStep, M3U8Task, M3U8TaskStep, MANIFEST_SUFFIXES,
 };
 use super::m3u8_vimeo::{build_vimeo_files, match_vimeo_playlist};
 use super::pack::disposition_filename;
@@ -23,8 +22,7 @@ use super::task::{RemoteFile, TaskError, TaskOptions};
 
 pub const M3U8_PARSER_PRIORITY: i32 = 80;
 pub const MEDIA_SUFFIXES: &[&str] = &[
-    ".m3u8", ".m3u", ".mpd", ".ismc", ".mp4", ".mkv", ".ts", ".webm", ".m4a", ".m4v", ".vtt",
-    ".srt",
+    ".m3u8", ".m3u", ".mpd", ".ismc", ".mp4", ".mkv", ".ts", ".webm", ".m4a", ".m4v", ".vtt", ".srt",
 ];
 pub const MANIFEST_CONTENT_TYPES: &[&str] = &[
     "application/vnd.apple.mpegurl",
@@ -88,11 +86,7 @@ pub fn to_url_with_query(target_url: &str, source_url: &str) -> String {
             "https" => Some(443),
             _ => None,
         });
-        (
-            scheme,
-            url.host_str().unwrap_or("").to_lowercase(),
-            port,
-        )
+        (scheme, url.host_str().unwrap_or("").to_lowercase(), port)
     }
     if origin(&source) != origin(&target) {
         return target_url.to_string();
@@ -102,10 +96,8 @@ pub fn to_url_with_query(target_url: &str, source_url: &str) -> String {
         target.set_query(Some(source_query));
         return target.to_string();
     }
-    let existing_keys: std::collections::HashSet<String> = target
-        .query_pairs()
-        .map(|(key, _)| key.into_owned())
-        .collect();
+    let existing_keys: std::collections::HashSet<String> =
+        target.query_pairs().map(|(key, _)| key.into_owned()).collect();
     let extra: Vec<&str> = source_query
         .split('&')
         .filter(|part| !part.is_empty())
@@ -119,11 +111,7 @@ pub fn to_url_with_query(target_url: &str, source_url: &str) -> String {
     if extra.is_empty() {
         return target_url.to_string();
     }
-    let query = format!(
-        "{}&{}",
-        target.query().unwrap_or(""),
-        extra.join("&")
-    );
+    let query = format!("{}&{}", target.query().unwrap_or(""), extra.join("&"));
     target.set_query(Some(&query));
     target.to_string()
 }
@@ -239,19 +227,12 @@ fn build_http_client(options: &TaskOptions, config: &M3U8Config) -> Result<Clien
     }
     crate::engines::ghost::configure_ghost_client(Client::builder())
         .default_headers(headers)
-        .timeout(Duration::from_secs(
-            config.request_timeout.clamp(5, 600) as u64
-        ))
+        .timeout(Duration::from_secs(config.request_timeout.clamp(5, 600) as u64))
         .build()
-        .map_err(|error| {
-            TaskError::new("无法创建 HTTP 客户端：{detail}").with_param("detail", error)
-        })
+        .map_err(|error| TaskError::new("无法创建 HTTP 客户端：{detail}").with_param("detail", error))
 }
 
-fn fetch_text(
-    client: &Client,
-    url: &str,
-) -> Result<(String, String, HashMap<String, String>), TaskError> {
+fn fetch_text(client: &Client, url: &str) -> Result<(String, String, HashMap<String, String>), TaskError> {
     let response = client
         .get(url)
         .send()
@@ -291,12 +272,11 @@ fn path_name(url: &str) -> String {
     let mut segments = trimmed.rsplit('/');
     let last = segments.next().unwrap_or("");
     let parent = segments.next().unwrap_or("");
-    let raw_name =
-        if last.eq_ignore_ascii_case("manifest") && parent.to_lowercase().ends_with(".ism") {
-            parent
-        } else {
-            last
-        };
+    let raw_name = if last.eq_ignore_ascii_case("manifest") && parent.to_lowercase().ends_with(".ism") {
+        parent
+    } else {
+        last
+    };
     let decoded = percent_encoding::percent_decode_str(raw_name)
         .decode_utf8_lossy()
         .into_owned();
@@ -348,9 +328,8 @@ pub fn parse_options(
     let inline_task: Option<M3U8Task>;
 
     if let Some(path) = local_path.clone() {
-        let body = std::fs::read_to_string(&path).map_err(|error| {
-            TaskError::new("读取本地清单失败：{detail}").with_param("detail", error)
-        })?;
+        let body = std::fs::read_to_string(&path)
+            .map_err(|error| TaskError::new("读取本地清单失败：{detail}").with_param("detail", error))?;
         let stripped_body = strip_xml_namespace_attrs(&body).to_lowercase();
         if !stripped_body.contains("http://") && !stripped_body.contains("https://") {
             return Err(TaskError::new(
@@ -368,12 +347,12 @@ pub fn parse_options(
         manifest_url = final_url.clone();
         if is_vimeo {
             let files = build_vimeo_files(&body, &manifest_url)?;
-            let master_text = String::from_utf8(files["master.m3u8"].clone())
-                .map_err(|error| TaskError::new(error.to_string()))?;
+            let master_text =
+                String::from_utf8(files["master.m3u8"].clone()).map_err(|error| TaskError::new(error.to_string()))?;
             let mut parsed = parse_manifest(&master_text, "")?;
             if let Some(variant) = files.get(&parsed.variant_uri) {
-                let variant_text = String::from_utf8(variant.clone())
-                    .map_err(|error| TaskError::new(error.to_string()))?;
+                let variant_text =
+                    String::from_utf8(variant.clone()).map_err(|error| TaskError::new(error.to_string()))?;
                 parsed = update_manifest(&parsed, &variant_text)?;
             }
             manifest = parsed;
@@ -381,9 +360,7 @@ pub fn parse_options(
         } else {
             let mut parsed = parse_manifest(&body, &manifest_url)?;
             let variant = parsed.variant_uri.clone();
-            if variant.to_lowercase().starts_with("http://")
-                || variant.to_lowercase().starts_with("https://")
-            {
+            if variant.to_lowercase().starts_with("http://") || variant.to_lowercase().starts_with("https://") {
                 if let Ok(mut response) = client.get(&variant).send() {
                     if matches!(response.status().as_u16(), 401 | 403) {
                         let with_query = to_url_with_query(&variant, &manifest_url);
@@ -414,14 +391,9 @@ pub fn parse_options(
     } else {
         config.output_format.clone()
     };
-    let mut name = name_override
-        .map(|value| value.trim().to_string())
-        .unwrap_or_default();
+    let mut name = name_override.map(|value| value.trim().to_string()).unwrap_or_default();
     if name.is_empty() {
-        let cd = response_headers
-            .get("content-disposition")
-            .cloned()
-            .unwrap_or_default();
+        let cd = response_headers.get("content-disposition").cloned().unwrap_or_default();
         if !cd.is_empty() {
             name = disposition_filename(&cd);
         }
@@ -484,17 +456,9 @@ pub fn parse_options(
 pub const M3U8_PACK_ID: &str = "m3u8";
 pub const M3U8_CAPTURED_LINKS: &str = "M3U8 / DASH 流媒体";
 pub const M3U8_FILE_TYPES: &[(&[&str], &str, &str)] = &[
-    (
-        &[".m3u8", ".m3u"],
-        "M3U8 播放列表",
-        "application/vnd.apple.mpegurl",
-    ),
+    (&[".m3u8", ".m3u"], "M3U8 播放列表", "application/vnd.apple.mpegurl"),
     (&[".mpd"], "DASH 清单", "application/dash+xml"),
-    (
-        &[".ismc"],
-        "Smooth Streaming 清单",
-        "application/vnd.ms-sstr+xml",
-    ),
+    (&[".ismc"], "Smooth Streaming 清单", "application/vnd.ms-sstr+xml"),
 ];
 
 /// 按扩展名构造上游 `FileType` 列表的简化结构。
@@ -571,14 +535,8 @@ mod tests {
             drm: DrmInfo::default(),
             variant_uri: String::new(),
         };
-        assert_eq!(
-            finalize_name(Some("Movie.m3u8".into()), &manifest, "mp4"),
-            "Movie.mp4"
-        );
-        assert_eq!(
-            finalize_name(Some("Stream".into()), &manifest, "mkv"),
-            "Stream.mkv"
-        );
+        assert_eq!(finalize_name(Some("Movie.m3u8".into()), &manifest, "mp4"), "Movie.mp4");
+        assert_eq!(finalize_name(Some("Stream".into()), &manifest, "mkv"), "Stream.mkv");
         assert_eq!(finalize_name(None, &manifest, "mp4"), "stream.mp4");
         assert_eq!(
             finalize_name(Some("my.9stream.us".into()), &manifest, "mp4"),
@@ -606,8 +564,7 @@ mod tests {
         options.output_folder = dir.path().to_path_buf();
         let config = M3U8Config::default();
         let runtime = super::super::m3u8_config::M3U8Runtime::new(dir.path());
-        let task = parse_options(&options, &config, &runtime, None)
-            .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let task = parse_options(&options, &config, &runtime, None).unwrap_or_else(|e| panic!("parse failed: {e}"));
         assert_eq!(task.name, "master.mp4");
         assert!(!task.is_live);
         assert_eq!(task.streams.len(), 1);
@@ -630,13 +587,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(with_sub.subtitle_languages, vec!["zh"]);
-        let with_name = parse_options(
-            &options,
-            &M3U8Config::default(),
-            &runtime,
-            Some("Nocturne.m3u8"),
-        )
-        .unwrap();
+        let with_name = parse_options(&options, &M3U8Config::default(), &runtime, Some("Nocturne.m3u8")).unwrap();
         assert_eq!(with_name.name, "Nocturne.mp4");
     }
 
@@ -658,10 +609,7 @@ mod tests {
             file_type_for(".m3u8"),
             Some(("M3U8 播放列表", "application/vnd.apple.mpegurl"))
         );
-        assert_eq!(
-            file_type_for(".mpd"),
-            Some(("DASH 清单", "application/dash+xml"))
-        );
+        assert_eq!(file_type_for(".mpd"), Some(("DASH 清单", "application/dash+xml")));
         assert_eq!(
             file_type_for(".ismc"),
             Some(("Smooth Streaming 清单", "application/vnd.ms-sstr+xml"))

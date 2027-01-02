@@ -29,23 +29,16 @@ use super::task::{now_seconds, to_task_error, Task, TaskError, TaskOptions, Task
 
 pub const ARXIV_ORIGIN: &str = "https://arxiv.org";
 
-static BARE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(&format!(r"^(?i:arxiv:)?{}", id_pattern())).expect("valid BARE_PATTERN")
-});
+static BARE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(&format!(r"^(?i:arxiv:)?{}", id_pattern())).expect("valid BARE_PATTERN"));
 static ARXIV_PATH_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(&format!(
-        r"^/(?:abs|pdf|html)/{}(?:\.pdf)?(?:/.*)?$",
-        id_pattern()
-    ))
-    .expect("valid ARXIV_PATH_PATTERN")
+    Regex::new(&format!(r"^/(?:abs|pdf|html)/{}(?:\.pdf)?(?:/.*)?$", id_pattern())).expect("valid ARXIV_PATH_PATTERN")
 });
 static ALPHAXIV_PATH_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(&format!(r"^(?:.*/)?{}(?:\.pdf)?(?:/.*)?$", id_pattern()))
-        .expect("valid ALPHAXIV_PATH_PATTERN")
+    Regex::new(&format!(r"^(?:.*/)?{}(?:\.pdf)?(?:/.*)?$", id_pattern())).expect("valid ALPHAXIV_PATH_PATTERN")
 });
-static HF_PAPERS_PATH_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(&format!(r"^/papers/{}/?$", id_pattern())).expect("valid HF_PAPERS_PATH_PATTERN")
-});
+static HF_PAPERS_PATH_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(&format!(r"^/papers/{}/?$", id_pattern())).expect("valid HF_PAPERS_PATH_PATTERN"));
 static TITLE_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"<meta\s+name="citation_title"\s+content="([^"]*)""#).unwrap());
 static PDF_VERSION_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(v\d+)\.pdf$").unwrap());
@@ -150,11 +143,7 @@ pub fn html_unescape(text: &str) -> String {
                     .strip_prefix("#x")
                     .or_else(|| entity.strip_prefix("#X"))
                     .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                    .or_else(|| {
-                        entity
-                            .strip_prefix('#')
-                            .and_then(|dec| dec.parse::<u32>().ok())
-                    });
+                    .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse::<u32>().ok()));
                 code.and_then(char::from_u32)
             }
         };
@@ -180,11 +169,10 @@ pub fn fetch_title(options: &TaskOptions) -> Result<String, TaskError> {
     template.subworker_count = options.subworker_count;
     let (filtered_headers, identity_ua) = template.client_identity();
 
-    let mut builder =
-        crate::engines::ghost::configure_ghost_client(reqwest::blocking::Client::builder())
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::limited(10));
+    let mut builder = crate::engines::ghost::configure_ghost_client(reqwest::blocking::Client::builder())
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::limited(10));
     if !identity_ua.is_empty() {
         builder = builder.user_agent(identity_ua);
     }
@@ -201,8 +189,7 @@ pub fn fetch_title(options: &TaskOptions) -> Result<String, TaskError> {
     }
     let response = request.send().map_err(|error| to_task_error(&error))?;
     if !response.status().is_success() {
-        return Err(TaskError::new("服务器返回了错误（{status}）")
-            .with_param("status", response.status().as_u16()));
+        return Err(TaskError::new("服务器返回了错误（{status}）").with_param("status", response.status().as_u16()));
     }
     let page = response.text().map_err(|error| to_task_error(&error))?;
     Ok(TITLE_RE
@@ -237,9 +224,7 @@ pub struct ArxivTask {
 
 impl ArxivTask {
     pub fn has_source(&self) -> bool {
-        self.kinds
-            .iter()
-            .any(|kind| matches!(kind, ArxivStepKind::Source(_)))
+        self.kinds.iter().any(|kind| matches!(kind, ArxivStepKind::Source(_)))
     }
 
     fn step_selected_by_kind(&self, index: usize) -> bool {
@@ -253,12 +238,8 @@ impl ArxivTask {
     pub fn step_output_path(&self, index: usize) -> PathBuf {
         match self.kinds.get(index) {
             Some(ArxivStepKind::Main) => self.task.output_path(),
-            Some(ArxivStepKind::Source(suffix)) if self.is_source_enabled => {
-                self.task.to_side_path(None, suffix)
-            }
-            Some(ArxivStepKind::Bibtex) if self.is_bibtex_enabled => {
-                self.task.to_side_path(None, "bib")
-            }
+            Some(ArxivStepKind::Source(suffix)) if self.is_source_enabled => self.task.to_side_path(None, suffix),
+            Some(ArxivStepKind::Bibtex) if self.is_bibtex_enabled => self.task.to_side_path(None, "bib"),
             _ => PathBuf::new(),
         }
     }
@@ -410,10 +391,7 @@ impl ArxivTask {
         }
         let next = if statuses.iter().any(|status| *status == TaskStatus::Failed) {
             TaskStatus::Failed
-        } else if statuses
-            .iter()
-            .all(|status| *status == TaskStatus::Completed)
-        {
+        } else if statuses.iter().all(|status| *status == TaskStatus::Completed) {
             if self.task.completed_at == 0 {
                 self.task.completed_at = now_seconds();
             }
@@ -451,9 +429,7 @@ impl ArxivTask {
             if base.status == TaskStatus::Completed {
                 continue;
             }
-            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
-                && base.status == TaskStatus::Failed
-            {
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running) && base.status == TaskStatus::Failed {
                 base.status = TaskStatus::Waiting;
                 base.progress = 0.0;
                 base.received_bytes = 0;
@@ -494,8 +470,7 @@ impl ArxivTask {
             if let Some(parent) = output_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     if let Err(error) = fs::create_dir_all(parent) {
-                        let task_error = TaskError::new("无法创建下载目录：{detail}")
-                            .with_param("detail", error);
+                        let task_error = TaskError::new("无法创建下载目录：{detail}").with_param("detail", error);
                         self.steps[index].base.set_error(task_error.clone());
                         self.update_status();
                         return Err(task_error);
@@ -546,12 +521,7 @@ impl ArxivParser {
 
     pub fn match_passive(&self, url: &str) -> bool {
         Url::parse(url)
-            .map(|parsed| {
-                matches!(
-                    parsed.scheme().to_ascii_lowercase().as_str(),
-                    "http" | "https"
-                )
-            })
+            .map(|parsed| matches!(parsed.scheme().to_ascii_lowercase().as_str(), "http" | "https"))
             .unwrap_or(false)
     }
 
@@ -560,13 +530,8 @@ impl ArxivParser {
     }
 
     /// 与 `parse` 相同，仅把 `https://arxiv.org` 换成给定源站，供本地差分测试用。
-    pub(crate) fn parse_with_origin(
-        &self,
-        options: &TaskOptions,
-        origin: &str,
-    ) -> Result<ArxivTask, TaskError> {
-        let arxiv_id =
-            parse_arxiv_id(&options.url).ok_or_else(|| TaskError::new("不是有效的 arXiv 链接"))?;
+    pub(crate) fn parse_with_origin(&self, options: &TaskOptions, origin: &str) -> Result<ArxivTask, TaskError> {
+        let arxiv_id = parse_arxiv_id(&options.url).ok_or_else(|| TaskError::new("不是有效的 arXiv 链接"))?;
         let abs_url = format!("{origin}/abs/{arxiv_id}");
         let pdf_url = format!("{origin}/pdf/{arxiv_id}");
         let src_url = format!("{origin}/src/{arxiv_id}");
@@ -731,10 +696,7 @@ mod tests {
         let captures = TITLE_RE.captures(page).unwrap();
         let title = html_unescape(&captures[1]);
         assert_eq!(title, "A & B: 中文");
-        assert_eq!(
-            html_unescape("&lt;tag&gt; &quot;x&quot; &#39;"),
-            "<tag> \"x\" '"
-        );
+        assert_eq!(html_unescape("&lt;tag&gt; &quot;x&quot; &#39;"), "<tag> \"x\" '");
         assert_eq!(html_unescape("a &unknown; b"), "a &unknown; b");
     }
 
@@ -775,9 +737,7 @@ mod tests {
                     .iter()
                     .find(|(route, _)| *route == path)
                     .map(|(_, response)| *response)
-                    .unwrap_or(
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
+                    .unwrap_or("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             }
@@ -888,10 +848,7 @@ mod tests {
                         if let Some(spec) = r.strip_prefix("bytes=") {
                             let mut it = spec.split('-');
                             start = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-                            end = it
-                                .next()
-                                .and_then(|v| v.parse().ok())
-                                .unwrap_or(body2.len() - 1);
+                            end = it.next().and_then(|v| v.parse().ok()).unwrap_or(body2.len() - 1);
                             end = end.min(body2.len() - 1);
                             partial = true;
                         }
@@ -901,16 +858,9 @@ mod tests {
                         continue;
                     }
                     let mut resp = tiny_http::Response::from_data(body2[start..=end].to_vec())
+                        .with_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap())
                         .with_header(
-                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
-                                .unwrap(),
-                        )
-                        .with_header(
-                            tiny_http::Header::from_bytes(
-                                &b"Content-Type"[..],
-                                &b"application/pdf"[..],
-                            )
-                            .unwrap(),
+                            tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/pdf"[..]).unwrap(),
                         )
                         .with_header(
                             tiny_http::Header::from_bytes(
@@ -935,9 +885,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut options = TaskOptions::new("https://arxiv.org/abs/1706.03762v2");
         options.output_folder = dir.path().to_path_buf();
-        let mut task = ArxivParser::new()
-            .parse_with_origin(&options, &addr)
-            .unwrap();
+        let mut task = ArxivParser::new().parse_with_origin(&options, &addr).unwrap();
         assert_eq!(task.task.name, "1706.03762v2 Run Test.pdf");
         assert_eq!(task.set_status(TaskStatus::Running), TaskStatus::Running);
         let outcome = task.run(RunHooks::default()).unwrap();

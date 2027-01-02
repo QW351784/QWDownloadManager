@@ -16,20 +16,18 @@ use super::mirror::CancelToken as BlockingCancelToken;
 use super::proxy::ProxyConnector;
 use super::task::{DownloadTask, UsenetRepairFailure, UsenetTaskData, UsenetTaskFile};
 use super::usenet::{
-    deferred_par2_volumes, file_role, FileRole, NzbSegment, UsenetCredentialResolver,
-    UsenetCredentials, UsenetProviderProfile,
+    deferred_par2_volumes, file_role, FileRole, NzbSegment, UsenetCredentialResolver, UsenetCredentials,
+    UsenetProviderProfile,
 };
-use super::usenet_par2::{
-    platform_limits, verify_or_repair_with_cancel, Par2Error, Par2InputFile, Par2RepairRequest,
-};
+use super::usenet_par2::{platform_limits, verify_or_repair_with_cancel, Par2Error, Par2InputFile, Par2RepairRequest};
 use super::usenet_pipeline::{
-    assemble_file_with_report_with_limits_at_offset, decode_yenc_part, mark_par2_repaired,
-    partial_path, resume_sidecar_matches, resume_sidecar_path, ArticleFetchError, ArticleSource,
-    AssemblyReport, DecodedYencPart, ResumeSidecar, YencAssemblyBudget, YencAssemblyLimits,
+    assemble_file_with_report_with_limits_at_offset, decode_yenc_part, mark_par2_repaired, partial_path,
+    resume_sidecar_matches, resume_sidecar_path, ArticleFetchError, ArticleSource, AssemblyReport, DecodedYencPart,
+    ResumeSidecar, YencAssemblyBudget, YencAssemblyLimits,
 };
 use super::usenet_transport::{
-    canonical_message_id, NntpConnection, NntpError, ProviderConnectionCapacityRegistry,
-    ProviderConnectionLease, ProviderPool,
+    canonical_message_id, NntpConnection, NntpError, ProviderConnectionCapacityRegistry, ProviderConnectionLease,
+    ProviderPool,
 };
 #[cfg(test)]
 use crate::engines::risuko::usenet::EmptyUsenetCredentialResolver;
@@ -163,10 +161,7 @@ struct PipelineState {
 
 impl ProfileSession {
     fn take_idle(&self) -> Option<LeasedNntpConnection> {
-        self.idle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pop()
+        self.idle.lock().unwrap_or_else(|error| error.into_inner()).pop()
     }
 
     fn put_idle(&self, connection: LeasedNntpConnection) {
@@ -178,9 +173,7 @@ impl ProfileSession {
     }
 
     fn pipeline(&self) -> std::sync::MutexGuard<'_, PipelineState> {
-        self.pipeline
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.pipeline.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     fn enqueue(
@@ -265,8 +258,7 @@ impl ProfileSession {
     }
 
     fn clear_idle(&self) {
-        let drained =
-            std::mem::take(&mut *self.idle.lock().unwrap_or_else(|error| error.into_inner()));
+        let drained = std::mem::take(&mut *self.idle.lock().unwrap_or_else(|error| error.into_inner()));
         drop(drained);
     }
 }
@@ -337,21 +329,13 @@ impl ActiveTimeTracker {
     }
 
     fn active_elapsed(&self) -> Duration {
-        let credential_wait = *self
-            .credential_wait
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let credential_wait = *self.credential_wait.lock().unwrap_or_else(|error| error.into_inner());
         self.started_at.elapsed().saturating_sub(credential_wait)
     }
 
     fn record_credential_wait(&self, elapsed: Duration) {
-        let mut credential_wait = self
-            .credential_wait
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        *credential_wait = credential_wait
-            .checked_add(elapsed)
-            .unwrap_or(Duration::MAX);
+        let mut credential_wait = self.credential_wait.lock().unwrap_or_else(|error| error.into_inner());
+        *credential_wait = credential_wait.checked_add(elapsed).unwrap_or(Duration::MAX);
     }
 }
 
@@ -359,16 +343,10 @@ impl ArticleSource for NntpArticleSource {
     fn fetch<'a>(
         &'a self,
         message_id: &'a str,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>>
-                + Send
-                + 'a,
-        >,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>> + Send + 'a>>
+    {
         Box::pin(async move {
-            ensure_usenet_active_time(&self.active_time, self.max_active_seconds)
-                .map_err(ArticleFetchError::Failed)?;
+            ensure_usenet_active_time(&self.active_time, self.max_active_seconds).map_err(ArticleFetchError::Failed)?;
             let _in_flight = InFlightGuard::new(&self.in_flight);
             let message_id = message_id.to_string();
             let preferred_profile_id = self
@@ -385,11 +363,8 @@ impl ArticleSource for NntpArticleSource {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = Some(profile_id.clone());
             }
-            ensure_usenet_active_time(&self.active_time, self.max_active_seconds)
-                .map_err(ArticleFetchError::Failed)?;
-            result
-                .map(|(_, article)| article)
-                .map_err(article_fetch_error)
+            ensure_usenet_active_time(&self.active_time, self.max_active_seconds).map_err(ArticleFetchError::Failed)?;
+            result.map(|(_, article)| article).map_err(article_fetch_error)
         })
     }
 
@@ -412,13 +387,9 @@ impl NntpArticleSource {
         message_id: &str,
         preferred_profile_id: Option<&str>,
     ) -> Result<(String, DecodedYencPart), NntpError> {
-        let candidates = self
-            .pool
-            .ordered_profiles_with_preference(preferred_profile_id);
+        let candidates = self.pool.ordered_profiles_with_preference(preferred_profile_id);
         if candidates.is_empty() {
-            return Err(NntpError::InvalidProfile(
-                "no enabled Usenet providers".into(),
-            ));
+            return Err(NntpError::InvalidProfile("no enabled Usenet providers".into()));
         }
 
         let mut capacity_waiters = Vec::new();
@@ -500,9 +471,7 @@ impl NntpArticleSource {
         message_id: &str,
         admission: ConnectionAdmission,
     ) -> Result<DecodedYencPart, NntpError> {
-        let article = self
-            .fetch_article_from_profile(profile, message_id, admission)
-            .await?;
+        let article = self.fetch_article_from_profile(profile, message_id, admission).await?;
         tokio::task::spawn_blocking(move || decode_yenc_part(&article))
             .await
             .map_err(|error| NntpError::Io(std::io::Error::other(error)))?
@@ -588,17 +557,14 @@ impl NntpArticleSource {
             ConnectionAdmission::Immediate => {
                 let lease = self.acquire_connection_capacity(profile, admission).await?;
                 if self.in_flight.load(Ordering::Relaxed) <= 1 {
-                    self.profile_sessions
-                        .discard_connections_except(&profile.id);
+                    self.profile_sessions.discard_connections_except(&profile.id);
                 }
                 lease
             }
             ConnectionAdmission::Wait => {
-                self.profile_sessions
-                    .discard_connections_except(&profile.id);
+                self.profile_sessions.discard_connections_except(&profile.id);
                 let remaining = self.remaining_active_time()?;
-                let acquire =
-                    tokio::time::timeout(remaining, self.connection_capacity.acquire(profile));
+                let acquire = tokio::time::timeout(remaining, self.connection_capacity.acquire(profile));
                 tokio::pin!(acquire);
                 loop {
                     tokio::select! {
@@ -739,9 +705,7 @@ async fn run_driver(
     let mut leased = Some(leased);
     let mut window: VecDeque<QueuedArticle> = VecDeque::new();
     loop {
-        let Some(batch) =
-            session.take_batch(depth - window.len(), proven, window.is_empty(), &mut leased)
-        else {
+        let Some(batch) = session.take_batch(depth - window.len(), proven, window.is_empty(), &mut leased) else {
             return;
         };
         let mut fresh = Vec::with_capacity(batch.len());
@@ -758,10 +722,7 @@ async fn run_driver(
             return;
         };
         if !fresh.is_empty() {
-            let ids = fresh
-                .iter()
-                .map(|item| item.message_id.clone())
-                .collect::<Vec<_>>();
+            let ids = fresh.iter().map(|item| item.message_id.clone()).collect::<Vec<_>>();
             window.extend(fresh);
             if let Err(error) = connection.connection.send_article_requests(&ids).await {
                 break_connection(&session, &mut leased, window, error, proven);
@@ -793,11 +754,7 @@ async fn run_driver(
     }
 }
 
-fn finish_front(
-    session: &ProfileSession,
-    window: &mut VecDeque<QueuedArticle>,
-    reply: ArticleReply,
-) {
+fn finish_front(session: &ProfileSession, window: &mut VecDeque<QueuedArticle>, reply: ArticleReply) {
     if let Some(item) = window.pop_front() {
         session.pipeline().inflight -= 1;
         let _ = item.reply.send(reply);
@@ -818,9 +775,7 @@ fn break_connection(
     for item in window {
         let reply = match error.take() {
             Some(error) if cancelled => ArticleReply::Failed(error),
-            Some(error) if proven && should_retry_stale_connection(&error) => {
-                ArticleReply::Retry(error)
-            }
+            Some(error) if proven && should_retry_stale_connection(&error) => ArticleReply::Retry(error),
             Some(error) => ArticleReply::Failed(error),
             None if cancelled => ArticleReply::Failed(NntpError::Cancelled),
             None => ArticleReply::Requeue,
@@ -839,10 +794,7 @@ fn should_retry_stale_connection(error: &NntpError) -> bool {
     )
 }
 
-fn ensure_usenet_active_time(
-    active_time: &ActiveTimeTracker,
-    max_active_seconds: u64,
-) -> Result<(), String> {
+fn ensure_usenet_active_time(active_time: &ActiveTimeTracker, max_active_seconds: u64) -> Result<(), String> {
     if active_time.active_elapsed() >= Duration::from_secs(max_active_seconds) {
         Err("archive limit: Usenet task exceeded the active-time limit".into())
     } else {
@@ -894,15 +846,12 @@ fn report_stage(stage: &Option<StageCallback>, value: &str) {
     }
 }
 
-pub fn profiles_from_options(
-    options: &Map<String, Value>,
-) -> Result<Vec<UsenetProviderProfile>, String> {
+pub fn profiles_from_options(options: &Map<String, Value>) -> Result<Vec<UsenetProviderProfile>, String> {
     let value = options
         .get("usenet-profiles")
         .or_else(|| options.get("usenetProfiles"))
         .ok_or_else(|| "No Usenet provider profiles configured".to_string())?;
-    serde_json::from_value(value.clone())
-        .map_err(|error| format!("Invalid Usenet provider profiles: {error}"))
+    serde_json::from_value(value.clone()).map_err(|error| format!("Invalid Usenet provider profiles: {error}"))
 }
 
 pub(crate) async fn run_usenet_download_with_resolver_and_capacity(
@@ -946,11 +895,8 @@ pub(crate) async fn run_usenet_download_with_resolver_and_capacity(
         received: received.clone(),
         pipeline_depth: PIPELINE_DEPTH,
     };
-    let assembly_limits = YencAssemblyLimits::new(
-        archive_limits.max_entry_bytes,
-        archive_limits.max_expanded_bytes,
-    )?
-    .with_expansion_ratio(archive_limits.max_compression_ratio);
+    let assembly_limits = YencAssemblyLimits::new(archive_limits.max_entry_bytes, archive_limits.max_expanded_bytes)?
+        .with_expansion_ratio(archive_limits.max_compression_ratio);
     let mut assembly_budget = YencAssemblyBudget::default();
     let destination = PathBuf::from(&task.dir);
     tokio::fs::create_dir_all(&destination)
@@ -1012,9 +958,7 @@ pub(crate) async fn run_usenet_download_with_resolver_and_capacity(
     let active_time = ActiveTimeTracker::new();
 
     loop {
-        let needs_repair = assembled
-            .iter()
-            .any(|file| !file.is_parity && !file.report.complete);
+        let needs_repair = assembled.iter().any(|file| !file.is_parity && !file.report.complete);
         let parity_files: Vec<PathBuf> = assembled
             .iter()
             .filter(|file| file.is_parity && file.report.complete)
@@ -1068,14 +1012,7 @@ pub(crate) async fn run_usenet_download_with_resolver_and_capacity(
         if data_files.is_empty() {
             break;
         }
-        report_stage(
-            &stage,
-            if needs_repair {
-                "repairing"
-            } else {
-                "verifying"
-            },
-        );
+        report_stage(&stage, if needs_repair { "repairing" } else { "verifying" });
         let request = Par2RepairRequest {
             destination: destination.clone(),
             data_files,
@@ -1097,9 +1034,7 @@ pub(crate) async fn run_usenet_download_with_resolver_and_capacity(
         });
         let remaining = Duration::from_secs(archive_limits.max_active_seconds)
             .checked_sub(active_time.active_elapsed())
-            .ok_or_else(|| {
-                "archive limit: Usenet task exceeded the active-time limit".to_string()
-            })?;
+            .ok_or_else(|| "archive limit: Usenet task exceeded the active-time limit".to_string())?;
         let outcome = tokio::select! {
             _ = cancel.cancelled() => {
                 repair_cancel.cancel();
@@ -1125,8 +1060,7 @@ pub(crate) async fn run_usenet_download_with_resolver_and_capacity(
         let repair = match outcome {
             Ok(repair) => repair,
             Err(Par2Error::InsufficientRecovery { needed, available }) if !deferred.is_empty() => {
-                let picks =
-                    pick_recovery_volumes(&deferred, &roles, needed.saturating_sub(available));
+                let picks = pick_recovery_volumes(&deferred, &roles, needed.saturating_sub(available));
                 if picks.is_empty() {
                     return Err(UsenetDownloadError::from_par2_error(
                         Par2Error::InsufficientRecovery { needed, available },
@@ -1162,9 +1096,7 @@ pub(crate) async fn run_usenet_download_with_resolver_and_capacity(
         let unrepaired = assembled
             .iter()
             .filter(|file| {
-                !file.is_parity
-                    && !file.report.complete
-                    && !repair.promoted_outputs.contains(&file.report.output)
+                !file.is_parity && !file.report.complete && !repair.promoted_outputs.contains(&file.report.output)
             })
             .map(|file| file.name.as_str())
             .collect::<Vec<_>>();
@@ -1205,9 +1137,7 @@ fn run_cleanup(mode: CleanupMode, par2_inputs: &[PathBuf]) -> Option<&'static st
     match cleanup_after_success(mode, true, par2_inputs) {
         Ok(()) => None,
         Err(error) => {
-            eprintln!(
-                "Usenet cleanup after verified success was incomplete: mode={mode:?} error={error}"
-            );
+            eprintln!("Usenet cleanup after verified success was incomplete: mode={mode:?} error={error}");
             Some(WARNING_CLEANUP_INCOMPLETE)
         }
     }
@@ -1369,10 +1299,8 @@ fn cleanup_mode_for_task(metadata: &UsenetTaskData, options: &Map<String, Value>
 fn cleanup_inputs(assembled: &[AssembledTaskFile], promoted_outputs: &[PathBuf]) -> Vec<PathBuf> {
     let mut par2_inputs = Vec::new();
     for file in assembled {
-        let verified_complete = file.report.complete
-            || promoted_outputs
-                .iter()
-                .any(|output| output == &file.report.output);
+        let verified_complete =
+            file.report.complete || promoted_outputs.iter().any(|output| output == &file.report.output);
         if !verified_complete || !file.is_parity {
             continue;
         }
@@ -1426,10 +1354,7 @@ async fn reserve_output_path(
     segments: &[NzbSegment],
 ) -> Result<OutputReservation, String> {
     let path = Path::new(name);
-    let stem = path
-        .file_stem()
-        .and_then(|v| v.to_str())
-        .unwrap_or("download");
+    let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("download");
     let extension = path.extension().and_then(|v| v.to_str());
     for index in 0..10_000u32 {
         let candidate = if index == 0 {
@@ -1444,19 +1369,14 @@ async fn reserve_output_path(
         let is_resume = resume_sidecar_matches(&candidate, segments).await?;
         if is_resume || output_slot_is_available(&candidate).await? {
             if let Some(reservation) = try_reserve_output(&candidate).await? {
-                if resume_sidecar_matches(&candidate, segments).await?
-                    || output_slot_is_available(&candidate).await?
-                {
+                if resume_sidecar_matches(&candidate, segments).await? || output_slot_is_available(&candidate).await? {
                     return Ok(reservation);
                 }
             }
         }
     }
     for _ in 0..100 {
-        let candidate = destination.join(format!(
-            "{name}.{}",
-            uuid::Uuid::new_v4().simple().to_string()
-        ));
+        let candidate = destination.join(format!("{name}.{}", uuid::Uuid::new_v4().simple().to_string()));
         if output_slot_is_available(&candidate).await? {
             if let Some(reservation) = try_reserve_output(&candidate).await? {
                 if output_slot_is_available(&candidate).await? {
@@ -1465,21 +1385,16 @@ async fn reserve_output_path(
             }
         }
     }
-    Err(format!(
-        "could not allocate a Usenet output path for {name:?}"
-    ))
+    Err(format!("could not allocate a Usenet output path for {name:?}"))
 }
 
 async fn try_reserve_output(output: &Path) -> Result<Option<OutputReservation>, String> {
     let output = output.to_path_buf();
     let lock_path = output_lock_path(&output)?;
     tokio::task::spawn_blocking(move || {
-        let lock_directory = lock_path.parent().ok_or_else(|| {
-            format!(
-                "Usenet output lock path has no parent: {}",
-                lock_path.display()
-            )
-        })?;
+        let lock_directory = lock_path
+            .parent()
+            .ok_or_else(|| format!("Usenet output lock path has no parent: {}", lock_path.display()))?;
         fs::create_dir_all(lock_directory).map_err(|error| {
             format!(
                 "create Usenet output lock directory {}: {error}",
@@ -1500,10 +1415,7 @@ async fn try_reserve_output(output: &Path) -> Result<Option<OutputReservation>, 
                 lock_file: Some(lock_file),
             })),
             Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(format!(
-                "lock Usenet output {}: {error}",
-                lock_path.display()
-            )),
+            Err(TryLockError::Error(error)) => Err(format!("lock Usenet output {}: {error}", lock_path.display())),
         }
     })
     .await
@@ -1567,8 +1479,7 @@ async fn persist_par2_repair_state(
         };
         if let Err(error) = mark_par2_repaired(&file.report).await {
             for output in &promoted_outputs[index..] {
-                if let Some(unmarked) = assembled.iter().find(|file| &file.report.output == output)
-                {
+                if let Some(unmarked) = assembled.iter().find(|file| &file.report.output == output) {
                     if !unmarked.report.complete {
                         let _ = tokio::fs::remove_file(&unmarked.report.output).await;
                     }
@@ -1600,24 +1511,18 @@ async fn persist_par2_repair_state(
 mod tests {
     #[test]
     fn idle_disconnect_errors_trigger_a_fresh_connection() {
-        assert!(should_retry_stale_connection(
-            &NntpError::ServiceUnavailable {
-                code: 400,
-                message: "timeout".into(),
-            }
-        ));
-        assert!(should_retry_stale_connection(
-            &NntpError::AuthenticationFailed {
-                code: 480,
-                message: "auth".into(),
-            }
-        ));
-        assert!(!should_retry_stale_connection(
-            &NntpError::AuthenticationFailed {
-                code: 481,
-                message: "bad".into(),
-            }
-        ));
+        assert!(should_retry_stale_connection(&NntpError::ServiceUnavailable {
+            code: 400,
+            message: "timeout".into(),
+        }));
+        assert!(should_retry_stale_connection(&NntpError::AuthenticationFailed {
+            code: 480,
+            message: "auth".into(),
+        }));
+        assert!(!should_retry_stale_connection(&NntpError::AuthenticationFailed {
+            code: 481,
+            message: "bad".into(),
+        }));
     }
 
     use super::*;
@@ -1648,11 +1553,7 @@ mod tests {
         }
     }
 
-    async fn wait_for_resolver_calls(
-        resolver: &RecordingResolver,
-        profile_id: &str,
-        expected: usize,
-    ) {
+    async fn wait_for_resolver_calls(resolver: &RecordingResolver, profile_id: &str, expected: usize) {
         timeout(Duration::from_secs(3), async {
             loop {
                 if resolver.calls_for(profile_id) >= expected {
@@ -1666,10 +1567,7 @@ mod tests {
     }
 
     impl UsenetCredentialResolver for RecordingResolver {
-        fn resolve<'a>(
-            &'a self,
-            profile_id: &'a str,
-        ) -> crate::engines::risuko::usenet::ResolveFuture<'a> {
+        fn resolve<'a>(&'a self, profile_id: &'a str) -> crate::engines::risuko::usenet::ResolveFuture<'a> {
             Box::pin(async move {
                 self.calls
                     .lock()
@@ -1736,42 +1634,20 @@ mod tests {
         line.trim_end_matches(['\r', '\n']).to_string()
     }
 
-    async fn greet_and_authenticate(
-        reader: &mut BufReader<TcpStream>,
-        username: &str,
-        password: &str,
-    ) {
+    async fn greet_and_authenticate(reader: &mut BufReader<TcpStream>, username: &str, password: &str) {
         reader
             .get_mut()
             .write_all(b"200 fake NNTP server ready\r\n")
             .await
             .unwrap();
-        assert_eq!(
-            read_command(reader).await,
-            format!("AUTHINFO USER {username}")
-        );
-        reader
-            .get_mut()
-            .write_all(b"381 password required\r\n")
-            .await
-            .unwrap();
-        assert_eq!(
-            read_command(reader).await,
-            format!("AUTHINFO PASS {password}")
-        );
-        reader
-            .get_mut()
-            .write_all(b"281 authenticated\r\n")
-            .await
-            .unwrap();
+        assert_eq!(read_command(reader).await, format!("AUTHINFO USER {username}"));
+        reader.get_mut().write_all(b"381 password required\r\n").await.unwrap();
+        assert_eq!(read_command(reader).await, format!("AUTHINFO PASS {password}"));
+        reader.get_mut().write_all(b"281 authenticated\r\n").await.unwrap();
     }
 
     async fn write_test_article(reader: &mut BufReader<TcpStream>) {
-        reader
-            .get_mut()
-            .write_all(b"220 article follows\r\n")
-            .await
-            .unwrap();
+        reader.get_mut().write_all(b"220 article follows\r\n").await.unwrap();
         reader.get_mut().write_all(TEST_YENC_ARTICLE).await.unwrap();
         reader.get_mut().write_all(b".\r\n").await.unwrap();
     }
@@ -1795,10 +1671,7 @@ mod tests {
             let mut reader = BufReader::new(stream);
             greet_and_authenticate(&mut reader, "alice", "secret").await;
             for message_id in ["one@example", "two@example"] {
-                assert_eq!(
-                    read_command(&mut reader).await,
-                    format!("ARTICLE <{message_id}>")
-                );
+                assert_eq!(read_command(&mut reader).await, format!("ARTICLE <{message_id}>"));
                 write_test_article(&mut reader).await;
             }
         });
@@ -1834,10 +1707,7 @@ mod tests {
             let mut reader = BufReader::new(stream);
             greet_and_authenticate(&mut reader, "alice", "secret").await;
             for message_id in ["one@example", "two@example"] {
-                assert_eq!(
-                    read_command(&mut reader).await,
-                    format!("ARTICLE <{message_id}>")
-                );
+                assert_eq!(read_command(&mut reader).await, format!("ARTICLE <{message_id}>"));
                 write_test_article(&mut reader).await;
             }
         });
@@ -1868,9 +1738,7 @@ mod tests {
         assert_eq!(resolver.calls_for("primary"), 1);
         assert_eq!(resolver.calls_for("secondary"), 0);
         assert!(
-            timeout(Duration::from_millis(100), secondary.accept())
-                .await
-                .is_err(),
+            timeout(Duration::from_millis(100), secondary.accept()).await.is_err(),
             "the equal-priority fallback was connected despite a healthy warm stream"
         );
     }
@@ -1885,10 +1753,7 @@ mod tests {
             let (unavailable, _) = first.accept().await.unwrap();
             let mut unavailable_reader = BufReader::new(unavailable);
             greet_and_authenticate(&mut unavailable_reader, "alice", "first-secret").await;
-            assert_eq!(
-                read_command(&mut unavailable_reader).await,
-                "ARTICLE <missing@example>"
-            );
+            assert_eq!(read_command(&mut unavailable_reader).await, "ARTICLE <missing@example>");
             unavailable_reader
                 .get_mut()
                 .write_all(b"430 article unavailable\r\n")
@@ -1898,10 +1763,7 @@ mod tests {
             let (available, _) = first.accept().await.unwrap();
             let mut available_reader = BufReader::new(available);
             greet_and_authenticate(&mut available_reader, "alice", "first-secret").await;
-            assert_eq!(
-                read_command(&mut available_reader).await,
-                "ARTICLE <other@example>"
-            );
+            assert_eq!(read_command(&mut available_reader).await, "ARTICLE <other@example>");
             write_test_article(&mut available_reader).await;
         });
         let second_server = tokio::spawn(async move {
@@ -1920,33 +1782,20 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let fallback_source = source_for_test_with_capacity(
-            vec![
-                profile("first", first_port, 0),
-                profile("second", second_port, 1),
-            ],
+            vec![profile("first", first_port, 0), profile("second", second_port, 1)],
             resolver.clone(),
             registry.clone(),
         );
 
-        assert_eq!(
-            fallback_source.fetch("missing@example").await.unwrap().data,
-            b"A"
-        );
+        assert_eq!(fallback_source.fetch("missing@example").await.unwrap().data, b"A");
 
-        let waiting_source = source_for_test_with_capacity(
-            vec![profile("first", first_port, 0)],
-            resolver,
-            registry,
-        );
+        let waiting_source = source_for_test_with_capacity(vec![profile("first", first_port, 0)], resolver, registry);
         assert_eq!(
-            timeout(
-                Duration::from_secs(3),
-                waiting_source.fetch("other@example")
-            )
-            .await
-            .expect("fallback retained the previous provider capacity lease")
-            .unwrap()
-            .data,
+            timeout(Duration::from_secs(3), waiting_source.fetch("other@example"))
+                .await
+                .expect("fallback retained the previous provider capacity lease")
+                .unwrap()
+                .data,
             b"A"
         );
         first_server.await.unwrap();
@@ -1966,10 +1815,7 @@ mod tests {
             let (healthy, _) = listener.accept().await.unwrap();
             let mut healthy_reader = BufReader::new(healthy);
             greet_and_authenticate(&mut healthy_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut healthy_reader).await,
-                "ARTICLE <second@example>"
-            );
+            assert_eq!(read_command(&mut healthy_reader).await, "ARTICLE <second@example>");
             write_test_article(&mut healthy_reader).await;
         });
         let registry = Arc::new(ProviderConnectionCapacityRegistry::default());
@@ -1978,16 +1824,12 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let cancel = CancellationToken::new();
-        let mut stalled_source = source_for_test_with_capacity(
-            vec![profile("primary", port, 0)],
-            resolver.clone(),
-            registry.clone(),
-        );
+        let mut stalled_source =
+            source_for_test_with_capacity(vec![profile("primary", port, 0)], resolver.clone(), registry.clone());
         stalled_source.cancel = cancel.clone();
         let stalled_source = Arc::new(stalled_source);
         let source_for_fetch = stalled_source.clone();
-        let stalled_fetch =
-            tokio::spawn(async move { source_for_fetch.fetch("first@example").await });
+        let stalled_fetch = tokio::spawn(async move { source_for_fetch.fetch("first@example").await });
 
         first_connected_rx.await.unwrap();
         cancel.cancel();
@@ -2001,17 +1843,13 @@ mod tests {
             ArticleFetchError::Failed(message) if message.contains("Download cancelled")
         ));
 
-        let healthy_source =
-            source_for_test_with_capacity(vec![profile("primary", port, 0)], resolver, registry);
+        let healthy_source = source_for_test_with_capacity(vec![profile("primary", port, 0)], resolver, registry);
         assert_eq!(
-            timeout(
-                Duration::from_secs(3),
-                healthy_source.fetch("second@example")
-            )
-            .await
-            .expect("cancelled connection retained the capacity lease")
-            .unwrap()
-            .data,
+            timeout(Duration::from_secs(3), healthy_source.fetch("second@example"))
+                .await
+                .expect("cancelled connection retained the capacity lease")
+                .unwrap()
+                .data,
             b"A"
         );
         server.await.unwrap();
@@ -2026,19 +1864,13 @@ mod tests {
             let (stalled, _) = listener.accept().await.unwrap();
             let mut stalled_reader = BufReader::new(stalled);
             greet_and_authenticate(&mut stalled_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut stalled_reader).await,
-                "ARTICLE <first@example>"
-            );
+            assert_eq!(read_command(&mut stalled_reader).await, "ARTICLE <first@example>");
             article_requested_tx.send(()).unwrap();
 
             let (healthy, _) = listener.accept().await.unwrap();
             let mut healthy_reader = BufReader::new(healthy);
             greet_and_authenticate(&mut healthy_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut healthy_reader).await,
-                "ARTICLE <second@example>"
-            );
+            assert_eq!(read_command(&mut healthy_reader).await, "ARTICLE <second@example>");
             write_test_article(&mut healthy_reader).await;
         });
         let registry = Arc::new(ProviderConnectionCapacityRegistry::default());
@@ -2047,16 +1879,12 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let cancel = CancellationToken::new();
-        let mut stalled_source = source_for_test_with_capacity(
-            vec![profile("primary", port, 0)],
-            resolver.clone(),
-            registry.clone(),
-        );
+        let mut stalled_source =
+            source_for_test_with_capacity(vec![profile("primary", port, 0)], resolver.clone(), registry.clone());
         stalled_source.cancel = cancel.clone();
         let stalled_source = Arc::new(stalled_source);
         let source_for_fetch = stalled_source.clone();
-        let stalled_fetch =
-            tokio::spawn(async move { source_for_fetch.fetch("first@example").await });
+        let stalled_fetch = tokio::spawn(async move { source_for_fetch.fetch("first@example").await });
 
         article_requested_rx.await.unwrap();
         cancel.cancel();
@@ -2070,17 +1898,13 @@ mod tests {
             ArticleFetchError::Failed(message) if message.contains("Download cancelled")
         ));
 
-        let healthy_source =
-            source_for_test_with_capacity(vec![profile("primary", port, 0)], resolver, registry);
+        let healthy_source = source_for_test_with_capacity(vec![profile("primary", port, 0)], resolver, registry);
         assert_eq!(
-            timeout(
-                Duration::from_secs(3),
-                healthy_source.fetch("second@example")
-            )
-            .await
-            .expect("cancelled article retained the capacity lease")
-            .unwrap()
-            .data,
+            timeout(Duration::from_secs(3), healthy_source.fetch("second@example"))
+                .await
+                .expect("cancelled article retained the capacity lease")
+                .unwrap()
+                .data,
             b"A"
         );
         server.await.unwrap();
@@ -2098,10 +1922,7 @@ mod tests {
                 accepted_by_server.fetch_add(1, Ordering::Relaxed);
                 let mut reader = BufReader::new(stream);
                 greet_and_authenticate(&mut reader, "alice", "secret").await;
-                assert_eq!(
-                    read_command(&mut reader).await,
-                    format!("ARTICLE <{message_id}>")
-                );
+                assert_eq!(read_command(&mut reader).await, format!("ARTICLE <{message_id}>"));
                 write_test_article(&mut reader).await;
             }
         });
@@ -2186,20 +2007,14 @@ mod tests {
             let (first, _) = listener.accept().await.unwrap();
             let mut first_reader = BufReader::new(first);
             greet_and_authenticate(&mut first_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut first_reader).await,
-                "ARTICLE <one@example>"
-            );
+            assert_eq!(read_command(&mut first_reader).await, "ARTICLE <one@example>");
             write_test_article(&mut first_reader).await;
 
             let (second, _) = listener.accept().await.unwrap();
             second_accepted_tx.send(()).unwrap();
             let mut second_reader = BufReader::new(second);
             greet_and_authenticate(&mut second_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut second_reader).await,
-                "ARTICLE <two@example>"
-            );
+            assert_eq!(read_command(&mut second_reader).await, "ARTICLE <two@example>");
             write_test_article(&mut second_reader).await;
         });
         let registry = Arc::new(ProviderConnectionCapacityRegistry::default());
@@ -2208,21 +2023,12 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let primary = profile("primary", port, 0);
-        let source_a = source_for_test_with_capacity(
-            vec![primary.clone()],
-            resolver.clone(),
-            registry.clone(),
-        );
-        let source_b = Arc::new(source_for_test_with_capacity(
-            vec![primary],
-            resolver.clone(),
-            registry,
-        ));
+        let source_a = source_for_test_with_capacity(vec![primary.clone()], resolver.clone(), registry.clone());
+        let source_b = Arc::new(source_for_test_with_capacity(vec![primary], resolver.clone(), registry));
 
         assert_eq!(source_a.fetch("one@example").await.unwrap().data, b"A");
         let source_b_for_fetch = source_b.clone();
-        let second_fetch =
-            tokio::spawn(async move { source_b_for_fetch.fetch("two@example").await });
+        let second_fetch = tokio::spawn(async move { source_b_for_fetch.fetch("two@example").await });
         wait_for_resolver_calls(&resolver, "primary", 2).await;
         tokio::task::yield_now().await;
         assert_eq!(resolver.calls_for("primary"), 2);
@@ -2290,17 +2096,10 @@ mod tests {
             resolver.clone(),
             registry.clone(),
         ));
-        let source_b = Arc::new(source_for_test_with_capacity(
-            vec![primary, backup],
-            resolver,
-            registry,
-        ));
+        let source_b = Arc::new(source_for_test_with_capacity(vec![primary, backup], resolver, registry));
 
         let (first, second) = timeout(Duration::from_secs(3), async {
-            tokio::join!(
-                source_a.fetch("first@example"),
-                source_b.fetch("second@example")
-            )
+            tokio::join!(source_a.fetch("first@example"), source_b.fetch("second@example"))
         })
         .await
         .expect("a full primary provider blocked a task despite a free backup");
@@ -2343,18 +2142,12 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let source = source_for_test(
-            vec![
-                profile("primary", primary_port, 0),
-                profile("backup", backup_port, 1),
-            ],
+            vec![profile("primary", primary_port, 0), profile("backup", backup_port, 1)],
             resolver,
         );
         source.pool.mark_failure(
             "backup",
-            &NntpError::Io(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "reset",
-            )),
+            &NntpError::Io(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset")),
         );
         assert_eq!(source.pool.ordered_profiles().len(), 1);
 
@@ -2404,18 +2197,12 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let source = source_for_test(
-            vec![
-                profile("primary", primary_port, 0),
-                profile("backup", backup_port, 1),
-            ],
+            vec![profile("primary", primary_port, 0), profile("backup", backup_port, 1)],
             resolver,
         );
         source.pool.mark_failure(
             "backup",
-            &NntpError::Io(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "reset",
-            )),
+            &NntpError::Io(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset")),
         );
 
         let result = timeout(Duration::from_secs(3), source.fetch("missing@example"))
@@ -2480,11 +2267,7 @@ mod tests {
         commands.sort();
         assert_eq!(
             commands,
-            [
-                "ARTICLE <a@example>",
-                "ARTICLE <b@example>",
-                "ARTICLE <c@example>"
-            ]
+            ["ARTICLE <a@example>", "ARTICLE <b@example>", "ARTICLE <c@example>"]
         );
     }
 
@@ -2508,11 +2291,7 @@ mod tests {
                 }
                 for id in &ids {
                     if id == "ARTICLE <gone@example>" {
-                        reader
-                            .get_mut()
-                            .write_all(b"430 no such article\r\n")
-                            .await
-                            .unwrap();
+                        reader.get_mut().write_all(b"430 no such article\r\n").await.unwrap();
                     } else {
                         write_test_article(&mut reader).await;
                     }
@@ -2687,19 +2466,13 @@ mod tests {
             let (first, _) = listener.accept().await.unwrap();
             let mut first_reader = BufReader::new(first);
             greet_and_authenticate(&mut first_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut first_reader).await,
-                "ARTICLE <one@example>"
-            );
+            assert_eq!(read_command(&mut first_reader).await, "ARTICLE <one@example>");
             write_test_article(&mut first_reader).await;
 
             let (third, _) = listener.accept().await.unwrap();
             let mut third_reader = BufReader::new(third);
             greet_and_authenticate(&mut third_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut third_reader).await,
-                "ARTICLE <three@example>"
-            );
+            assert_eq!(read_command(&mut third_reader).await, "ARTICLE <three@example>");
             write_test_article(&mut third_reader).await;
         });
         let registry = Arc::new(ProviderConnectionCapacityRegistry::default());
@@ -2708,24 +2481,15 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let primary = profile("primary", port, 0);
-        let source_a = source_for_test_with_capacity(
-            vec![primary.clone()],
-            resolver.clone(),
-            registry.clone(),
-        );
+        let source_a = source_for_test_with_capacity(vec![primary.clone()], resolver.clone(), registry.clone());
         let wait_cancel = CancellationToken::new();
-        let mut source_b = source_for_test_with_capacity(
-            vec![primary.clone()],
-            resolver.clone(),
-            registry.clone(),
-        );
+        let mut source_b = source_for_test_with_capacity(vec![primary.clone()], resolver.clone(), registry.clone());
         source_b.cancel = wait_cancel.clone();
         let source_b = Arc::new(source_b);
 
         assert_eq!(source_a.fetch("one@example").await.unwrap().data, b"A");
         let source_b_for_fetch = source_b.clone();
-        let blocked_fetch =
-            tokio::spawn(async move { source_b_for_fetch.fetch("two@example").await });
+        let blocked_fetch = tokio::spawn(async move { source_b_for_fetch.fetch("two@example").await });
         wait_for_resolver_calls(&resolver, "primary", 2).await;
         tokio::task::yield_now().await;
         assert_eq!(resolver.calls_for("primary"), 2);
@@ -2735,9 +2499,7 @@ mod tests {
             .expect("cancelled task remained queued for provider capacity")
             .unwrap()
             .unwrap_err();
-        assert!(
-            matches!(error, ArticleFetchError::Failed(message) if message.contains("Download cancelled"))
-        );
+        assert!(matches!(error, ArticleFetchError::Failed(message) if message.contains("Download cancelled")));
 
         drop(source_b);
         drop(source_a);
@@ -2769,10 +2531,7 @@ mod tests {
             let (healthy, _) = listener.accept().await.unwrap();
             let mut healthy_reader = BufReader::new(healthy);
             greet_and_authenticate(&mut healthy_reader, "alice", "secret").await;
-            assert_eq!(
-                read_command(&mut healthy_reader).await,
-                "ARTICLE <two@example>"
-            );
+            assert_eq!(read_command(&mut healthy_reader).await, "ARTICLE <two@example>");
             write_test_article(&mut healthy_reader).await;
         });
         let registry = Arc::new(ProviderConnectionCapacityRegistry::default());
@@ -2781,11 +2540,7 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let primary = profile("primary", port, 0);
-        let failed_source = source_for_test_with_capacity(
-            vec![primary.clone()],
-            resolver.clone(),
-            registry.clone(),
-        );
+        let failed_source = source_for_test_with_capacity(vec![primary.clone()], resolver.clone(), registry.clone());
         let healthy_source = source_for_test_with_capacity(vec![primary], resolver, registry);
 
         assert!(matches!(
@@ -2835,10 +2590,7 @@ mod tests {
             calls: Mutex::new(Vec::new()),
         });
         let source = source_for_test(
-            vec![
-                profile("first", first_port, 0),
-                profile("second", second_port, 1),
-            ],
+            vec![profile("first", first_port, 0), profile("second", second_port, 1)],
             resolver.clone(),
         );
 
@@ -2860,9 +2612,7 @@ mod tests {
             message: "pcrc32 mismatch".into(),
         });
 
-        assert!(
-            matches!(error, ArticleFetchError::Unavailable(message) if message.contains("invalid yEnc"))
-        );
+        assert!(matches!(error, ArticleFetchError::Unavailable(message) if message.contains("invalid yEnc")));
     }
 
     #[test]
@@ -2937,15 +2687,10 @@ mod tests {
                 sha256: hex_encode(&Sha256::digest(b"OK")),
             },
         );
-        sidecar
-            .save_atomic(&resume_sidecar_path(&output))
-            .await
-            .unwrap();
+        sidecar.save_atomic(&resume_sidecar_path(&output)).await.unwrap();
         tokio::fs::write(&output, b"OK").await.unwrap();
 
-        let reservation = reserve_output_path(dir.path(), "sample.bin", &segments)
-            .await
-            .unwrap();
+        let reservation = reserve_output_path(dir.path(), "sample.bin", &segments).await.unwrap();
 
         assert_eq!(reservation.output, output);
     }
@@ -2963,9 +2708,7 @@ mod tests {
             .await
             .unwrap();
 
-        let reservation = reserve_output_path(dir.path(), "sample.bin", &segments)
-            .await
-            .unwrap();
+        let reservation = reserve_output_path(dir.path(), "sample.bin", &segments).await.unwrap();
 
         assert_eq!(reservation.output, output);
     }
@@ -2974,9 +2717,7 @@ mod tests {
     async fn resume_sidecar_directory_occupies_output_slot() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("sample.bin");
-        tokio::fs::create_dir(resume_sidecar_path(&output))
-            .await
-            .unwrap();
+        tokio::fs::create_dir(resume_sidecar_path(&output)).await.unwrap();
 
         assert!(!output_slot_is_available(&output).await.unwrap());
     }
@@ -3001,12 +2742,8 @@ mod tests {
             message_id: "one".into(),
         }];
 
-        let first = reserve_output_path(dir.path(), "sample.bin", &segments)
-            .await
-            .unwrap();
-        let second = reserve_output_path(dir.path(), "sample.bin", &segments)
-            .await
-            .unwrap();
+        let first = reserve_output_path(dir.path(), "sample.bin", &segments).await.unwrap();
+        let second = reserve_output_path(dir.path(), "sample.bin", &segments).await.unwrap();
 
         assert_eq!(first.output, dir.path().join("sample.bin"));
         assert_eq!(second.output, dir.path().join("sample (1).bin"));
@@ -3021,12 +2758,8 @@ mod tests {
             message_id: "one".into(),
         }];
 
-        let first = reserve_output_path(dir.path(), "Sample.bin", &segments)
-            .await
-            .unwrap();
-        let second = reserve_output_path(dir.path(), "sample.bin", &segments)
-            .await
-            .unwrap();
+        let first = reserve_output_path(dir.path(), "Sample.bin", &segments).await.unwrap();
+        let second = reserve_output_path(dir.path(), "sample.bin", &segments).await.unwrap();
 
         assert_eq!(first.output, dir.path().join("Sample.bin"));
         assert_eq!(second.output, dir.path().join("sample (1).bin"));
@@ -3084,10 +2817,7 @@ mod tests {
             Value::String("delete-par2-and-archives".into()),
         );
 
-        assert_eq!(
-            cleanup_mode_for_task(&metadata, &options),
-            CleanupMode::DeletePar2
-        );
+        assert_eq!(cleanup_mode_for_task(&metadata, &options), CleanupMode::DeletePar2);
         let keep = UsenetTaskData {
             options: crate::engines::risuko::task::UsenetTaskOptions {
                 cleanup_mode: Some("keep-all".into()),
@@ -3325,14 +3055,11 @@ mod tests {
         match part {
             Some((begin, end, total)) => {
                 out.extend_from_slice(
-                    format!("=ybegin part=1 total=2 line=128 size={total} name={name}\r\n")
-                        .as_bytes(),
+                    format!("=ybegin part=1 total=2 line=128 size={total} name={name}\r\n").as_bytes(),
                 );
                 out.extend_from_slice(format!("=ypart begin={begin} end={end}\r\n").as_bytes());
             }
-            None => out.extend_from_slice(
-                format!("=ybegin line=128 size={} name={name}\r\n", data.len()).as_bytes(),
-            ),
+            None => out.extend_from_slice(format!("=ybegin line=128 size={} name={name}\r\n", data.len()).as_bytes()),
         }
         let mut line = Vec::new();
         for byte in data {
@@ -3351,9 +3078,7 @@ mod tests {
         }
         flush_yenc_line(&mut out, &mut line);
         match part {
-            Some(_) => {
-                out.extend_from_slice(format!("=yend size={} part=1\r\n", data.len()).as_bytes())
-            }
+            Some(_) => out.extend_from_slice(format!("=yend size={} part=1\r\n", data.len()).as_bytes()),
             None => out.extend_from_slice(format!("=yend size={}\r\n", data.len()).as_bytes()),
         }
         out
@@ -3371,9 +3096,7 @@ mod tests {
         line.clear();
     }
 
-    async fn spawn_article_server(
-        articles: HashMap<String, Vec<u8>>,
-    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+    async fn spawn_article_server(articles: HashMap<String, Vec<u8>>) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let requested = Arc::new(Mutex::new(Vec::new()));
@@ -3388,11 +3111,7 @@ mod tests {
                 let seen = seen.clone();
                 tokio::spawn(async move {
                     let mut reader = BufReader::new(stream);
-                    reader
-                        .get_mut()
-                        .write_all(b"200 fake NNTP server ready\r\n")
-                        .await
-                        .ok();
+                    reader.get_mut().write_all(b"200 fake NNTP server ready\r\n").await.ok();
                     loop {
                         let mut line = String::new();
                         if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -3412,22 +3131,14 @@ mod tests {
                                     stream.write_all(b".\r\n").await.ok();
                                 }
                                 None => {
-                                    reader
-                                        .get_mut()
-                                        .write_all(b"430 no such article\r\n")
-                                        .await
-                                        .ok();
+                                    reader.get_mut().write_all(b"430 no such article\r\n").await.ok();
                                 }
                             }
                         } else if command.starts_with("QUIT") {
                             reader.get_mut().write_all(b"205 bye\r\n").await.ok();
                             break;
                         } else {
-                            reader
-                                .get_mut()
-                                .write_all(b"500 unknown command\r\n")
-                                .await
-                                .ok();
+                            reader.get_mut().write_all(b"500 unknown command\r\n").await.ok();
                         }
                     }
                 });
@@ -3447,12 +3158,8 @@ mod tests {
     fn par2_scenario(dir: &Path, lose_second_half: bool, port_hint: u16) -> Par2Scenario {
         let parity = tempfile::tempdir().unwrap();
         let data = b"ABCDEFGH";
-        let parity_files = crate::engines::risuko::usenet_par2::tests::write_fixture(
-            parity.path(),
-            "data.bin",
-            data,
-            true,
-        );
+        let parity_files =
+            crate::engines::risuko::usenet_par2::tests::write_fixture(parity.path(), "data.bin", data, true);
         let index = fs::read(&parity_files[0]).unwrap();
         let volume = fs::read(&parity_files[1]).unwrap();
         let mut articles = HashMap::new();
@@ -3466,10 +3173,7 @@ mod tests {
                 yenc_article("data.bin", &data[4..], Some((5, 8, 8))),
             );
         }
-        articles.insert(
-            "index-1@t".to_string(),
-            yenc_article("sample.par2", &index, None),
-        );
+        articles.insert("index-1@t".to_string(), yenc_article("sample.par2", &index, None));
         articles.insert(
             "volume-1@t".to_string(),
             yenc_article("sample.vol00+1.par2", &volume, None),
@@ -3491,10 +3195,7 @@ mod tests {
             files: vec![
                 file("data.bin", &[(1, 4, "data-1@t"), (2, 4, "data-2@t")]),
                 file("sample.par2", &[(1, index.len() as u64, "index-1@t")]),
-                file(
-                    "sample.vol00+1.par2",
-                    &[(1, volume.len() as u64, "volume-1@t")],
-                ),
+                file("sample.vol00+1.par2", &[(1, volume.len() as u64, "volume-1@t")]),
             ],
             ..Default::default()
         };
@@ -3520,12 +3221,8 @@ mod tests {
     fn colliding_names_scenario(dir: &Path, lose_second_half: bool) -> Par2Scenario {
         let parity = tempfile::tempdir().unwrap();
         let data = b"ABCDEFGH";
-        let parity_files = crate::engines::risuko::usenet_par2::tests::write_fixture(
-            parity.path(),
-            "A.bin",
-            data,
-            false,
-        );
+        let parity_files =
+            crate::engines::risuko::usenet_par2::tests::write_fixture(parity.path(), "A.bin", data, false);
         let index = fs::read(&parity_files[0]).unwrap();
         let mut articles = HashMap::new();
         articles.insert(
@@ -3539,10 +3236,7 @@ mod tests {
             );
         }
         articles.insert("lower-1@t".to_string(), yenc_article("a.bin", data, None));
-        articles.insert(
-            "index-1@t".to_string(),
-            yenc_article("sample.par2", &index, None),
-        );
+        articles.insert("index-1@t".to_string(), yenc_article("sample.par2", &index, None));
         let file = |name: &str, segments: &[(u32, u64, &str)]| UsenetTaskFile {
             name: name.into(),
             subject: name.into(),
@@ -3644,13 +3338,7 @@ mod tests {
         .await
         .expect("usenet run timed out");
         let requested = requested.lock().unwrap().clone();
-        (
-            result,
-            requested,
-            total.load(Ordering::Relaxed),
-            dir,
-            scenario,
-        )
+        (result, requested, total.load(Ordering::Relaxed), dir, scenario)
     }
 
     struct TransferCounts {
@@ -3662,10 +3350,7 @@ mod tests {
     async fn run_for_transfer_counts(
         dir: &Path,
         articles: HashMap<String, Vec<u8>>,
-    ) -> (
-        Result<UsenetDownloadOutput, UsenetDownloadError>,
-        TransferCounts,
-    ) {
+    ) -> (Result<UsenetDownloadOutput, UsenetDownloadError>, TransferCounts) {
         let (port, requested) = spawn_article_server(articles).await;
         let task = DownloadTask {
             dir: dir.to_string_lossy().into_owned(),
@@ -3734,11 +3419,8 @@ mod tests {
         let second = yenc_article("data.bin", &data[4..], Some((5, 8, 8)));
         let wire_bytes = |article: &[u8]| (article.len() + b".\r\n".len()) as u64;
 
-        let (result, counts) = run_for_transfer_counts(
-            dir.path(),
-            HashMap::from([("half-1@t".to_string(), first.clone())]),
-        )
-        .await;
+        let (result, counts) =
+            run_for_transfer_counts(dir.path(), HashMap::from([("half-1@t".to_string(), first.clone())])).await;
         assert!(result.is_err(), "the second half is missing");
         assert_eq!(counts.received, wire_bytes(&first));
 
@@ -3760,15 +3442,10 @@ mod tests {
     #[tokio::test]
     async fn undamaged_downloads_never_request_recovery_volumes() {
         let (result, requested, total, dir, scenario) = run_scenario(false).await;
-        let UsenetDownloadOutput {
-            outputs, warning, ..
-        } = result.unwrap_or_else(|error| panic!("{error}"));
+        let UsenetDownloadOutput { outputs, warning, .. } = result.unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(warning, None);
 
-        assert!(
-            !requested.iter().any(|id| id == "volume-1@t"),
-            "{requested:?}"
-        );
+        assert!(!requested.iter().any(|id| id == "volume-1@t"), "{requested:?}");
         assert_eq!(total, 8 + scenario.index_bytes);
         assert_eq!(fs::read(dir.path().join("data.bin")).unwrap(), b"ABCDEFGH");
         assert!(!dir.path().join("sample.vol00+1.par2").exists());
@@ -3780,18 +3457,14 @@ mod tests {
         let (result, requested, total, dir, scenario) = run_scenario(true).await;
         result.unwrap_or_else(|error| panic!("{error}"));
 
-        assert!(
-            requested.iter().any(|id| id == "volume-1@t"),
-            "{requested:?}"
-        );
+        assert!(requested.iter().any(|id| id == "volume-1@t"), "{requested:?}");
         assert_eq!(total, 8 + scenario.index_bytes + scenario.volume_bytes);
         assert_eq!(fs::read(dir.path().join("data.bin")).unwrap(), b"ABCDEFGH");
     }
 
     #[tokio::test]
     async fn the_retired_archive_cleanup_choice_finishes_without_a_warning() {
-        let (result, _, _, dir, _) =
-            run_scenario_with_cleanup(false, Some("delete-par2-and-volumes")).await;
+        let (result, _, _, dir, _) = run_scenario_with_cleanup(false, Some("delete-par2-and-volumes")).await;
         let output = result.unwrap_or_else(|error| panic!("{error}"));
 
         assert_eq!(output.warning, None);
@@ -3802,10 +3475,9 @@ mod tests {
     async fn a_complete_download_with_colliding_names_finishes_with_a_warning() {
         let dir = tempfile::tempdir().unwrap();
         let mut scenario = colliding_names_scenario(dir.path(), false);
-        scenario.options.insert(
-            "usenet-cleanup-mode".into(),
-            Value::String("delete-par2".into()),
-        );
+        scenario
+            .options
+            .insert("usenet-cleanup-mode".into(), Value::String("delete-par2".into()));
 
         let (result, _, _, dir, _) = run_built_scenario(dir, scenario).await;
         let output = result.unwrap_or_else(|error| panic!("{error}"));
@@ -3826,9 +3498,7 @@ mod tests {
         };
 
         assert!(
-            error
-                .to_string()
-                .contains("collides on case-insensitive filesystems"),
+            error.to_string().contains("collides on case-insensitive filesystems"),
             "{error}"
         );
     }
@@ -4012,19 +3682,10 @@ mod tests {
         const TOTAL_ARTICLES: usize = 2_800;
         let delays = bench_env_list("RISUKO_USENET_BENCH_DELAYS_MS", &[20, 100]);
         let runs = bench_env_list("RISUKO_USENET_BENCH_RUNS", &[2])[0];
-        let article_bytes =
-            bench_env_list("RISUKO_USENET_BENCH_ARTICLE_BYTES", &[4096])[0] as usize;
+        let article_bytes = bench_env_list("RISUKO_USENET_BENCH_ARTICLE_BYTES", &[4096])[0] as usize;
         let layouts = [(40usize, 70usize), (7, 400), (1, TOTAL_ARTICLES)];
-        let posts = layouts.map(|(files, per_file)| {
-            (
-                files,
-                per_file,
-                throughput_post(files, per_file, article_bytes),
-            )
-        });
-        println!(
-            "connections={CONNECTIONS} pipeline_depth={PIPELINE_DEPTH} article_bytes={article_bytes}"
-        );
+        let posts = layouts.map(|(files, per_file)| (files, per_file, throughput_post(files, per_file, article_bytes)));
+        println!("connections={CONNECTIONS} pipeline_depth={PIPELINE_DEPTH} article_bytes={article_bytes}");
         println!(
             "delay_ms | layout | run | wall_ms | server_span_ms | ideal_ms | no_request_in_flight_ms | gaps | longest_gap_ms | below_{CONNECTIONS}_busy_ms | mean_busy_connections | connections_opened"
         );
@@ -4033,8 +3694,7 @@ mod tests {
             let ideal = delay * TOTAL_ARTICLES.div_ceil(CONNECTIONS as usize) as u32;
             for (files, per_file, (metadata, articles)) in &posts {
                 for run in 1..=runs {
-                    let (port, served, accepted) =
-                        spawn_timed_article_server(articles.clone(), delay).await;
+                    let (port, served, accepted) = spawn_timed_article_server(articles.clone(), delay).await;
                     let dir = tempfile::tempdir().unwrap();
                     let task = DownloadTask {
                         dir: dir.path().to_string_lossy().into_owned(),

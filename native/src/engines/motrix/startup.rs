@@ -42,9 +42,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(
         ".{}.tmp-{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("startup"),
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("startup"),
         std::process::id()
     ));
     {
@@ -71,10 +69,7 @@ mod tests {
         assert_eq!(startup_timeout_ms(0, 0), BASE_RPC_STARTUP_MS);
         assert_eq!(startup_timeout_ms(100, 0), BASE_RPC_STARTUP_MS + 2000);
         assert_eq!(startup_timeout_ms(0, 20_000), 60_000);
-        assert_eq!(
-            startup_timeout_ms(MAX_ENTRIES * 2, 1_000_000),
-            MAX_RPC_STARTUP_MS
-        );
+        assert_eq!(startup_timeout_ms(MAX_ENTRIES * 2, 1_000_000), MAX_RPC_STARTUP_MS);
     }
 
     #[test]

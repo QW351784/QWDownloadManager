@@ -133,11 +133,7 @@ mod tests {
     use super::*;
 
     fn temp_target(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "qwget-gopeed-resume-{}-{}",
-            name,
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-resume-{}-{}", name, std::process::id()));
         let _ = fs::create_dir_all(&dir);
         dir.join("file.bin")
     }
@@ -152,21 +148,12 @@ mod tests {
             redirect_no_referer: false,
             size: 1000,
             validator: "\"v1\"".to_string(),
-            ranges: vec![
-                RangeSpan { begin: 0, end: 199 },
-                RangeSpan {
-                    begin: 600,
-                    end: 999,
-                },
-            ],
+            ranges: vec![RangeSpan { begin: 0, end: 199 }, RangeSpan { begin: 600, end: 999 }],
         };
         assert_eq!(snapshot.downloaded(), 400);
         save_snapshot(&target, &snapshot).unwrap();
         assert_eq!(read_snapshot(&target), Some(snapshot.clone()));
-        assert_eq!(
-            load_resumable(&target, 1000, "\"v1\""),
-            Some(snapshot.clone())
-        );
+        assert_eq!(load_resumable(&target, 1000, "\"v1\""), Some(snapshot.clone()));
         assert!(load_resumable(&target, 1001, "\"v1\"").is_none());
         assert!(load_resumable(&target, 1000, "\"v2\"").is_none());
         assert!(load_resumable(&target, 1000, "").is_none());
@@ -184,10 +171,7 @@ mod tests {
             redirect_no_referer: false,
             size: 100,
             validator: "\"v1\"".to_string(),
-            ranges: vec![
-                RangeSpan { begin: 0, end: 60 },
-                RangeSpan { begin: 50, end: 90 },
-            ],
+            ranges: vec![RangeSpan { begin: 0, end: 60 }, RangeSpan { begin: 50, end: 90 }],
         };
         assert!(!bad.is_valid());
         fs::write(snapshot_path(&target), serde_json::to_vec(&bad).unwrap()).unwrap();
@@ -198,10 +182,7 @@ mod tests {
             redirect_no_referer: false,
             size: 100,
             validator: "\"v1\"".to_string(),
-            ranges: vec![RangeSpan {
-                begin: 90,
-                end: 120,
-            }],
+            ranges: vec![RangeSpan { begin: 90, end: 120 }],
         };
         assert!(!out_of_range.is_valid());
         let wrong_version = ResumeSnapshot {

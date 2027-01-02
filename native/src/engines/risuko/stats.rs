@@ -302,21 +302,14 @@ impl DownloadStatsManager {
                 }
                 let kind = normalize_kind(&task.kind);
                 let samples = task.samples.max(1);
-                let first_completed_length =
-                    task.first_completed_length.unwrap_or(task.completed_length);
-                let baseline =
-                    store
-                        .baselines
-                        .entry(gid.to_string())
-                        .or_insert_with(|| TaskBaseline {
-                            completed_length: first_completed_length,
-                            kind: kind.clone(),
-                            seen_minute: minute,
-                        });
+                let first_completed_length = task.first_completed_length.unwrap_or(task.completed_length);
+                let baseline = store.baselines.entry(gid.to_string()).or_insert_with(|| TaskBaseline {
+                    completed_length: first_completed_length,
+                    kind: kind.clone(),
+                    seen_minute: minute,
+                });
 
-                let received = task
-                    .completed_length
-                    .saturating_sub(baseline.completed_length);
+                let received = task.completed_length.saturating_sub(baseline.completed_length);
                 baseline.completed_length = task.completed_length;
                 baseline.kind = kind.clone();
                 baseline.seen_minute = minute;
@@ -330,13 +323,10 @@ impl DownloadStatsManager {
                         .or_default() += received;
                 }
 
-                let bucket = store
-                    .speed
-                    .entry(minute)
-                    .or_insert_with(|| SpeedMinuteBucket {
-                        month: month.clone(),
-                        protocols: BTreeMap::new(),
-                    });
+                let bucket = store.speed.entry(minute).or_insert_with(|| SpeedMinuteBucket {
+                    month: month.clone(),
+                    protocols: BTreeMap::new(),
+                });
                 let speed = bucket.protocols.entry(kind).or_default();
                 speed.download_sum = speed.download_sum.saturating_add(task.download_speed_sum);
                 speed.upload_sum = speed.upload_sum.saturating_add(task.upload_speed_sum);
@@ -354,10 +344,7 @@ impl DownloadStatsManager {
 
     pub fn query(&self, query: DownloadStatsQuery) -> Result<DownloadStatsView, String> {
         let query = normalize_query(query)?;
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| "stats store poisoned".to_string())?;
+        let state = self.state.lock().map_err(|_| "stats store poisoned".to_string())?;
         Ok(build_view(&state.store, query))
     }
 
@@ -371,8 +358,8 @@ impl DownloadStatsManager {
     /// 上游 `merge`：同键取最大值，避免两台机器的统计互相覆盖。
     pub fn merge(&self, value: Value) -> Result<(), String> {
         let data_val = value.get("data").cloned().unwrap_or(value);
-        let incoming: DownloadStatsStore = serde_json::from_value(data_val)
-            .map_err(|e| format!("Failed to parse stats data: {e}"))?;
+        let incoming: DownloadStatsStore =
+            serde_json::from_value(data_val).map_err(|e| format!("Failed to parse stats data: {e}"))?;
         let _persist = self
             .persist_lock
             .try_lock()
@@ -500,15 +487,11 @@ fn write_stats(storage: &dyn StatsStorage, writes: StatsWrites) -> Result<(), (V
     let mut parts = writes.parts.into_iter();
     while let Some((part, value)) = parts.next() {
         if let Err(e) = storage.save(&partition_key(part), &value) {
-            let unsaved = std::iter::once(part)
-                .chain(parts.map(|(part, _)| part))
-                .collect();
+            let unsaved = std::iter::once(part).chain(parts.map(|(part, _)| part)).collect();
             return Err((unsaved, e));
         }
     }
-    storage
-        .save(STATS_STORE_KEY, &writes.main)
-        .map_err(|e| (Vec::new(), e))
+    storage.save(STATS_STORE_KEY, &writes.main).map_err(|e| (Vec::new(), e))
 }
 
 fn build_view(store: &DownloadStatsStore, query: DownloadStatsQuery) -> DownloadStatsView {
@@ -597,13 +580,10 @@ fn merge_store(store: &mut DownloadStatsStore, incoming: DownloadStatsStore) {
     }
 
     for (minute, bucket) in incoming.speed {
-        let target = store
-            .speed
-            .entry(minute)
-            .or_insert_with(|| SpeedMinuteBucket {
-                month: bucket.month.clone(),
-                protocols: BTreeMap::new(),
-            });
+        let target = store.speed.entry(minute).or_insert_with(|| SpeedMinuteBucket {
+            month: bucket.month.clone(),
+            protocols: BTreeMap::new(),
+        });
         if target.month.is_empty() {
             target.month = bucket.month;
         }
@@ -728,9 +708,7 @@ fn is_valid_month(month: &str) -> bool {
     if month.len() != 7 || month.as_bytes().get(4) != Some(&b'-') {
         return false;
     }
-    if !month[..4].bytes().all(|b| b.is_ascii_digit())
-        || !month[5..].bytes().all(|b| b.is_ascii_digit())
-    {
+    if !month[..4].bytes().all(|b| b.is_ascii_digit()) || !month[5..].bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
     matches!(month[5..].parse::<u8>(), Ok(1..=12))
@@ -752,10 +730,7 @@ mod tests {
             Ok(self.data.lock().unwrap().get(key).cloned())
         }
         fn save(&self, key: &str, value: &Value) -> Result<(), String> {
-            self.data
-                .lock()
-                .unwrap()
-                .insert(key.to_string(), value.clone());
+            self.data.lock().unwrap().insert(key.to_string(), value.clone());
             Ok(())
         }
     }
@@ -765,12 +740,7 @@ mod tests {
         (DownloadStatsManager::new(storage.clone()), storage)
     }
 
-    fn minute_input(
-        minute: i64,
-        gid: &str,
-        completed: u64,
-        speed: u64,
-    ) -> DownloadStatsMinuteInput {
+    fn minute_input(minute: i64, gid: &str, completed: u64, speed: u64) -> DownloadStatsMinuteInput {
         DownloadStatsMinuteInput {
             minute,
             month: "2026-12".into(),
@@ -789,26 +759,17 @@ mod tests {
     #[test]
     fn first_sample_only_records_speed_because_baseline_starts_at_task_value() {
         let (manager, _) = manager();
-        manager
-            .record_minute(minute_input(1_000, "g1", 500, 42))
-            .unwrap();
+        manager.record_minute(minute_input(1_000, "g1", 500, 42)).unwrap();
         let exported = manager.export();
         assert!(exported["monthly"].as_object().unwrap().is_empty());
-        assert_eq!(
-            exported["speed"]["960"]["protocols"]["http"]["samples"],
-            json!(1)
-        );
+        assert_eq!(exported["speed"]["960"]["protocols"]["http"]["samples"], json!(1));
     }
 
     #[test]
     fn later_samples_add_the_delta_to_monthly_and_speed() {
         let (manager, _) = manager();
-        manager
-            .record_minute(minute_input(1_000, "g1", 500, 42))
-            .unwrap();
-        manager
-            .record_minute(minute_input(1_060, "g1", 1_000, 300))
-            .unwrap();
+        manager.record_minute(minute_input(1_000, "g1", 500, 42)).unwrap();
+        manager.record_minute(minute_input(1_060, "g1", 1_000, 300)).unwrap();
         let view = manager
             .query(DownloadStatsQuery {
                 start: 0,
@@ -890,12 +851,8 @@ mod tests {
     #[test]
     fn clear_wipes_memory_and_rewrites_empty_store() {
         let (manager, storage) = manager();
-        manager
-            .record_minute(minute_input(1_000, "g1", 500, 42))
-            .unwrap();
-        manager
-            .record_minute(minute_input(1_060, "g1", 1_000, 42))
-            .unwrap();
+        manager.record_minute(minute_input(1_000, "g1", 500, 42)).unwrap();
+        manager.record_minute(minute_input(1_060, "g1", 1_000, 42)).unwrap();
         assert!(!manager.export()["monthly"].as_object().unwrap().is_empty());
         manager.clear_sync().unwrap();
         assert!(manager.export()["monthly"].as_object().unwrap().is_empty());
@@ -914,12 +871,8 @@ mod tests {
     #[test]
     fn load_restores_partitions_written_by_an_earlier_run() {
         let (writer, storage) = manager();
-        writer
-            .record_minute(minute_input(1_000, "g1", 500, 42))
-            .unwrap();
-        writer
-            .record_minute(minute_input(1_060, "g1", 900, 77))
-            .unwrap();
+        writer.record_minute(minute_input(1_000, "g1", 500, 42)).unwrap();
+        writer.record_minute(minute_input(1_060, "g1", 900, 77)).unwrap();
 
         let reader = DownloadStatsManager::new(storage.clone());
         reader.load().unwrap();

@@ -139,11 +139,7 @@ impl Mp4Writer {
             } else {
                 0
             };
-            let dts0 = if t.samples.is_empty() {
-                0
-            } else {
-                t.samples.dts(0)
-            };
+            let dts0 = if t.samples.is_empty() { 0 } else { t.samples.dts(0) };
             media_times[idx] = (start_pts[idx] - dts0 + skip).clamp(0, t.duration_ticks());
         }
         let lead = if media_times.iter().any(|&t| t > 0) {
@@ -158,8 +154,7 @@ impl Mp4Writer {
             let start_sec = start_pts[idx] as f64 / t.timescale as f64;
             let media_time = media_times[idx];
             let presented_duration = (presentation_end(&t.samples) - media_time).max(0);
-            let empty_edit_movie =
-                (((start_sec - zero_sec) * MOVIE_TIMESCALE as f64) as i64).max(0) + lead;
+            let empty_edit_movie = (((start_sec - zero_sec) * MOVIE_TIMESCALE as f64) as i64).max(0) + lead;
             let presented_movie = to_movie_units_ceil(presented_duration, t.timescale);
             let is_video = t.codec.is_video();
             let enabled = tracks
@@ -178,11 +173,7 @@ impl Mp4Writer {
                 enabled,
             });
         }
-        let movie_duration = plans
-            .iter()
-            .map(|p| p.track_duration_movie)
-            .max()
-            .unwrap_or(0);
+        let movie_duration = plans.iter().map(|p| p.track_duration_movie).max().unwrap_or(0);
 
         let mut buf = BoxBuf::new();
         buf.boxed("moov", |buf| {
@@ -196,9 +187,7 @@ impl Mp4Writer {
 
     fn packed_language(code: Option<&str>) -> i32 {
         let c = match code {
-            Some(s) if s.len() == 3 && s.bytes().all(|ch| (b'a'..=b'z').contains(&ch)) => {
-                s.as_bytes()
-            }
+            Some(s) if s.len() == 3 && s.bytes().all(|ch| (b'a'..=b'z').contains(&ch)) => s.as_bytes(),
             _ => b"und",
         };
         (((c[0] - b'`') as i32) << 10) | (((c[1] - b'`') as i32) << 5) | ((c[2] - b'`') as i32)
@@ -824,13 +813,8 @@ impl ContainerWriter for Mp4Writer {
         }
         // A track this writer has no sample entry for would get an empty stsd.
         for t in &usable {
-            if t.matroska_codec_id.is_some()
-                || (t.sample_entry_box.is_none() && SampleEntries::build(t).is_none())
-            {
-                let codec = t
-                    .matroska_codec_id
-                    .clone()
-                    .unwrap_or_else(|| t.codec.to_string());
+            if t.matroska_codec_id.is_some() || (t.sample_entry_box.is_none() && SampleEntries::build(t).is_none()) {
+                let codec = t.matroska_codec_id.clone().unwrap_or_else(|| t.codec.to_string());
                 panic!("MP4 can't carry the {codec} track; write Matroska instead");
             }
         }
@@ -902,8 +886,7 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("qw-mp4-writer-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qw-mp4-writer-{}-{}", std::process::id(), name));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("out.mp4")
@@ -939,9 +922,7 @@ mod tests {
             let data = vec![i as u8; 10];
             let at = writer.write_sample_data(&data, 0, data.len());
             offsets.push(at);
-            track
-                .samples
-                .add(at, 10, i as i64 * 1024, i as i64 * 1024, true, 1);
+            track.samples.add(at, 10, i as i64 * 1024, i as i64 * 1024, true, 1);
         }
         assert_eq!(offsets[0], 48);
         assert!(writer.finish(std::slice::from_ref(&track)));
@@ -974,9 +955,7 @@ mod tests {
         t.sar_num = 1;
         t.sar_den = 1;
         t.language = Some("eng".to_string());
-        t.sample_entry_box = Some(vec![
-            0, 0, 0, 16, b'a', b'v', b'c', b'1', 0, 0, 0, 0, 0, 0, 0, 0,
-        ]);
+        t.sample_entry_box = Some(vec![0, 0, 0, 16, b'a', b'v', b'c', b'1', 0, 0, 0, 0, 0, 0, 0, 0]);
         let data = vec![0u8; 4];
         let at0 = writer.write_sample_data(&data, 0, 4);
         // pts != dts -> ctts
@@ -1041,9 +1020,7 @@ mod tests {
         let mut t = Track::new(Codec::H264);
         t.matroska_codec_id = Some("V_MPEG4/ISO/AVC".to_string());
         t.samples.add(0, 1, 0, 0, true, 1);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            writer.finish(std::slice::from_ref(&t))
-        }));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer.finish(std::slice::from_ref(&t))));
         assert!(result.is_err());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }

@@ -32,9 +32,7 @@ pub fn allocate(file: &File, len: u64, mode: Mode) -> io::Result<()> {
         Mode::Falloc => match platform_fallocate(file, len) {
             Ok(()) => Ok(()),
             Err(e) if is_unsupported(&e) => {
-                eprintln!(
-                    "fallocate not supported on this filesystem ({e}), falling back to set_len"
-                );
+                eprintln!("fallocate not supported on this filesystem ({e}), falling back to set_len");
                 file.set_len(len)
             }
             Err(e) => Err(e),
@@ -45,19 +43,11 @@ pub fn allocate(file: &File, len: u64, mode: Mode) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn platform_fallocate(file: &File, len: u64) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
-    let signed_len = libc::off_t::try_from(len).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "fallocate length exceeds off_t range",
-        )
-    })?;
+    let signed_len = libc::off_t::try_from(len)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "fallocate length exceeds off_t range"))?;
     let current_len = file.metadata()?.len();
     if len == 0 {
-        return if current_len == 0 {
-            Ok(())
-        } else {
-            file.set_len(0)
-        };
+        return if current_len == 0 { Ok(()) } else { file.set_len(0) };
     }
     // SAFETY: file descriptor is valid and open for the duration of fallocate
     let rc = unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, signed_len) };
@@ -97,12 +87,8 @@ fn platform_fallocate(file: &File, len: u64) -> io::Result<()> {
         return file.set_len(len);
     }
     let needed = len - allocated_len;
-    let signed_len = libc::off_t::try_from(needed).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "fallocate length exceeds off_t range",
-        )
-    })?;
+    let signed_len = libc::off_t::try_from(needed)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "fallocate length exceeds off_t range"))?;
     let mut store = Fstore {
         fst_flags: F_ALLOCATECONTIG | F_ALLOCATEALL,
         fst_posmode: F_PEOFPOSMODE,

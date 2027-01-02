@@ -5,8 +5,8 @@
 //! Copyright (c) 2018-present Dr_rOot。保留上游版权与模块对应关系。
 
 use crate::engines::motrix::tracker_selector::{
-    normalize_tracker_url, ProxyConfig, SourceFetchStatus, SyncResult, TrackerSource,
-    TrackerSourceSnapshot, TRACKER_MAX_SOURCE_BYTES, TRACKER_MAX_SOURCE_URLS,
+    normalize_tracker_url, ProxyConfig, SourceFetchStatus, SyncResult, TrackerSource, TrackerSourceSnapshot,
+    TRACKER_MAX_SOURCE_BYTES, TRACKER_MAX_SOURCE_URLS,
 };
 use futures_util::stream::{self, StreamExt};
 use reqwest::Client;
@@ -26,7 +26,6 @@ impl TrackerSourceError {
             retry_after_ms: None,
         }
     }
-
 }
 
 /// 对应上游 `parseTrackerSource`：去 BOM、跳过 `#` 行、拒绝 `<`/`>`，
@@ -63,8 +62,7 @@ pub fn parse_tracker_source(text: &str) -> Result<Vec<String>, TrackerSourceErro
 pub fn build_tracker_http_client(proxy: Option<&ProxyConfig>) -> Result<Client, String> {
     let mut builder = Client::builder().timeout(Duration::from_secs(30));
     if let Some(proxy) = proxy {
-        let mut configured =
-            reqwest::Proxy::all(&proxy.server).map_err(|error| error.to_string())?;
+        let mut configured = reqwest::Proxy::all(&proxy.server).map_err(|error| error.to_string())?;
         if let Some(username) = &proxy.username {
             let password = proxy.password.clone().unwrap_or_default();
             configured = configured.basic_auth(username, &password);
@@ -140,11 +138,7 @@ impl TrackerSyncer {
         proxy: Option<&ProxyConfig>,
         cache: &BTreeMap<String, TrackerSourceSnapshot>,
     ) -> SyncResult {
-        let enabled: Vec<TrackerSource> = sources
-            .iter()
-            .filter(|source| source.enabled)
-            .cloned()
-            .collect();
+        let enabled: Vec<TrackerSource> = sources.iter().filter(|source| source.enabled).cloned().collect();
         if enabled.is_empty() {
             return SyncResult::default();
         }
@@ -210,11 +204,7 @@ impl TrackerSyncer {
     }
 }
 
-async fn fetch_one(
-    client: &Client,
-    source: &TrackerSource,
-    old: Option<TrackerSourceSnapshot>,
-) -> SourceFetchStatus {
+async fn fetch_one(client: &Client, source: &TrackerSource, old: Option<TrackerSourceSnapshot>) -> SourceFetchStatus {
     let mut request = client.get(source.url.as_str());
     if let Some(old) = &old {
         if let Some(etag) = &old.etag {
@@ -241,8 +231,13 @@ async fn fetch_one(
         drop(response);
         return failure_status("http", retry_after);
     }
-    let etag = header_string(&response, reqwest::header::ETAG)
-        .or_else(|| if status_code == 304 { old.as_ref().and_then(|s| s.etag.clone()) } else { None });
+    let etag = header_string(&response, reqwest::header::ETAG).or_else(|| {
+        if status_code == 304 {
+            old.as_ref().and_then(|s| s.etag.clone())
+        } else {
+            None
+        }
+    });
     let last_modified = header_string(&response, reqwest::header::LAST_MODIFIED).or_else(|| {
         if status_code == 304 {
             old.as_ref().and_then(|s| s.last_modified.clone())
@@ -428,5 +423,4 @@ mod tests {
         assert_eq!(result.source_status["s"].failure.as_deref(), Some("missing-cache"));
         handle.join().unwrap();
     }
-
 }

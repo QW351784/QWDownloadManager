@@ -191,26 +191,14 @@ mod tests {
 
     #[test]
     fn sorts_like_collections_sort_with_comparator() {
-        let mut items: Vec<String> = [
-            "file10.txt",
-            "file2.txt",
-            "file1.txt",
-            "File02.txt",
-            "file1a.txt",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        let mut items: Vec<String> = ["file10.txt", "file2.txt", "file1.txt", "File02.txt", "file1a.txt"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         natural_order_sort(&mut items);
         assert_eq!(
             items,
-            vec![
-                "file1.txt",
-                "file1a.txt",
-                "file2.txt",
-                "File02.txt",
-                "file10.txt"
-            ]
+            vec!["file1.txt", "file1a.txt", "file2.txt", "File02.txt", "file10.txt"]
         );
     }
 }

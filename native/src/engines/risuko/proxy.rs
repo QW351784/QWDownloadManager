@@ -54,15 +54,8 @@ impl NoProxy {
             }
         }
 
-        let normalized = entries
-            .iter()
-            .map(format_entry)
-            .collect::<Vec<_>>()
-            .join(",");
-        Self {
-            entries,
-            normalized,
-        }
+        let normalized = entries.iter().map(format_entry).collect::<Vec<_>>().join(",");
+        Self { entries, normalized }
     }
 
     pub fn normalized(&self) -> &str {
@@ -95,15 +88,8 @@ impl NoProxy {
             NoProxyEntry::Host {
                 host: rule,
                 port: rule_port,
-            } => {
-                rule_port_matches(*rule_port, port)
-                    && ip.is_none()
-                    && (host == *rule || is_subdomain(&host, rule))
-            }
-            NoProxyEntry::Ip {
-                addr,
-                port: rule_port,
-            } => rule_port_matches(*rule_port, port) && ip == Some(*addr),
+            } => rule_port_matches(*rule_port, port) && ip.is_none() && (host == *rule || is_subdomain(&host, rule)),
+            NoProxyEntry::Ip { addr, port: rule_port } => rule_port_matches(*rule_port, port) && ip == Some(*addr),
             NoProxyEntry::Network {
                 addr,
                 prefix,
@@ -122,10 +108,7 @@ impl NoProxy {
         self.entries.iter().any(|entry| match entry {
             NoProxyEntry::Any => true,
             NoProxyEntry::Host { .. } => false,
-            NoProxyEntry::Ip {
-                addr,
-                port: rule_port,
-            } => rule_port_matches(*rule_port, port) && ip == *addr,
+            NoProxyEntry::Ip { addr, port: rule_port } => rule_port_matches(*rule_port, port) && ip == *addr,
             NoProxyEntry::Network {
                 addr,
                 prefix,
@@ -142,9 +125,7 @@ impl std::fmt::Display for NoProxy {
 }
 
 fn is_subdomain(host: &str, rule: &str) -> bool {
-    host.len() > rule.len()
-        && host.ends_with(rule)
-        && host.as_bytes()[host.len() - rule.len() - 1] == b'.'
+    host.len() > rule.len() && host.ends_with(rule) && host.as_bytes()[host.len() - rule.len() - 1] == b'.'
 }
 
 fn rule_port_matches(rule: Option<u16>, actual: Option<u16>) -> bool {
@@ -237,10 +218,7 @@ fn parse_entry(raw: &str) -> Option<NoProxyEntry> {
         return None;
     }
 
-    Some(NoProxyEntry::Host {
-        host: normalized,
-        port,
-    })
+    Some(NoProxyEntry::Host { host: normalized, port })
 }
 
 fn split_host_port(raw: &str) -> Option<(String, Option<u16>)> {
@@ -297,20 +275,12 @@ fn mask_ip(addr: IpAddr, prefix: u8) -> IpAddr {
     match addr {
         IpAddr::V4(v4) => {
             let bits = u32::from(v4);
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - prefix)
-            };
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
             IpAddr::V4(Ipv4Addr::from(bits & mask))
         }
         IpAddr::V6(v6) => {
             let bits = u128::from(v6);
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - prefix)
-            };
+            let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
             IpAddr::V6(Ipv6Addr::from(bits & mask))
         }
     }
@@ -319,19 +289,11 @@ fn mask_ip(addr: IpAddr, prefix: u8) -> IpAddr {
 fn ip_in_network(candidate: IpAddr, network: IpAddr, prefix: u8) -> bool {
     match (candidate, network) {
         (IpAddr::V4(candidate), IpAddr::V4(network)) => {
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - prefix)
-            };
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
             (u32::from(candidate) & mask) == (u32::from(network) & mask)
         }
         (IpAddr::V6(candidate), IpAddr::V6(network)) => {
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - prefix)
-            };
+            let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
             (u128::from(candidate) & mask) == (u128::from(network) & mask)
         }
         _ => false,
@@ -409,17 +371,9 @@ impl Proxy {
         let url = Url::parse(url.as_ref()).map_err(|e| format!("invalid proxy url: {e}"))?;
         let scheme = match url.scheme() {
             "http" => ProxyScheme::Http,
-            "https" => {
-                return Err(
-                    "https:// proxies are not yet supported; use http:// or socks5://".into(),
-                )
-            }
-            "socks5" => ProxyScheme::Socks5 {
-                resolve_locally: true,
-            },
-            "socks5h" => ProxyScheme::Socks5 {
-                resolve_locally: false,
-            },
+            "https" => return Err("https:// proxies are not yet supported; use http:// or socks5://".into()),
+            "socks5" => ProxyScheme::Socks5 { resolve_locally: true },
+            "socks5h" => ProxyScheme::Socks5 { resolve_locally: false },
             other => return Err(format!("unsupported proxy scheme: {other}")),
         };
         Ok(Self {
@@ -438,10 +392,7 @@ impl Proxy {
         self.with_no_proxy(NoProxy::parse(bypass))
     }
 
-    pub fn all_with_bypass<U: AsRef<str>, B: AsRef<str>>(
-        url: U,
-        bypass: B,
-    ) -> Result<Self, String> {
+    pub fn all_with_bypass<U: AsRef<str>, B: AsRef<str>>(url: U, bypass: B) -> Result<Self, String> {
         Ok(Self::all(url)?.with_bypass(bypass))
     }
 
@@ -511,20 +462,14 @@ impl std::fmt::Debug for ProxyConnector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProxyConnector")
             .field("proxy", &self.proxy.as_ref().map(Proxy::redacted_url))
-            .field(
-                "udp_proxy",
-                &self.udp_proxy.as_ref().map(Proxy::redacted_url),
-            )
+            .field("udp_proxy", &self.udp_proxy.as_ref().map(Proxy::redacted_url))
             .finish()
     }
 }
 
 impl ProxyConnector {
     pub fn new(proxy: Option<Proxy>) -> Self {
-        Self {
-            proxy,
-            udp_proxy: None,
-        }
+        Self { proxy, udp_proxy: None }
     }
 
     pub fn direct() -> Self {
@@ -566,9 +511,7 @@ impl ProxyConnector {
     }
 
     pub fn no_proxy(&self) -> Option<NoProxy> {
-        self.proxy
-            .as_ref()
-            .and_then(|proxy| proxy.no_proxy.as_deref().cloned())
+        self.proxy.as_ref().and_then(|proxy| proxy.no_proxy.as_deref().cloned())
     }
 
     /// 把代理设置套到 reqwest 构建器上；bypass 命中交给调用方按 URL 判定。
@@ -619,21 +562,13 @@ impl BoxedIo {
 }
 
 impl AsyncRead for BoxedIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut *self.inner).poll_read(cx, buf)
     }
 }
 
 impl AsyncWrite for BoxedIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         Pin::new(&mut *self.inner).poll_write(cx, buf)
     }
 
@@ -661,11 +596,7 @@ impl<T> PrefixedIo<T> {
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for PrefixedIo<T> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         if self.prefix.position() < self.prefix.get_ref().len() as u64 {
             let position = self.prefix.position();
             let remaining = &self.prefix.get_ref()[position as usize..];
@@ -679,11 +610,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for PrefixedIo<T> {
 }
 
 impl<T: AsyncWrite + Unpin> AsyncWrite for PrefixedIo<T> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.inner).poll_write(cx, buf)
     }
 
@@ -776,8 +703,8 @@ async fn http_connect(
             return Err(connect_error("CONNECT response too large"));
         }
     }
-    let header_end = find_header_end(&buf)
-        .ok_or_else(|| connect_error("CONNECT response missing header terminator"))?;
+    let header_end =
+        find_header_end(&buf).ok_or_else(|| connect_error("CONNECT response missing header terminator"))?;
     let leftover = buf.split_off(header_end);
     let head = String::from_utf8_lossy(&buf).to_string();
     let status = head
@@ -792,9 +719,7 @@ async fn http_connect(
         ));
     }
     if status != 200 {
-        return Err(connect_error(format!(
-            "proxy CONNECT rejected with status {status}"
-        )));
+        return Err(connect_error(format!("proxy CONNECT rejected with status {status}")));
     }
     if leftover.is_empty() {
         Ok(BoxedIo::new(stream))
@@ -836,9 +761,7 @@ async fn socks5_connect(
         0x00 => {}
         0x02 => {
             let (u, p) = auth.ok_or_else(|| {
-                ProxyConnectError::ProxyAuthentication(
-                    "SOCKS5 server requires authentication".into(),
-                )
+                ProxyConnectError::ProxyAuthentication("SOCKS5 server requires authentication".into())
             })?;
             if u.len() > 255 || p.len() > 255 {
                 return Err(connect_error("SOCKS5 credentials too long"));
@@ -928,10 +851,7 @@ async fn socks5_connect(
         return Err(connect_error("SOCKS5 invalid reply version"));
     }
     if head[1] != 0x00 {
-        return Err(connect_error(format!(
-            "SOCKS5 connect failed with code {}",
-            head[1]
-        )));
+        return Err(connect_error(format!("SOCKS5 connect failed with code {}", head[1])));
     }
     let addr_len = match head[3] {
         0x01 => 4,
@@ -944,11 +864,7 @@ async fn socks5_connect(
                 .map_err(|e| connect_error(format!("SOCKS5 reply read: {e}")))?;
             len[0] as usize
         }
-        other => {
-            return Err(connect_error(format!(
-                "SOCKS5 invalid address type {other}"
-            )))
-        }
+        other => return Err(connect_error(format!("SOCKS5 invalid address type {other}"))),
     };
     let mut rest = vec![0u8; addr_len + 2];
     stream
@@ -1028,17 +944,11 @@ impl BlockingTunnelStream {
         self.inner.shutdown(how)
     }
 
-    pub(crate) fn set_read_timeout(
-        &self,
-        timeout: Option<std::time::Duration>,
-    ) -> std_io::Result<()> {
+    pub(crate) fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> std_io::Result<()> {
         self.inner.set_read_timeout(timeout)
     }
 
-    pub(crate) fn set_write_timeout(
-        &self,
-        timeout: Option<std::time::Duration>,
-    ) -> std_io::Result<()> {
+    pub(crate) fn set_write_timeout(&self, timeout: Option<std::time::Duration>) -> std_io::Result<()> {
         self.inner.set_write_timeout(timeout)
     }
 }
@@ -1137,8 +1047,8 @@ fn blocking_http_connect(
             return Err(blocking_connect_error("CONNECT response too large"));
         }
     }
-    let header_end = find_header_end(&buf)
-        .ok_or_else(|| blocking_connect_error("CONNECT response missing header terminator"))?;
+    let header_end =
+        find_header_end(&buf).ok_or_else(|| blocking_connect_error("CONNECT response missing header terminator"))?;
     let leftover = buf.split_off(header_end);
     let head = String::from_utf8_lossy(&buf).to_string();
     let status = head
@@ -1228,11 +1138,7 @@ fn blocking_socks5_connect(
                 "SOCKS5 no acceptable authentication method",
             ))
         }
-        other => {
-            return Err(blocking_connect_error(format!(
-                "SOCKS5 unsupported method {other}"
-            )))
-        }
+        other => return Err(blocking_connect_error(format!("SOCKS5 unsupported method {other}"))),
     }
 
     let mut req = vec![0x05u8, 0x01, 0x00];
@@ -1307,11 +1213,7 @@ fn blocking_socks5_connect(
                 .map_err(|e| blocking_connect_error(format!("SOCKS5 reply read: {e}")))?;
             len[0] as usize
         }
-        other => {
-            return Err(blocking_connect_error(format!(
-                "SOCKS5 invalid address type {other}"
-            )))
-        }
+        other => return Err(blocking_connect_error(format!("SOCKS5 invalid address type {other}"))),
     };
     let mut rest = vec![0u8; addr_len + 2];
     stream
@@ -1322,11 +1224,7 @@ fn blocking_socks5_connect(
 
 impl ProxyConnector {
     /// 阻塞版 `connect_tcp`：按 bypass 规则直连或经 HTTP CONNECT / SOCKS5 隧道拨号。
-    pub(crate) fn connect_tcp_blocking(
-        &self,
-        host: &str,
-        port: u16,
-    ) -> std_io::Result<BlockingTunnelStream> {
+    pub(crate) fn connect_tcp_blocking(&self, host: &str, port: u16) -> std_io::Result<BlockingTunnelStream> {
         self.connect_tcp_blocking_with_timeouts(
             host,
             port,
@@ -1384,10 +1282,7 @@ mod tests {
     #[test]
     fn normalizes_hosts_ports_and_duplicates() {
         let parsed = NoProxy::parse("Example.COM, example.com:8080, 10.0.0.0/8, 10.0.0.0/8, *");
-        assert_eq!(
-            parsed.normalized(),
-            "example.com,example.com:8080,10.0.0.0/8,*"
-        );
+        assert_eq!(parsed.normalized(), "example.com,example.com:8080,10.0.0.0/8,*");
     }
 
     #[test]
@@ -1441,10 +1336,7 @@ mod tests {
     #[test]
     fn basic_authorization_only_for_http_with_user() {
         let proxy = Proxy::all("http://user:pass@127.0.0.1:8080").unwrap();
-        assert_eq!(
-            proxy.http_basic_authorization().as_deref(),
-            Some("Basic dXNlcjpwYXNz")
-        );
+        assert_eq!(proxy.http_basic_authorization().as_deref(), Some("Basic dXNlcjpwYXNz"));
         let proxy = Proxy::all("http://127.0.0.1:8080").unwrap();
         assert!(proxy.http_basic_authorization().is_none());
         let proxy = Proxy::all("socks5://user:pass@127.0.0.1:1080").unwrap();
@@ -1453,9 +1345,8 @@ mod tests {
 
     #[test]
     fn bypass_hits_are_reported_per_url() {
-        let connector = ProxyConnector::from_proxy(
-            Proxy::all_with_bypass("http://127.0.0.1:8080", "localhost").unwrap(),
-        );
+        let connector =
+            ProxyConnector::from_proxy(Proxy::all_with_bypass("http://127.0.0.1:8080", "localhost").unwrap());
         assert!(connector.bypasses(&Url::parse("http://localhost:80/").unwrap()));
         assert!(!connector.bypasses(&Url::parse("https://example.org/").unwrap()));
     }
@@ -1474,10 +1365,7 @@ mod tests {
             }
             let text = String::from_utf8_lossy(&head);
             assert!(text.contains("CONNECT example.com:443 HTTP/1.1"), "{text}");
-            assert!(
-                text.contains("Proxy-Authorization: Basic dXNlcjpwYXNz"),
-                "{text}"
-            );
+            assert!(text.contains("Proxy-Authorization: Basic dXNlcjpwYXNz"), "{text}");
             stream
                 .write_all(b"HTTP/1.1 200 Connection established\r\n\r\nhello")
                 .unwrap();
@@ -1486,9 +1374,7 @@ mod tests {
             assert_eq!(&ping, b"ping");
             stream.write_all(b"pong").unwrap();
         });
-        let connector = ProxyConnector::from_proxy(
-            Proxy::all(format!("http://user:pass@{proxy_addr}")).unwrap(),
-        );
+        let connector = ProxyConnector::from_proxy(Proxy::all(format!("http://user:pass@{proxy_addr}")).unwrap());
         let mut tunnel = connector.connect_tcp_blocking("example.com", 443).unwrap();
         let mut hello = [0u8; 5];
         tunnel.read_exact(&mut hello).unwrap();
@@ -1523,16 +1409,13 @@ mod tests {
             let mut port = [0u8; 2];
             stream.read_exact(&mut port).unwrap();
             assert_eq!(u16::from_be_bytes(port), 80);
-            stream
-                .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
-                .unwrap();
+            stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).unwrap();
             stream.write_all(b"tunnel").unwrap();
             let mut ping = [0u8; 4];
             stream.read_exact(&mut ping).unwrap();
             stream.write_all(b"pong").unwrap();
         });
-        let connector =
-            ProxyConnector::from_proxy(Proxy::all(format!("socks5h://{proxy_addr}")).unwrap());
+        let connector = ProxyConnector::from_proxy(Proxy::all(format!("socks5h://{proxy_addr}")).unwrap());
         let mut tunnel = connector.connect_tcp_blocking("example.org", 80).unwrap();
         let mut hello = [0u8; 6];
         tunnel.read_exact(&mut hello).unwrap();
@@ -1561,12 +1444,8 @@ mod tests {
                 .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
                 .unwrap();
         });
-        let connector =
-            ProxyConnector::from_proxy(Proxy::all(format!("http://{proxy_addr}")).unwrap());
-        let err = connector
-            .connect_tcp_blocking("example.com", 443)
-            .err()
-            .unwrap();
+        let connector = ProxyConnector::from_proxy(Proxy::all(format!("http://{proxy_addr}")).unwrap());
+        let err = connector.connect_tcp_blocking("example.com", 443).err().unwrap();
         assert_eq!(err.kind(), std_io::ErrorKind::PermissionDenied);
         server.join().unwrap();
     }

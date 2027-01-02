@@ -215,8 +215,7 @@ impl FlvDemuxer {
         let offset = self.sink.write_sample_data(d, from, length);
         let entry = self.video_entry;
         if let Some(t) = self.video.as_ref() {
-            t.samples
-                .add(offset, length as i32, dts + cts, dts, key, entry);
+            t.samples.add(offset, length as i32, dts + cts, dts, key, entry);
         }
     }
 
@@ -372,9 +371,8 @@ fn configure_aac(t: &mut Track, asc: &[u8]) {
 /// The NAL units of an `avcC` / `hvcC` record's parameter set arrays.
 fn parameter_sets(r: &[u8], hevc: bool) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
-    let u16_at = |o: usize| -> Option<usize> {
-        Some(((*r.get(o)? as usize & 0xFF) << 8) | (*r.get(o + 1)? as usize & 0xFF))
-    };
+    let u16_at =
+        |o: usize| -> Option<usize> { Some(((*r.get(o)? as usize & 0xFF) << 8) | (*r.get(o + 1)? as usize & 0xFF)) };
     if hevc {
         if r.len() < 23 {
             return out;
@@ -449,16 +447,13 @@ mod tests {
     impl SampleSink for Capture {
         fn write_sample_data(&mut self, data: &[u8], offset: usize, length: usize) -> i64 {
             let at = self.0.borrow().len() as i64;
-            self.0
-                .borrow_mut()
-                .extend_from_slice(&data[offset..offset + length]);
+            self.0.borrow_mut().extend_from_slice(&data[offset..offset + length]);
             at
         }
     }
 
     fn temp_file(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("qw-flv-demuxer-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qw-flv-demuxer-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("in.flv")
@@ -470,11 +465,7 @@ mod tests {
         let size = data.len();
         out.extend_from_slice(&[(size >> 16) as u8, (size >> 8) as u8, size as u8]);
         let ts = dts as u32;
-        out.extend_from_slice(&[
-            ((ts >> 16) & 0xFF) as u8,
-            ((ts >> 8) & 0xFF) as u8,
-            (ts & 0xFF) as u8,
-        ]);
+        out.extend_from_slice(&[((ts >> 16) & 0xFF) as u8, ((ts >> 8) & 0xFF) as u8, (ts & 0xFF) as u8]);
         out.push((ts >> 24) as u8);
         out.extend_from_slice(&[0, 0, 0]); // stream id
         out.extend_from_slice(data);

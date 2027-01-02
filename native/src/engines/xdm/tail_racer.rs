@@ -93,10 +93,7 @@ impl TailRacer {
         let (start, end) = {
             let chunks = self.context.chunks.lock();
             match chunks.get(&self.chunk_id) {
-                Some(chunk) => (
-                    chunk.offset + chunk.downloaded(),
-                    chunk.offset + chunk.length(),
-                ),
+                Some(chunk) => (chunk.offset + chunk.downloaded(), chunk.offset + chunk.length()),
                 None => return,
             }
         };
@@ -104,10 +101,7 @@ impl TailRacer {
         if !(1..=super::RACE_MAX_BYTES).contains(&len) {
             return;
         }
-        let url = self
-            .context
-            .final_url()
-            .unwrap_or_else(|| self.context.url());
+        let url = self.context.final_url().unwrap_or_else(|| self.context.url());
         let headers = self.context.range_headers(start, Some(end - 1));
         let response = self.client.get_response(
             &url,
@@ -164,10 +158,7 @@ impl TailRacer {
         let chunks = self.context.chunks.lock();
         match chunks.get(&self.chunk_id) {
             None => true,
-            Some(chunk) => matches!(
-                chunk.status(),
-                ChunkStatus::Finished | ChunkStatus::Cancelled
-            ),
+            Some(chunk) => matches!(chunk.status(), ChunkStatus::Finished | ChunkStatus::Cancelled),
         }
     }
 

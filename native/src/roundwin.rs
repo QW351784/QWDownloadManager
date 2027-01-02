@@ -8,9 +8,7 @@
 #[cfg(windows)]
 mod win {
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, HRGN,
-    };
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, HRGN};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, IsZoomed,

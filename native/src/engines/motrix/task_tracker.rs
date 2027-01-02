@@ -147,10 +147,7 @@ pub fn validate_task_tracker_state(state: &TaskTrackerState) -> Result<(), Strin
         }
     }
     if let Some(pending) = &state.pending {
-        if !valid_urls(&pending.before)
-            || !valid_urls(&pending.after)
-            || !valid_ownership(&pending.next)
-        {
+        if !valid_urls(&pending.before) || !valid_urls(&pending.after) || !valid_ownership(&pending.next) {
             return Err("invalid task tracker pending state".into());
         }
     }
@@ -194,8 +191,7 @@ impl<'a> TaskTrackerRepository<'a> {
             .map_err(|error| error.to_string())?;
         match text {
             Some(text) => {
-                let state: TaskTrackerState =
-                    serde_json::from_str(&text).map_err(|error| error.to_string())?;
+                let state: TaskTrackerState = serde_json::from_str(&text).map_err(|error| error.to_string())?;
                 validate_task_tracker_state(&state)?;
                 Ok(Some(state))
             }
@@ -224,8 +220,7 @@ impl<'a> TaskTrackerRepository<'a> {
         let rows = statement
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|error| error.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())
+        rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
     }
 }
 
@@ -245,20 +240,13 @@ pub enum TrackerTaskStatus {
 
 impl TrackerTaskStatus {
     pub fn active(self) -> bool {
-        matches!(
-            self,
-            Self::Downloading | Self::Seeding | Self::FetchingMetadata
-        )
+        matches!(self, Self::Downloading | Self::Seeding | Self::FetchingMetadata)
     }
 
     pub fn terminal(self) -> bool {
         matches!(
             self,
-            Self::Completed
-                | Self::Error
-                | Self::Removed
-                | Self::Finalizing
-                | Self::MetadataReady
+            Self::Completed | Self::Error | Self::Removed | Self::Finalizing | Self::MetadataReady
         )
     }
 }
@@ -447,12 +435,7 @@ pub fn build_plan(
         &manual
             .iter()
             .cloned()
-            .chain(
-                effective
-                    .iter()
-                    .filter(|url| state.original.contains(url))
-                    .cloned(),
-            )
+            .chain(effective.iter().filter(|url| state.original.contains(url)).cloned())
             .chain(selected.iter().cloned())
             .collect::<Vec<_>>(),
     );
@@ -465,21 +448,9 @@ pub fn build_plan(
         excluded: state.excluded.clone(),
         is_private: state.is_private,
     };
-    let added: Vec<String> = after
-        .iter()
-        .filter(|url| !effective.contains(url))
-        .cloned()
-        .collect();
-    let removed: Vec<String> = effective
-        .iter()
-        .filter(|url| !after.contains(url))
-        .cloned()
-        .collect();
-    let retained: Vec<String> = effective
-        .iter()
-        .filter(|url| after.contains(url))
-        .cloned()
-        .collect();
+    let added: Vec<String> = after.iter().filter(|url| !effective.contains(url)).cloned().collect();
+    let removed: Vec<String> = effective.iter().filter(|url| !after.contains(url)).cloned().collect();
+    let retained: Vec<String> = effective.iter().filter(|url| after.contains(url)).cloned().collect();
     let mut sorted_effective = effective.clone();
     sorted_effective.sort();
     let fingerprint_payload = serde_json::json!({
@@ -555,12 +526,7 @@ pub fn edit_task_trackers(
         &requested
             .iter()
             .cloned()
-            .chain(
-                effective
-                    .iter()
-                    .filter(|url| state.original.contains(url))
-                    .cloned(),
-            )
+            .chain(effective.iter().filter(|url| state.original.contains(url)).cloned())
             .collect::<Vec<_>>(),
     );
     let next = TaskTrackerOwnership {
@@ -627,10 +593,13 @@ pub fn reconcile_pending(
         recovered.managed.clear();
         recovered.revision = state.revision + 1;
     }
-    let resume = state.pending.as_ref().map(|pending| pending.resume_required).unwrap_or(false)
+    let resume = state
+        .pending
+        .as_ref()
+        .map(|pending| pending.resume_required)
+        .unwrap_or(false)
         && control_intent_paused != Some(true)
-        && (task.status == TrackerTaskStatus::Paused
-            || engine_status == TrackerTaskStatus::Paused);
+        && (task.status == TrackerTaskStatus::Paused || engine_status == TrackerTaskStatus::Paused);
     recovered.pending = None;
     Ok(Some(ReconcileOutcome {
         state: recovered,
@@ -798,13 +767,7 @@ mod tests {
             is_private: None,
             parsed_torrent: None,
         };
-        let result = prepare_creation(
-            None,
-            None,
-            &["udp://selected.example:6969/announce".into()],
-            &input,
-        )
-        .unwrap();
+        let result = prepare_creation(None, None, &["udp://selected.example:6969/announce".into()], &input).unwrap();
         assert_eq!(result.output.trackers, vec!["udp://manual.example:6969/announce"]);
         assert!(!result.output.is_private);
         assert!(result.saved_state.is_none());
@@ -847,11 +810,20 @@ mod tests {
         );
         let mut private_state = state.clone();
         private_state.is_private = Some(true);
-        let (private_plan, private_next, private_after) =
-            build_plan("1", &task, "g1", &private_state, &effective, &["udp://selected.example:6969/announce".into()]).unwrap();
+        let (private_plan, private_next, private_after) = build_plan(
+            "1",
+            &task,
+            "g1",
+            &private_state,
+            &effective,
+            &["udp://selected.example:6969/announce".into()],
+        )
+        .unwrap();
         assert!(private_plan.protected);
         assert!(private_next.managed.is_empty());
-        assert!(private_after.iter().all(|url| url == "udp://native.example:6969/announce"));
+        assert!(private_after
+            .iter()
+            .all(|url| url == "udp://native.example:6969/announce"));
         let mut pending_state = state.clone();
         pending_state.pending = Some(TaskTrackerPending {
             before: Vec::new(),
@@ -901,12 +873,8 @@ mod tests {
         // 重新加入被排除项会成为 manual。
         let mut excluded_state = state.clone();
         excluded_state.excluded = vec!["udp://re.example:6969/announce".into()];
-        let (re_next, _) = edit_task_trackers(
-            &excluded_state,
-            &effective,
-            &["udp://re.example:6969/announce".into()],
-        )
-        .unwrap();
+        let (re_next, _) =
+            edit_task_trackers(&excluded_state, &effective, &["udp://re.example:6969/announce".into()]).unwrap();
         assert_eq!(re_next.manual, vec!["udp://re.example:6969/announce"]);
         assert_eq!(re_next.excluded, vec!["udp://managed.example:6969/announce"]);
     }
@@ -961,8 +929,14 @@ mod tests {
             status: TrackerTaskStatus::Removed,
             ..task("1", "g1", TrackerTaskStatus::Removed)
         };
-        assert!(reconcile_pending(&state, Some(&removed), Some(TrackerTaskStatus::Removed), Some(&[]), None)
-            .unwrap()
-            .is_none());
+        assert!(reconcile_pending(
+            &state,
+            Some(&removed),
+            Some(TrackerTaskStatus::Removed),
+            Some(&[]),
+            None
+        )
+        .unwrap()
+        .is_none());
     }
 }

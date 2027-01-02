@@ -44,11 +44,7 @@ fn mime_exts() -> &'static [(&'static str, MimeExt)] {
         add(Family::Image, &["bmp"], &["image/bmp", "image/x-ms-bmp"]);
         add(Family::Image, &["svg"], &["image/svg+xml"]);
         add(Family::Image, &["tif", "tiff"], &["image/tiff"]);
-        add(
-            Family::Image,
-            &["ico"],
-            &["image/x-icon", "image/vnd.microsoft.icon"],
-        );
+        add(Family::Image, &["ico"], &["image/x-icon", "image/vnd.microsoft.icon"]);
         add(Family::Image, &["heic"], &["image/heic"]);
         add(Family::Image, &["heif"], &["image/heif"]);
 
@@ -59,11 +55,7 @@ fn mime_exts() -> &'static [(&'static str, MimeExt)] {
             &["docx"],
             &["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
         );
-        add(
-            Family::Document,
-            &["xls", "xlt"],
-            &["application/vnd.ms-excel"],
-        );
+        add(Family::Document, &["xls", "xlt"], &["application/vnd.ms-excel"]);
         add(
             Family::Document,
             &["xlsx"],
@@ -79,11 +71,7 @@ fn mime_exts() -> &'static [(&'static str, MimeExt)] {
             &["pptx"],
             &["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
         );
-        add(
-            Family::Document,
-            &["odt"],
-            &["application/vnd.oasis.opendocument.text"],
-        );
+        add(Family::Document, &["odt"], &["application/vnd.oasis.opendocument.text"]);
         add(
             Family::Document,
             &["ods"],
@@ -103,11 +91,7 @@ fn mime_exts() -> &'static [(&'static str, MimeExt)] {
         add(Family::Audio, &["ogg", "oga", "opus"], &["audio/ogg"]);
         add(Family::Audio, &["opus"], &["audio/opus"]);
         add(Family::Audio, &["flac"], &["audio/flac", "audio/x-flac"]);
-        add(
-            Family::Audio,
-            &["wav"],
-            &["audio/wav", "audio/x-wav", "audio/wave"],
-        );
+        add(Family::Audio, &["wav"], &["audio/wav", "audio/x-wav", "audio/wave"]);
         add(Family::Audio, &["webm", "weba"], &["audio/webm"]);
 
         add(Family::Video, &["mp4", "m4v"], &["video/mp4"]);
@@ -146,10 +130,7 @@ fn mime_exts() -> &'static [(&'static str, MimeExt)] {
 }
 
 fn lookup(mime: &str) -> Option<&'static MimeExt> {
-    mime_exts()
-        .iter()
-        .find(|(key, _)| *key == mime)
-        .map(|(_, value)| value)
+    mime_exts().iter().find(|(key, _)| *key == mime).map(|(_, value)| value)
 }
 
 /// 上游 `SCRIPT_EXTS`：服务器脚本扩展名，永远不视为文件自身扩展名。
@@ -158,10 +139,7 @@ const SCRIPT_EXTS: &[&str] = &[
 ];
 
 fn is_replaceable(family: Family) -> bool {
-    matches!(
-        family,
-        Family::Image | Family::Audio | Family::Video | Family::Document
-    )
+    matches!(family, Family::Image | Family::Audio | Family::Video | Family::Document)
 }
 
 fn family_has_ext(family: Family, ext: &str) -> bool {
@@ -178,10 +156,7 @@ fn is_real_ext(ext: &str) -> bool {
         _ => return false,
     }
     let rest: Vec<char> = chars.collect();
-    rest.len() <= 4
-        && rest
-            .iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    rest.len() <= 4 && rest.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 /// 上游 `fixExtension(name, contentType, replace)`：给按原样保存的文件名补/换与 Content-Type
@@ -190,12 +165,7 @@ pub fn fix_extension(name: &str, content_type: Option<&str>, replace: bool) -> S
     let Some(content_type) = content_type else {
         return name.to_string();
     };
-    let mime = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     if mime.is_empty() {
         return name.to_string();
     }
@@ -233,34 +203,16 @@ mod tests {
     #[test]
     fn fixes_missing_script_and_wrong_same_family_extensions() {
         assert_eq!(fix_extension("movie", Some("video/mp4"), true), "movie.mp4");
-        assert_eq!(
-            fix_extension("movie.m4v", Some("video/mp4"), true),
-            "movie.m4v"
-        );
-        assert_eq!(
-            fix_extension("image.php", Some("video/mp4"), true),
-            "image.php.mp4"
-        );
-        assert_eq!(
-            fix_extension("IMG.08.01", Some("video/mp4"), true),
-            "IMG.08.01.mp4"
-        );
-        assert_eq!(
-            fix_extension("photo.jpg", Some("image/webp"), true),
-            "photo.webp"
-        );
-        assert_eq!(
-            fix_extension("photo.jpg", Some("image/webp"), false),
-            "photo.jpg"
-        );
+        assert_eq!(fix_extension("movie.m4v", Some("video/mp4"), true), "movie.m4v");
+        assert_eq!(fix_extension("image.php", Some("video/mp4"), true), "image.php.mp4");
+        assert_eq!(fix_extension("IMG.08.01", Some("video/mp4"), true), "IMG.08.01.mp4");
+        assert_eq!(fix_extension("photo.jpg", Some("image/webp"), true), "photo.webp");
+        assert_eq!(fix_extension("photo.jpg", Some("image/webp"), false), "photo.jpg");
         assert_eq!(
             fix_extension("archive.jar", Some("application/zip"), true),
             "archive.jar"
         );
-        assert_eq!(
-            fix_extension("blob", Some("application/octet-stream"), true),
-            "blob"
-        );
+        assert_eq!(fix_extension("blob", Some("application/octet-stream"), true), "blob");
         assert_eq!(fix_extension("blob", None, true), "blob");
         assert_eq!(
             fix_extension("x.bin", Some(" Video/MP4 ; charset=utf-8 "), true),

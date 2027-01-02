@@ -56,8 +56,7 @@ impl<'a> PluginFinder<'a> {
         loop {
             self.host_mappings.remove(BROKEN_PLUGIN_PROBE_HOST);
             let mut visiting = HashSet::new();
-            let Some(assigned) = self.assign_host_inner(BROKEN_PLUGIN_PROBE_HOST, &mut visiting)
-            else {
+            let Some(assigned) = self.assign_host_inner(BROKEN_PLUGIN_PROBE_HOST, &mut visiting) else {
                 break;
             };
             let Some(plugin) = self.registry.find_exact_host(&assigned) else {
@@ -103,22 +102,19 @@ impl<'a> PluginFinder<'a> {
         if let Some(plugin) = registry.find_exact_host(host) {
             if !plugin.has_rewrite() {
                 let canonical = plugin.host();
-                self.host_mappings
-                    .insert(host.to_string(), Some(canonical.clone()));
+                self.host_mappings.insert(host.to_string(), Some(canonical.clone()));
                 visiting.remove(&visit_key);
                 return Some(canonical);
             }
             if let Some(rewritten) = plugin.rewrite_host(Some(host)) {
                 if rewritten.eq_ignore_ascii_case(host) {
                     let canonical = plugin.host();
-                    self.host_mappings
-                        .insert(host.to_string(), Some(canonical.clone()));
+                    self.host_mappings.insert(host.to_string(), Some(canonical.clone()));
                     visiting.remove(&visit_key);
                     return Some(canonical);
                 } else if !rewritten.is_empty() {
                     let resolved = self.assign_host_inner(&rewritten, visiting);
-                    self.host_mappings
-                        .insert(host.to_string(), resolved.clone());
+                    self.host_mappings.insert(host.to_string(), resolved.clone());
                     visiting.remove(&visit_key);
                     return resolved;
                 }
@@ -127,12 +123,7 @@ impl<'a> PluginFinder<'a> {
         let candidates: Vec<&dyn HostPlugin> = registry
             .plugins()
             .iter()
-            .filter(|plugin| {
-                plugin.has_rewrite()
-                    && !self
-                        .broken_plugins
-                        .contains(&plugin.host().to_ascii_lowercase())
-            })
+            .filter(|plugin| plugin.has_rewrite() && !self.broken_plugins.contains(&plugin.host().to_ascii_lowercase()))
             .map(|plugin| plugin.as_ref())
             .collect();
         for candidate in candidates {
@@ -141,14 +132,12 @@ impl<'a> PluginFinder<'a> {
             };
             if rewritten.eq_ignore_ascii_case(host) {
                 let canonical = candidate.host();
-                self.host_mappings
-                    .insert(host.to_string(), Some(canonical.clone()));
+                self.host_mappings.insert(host.to_string(), Some(canonical.clone()));
                 visiting.remove(&visit_key);
                 return Some(canonical);
             } else if !rewritten.is_empty() {
                 let resolved = self.assign_host_inner(&rewritten, visiting);
-                self.host_mappings
-                    .insert(host.to_string(), resolved.clone());
+                self.host_mappings.insert(host.to_string(), resolved.clone());
                 visiting.remove(&visit_key);
                 return resolved;
             }
@@ -163,11 +152,7 @@ impl<'a> PluginFinder<'a> {
     /// `PluginForHost.assignPlugin(Account)`（旧 host 追加进 hosterHistory、hoster 设为插件规范 host），
     /// 返回最终插件 host；未命中或非 premium/offline 插件返回 `None`（调用方保留原 hoster）。
     /// 说明：`assignPlugin=false` 时只做插件归属判定，不改写账号 hoster/history。
-    pub fn assign_plugin_account(
-        &mut self,
-        account: &mut Account,
-        assign_plugin: bool,
-    ) -> Option<String> {
+    pub fn assign_plugin_account(&mut self, account: &mut Account, assign_plugin: bool) -> Option<String> {
         let old_host = account.get_hoster().map(str::to_string)?;
         let resolved_host = self.assign_host(&old_host)?;
         let plugin = self.registry.find_exact_host(&resolved_host)?;
@@ -195,11 +180,7 @@ impl<'a> PluginFinder<'a> {
     ///    返回 `false`/未命中则继续回退；
     /// 2. 回退到注册表中第一个 `isFallbackPlugin()` 插件，同样按 `assign_plugin` 决定是否绑定；
     /// 3. 均失败返回 `None`（对应上游 `Could not assign any plugin for link`）。
-    pub fn assign_plugin_to_link(
-        &mut self,
-        link: &mut DownloadLink,
-        assign_plugin: bool,
-    ) -> Option<String> {
+    pub fn assign_plugin_to_link(&mut self, link: &mut DownloadLink, assign_plugin: bool) -> Option<String> {
         let current_host = link.get_host().to_string();
         if let Some(resolved_host) = self.assign_host(&current_host) {
             if let Some(plugin) = self.registry.find_exact_host(&resolved_host) {
@@ -208,9 +189,7 @@ impl<'a> PluginFinder<'a> {
                 }
                 // DirectHTTP.assignPlugin 覆盖：当链接 host 仍是 DirectHTTP 时，先把链接交给
                 // ASSIGN_PLUGIN 列表中的专用插件，全部失败后再执行 DirectHTTP 默认绑定。
-                if plugin.is_direct_http_plugin()
-                    && plugin.host().eq_ignore_ascii_case(link.get_host())
-                {
+                if plugin.is_direct_http_plugin() && plugin.host().eq_ignore_ascii_case(link.get_host()) {
                     let assign_hosts = self.assign_plugins.clone();
                     for candidate_host in assign_hosts {
                         if candidate_host.eq_ignore_ascii_case(&plugin.host()) {
@@ -254,9 +233,7 @@ impl<'a> PluginFinder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::jdownloader::contract::{
-        AvailableStatus, DownloadLink, HostPluginDescriptor, PluginException,
-    };
+    use crate::engines::jdownloader::contract::{AvailableStatus, DownloadLink, HostPluginDescriptor, PluginException};
 
     struct TestPlugin {
         descriptor: HostPluginDescriptor,
@@ -399,10 +376,7 @@ mod tests {
             HostPlugin::rewrite_host(self, host)
         }
 
-        fn request_file_information(
-            &self,
-            _link: &mut DownloadLink,
-        ) -> Result<AvailableStatus, PluginException> {
+        fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
             Ok(AvailableStatus::True)
         }
 
@@ -429,19 +403,12 @@ mod tests {
         let mut registry = HostPluginRegistry::new();
         registry.register(TestPlugin::new("target").boxed());
         registry.register(TestPlugin::new("untouched").boxed());
-        registry.register(
-            TestPlugin::new("rewriter")
-                .with_rewrite(rewrite_alias)
-                .boxed(),
-        );
+        registry.register(TestPlugin::new("rewriter").with_rewrite(rewrite_alias).boxed());
         registry.register(TestPlugin::new("self").with_rewrite(rewrite_self).boxed());
         let mut finder = PluginFinder::new(&registry);
 
         assert_eq!(finder.assign_host("target"), Some("target".to_string()));
-        assert_eq!(
-            finder.assign_host("untouched"),
-            Some("untouched".to_string())
-        );
+        assert_eq!(finder.assign_host("untouched"), Some("untouched".to_string()));
         assert_eq!(finder.assign_host("alias"), Some("target".to_string()));
         assert_eq!(finder.assign_host("mirror"), Some("target".to_string()));
         assert_eq!(finder.assign_host("self"), Some("self".to_string()));
@@ -473,11 +440,7 @@ mod tests {
             Some("broken".to_string())
         }
         let mut registry = HostPluginRegistry::new();
-        registry.register(
-            TestPlugin::new("broken")
-                .with_rewrite(always_broken)
-                .boxed(),
-        );
+        registry.register(TestPlugin::new("broken").with_rewrite(always_broken).boxed());
         let mut assigner = TestPlugin::new("assigner");
         assigner.features.push(Feature::AssignPlugin);
         registry.register(assigner.boxed());
@@ -514,10 +477,7 @@ mod tests {
             Some("premium".to_string())
         );
         assert_eq!(account.get_hoster(), Some("premium"));
-        assert_eq!(
-            account.get_hoster_history(),
-            Some(&["oldhost".to_string()][..])
-        );
+        assert_eq!(account.get_hoster_history(), Some(&["oldhost".to_string()][..]));
         // 再次绑定会把当前 host 也追加进历史（与上游 assignPlugin(Account) 一致）。
         assert_eq!(
             finder.assign_plugin_account(&mut account, true),
@@ -552,11 +512,7 @@ mod tests {
             (host == "oldhost").then(|| "normal".to_string())
         }
         let mut registry = HostPluginRegistry::new();
-        registry.register(
-            TestPlugin::new("rewriter")
-                .with_rewrite(rewrite_old)
-                .boxed(),
-        );
+        registry.register(TestPlugin::new("rewriter").with_rewrite(rewrite_old).boxed());
         registry.register(TestPlugin::new("normal").assigned_hook().boxed());
         registry.register(TestPlugin::new("reject").reject_assign().boxed());
         let mut finder = PluginFinder::new(&registry);

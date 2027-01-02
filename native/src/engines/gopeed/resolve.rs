@@ -9,21 +9,17 @@ use std::time::Duration;
 
 use reqwest::blocking::Client;
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_RANGES, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH,
-    CONTENT_RANGE, CONTENT_TYPE, COOKIE, HOST, LOCATION, REFERER, REFERRER_POLICY, USER_AGENT,
+    HeaderMap, HeaderValue, ACCEPT_RANGES, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
+    CONTENT_TYPE, COOKIE, HOST, LOCATION, REFERER, REFERRER_POLICY, USER_AGENT,
 };
 use reqwest::{Method, Proxy, Url};
 
 use crate::engines::gopeed::base::{FileInfo, Request, Resource};
-use crate::engines::gopeed::fetcher::{
-    CONNECT_TIMEOUT, ERR_RESPONSE_HEADER_TIMEOUT, RESPONSE_HEADER_TIMEOUT,
-};
+use crate::engines::gopeed::fetcher::{CONNECT_TIMEOUT, ERR_RESPONSE_HEADER_TIMEOUT, RESPONSE_HEADER_TIMEOUT};
 use crate::engines::gopeed::helper::{
     append_filename_extension, may_confirm_range, parse_filename, parse_range_response,
 };
-use crate::engines::gopeed::http::{
-    build_request_parts, build_request_parts_full, extract_if_range_validator, Config,
-};
+use crate::engines::gopeed::http::{build_request_parts, build_request_parts_full, extract_if_range_validator, Config};
 use crate::engines::gopeed::response::HttpResponse;
 use crate::engines::gopeed::retry::{RetryOutcome, RetryPolicy};
 
@@ -116,11 +112,7 @@ fn finish_resolve(meta: ResolveMeta, response: HttpResponse) -> ResolveOutcome {
 }
 
 /// 上游 `Resolve`：带重试地拿到首个 200/206，解析资源信息并保留响应体。
-pub fn resolve(
-    req: &Request,
-    config: &Config,
-    cancelled: &AtomicBool,
-) -> Result<ResolveOutcome, ResolveError> {
+pub fn resolve(req: &Request, config: &Config, cancelled: &AtomicBool) -> Result<ResolveOutcome, ResolveError> {
     req.validate().map_err(ResolveError::terminal)?;
 
     let policy = RetryPolicy::new(
@@ -164,13 +156,11 @@ pub fn resolve(
                         Err(message) => return Err(ResolveError::terminal(message)),
                     }
                     policy.success(0);
-                    let meta =
-                        build_resolve_meta(req, &request, &response, response.url().as_str())?;
+                    let meta = build_resolve_meta(req, &request, &response, response.url().as_str())?;
                     return Ok(finish_resolve(meta, response));
                 } else {
                     policy.success(0);
-                    let meta =
-                        build_resolve_meta(req, &request, &response, response.url().as_str())?;
+                    let meta = build_resolve_meta(req, &request, &response, response.url().as_str())?;
                     return Ok(finish_resolve(meta, response));
                 }
             }
@@ -190,9 +180,7 @@ pub fn resolve(
 
         match policy.next(0, cancelled) {
             RetryOutcome::GiveUp => {
-                return Err(
-                    last_error.unwrap_or_else(|| ResolveError::retryable("resolve request failed"))
-                )
+                return Err(last_error.unwrap_or_else(|| ResolveError::retryable("resolve request failed")))
             }
             RetryOutcome::Delay(delay) => {
                 if !sleep_cancellable(delay, cancelled) {
@@ -220,17 +208,13 @@ pub(crate) fn build_client(req: &Request) -> Result<Client, ResolveError> {
                 builder = builder.no_proxy();
             }
             crate::engines::gopeed::base::RequestProxyMode::Custom => {
-                let scheme = if proxy.scheme.is_empty() {
-                    "http"
-                } else {
-                    &proxy.scheme
-                };
+                let scheme = if proxy.scheme.is_empty() { "http" } else { &proxy.scheme };
                 let mut url = format!("{scheme}://{}", proxy.host);
                 if !proxy.usr.is_empty() {
                     url = format!("{scheme}://{}:{}@{}", proxy.usr, proxy.pwd, proxy.host);
                 }
-                let proxy = Proxy::all(url)
-                    .map_err(|error| ResolveError::terminal(format!("invalid proxy: {error}")))?;
+                let proxy =
+                    Proxy::all(url).map_err(|error| ResolveError::terminal(format!("invalid proxy: {error}")))?;
                 builder = builder.proxy(proxy);
             }
             crate::engines::gopeed::base::RequestProxyMode::Follow => {}
@@ -301,10 +285,7 @@ struct Hop {
     host: Option<String>,
 }
 
-fn execute_hop(
-    client: &Client,
-    hop: &Hop,
-) -> Result<reqwest::blocking::Response, SendError> {
+fn execute_hop(client: &Client, hop: &Hop) -> Result<reqwest::blocking::Response, SendError> {
     let mut builder = client.request(hop.method.clone(), hop.url.clone());
     for (name, value) in hop.headers.iter() {
         if name == HOST {
@@ -318,9 +299,10 @@ fn execute_hop(
     if let Some(body) = &hop.body {
         builder = builder.body(body.clone());
     }
-    let request = builder
-        .build()
-        .map_err(|error| SendError { message: error.to_string(), terminal: false })?;
+    let request = builder.build().map_err(|error| SendError {
+        message: error.to_string(),
+        terminal: false,
+    })?;
     let client = client.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -328,7 +310,10 @@ fn execute_hop(
     });
     match receiver.recv_timeout(RESPONSE_HEADER_TIMEOUT) {
         Ok(Ok(response)) => Ok(response),
-        Ok(Err(error)) => Err(SendError { message: error.to_string(), terminal: false }),
+        Ok(Err(error)) => Err(SendError {
+            message: error.to_string(),
+            terminal: false,
+        }),
         Err(_) => Err(SendError {
             message: ERR_RESPONSE_HEADER_TIMEOUT.to_string(),
             terminal: false,
@@ -349,8 +334,10 @@ pub(crate) fn send_once(
     } else {
         user_agent
     };
-    let mut parts = build_request_parts(req, None, user_agent)
-        .map_err(|error| SendError { message: format!("build request: {error}"), terminal: false })?;
+    let mut parts = build_request_parts(req, None, user_agent).map_err(|error| SendError {
+        message: format!("build request: {error}"),
+        terminal: false,
+    })?;
     // 上游 doRequest：优先要可直接按字节寻址的表示；没有 Accept-Encoding
     // 或携带 Range 时强制 identity，绝不请求压缩偏移量。
     let has_range_header = parts.headers.contains_key(reqwest::header::RANGE);
@@ -369,8 +356,10 @@ pub(crate) fn send_once(
         message: format!("invalid HTTP method {}: {error}", parts.method),
         terminal: false,
     })?;
-    let initial_url = Url::parse(&parts.url)
-        .map_err(|error| SendError { message: format!("parse url: {error}"), terminal: false })?;
+    let initial_url = Url::parse(&parts.url).map_err(|error| SendError {
+        message: format!("parse url: {error}"),
+        terminal: false,
+    })?;
     let explicit_referer = parts
         .headers
         .get(REFERER)
@@ -505,8 +494,7 @@ pub(crate) fn build_resolve_meta(
 
     let mut reuse_resolve_body = true;
     if status == 206 {
-        let (start, _, total) =
-            parse_range_response(&content_range, content_length).map_err(ResolveError::terminal)?;
+        let (start, _, total) = parse_range_response(&content_range, content_length).map_err(ResolveError::terminal)?;
         resource.size = total;
         resource.range = true;
         resource.files = vec![FileInfo {
@@ -553,8 +541,7 @@ pub(crate) fn build_resolve_meta(
             .unwrap_or_default();
     }
     if !from_disposition {
-        filename =
-            append_filename_extension(&filename, &header_str(headers, CONTENT_TYPE.as_str()));
+        filename = append_filename_extension(&filename, &header_str(headers, CONTENT_TYPE.as_str()));
     }
 
     if let Some(file) = resource.files.first_mut() {
@@ -682,10 +669,7 @@ mod tests {
         assert!(outcome.meta.size_known);
         assert!(outcome.meta.reuse_resolve_body);
         assert!(!outcome.meta.resource.range);
-        assert!(
-            outcome.meta.range_pending,
-            "没有 Accept-Ranges 时可确认 Range"
-        );
+        assert!(outcome.meta.range_pending, "没有 Accept-Ranges 时可确认 Range");
         assert_eq!(outcome.response.unwrap().text().unwrap(), "hello");
     }
 
@@ -698,8 +682,8 @@ mod tests {
         let address = format!("http://{}", server.server_addr());
         std::thread::spawn(move || {
             while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(5)) {
-                let response = Response::from_data(body_for_server.clone())
-                    .with_header(header("Accept-Ranges", "bytes"));
+                let response =
+                    Response::from_data(body_for_server.clone()).with_header(header("Accept-Ranges", "bytes"));
                 let _ = request.respond(response);
             }
         });
@@ -718,8 +702,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(prefetch.prefetched() > 0, "预取线程应读到数据");
-        let dir =
-            std::env::temp_dir().join(format!("qwget-gopeed-prefetch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-prefetch-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let target = dir.join("prefix.bin");
         let copied = prefetch.finish(&target).unwrap();
@@ -751,11 +734,7 @@ mod tests {
 
     #[test]
     fn resolve_ignores_explicit_accept_ranges_none() {
-        let url = serve(vec![(
-            200,
-            vec![header("Accept-Ranges", "none")],
-            b"hello".to_vec(),
-        )]);
+        let url = serve(vec![(200, vec![header("Accept-Ranges", "none")], b"hello".to_vec())]);
         let outcome = resolve(
             &request(format!("{url}/no-range")),
             &Config::default(),
@@ -770,20 +749,14 @@ mod tests {
     fn url_filename_decodes_once_and_preserves_literal_percent() {
         assert_eq!(url_filename("https://example.com/a%2520b.txt"), "a%20b.txt");
         assert_eq!(url_filename("https://example.com/100%25.txt"), "100%.txt");
-        assert_eq!(
-            url_filename("https://example.com/%E4%B8%AD%E6%96%87.txt"),
-            "中文.txt"
-        );
+        assert_eq!(url_filename("https://example.com/%E4%B8%AD%E6%96%87.txt"), "中文.txt");
     }
     fn policy_headers(values: &[&str]) -> Vec<HeaderMap> {
         values
             .iter()
             .map(|value| {
                 let mut headers = HeaderMap::new();
-                headers.insert(
-                    REFERRER_POLICY,
-                    HeaderValue::from_str(value).unwrap(),
-                );
+                headers.insert(REFERRER_POLICY, HeaderValue::from_str(value).unwrap());
                 headers
             })
             .collect()
@@ -802,10 +775,7 @@ mod tests {
             "no-referrer-when-downgrade"
         ])));
         // 任一跳抑制即保留抑制；最近一跳给出可识别 false 不洗掉更早的抑制。
-        assert!(redirect_suppresses_referer(&policy_headers(&[
-            "origin",
-            "no-referrer"
-        ])));
+        assert!(redirect_suppresses_referer(&policy_headers(&["origin", "no-referrer"])));
         assert!(redirect_suppresses_referer(&policy_headers(&[
             "no-referrer",
             "unsafe-url"
@@ -829,11 +799,14 @@ mod tests {
                     .unwrap_or_default();
                 let _ = tx.send((path.clone(), referer));
                 let response = if path == "/short" {
-                    Response::from_data(Vec::new()).with_status_code(302)
+                    Response::from_data(Vec::new())
+                        .with_status_code(302)
                         .with_header(header("Location", "/next"))
                         .with_header(header("Referrer-Policy", "no-referrer"))
                 } else if path == "/next" {
-                    Response::from_data(Vec::new()).with_status_code(302).with_header(header("Location", "/file"))
+                    Response::from_data(Vec::new())
+                        .with_status_code(302)
+                        .with_header(header("Location", "/file"))
                 } else {
                     Response::from_data(b"abcdef".to_vec())
                 };
@@ -850,7 +823,9 @@ mod tests {
         assert_eq!(outcome.meta.redirect_url, format!("{address}/file"));
         assert!(outcome.meta.redirect_no_referer);
         let seen: Vec<(String, String)> = rx.try_iter().collect();
-        assert!(seen.iter().any(|(path, referer)| path == "/short" && referer.is_empty()));
+        assert!(seen
+            .iter()
+            .any(|(path, referer)| path == "/short" && referer.is_empty()));
         assert!(seen.iter().any(|(path, referer)| path == "/next" && referer.is_empty()));
         assert!(seen.iter().any(|(path, referer)| path == "/file" && referer.is_empty()));
     }
@@ -871,11 +846,14 @@ mod tests {
                     .unwrap_or_default();
                 let _ = tx.send((path.clone(), referer));
                 let response = if path == "/short" {
-                    Response::from_data(Vec::new()).with_status_code(302)
+                    Response::from_data(Vec::new())
+                        .with_status_code(302)
                         .with_header(header("Location", "/next"))
                         .with_header(header("Referrer-Policy", "origin, no-referrer-when-downgrade"))
                 } else if path == "/next" {
-                    Response::from_data(Vec::new()).with_status_code(302).with_header(header("Location", "/file"))
+                    Response::from_data(Vec::new())
+                        .with_status_code(302)
+                        .with_header(header("Location", "/file"))
                 } else {
                     Response::from_data(b"abcdef".to_vec())
                 };
@@ -890,8 +868,14 @@ mod tests {
         .unwrap();
         assert!(!outcome.meta.redirect_no_referer);
         let seen: Vec<(String, String)> = rx.try_iter().collect();
-        assert!(seen.contains(&("/next".to_string(), format!("{address}/short"))), "{seen:?}");
-        assert!(seen.contains(&("/file".to_string(), format!("{address}/next"))), "{seen:?}");
+        assert!(
+            seen.contains(&("/next".to_string(), format!("{address}/short"))),
+            "{seen:?}"
+        );
+        assert!(
+            seen.contains(&("/file".to_string(), format!("{address}/next"))),
+            "{seen:?}"
+        );
     }
 
     #[test]
@@ -903,22 +887,9 @@ mod tests {
                 .collect(),
             ..Default::default()
         });
-        let parts = build_request_parts_full(
-            &req,
-            Some("https://example.com/final"),
-            "UA/1.0",
-            true,
-        )
-        .unwrap();
+        let parts = build_request_parts_full(&req, Some("https://example.com/final"), "UA/1.0", true).unwrap();
         assert!(!parts.headers.contains_key(REFERER));
-        let parts = build_request_parts_full(
-            &req,
-            Some("https://example.com/final"),
-            "UA/1.0",
-            false,
-        )
-        .unwrap();
+        let parts = build_request_parts_full(&req, Some("https://example.com/final"), "UA/1.0", false).unwrap();
         assert_eq!(parts.headers.get(REFERER).unwrap(), "https://example.com/source");
     }
-
 }

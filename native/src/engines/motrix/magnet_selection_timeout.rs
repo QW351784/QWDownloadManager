@@ -5,9 +5,7 @@
 //! 到期后自动按全部文件索引启动 BT 下载。Rust 侧把 EventBus/SelectionTimer/Notify
 //! 抽象为可测试的调度策略与计划输出，由宿主（QW 现有任务执行器/Flutter 设置）驱动。
 
-use crate::engines::motrix::types::{
-    DownloadTask, TaskInstancePhase, TaskKind, TaskStatus,
-};
+use crate::engines::motrix::types::{DownloadTask, TaskInstancePhase, TaskKind, TaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,11 +85,7 @@ pub fn selection_ready_at(task: &DownloadTask) -> i64 {
         .iter()
         .find(|instance| instance.phase == TaskInstancePhase::MagnetMetadataResolution)
         .and_then(|instance| instance.payload.get("fileSelectionReadyAt"))
-        .and_then(|value| {
-            value
-                .as_i64()
-                .or_else(|| value.as_f64().map(|v| v as i64))
-        })
+        .and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|v| v as i64)))
         .unwrap_or(task.updated_at)
 }
 
@@ -120,11 +114,7 @@ pub fn selection_delay_ms(
     {
         return None;
     }
-    Some(
-        selection_ready_at(task)
-            + settings.magnet_file_selection_timeout_seconds * 1000
-            - now_ms,
-    )
+    Some(selection_ready_at(task) + settings.magnet_file_selection_timeout_seconds * 1000 - now_ms)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,18 +157,13 @@ impl MagnetSelectionTimeoutScheduler {
         if self.stopped {
             return None;
         }
-        if !settings.magnet_file_selection
-            || !settings.magnet_file_selection_auto_download
-            || !engine_ready
-        {
+        if !settings.magnet_file_selection || !settings.magnet_file_selection_auto_download || !engine_ready {
             return None;
         }
 
         self.attempted.retain(|id, timestamp| {
             tasks.iter().any(|task| {
-                task.id == *id
-                    && task.status == TaskStatus::MetadataReady
-                    && selection_ready_at(task) == *timestamp
+                task.id == *id && task.status == TaskStatus::MetadataReady && selection_ready_at(task) == *timestamp
             })
         });
 
@@ -191,9 +176,7 @@ impl MagnetSelectionTimeoutScheduler {
             if self.attempted.get(&task.id) == Some(&ready) {
                 continue;
             }
-            if let Some(delay) =
-                selection_delay_ms(task, settings, engine_ready, now_ms)
-            {
+            if let Some(delay) = selection_delay_ms(task, settings, engine_ready, now_ms) {
                 if next.as_ref().is_none_or(|(_, _, best)| delay < *best) {
                     next = Some((task.id.clone(), ready, delay));
                 }
@@ -227,8 +210,7 @@ impl MagnetSelectionTimeoutScheduler {
         if selection_ready_at(task) != ready_at {
             return false;
         }
-        selection_delay_ms(task, settings, engine_ready, now_ms)
-            .is_some_and(|delay| delay <= 0)
+        selection_delay_ms(task, settings, engine_ready, now_ms).is_some_and(|delay| delay <= 0)
     }
 
     pub fn begin_attempt(&mut self, task_id: &str) {
@@ -253,9 +235,7 @@ impl MagnetSelectionTimeoutScheduler {
 }
 
 /// 上游 `advance` 中的创建请求：全部文件索引，复用原任务 ID。
-pub fn build_selection_create_request(
-    selection: &MagnetFileSelectionPayload,
-) -> MagnetSelectionCreateRequest {
+pub fn build_selection_create_request(selection: &MagnetFileSelectionPayload) -> MagnetSelectionCreateRequest {
     MagnetSelectionCreateRequest {
         task_type: "bt".into(),
         torrent_base64: selection.torrent_base64.clone(),
@@ -309,8 +289,18 @@ mod tests {
                 info_hash: "a".repeat(40),
                 total_size: 30,
                 files: vec![
-                    MagnetSelectionFile { index: 0, path: "demo/a".into(), size: 10, extension: String::new() },
-                    MagnetSelectionFile { index: 2, path: "demo/b".into(), size: 20, extension: String::new() },
+                    MagnetSelectionFile {
+                        index: 0,
+                        path: "demo/a".into(),
+                        size: 10,
+                        extension: String::new(),
+                    },
+                    MagnetSelectionFile {
+                        index: 2,
+                        path: "demo/b".into(),
+                        size: 20,
+                        extension: String::new(),
+                    },
                 ],
             },
         }
@@ -339,9 +329,7 @@ mod tests {
     fn starts_all_files_once_at_deadline_without_renderer() {
         let mut scheduler = MagnetSelectionTimeoutScheduler::new();
         let tasks = vec![ready_task(1_000_000)];
-        let plan = scheduler
-            .next_plan(&tasks, &settings(), true, 1_000_000)
-            .unwrap();
+        let plan = scheduler.next_plan(&tasks, &settings(), true, 1_000_000).unwrap();
         assert_eq!(plan.delay_ms, 60_000);
         assert!(scheduler.next_plan(&tasks, &settings(), true, 1_059_999).is_some());
         // 到期后 mark attempted，后续不再重复创建。
@@ -372,12 +360,12 @@ mod tests {
         let mut scheduler = MagnetSelectionTimeoutScheduler::new();
         let mut task = ready_task(500_000);
         task.status = TaskStatus::FetchingMetadata;
-        assert!(scheduler.next_plan(&[task.clone()], &settings(), true, 600_000).is_none());
+        assert!(scheduler
+            .next_plan(&[task.clone()], &settings(), true, 600_000)
+            .is_none());
         task.status = TaskStatus::MetadataReady;
         task.updated_at = 600_000;
-        let plan = scheduler
-            .next_plan(&[task], &settings(), true, 600_000)
-            .unwrap();
+        let plan = scheduler.next_plan(&[task], &settings(), true, 600_000).unwrap();
         assert_eq!(plan.due_at, 660_000);
     }
 
@@ -395,9 +383,7 @@ mod tests {
             ..Default::default()
         }];
         let mut scheduler = MagnetSelectionTimeoutScheduler::new();
-        let plan = scheduler
-            .next_plan(&[task], &settings(), true, 1_000_000)
-            .unwrap();
+        let plan = scheduler.next_plan(&[task], &settings(), true, 1_000_000).unwrap();
         assert_eq!(plan.delay_ms, 10_000);
     }
 
@@ -407,32 +393,11 @@ mod tests {
         let tasks = vec![ready_task(1_000_000)];
         let mut s = settings();
         s.magnet_file_selection_auto_download = false;
-        assert!(!scheduler.is_eligible(
-            "magnet-1",
-            1_000_000,
-            &tasks,
-            &s,
-            true,
-            1_060_000
-        ));
-        assert!(scheduler.is_eligible(
-            "magnet-1",
-            1_000_000,
-            &tasks,
-            &settings(),
-            true,
-            1_060_000
-        ));
+        assert!(!scheduler.is_eligible("magnet-1", 1_000_000, &tasks, &s, true, 1_060_000));
+        assert!(scheduler.is_eligible("magnet-1", 1_000_000, &tasks, &settings(), true, 1_060_000));
         let mut changed = tasks.clone();
         changed[0].updated_at = 1_000_001;
-        assert!(!scheduler.is_eligible(
-            "magnet-1",
-            1_000_000,
-            &changed,
-            &settings(),
-            true,
-            1_060_000
-        ));
+        assert!(!scheduler.is_eligible("magnet-1", 1_000_000, &changed, &settings(), true, 1_060_000));
     }
 
     #[test]
@@ -443,6 +408,9 @@ mod tests {
         };
         assert_eq!(started.severity(), "info");
         assert!(started.title_key().ends_with(".started"));
-        assert_eq!(MagnetSelectionOutcome::Failed { task_id: "x".into() }.severity(), "warning");
+        assert_eq!(
+            MagnetSelectionOutcome::Failed { task_id: "x".into() }.severity(),
+            "warning"
+        );
     }
 }

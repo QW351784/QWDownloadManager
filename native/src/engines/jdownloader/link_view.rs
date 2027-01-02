@@ -62,10 +62,7 @@ pub fn get_url_by_type(link: &DownloadLink, display_type: UrlDisplayType) -> Opt
 
 /// 对应 `DefaultDownloadLinkViewImpl.getDisplayUrl()` 的顺序遍历：
 /// 依次取 `get_url_by_type`，跳过 null/空串，返回第一个非空结果。
-pub fn get_display_url_with_order(
-    link: &DownloadLink,
-    display_order: &[UrlDisplayType],
-) -> Option<String> {
+pub fn get_display_url_with_order(link: &DownloadLink, display_order: &[UrlDisplayType]) -> Option<String> {
     for display_type in display_order {
         if let Some(url) = get_url_by_type(link, *display_type) {
             if !url.is_empty() {
@@ -165,11 +162,7 @@ mod tests {
     use crate::engines::jdownloader::contract::URL_CUSTOM;
 
     fn link() -> DownloadLink {
-        DownloadLink::new(
-            "movie.mp4",
-            "https://example.test/files/movie.mp4",
-            "example.test",
-        )
+        DownloadLink::new("movie.mp4", "https://example.test/files/movie.mp4", "example.test")
     }
 
     #[test]
@@ -227,10 +220,7 @@ mod tests {
         let ordered = link
             .get_view()
             .with_display_order(vec![UrlDisplayType::Origin, UrlDisplayType::Referrer]);
-        assert_eq!(
-            ordered.get_display_url().as_deref(),
-            Some("https://origin.test/item")
-        );
+        assert_eq!(ordered.get_display_url().as_deref(), Some("https://origin.test/item"));
         assert_eq!(ordered.get_display_order()[0], UrlDisplayType::Origin);
 
         // CONTENT：UNSET 时 content 优先，否则回退 pluginPatternMatcher。

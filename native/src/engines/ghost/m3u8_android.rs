@@ -28,10 +28,7 @@ pub fn edit_fields(task: &M3U8Task) -> HashMap<String, Value> {
         fields.insert("recordLimit".to_string(), json!(step.record_limit));
     }
     fields.insert("decryptionKeys".to_string(), json!(step.decryption_keys));
-    fields.insert(
-        "decryptionKeyFile".to_string(),
-        json!(step.decryption_key_file),
-    );
+    fields.insert("decryptionKeyFile".to_string(), json!(step.decryption_key_file));
     fields.insert("muxImports".to_string(), json!(step.mux_imports));
     fields
 }
@@ -157,10 +154,7 @@ pub fn set_subtitles(task: &mut M3U8Task, languages: &str) {
             .map(|item| item.to_string())
             .collect()
     };
-    task.set_options(&HashMap::from([(
-        "subtitleLanguages".to_string(),
-        json!(selected),
-    )]));
+    task.set_options(&HashMap::from([("subtitleLanguages".to_string(), json!(selected))]));
 }
 
 /// 将设置/草稿页保存的 JSON 逐任务选项写回任务（轨道、字幕、裁剪、解密、直播、混流）。
@@ -320,15 +314,9 @@ mod tests {
         assert_eq!((task.start_time, task.end_time), (10, 30));
 
         set_subtitles(&mut task, "[\"zh\",\"en\",\"\"]");
-        assert_eq!(
-            task.subtitle_languages,
-            vec!["zh".to_string(), "en".to_string()]
-        );
+        assert_eq!(task.subtitle_languages, vec!["zh".to_string(), "en".to_string()]);
         set_subtitles(&mut task, "ja,en");
-        assert_eq!(
-            task.subtitle_languages,
-            vec!["ja".to_string(), "en".to_string()]
-        );
+        assert_eq!(task.subtitle_languages, vec!["ja".to_string(), "en".to_string()]);
     }
     #[test]
     fn apply_options_writes_controls_subtitles_trim_and_keys() {
@@ -354,10 +342,7 @@ mod tests {
         assert_eq!(task.main_step.decryption_keys, vec!["kid:key"]);
         assert_eq!(task.main_step.decryption_key_file, "/tmp/keys.txt");
         assert_eq!(task.main_step.mux_imports, vec!["path=\"a.m4a\":lang=eng"]);
-        assert_eq!(
-            task.main_step.headers.get("Referer").unwrap(),
-            "https://example/x"
-        );
+        assert_eq!(task.main_step.headers.get("Referer").unwrap(), "https://example/x");
 
         apply_options(&mut task, &json!({"startTime": 0, "endTime": 0}));
         assert!(!task.is_trimmed());

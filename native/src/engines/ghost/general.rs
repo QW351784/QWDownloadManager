@@ -123,13 +123,7 @@ pub fn correct_recent_custom_proxy(value: &str) -> String {
 pub fn correct_string_list(value: &Value) -> Vec<String> {
     value
         .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default()
 }
 
@@ -169,11 +163,7 @@ impl GeneralConfig {
             recent_custom_proxy: correct_recent_custom_proxy(&self.recent_custom_proxy),
             use_last_folder: self.use_last_folder,
             last_output_folder: self.last_output_folder.clone(),
-            recent_folders: self
-                .recent_folders
-                .iter()
-                .map(|item| item.clone())
-                .collect(),
+            recent_folders: self.recent_folders.iter().map(|item| item.clone()).collect(),
         }
     }
 }
@@ -230,10 +220,7 @@ pub fn set_general_config_store_path(path: PathBuf) {
 }
 
 pub fn current_general_config() -> GeneralConfig {
-    config_slot()
-        .lock()
-        .map(|value| value.normalized())
-        .unwrap_or_default()
+    config_slot().lock().map(|value| value.normalized()).unwrap_or_default()
 }
 
 pub fn update_general_config(config: GeneralConfig) -> Result<GeneralConfig, String> {
@@ -268,9 +255,7 @@ where
         }
         if !is_reserved && exists && choice == "overwrite" {
             let removed = match path.symlink_metadata() {
-                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-                    std::fs::remove_dir_all(&path).is_ok()
-                }
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => std::fs::remove_dir_all(&path).is_ok(),
                 Ok(_) => std::fs::remove_file(&path).is_ok(),
                 Err(_) => false,
             };
@@ -332,10 +317,7 @@ impl SpeedMeter {
     pub fn wait_for_speed_limit(&self, cancelled: &(dyn Fn() -> bool + Send + Sync)) {
         loop {
             let config = current_general_config();
-            if !config.speed_limit_enabled
-                || self.bytes() <= config.speed_limitation.max(0) as u64
-                || cancelled()
-            {
+            if !config.speed_limit_enabled || self.bytes() <= config.speed_limitation.max(0) as u64 || cancelled() {
                 break;
             }
             thread::sleep(Duration::from_millis(100));
@@ -345,9 +327,7 @@ impl SpeedMeter {
 
 /// 对应上游 `app/client.py::buildClient` 的网络配置：`shouldVerifySsl` 默认关闭证书校验，
 /// `proxyServer` 为 `Off` 时不走代理、`Auto` 时沿用系统/环境代理、具体地址时显式配置代理。
-pub fn configure_ghost_client(
-    builder: reqwest::blocking::ClientBuilder,
-) -> reqwest::blocking::ClientBuilder {
+pub fn configure_ghost_client(builder: reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder {
     let config = current_general_config();
     let builder = builder.danger_accept_invalid_certs(!config.verify_ssl);
     if config.proxy_server == "Off" {
@@ -429,10 +409,7 @@ mod tests {
         assert_eq!(config.proxy_server, "Auto");
         assert_eq!(config.recent_custom_proxy, "http://1.1.1.1:7890");
         assert_eq!(config.recent_folders, vec!["/a", "/b"]);
-        assert_eq!(
-            correct_string_list(&json!(["a", 1, null, "b"])),
-            vec!["a", "b"]
-        );
+        assert_eq!(correct_string_list(&json!(["a", 1, null, "b"])), vec!["a", "b"]);
     }
 
     #[test]
@@ -447,10 +424,7 @@ mod tests {
         write_general_config_file(&path, &config).unwrap();
         assert_eq!(read_general_config_file(&path), config.normalized());
         let text = general_config_to_json(&config);
-        assert_eq!(
-            parse_general_config_json(&text).unwrap(),
-            config.normalized()
-        );
+        assert_eq!(parse_general_config_json(&text).unwrap(), config.normalized());
         // 缺失字段走默认值。
         let partial = parse_general_config_json(r#"{"maxReassignSize":2048}"#).unwrap();
         assert_eq!(partial.max_reassign_size, 2048);
@@ -484,10 +458,7 @@ mod tests {
             }),
             "file(1).tar.gz"
         );
-        assert_eq!(
-            resolve_name_conflict(&dir, "other.bin", "ask", |_| false),
-            "other.bin"
-        );
+        assert_eq!(resolve_name_conflict(&dir, "other.bin", "ask", |_| false), "other.bin");
         std::fs::write(dir.join("other.bin"), b"x").unwrap();
         assert_eq!(
             resolve_name_conflict(&dir, "other.bin", "ask", |_| false),
@@ -495,10 +466,7 @@ mod tests {
         );
         std::fs::create_dir_all(dir.join("folder")).unwrap();
         std::fs::write(dir.join("folder/child"), b"x").unwrap();
-        assert_eq!(
-            resolve_name_conflict(&dir, "folder", "overwrite", |_| false),
-            "folder"
-        );
+        assert_eq!(resolve_name_conflict(&dir, "folder", "overwrite", |_| false), "folder");
         assert!(!dir.join("folder").exists());
         assert_eq!(
             resolve_name_conflict(&dir, "file.tar.gz", "overwrite", |_| false),

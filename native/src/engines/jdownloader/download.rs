@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::contract::{link_status, DownloadLink, LinkStatus, PluginException, PropertyValue};
 use super::direct_http::{
-    DirectHttp, BYPASS_CLOUDFLARE_BGJ, FORCE_NOCHUNKS, FORCE_NORESUME, FORCE_NOVERIFIEDFILESIZE,
-    NOCHUNKS, NORESUME, PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE,
+    DirectHttp, BYPASS_CLOUDFLARE_BGJ, FORCE_NOCHUNKS, FORCE_NORESUME, FORCE_NOVERIFIEDFILESIZE, NOCHUNKS, NORESUME,
+    PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE,
 };
 
 const RANGE_FALLBACK_PROGRESS_BYTES: i64 = 128 * 1024;
@@ -56,18 +56,13 @@ impl DirectHttp {
         link: &mut DownloadLink,
         option_set: &mut HashSet<String>,
     ) -> Result<DownloadPlan, PluginException> {
-        if link.get_boolean_property(NORESUME, false)
-            || link.get_boolean_property(FORCE_NORESUME, false)
-        {
+        if link.get_boolean_property(NORESUME, false) || link.get_boolean_property(FORCE_NORESUME, false) {
             // Disable Resume
         }
-        let mut resume = !(link.get_boolean_property(NORESUME, false)
-            || link.get_boolean_property(FORCE_NORESUME, false));
+        let mut resume =
+            !(link.get_boolean_property(NORESUME, false) || link.get_boolean_property(FORCE_NORESUME, false));
         let mut chunks = 0;
-        if link.get_boolean_property(NOCHUNKS, false)
-            || link.get_boolean_property(FORCE_NOCHUNKS, false)
-            || !resume
-        {
+        if link.get_boolean_property(NOCHUNKS, false) || link.get_boolean_property(FORCE_NOCHUNKS, false) || !resume {
             chunks = 1;
         }
         if link.get_boolean_property(FORCE_NOVERIFIEDFILESIZE, false) {
@@ -77,30 +72,18 @@ impl DirectHttp {
         let stream_mod = link.get_string_property("streamMod", None);
         if stream_mod.is_some() {
             resume = true;
-            link.set_property(
-                PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE,
-                PropertyValue::Bool(true),
-            );
+            link.set_property(PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, PropertyValue::Bool(true));
         }
         let headers = self.build_request_headers(link, Some(option_set));
         let mut server_compatible_for_byte_range = resume && link.get_verified_file_size() > 0;
         if server_compatible_for_byte_range {
-            link.set_property(
-                PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE,
-                PropertyValue::Bool(true),
-            );
+            link.set_property(PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, PropertyValue::Bool(true));
         } else {
-            link.set_property(
-                PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE,
-                PropertyValue::Bool(false),
-            );
+            link.set_property(PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, PropertyValue::Bool(false));
         }
         if option_set.contains("avoidOpenRange") {
             server_compatible_for_byte_range = false;
-            link.set_property(
-                PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE,
-                PropertyValue::Bool(false),
-            );
+            link.set_property(PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, PropertyValue::Bool(false));
         }
         if link.get_property(BYPASS_CLOUDFLARE_BGJ).is_some() {
             resume = false;
@@ -139,10 +122,7 @@ impl DirectHttp {
                 format!("HTTP {status}"),
             ));
         }
-        if (status == 200 || status == 206)
-            && complete_content_length == -1
-            && link.get_verified_file_size() > 0
-        {
+        if (status == 200 || status == 206) && complete_content_length == -1 && link.get_verified_file_size() > 0 {
             link.set_verified_file_size(-1);
             link.set_property(FORCE_NOVERIFIEDFILESIZE, PropertyValue::Bool(true));
             return DownloadResponseAction::Retry(PluginException::new(link_status::ERROR_RETRY));
@@ -235,10 +215,7 @@ impl DirectHttp {
     /// 对应 `getHashResult` 的绕过逻辑：下载结果不匹配且存在 `bpCfBgj` 时，
     /// 上游会丢弃 HTTP 头提供的 HashInfo 并让宿主用纯文件哈希重新校核。
     /// 返回 true 表示需要改用 `HashInfo.parse(fileHash)` 重新校验。
-    pub fn should_retry_hash_without_header(
-        hash_result_matches: bool,
-        bypass_cloudflare_bgj: bool,
-    ) -> bool {
+    pub fn should_retry_hash_without_header(hash_result_matches: bool, bypass_cloudflare_bgj: bool) -> bool {
         !hash_result_matches && bypass_cloudflare_bgj
     }
 
@@ -275,9 +252,7 @@ mod tests {
         let plugin = DirectHttp::new();
         let mut link = sample_link();
         let mut options = HashSet::new();
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert!(plan.resume);
         assert_eq!(plan.chunks, 0);
         assert!(plan.server_compatible_for_byte_range);
@@ -287,43 +262,33 @@ mod tests {
         );
 
         link.set_property(NORESUME, PropertyValue::Bool(true));
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert!(!plan.resume);
         assert_eq!(plan.chunks, 1);
         assert!(!plan.server_compatible_for_byte_range);
 
         let mut link = sample_link();
         link.set_property(FORCE_NOCHUNKS, PropertyValue::Bool(true));
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert!(plan.resume);
         assert_eq!(plan.chunks, 1);
 
         let mut link = sample_link();
         link.set_property(FORCE_NOVERIFIEDFILESIZE, PropertyValue::Bool(true));
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert!(!plan.resume);
         assert_eq!(plan.chunks, 1);
 
         let mut link = sample_link();
         link.set_property("streamMod", PropertyValue::Str("X-Mod-H264".to_string()));
         link.set_property(NORESUME, PropertyValue::Bool(true));
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert!(plan.resume);
         assert!(plan.server_compatible_for_byte_range);
         assert_eq!(plan.stream_mod.as_deref(), Some("X-Mod-H264"));
 
         options.insert("avoidOpenRange".to_string());
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert!(!plan.server_compatible_for_byte_range);
         assert_eq!(
             link.get_property(PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE),
@@ -337,9 +302,7 @@ mod tests {
         let mut link = sample_link();
         link.set_property(BYPASS_CLOUDFLARE_BGJ, PropertyValue::Bool(true));
         let mut options = HashSet::new();
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert!(!plan.resume);
         assert_eq!(plan.chunks, 1);
         assert!(plan.url.contains("bpcfbgj="));
@@ -354,9 +317,7 @@ mod tests {
             PropertyValue::Str("https://ref.example/".to_string()),
         );
         let mut options = HashSet::new();
-        let plan = plugin
-            .prepare_download_plan(&mut link, &mut options)
-            .unwrap();
+        let plan = plugin.prepare_download_plan(&mut link, &mut options).unwrap();
         assert_eq!(
             plan.headers.get("Referer").map(String::as_str),
             Some("https://ref.example/")
@@ -385,10 +346,7 @@ mod tests {
         let action = plugin.classify_download_response(&mut link, 503, false, -1);
         match action {
             DownloadResponseAction::TemporarilyUnavailable(err) => {
-                assert_eq!(
-                    err.link_status.status,
-                    link_status::ERROR_TEMPORARILY_UNAVAILABLE
-                );
+                assert_eq!(err.link_status.status, link_status::ERROR_TEMPORARILY_UNAVAILABLE);
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -495,9 +453,6 @@ mod tests {
         assert!(!DirectHttp::should_retry_hash_without_header(true, true));
         assert!(!DirectHttp::should_retry_hash_without_header(false, false));
         assert!(DirectHttp::should_retry_hash_without_header(false, true));
-        assert_eq!(
-            DirectHttp::temporarily_unavailable_delay_ms(),
-            15 * 60 * 1000
-        );
+        assert_eq!(DirectHttp::temporarily_unavailable_delay_ms(), 15 * 60 * 1000);
     }
 }

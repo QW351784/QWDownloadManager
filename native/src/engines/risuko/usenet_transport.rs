@@ -96,14 +96,10 @@ impl std::fmt::Display for NntpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidProfile(v) => write!(f, "NNTP profile is invalid: {v}"),
-            Self::PlainNotAllowed => {
-                f.write_str("plain NNTP is not explicitly enabled for this profile")
-            }
+            Self::PlainNotAllowed => f.write_str("plain NNTP is not explicitly enabled for this profile"),
             Self::Timeout => f.write_str("NNTP connection timed out"),
             Self::Cancelled => f.write_str("Download cancelled"),
-            Self::CapacityUnavailable => {
-                f.write_str("NNTP connection capacity is currently unavailable")
-            }
+            Self::CapacityUnavailable => f.write_str("NNTP connection capacity is currently unavailable"),
             Self::Io(e) => write!(f, "NNTP I/O error: {e}"),
             Self::Tls(e) => write!(f, "NNTP TLS error: {e}"),
             Self::Protocol { code, message } => {
@@ -172,9 +168,7 @@ pub struct NntpCapabilities {
 #[cfg(test)]
 impl NntpCapabilities {
     pub fn supports(&self, value: &str) -> bool {
-        self.capabilities
-            .iter()
-            .any(|cap| cap.eq_ignore_ascii_case(value))
+        self.capabilities.iter().any(|cap| cap.eq_ignore_ascii_case(value))
     }
 }
 
@@ -202,13 +196,10 @@ async fn dial_nntp_stream(
     proxy: Option<&ProxyConnector>,
 ) -> Result<BoxedIo, NntpError> {
     match proxy {
-        Some(proxy) => timeout(
-            CONNECT_TIMEOUT,
-            proxy.connect_tcp(&profile.host, profile.port),
-        )
-        .await
-        .map_err(|_| NntpError::Timeout)?
-        .map_err(proxy_connection_error),
+        Some(proxy) => timeout(CONNECT_TIMEOUT, proxy.connect_tcp(&profile.host, profile.port))
+            .await
+            .map_err(|_| NntpError::Timeout)?
+            .map_err(proxy_connection_error),
         None => {
             let tcp = timeout(
                 CONNECT_TIMEOUT,
@@ -286,13 +277,10 @@ impl NntpConnection {
         proxy: Option<&ProxyConnector>,
     ) -> Result<Self, NntpError> {
         let stream = dial_nntp_stream(profile, proxy).await?;
-        let tls = timeout(
-            IO_TIMEOUT,
-            tls_connector().connect(server_name(&profile.host)?, stream),
-        )
-        .await
-        .map_err(|_| NntpError::Timeout)?
-        .map_err(|e| NntpError::Tls(e.to_string()))?;
+        let tls = timeout(IO_TIMEOUT, tls_connector().connect(server_name(&profile.host)?, stream))
+            .await
+            .map_err(|_| NntpError::Timeout)?
+            .map_err(|e| NntpError::Tls(e.to_string()))?;
         let mut connection = Self {
             reader: BufReader::with_capacity(READ_BUFFER_BYTES, BoxedIo::new(tls)),
             profile_id: profile.id.clone(),
@@ -316,25 +304,23 @@ impl NntpConnection {
             });
         }
         let stream = self.reader.into_inner();
-        let tls = timeout(
-            IO_TIMEOUT,
-            tls_connector().connect(server_name(host)?, stream),
-        )
-        .await
-        .map_err(|_| NntpError::Timeout)?
-        .map_err(|e| NntpError::Tls(e.to_string()))?;
+        let tls = timeout(IO_TIMEOUT, tls_connector().connect(server_name(host)?, stream))
+            .await
+            .map_err(|_| NntpError::Timeout)?
+            .map_err(|e| NntpError::Tls(e.to_string()))?;
         self.reader = BufReader::with_capacity(READ_BUFFER_BYTES, BoxedIo::new(tls));
         Ok(self)
     }
 
     async fn authenticate(&mut self, credentials: UsenetCredentials) -> Result<(), NntpError> {
-        let username = credentials
-            .username
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| NntpError::AuthenticationFailed {
-                code: 481,
-                message: "username is required when credentials are configured".into(),
-            })?;
+        let username =
+            credentials
+                .username
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| NntpError::AuthenticationFailed {
+                    code: 481,
+                    message: "username is required when credentials are configured".into(),
+                })?;
         let user = self.command(&format!("AUTHINFO USER {username}")).await?;
         if user.code == 281 {
             return Ok(());
@@ -342,12 +328,10 @@ impl NntpConnection {
         if user.code != 381 {
             return Err(authentication_error(user));
         }
-        let password = credentials
-            .password
-            .ok_or_else(|| NntpError::AuthenticationFailed {
-                code: 481,
-                message: "password is required by the server".into(),
-            })?;
+        let password = credentials.password.ok_or_else(|| NntpError::AuthenticationFailed {
+            code: 481,
+            message: "password is required by the server".into(),
+        })?;
         let pass = self.command(&format!("AUTHINFO PASS {password}")).await?;
         if pass.code != 281 {
             return Err(authentication_error(pass));
@@ -390,8 +374,7 @@ impl NntpConnection {
 
     #[cfg(test)]
     pub async fn article(&mut self, message_id: &str) -> Result<Vec<u8>, NntpError> {
-        self.send_article_requests(&[message_id.to_string()])
-            .await?;
+        self.send_article_requests(&[message_id.to_string()]).await?;
         self.read_article().await
     }
 
@@ -607,10 +590,7 @@ struct ReceivedByteFlusher {
 
 impl ReceivedByteFlusher {
     fn new(counter: Option<Arc<AtomicU64>>) -> Self {
-        Self {
-            counter,
-            pending: 0,
-        }
+        Self { counter, pending: 0 }
     }
 
     fn record(&mut self, bytes: u64) {
@@ -635,9 +615,7 @@ impl Drop for ReceivedByteFlusher {
 
 fn proxy_connection_error(error: ProxyConnectError) -> NntpError {
     match error {
-        ProxyConnectError::ProxyAuthentication(message) => {
-            NntpError::AuthenticationFailed { code: 0, message }
-        }
+        ProxyConnectError::ProxyAuthentication(message) => NntpError::AuthenticationFailed { code: 0, message },
         error => NntpError::Io(io::Error::other(error.to_string())),
     }
 }
@@ -663,8 +641,7 @@ fn server_name(host: &str) -> Result<ServerName<'static>, NntpError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(ServerName::from(ip));
     }
-    ServerName::try_from(host.to_owned())
-        .map_err(|e| NntpError::Tls(format!("invalid server name: {e}")))
+    ServerName::try_from(host.to_owned()).map_err(|e| NntpError::Tls(format!("invalid server name: {e}")))
 }
 
 pub(crate) fn canonical_message_id(message_id: &str) -> Result<String, NntpError> {
@@ -711,9 +688,7 @@ fn validate_profile(profile: &UsenetProviderProfile) -> Result<(), NntpError> {
         "plain" if profile.allow_plain => {}
         "plain" => return Err(NntpError::PlainNotAllowed),
         _ => {
-            return Err(NntpError::InvalidProfile(
-                "unsupported security mode".into(),
-            ));
+            return Err(NntpError::InvalidProfile("unsupported security mode".into()));
         }
     }
     Ok(())
@@ -768,19 +743,13 @@ pub struct ProviderConnectionCapacityRegistry {
 }
 
 impl ProviderConnectionCapacityRegistry {
-    pub fn try_acquire(
-        &self,
-        profile: &UsenetProviderProfile,
-    ) -> Result<Option<ProviderConnectionLease>, NntpError> {
+    pub fn try_acquire(&self, profile: &UsenetProviderProfile) -> Result<Option<ProviderConnectionLease>, NntpError> {
         validate_profile(profile)?;
         let gate = self.gate_for(&profile.id);
         Ok(gate.try_acquire(profile.max_connections as usize))
     }
 
-    pub async fn acquire(
-        &self,
-        profile: &UsenetProviderProfile,
-    ) -> Result<ProviderConnectionLease, NntpError> {
+    pub async fn acquire(&self, profile: &UsenetProviderProfile) -> Result<ProviderConnectionLease, NntpError> {
         validate_profile(profile)?;
         let gate = self.gate_for(&profile.id);
         Ok(gate.acquire(profile.max_connections as usize).await)
@@ -981,10 +950,7 @@ impl ProviderPool {
                     continue;
                 }
             }
-            if let Some((_, group)) = groups
-                .iter_mut()
-                .find(|(priority, _)| *priority == profile.priority)
-            {
+            if let Some((_, group)) = groups.iter_mut().find(|(priority, _)| *priority == profile.priority) {
                 group.push(profile.clone());
             } else {
                 groups.push((profile.priority, vec![profile.clone()]));
@@ -1030,18 +996,12 @@ impl ProviderPool {
         cooling
     }
 
-    pub fn ordered_profiles_with_preference(
-        &self,
-        preferred_profile_id: Option<&str>,
-    ) -> Vec<UsenetProviderProfile> {
+    pub fn ordered_profiles_with_preference(&self, preferred_profile_id: Option<&str>) -> Vec<UsenetProviderProfile> {
         let mut ordered = self.ordered_profiles();
         let Some(preferred_profile_id) = preferred_profile_id else {
             return ordered;
         };
-        let Some(preferred_index) = ordered
-            .iter()
-            .position(|profile| profile.id == preferred_profile_id)
-        else {
+        let Some(preferred_index) = ordered.iter().position(|profile| profile.id == preferred_profile_id) else {
             return ordered;
         };
         if preferred_index > 0 && ordered[preferred_index].priority == ordered[0].priority {
@@ -1108,8 +1068,7 @@ mod tests {
 
     #[test]
     fn equal_priority_profiles_rotate_and_lower_priority_wins() {
-        let pool =
-            ProviderPool::new(vec![profile("a", 0), profile("b", 0), profile("c", 1)]).unwrap();
+        let pool = ProviderPool::new(vec![profile("a", 0), profile("b", 0), profile("c", 1)]).unwrap();
         assert_eq!(pool.ordered_profiles()[0].id, "a");
         pool.mark_success("a");
         assert_eq!(pool.ordered_profiles()[0].id, "b");
@@ -1160,13 +1119,7 @@ mod tests {
         disabled.enabled = false;
         let mut tombstone = profile("tombstone", 3);
         tombstone.deleted_at = Some(1);
-        let pool = ProviderPool::new(vec![
-            profile("primary", 0),
-            profile("backup", 1),
-            disabled,
-            tombstone,
-        ])
-        .unwrap();
+        let pool = ProviderPool::new(vec![profile("primary", 0), profile("backup", 1), disabled, tombstone]).unwrap();
         assert!(pool.cooling_down_profiles().is_empty());
 
         let transient = || NntpError::Io(io::Error::new(io::ErrorKind::ConnectionReset, "reset"));
@@ -1176,11 +1129,7 @@ mod tests {
 
         let ordered: Vec<_> = pool.ordered_profiles().into_iter().map(|p| p.id).collect();
         assert_eq!(ordered, ["primary"]);
-        let cooling: Vec<_> = pool
-            .cooling_down_profiles()
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
+        let cooling: Vec<_> = pool.cooling_down_profiles().into_iter().map(|p| p.id).collect();
         assert_eq!(cooling, ["backup"]);
 
         pool.mark_success("backup");
@@ -1211,12 +1160,9 @@ mod tests {
 
         let first = registry.acquire(&high_limit).await.unwrap();
         let registry_for_waiter = registry.clone();
-        let mut lower_waiter =
-            tokio::spawn(async move { registry_for_waiter.acquire(&low_limit).await.unwrap() });
+        let mut lower_waiter = tokio::spawn(async move { registry_for_waiter.acquire(&low_limit).await.unwrap() });
         assert!(
-            timeout(Duration::from_millis(100), &mut lower_waiter)
-                .await
-                .is_err(),
+            timeout(Duration::from_millis(100), &mut lower_waiter).await.is_err(),
             "a lower live profile snapshot did not constrain new streams"
         );
 
@@ -1240,10 +1186,7 @@ mod tests {
     fn plain_requires_opt_in_and_classes_are_stable() {
         let mut p = profile("a", 0);
         p.allow_plain = false;
-        assert!(matches!(
-            validate_profile(&p),
-            Err(NntpError::PlainNotAllowed)
-        ));
+        assert!(matches!(validate_profile(&p), Err(NntpError::PlainNotAllowed)));
         assert_eq!(
             NntpError::ArticleUnavailable {
                 code: 430,
@@ -1279,11 +1222,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
-            reader
-                .get_mut()
-                .write_all(b"200 test server ready\r\n")
-                .await
-                .unwrap();
+            reader.get_mut().write_all(b"200 test server ready\r\n").await.unwrap();
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).await.unwrap() == 0 {
@@ -1303,11 +1242,7 @@ mod tests {
                 } else {
                     "500 unknown command\r\n"
                 };
-                reader
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
+                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
                 if command == "ARTICLE <id@example>" {
                     break;
                 }
@@ -1328,10 +1263,7 @@ mod tests {
         let capabilities = connection.capabilities().await.unwrap();
         assert!(capabilities.supports("starttls"));
         connection.group("alt.test").await.unwrap();
-        assert_eq!(
-            connection.article("id@example").await.unwrap(),
-            b"hello\n.dot\n"
-        );
+        assert_eq!(connection.article("id@example").await.unwrap(), b"hello\n.dot\n");
         server.await.unwrap();
     }
 
@@ -1348,11 +1280,7 @@ mod tests {
             let mut command = String::new();
             reader.read_line(&mut command).await.unwrap();
             let response = format!("220 follows\r\n{body}.\r\n");
-            reader
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
+            reader.get_mut().write_all(response.as_bytes()).await.unwrap();
         });
         let mut p = profile("plain", 0);
         p.port = port;
@@ -1364,11 +1292,7 @@ mod tests {
         let start = std::time::Instant::now();
         let article = connection.article("id@example").await.unwrap();
         assert_eq!(article.len(), 96 * 1023);
-        assert!(
-            start.elapsed() >= Duration::from_millis(400),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() >= Duration::from_millis(400), "{:?}", start.elapsed());
         server.await.unwrap();
     }
 
@@ -1386,11 +1310,7 @@ mod tests {
             let mut command = String::new();
             reader.read_line(&mut command).await.unwrap();
             let response = format!("220 follows\r\n{body}.\r\n");
-            reader
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
+            reader.get_mut().write_all(response.as_bytes()).await.unwrap();
         });
         let mut p = profile("plain", 0);
         p.port = port;
@@ -1414,11 +1334,7 @@ mod tests {
             let mut command = String::new();
             reader.read_line(&mut command).await.unwrap();
             let response = format!("220 follows\r\n{truncated}");
-            reader
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
+            reader.get_mut().write_all(response.as_bytes()).await.unwrap();
         });
         let mut p = profile("plain", 0);
         p.port = port;
@@ -1483,23 +1399,11 @@ mod tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
-            reader
-                .get_mut()
-                .write_all(b"200 test server ready\r\n")
-                .await
-                .unwrap();
+            reader.get_mut().write_all(b"200 test server ready\r\n").await.unwrap();
             let mut command = String::new();
             reader.read_line(&mut command).await.unwrap();
-            reader
-                .get_mut()
-                .write_all(b"220 article follows\r\n")
-                .await
-                .unwrap();
-            reader
-                .get_mut()
-                .write_all(&vec![b'x'; MAX_LINE + 1])
-                .await
-                .unwrap();
+            reader.get_mut().write_all(b"220 article follows\r\n").await.unwrap();
+            reader.get_mut().write_all(&vec![b'x'; MAX_LINE + 1]).await.unwrap();
         });
 
         let mut p = profile("bounded", 0);
@@ -1519,11 +1423,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
-            reader
-                .get_mut()
-                .write_all(b"200 test server ready\r\n")
-                .await
-                .unwrap();
+            reader.get_mut().write_all(b"200 test server ready\r\n").await.unwrap();
             let mut command = String::new();
             reader.read_line(&mut command).await.unwrap();
             let mut response = b"101 capabilities\r\n".to_vec();
@@ -1604,9 +1504,6 @@ mod tests {
         let registry = ProviderConnectionCapacityRegistry::default();
         let mut p = profile("zero", 0);
         p.max_connections = 0;
-        assert!(matches!(
-            registry.acquire(&p).await,
-            Err(NntpError::InvalidProfile(_))
-        ));
+        assert!(matches!(registry.acquire(&p).await, Err(NntpError::InvalidProfile(_))));
     }
 }

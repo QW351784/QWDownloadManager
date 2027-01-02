@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use reqwest::header::{HeaderMap, COOKIE};
 use serde_json::{Map, Value};
 
+use super::util::{is_cross_device_error, redact_url};
+
 const PART_SUFFIX: &str = ".part";
 const DEFAULT_MIN_SPLIT_SIZE: u64 = 1024 * 1024;
 pub const PIECE_SIZE: u64 = 1024 * 1024;
@@ -23,20 +25,6 @@ const MAX_PIECE_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_MULTI_CHUNK_LENGTH: u64 = MAX_PIECE_SIZE << 20;
 const MAX_FILENAME_BYTES: usize = 255 - PART_SUFFIX.len() - CHUNK_META_SUFFIX.len() - 8;
 const CHUNK_META_SUFFIX: &str = ".chunk-meta";
-
-/// 跨盘 rename 判定，等价上游 `engine/util.rs::is_cross_device_error`。
-pub(crate) fn is_cross_device_error(e: &std::io::Error) -> bool {
-    if e.kind() == std::io::ErrorKind::CrossesDevices {
-        return true;
-    }
-    match e.raw_os_error() {
-        #[cfg(unix)]
-        Some(18) => true,
-        #[cfg(windows)]
-        Some(17) => true,
-        _ => false,
-    }
-}
 
 #[derive(Clone, Copy)]
 struct ChunkRange {
@@ -93,10 +81,7 @@ fn url_origin(uri: &str) -> Option<String> {
 fn etags_strongly_equal(a: &str, b: &str) -> bool {
     fn is_strong(tag: &str) -> bool {
         let bytes = tag.as_bytes();
-        bytes.len() >= 2
-            && bytes.first() == Some(&b'"')
-            && bytes.last() == Some(&b'"')
-            && !tag.starts_with("W/")
+        bytes.len() >= 2 && bytes.first() == Some(&b'"') && bytes.last() == Some(&b'"') && !tag.starts_with("W/")
     }
 
     is_strong(a) && is_strong(b) && a == b
@@ -137,12 +122,7 @@ fn part_file_path(dir: &Path, out: &str) -> PathBuf {
     dir.join(name)
 }
 
-pub fn relocate_partial(
-    old_dir: &str,
-    old_out: &str,
-    new_dir: &str,
-    new_out: &str,
-) -> Result<bool, String> {
+pub fn relocate_partial(old_dir: &str, old_out: &str, new_dir: &str, new_out: &str) -> Result<bool, String> {
     if old_out.trim().is_empty() || new_out.trim().is_empty() {
         return Err("Cannot relocate partial: output name is empty".to_string());
     }
@@ -165,9 +145,7 @@ pub fn relocate_partial(
         } else {
             new_meta.display().to_string()
         };
-        return Err(format!(
-            "Cannot relocate partial: destination already exists ({dest})"
-        ));
+        return Err(format!("Cannot relocate partial: destination already exists ({dest})"));
     }
     if let Some(parent) = new_part.parent() {
         fs::create_dir_all(parent)
@@ -179,8 +157,7 @@ pub fn relocate_partial(
 }
 
 fn sync_path(path: &Path) -> Result<(), String> {
-    let file = fs::File::open(path)
-        .map_err(|e| format!("Failed to open {} for sync: {e}", path.display()))?;
+    let file = fs::File::open(path).map_err(|e| format!("Failed to open {} for sync: {e}", path.display()))?;
     file.sync_data()
         .map_err(|e| format!("Failed to sync {}: {e}", path.display()))
 }
@@ -188,8 +165,7 @@ fn sync_path(path: &Path) -> Result<(), String> {
 fn sync_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let directory = fs::File::open(path)
-            .map_err(|e| format!("Failed to open {} for sync: {e}", path.display()))?;
+        let directory = fs::File::open(path).map_err(|e| format!("Failed to open {} for sync: {e}", path.display()))?;
         directory
             .sync_all()
             .map_err(|e| format!("Failed to sync directory {}: {e}", path.display()))
@@ -202,13 +178,7 @@ fn sync_directory(path: &Path) -> Result<(), String> {
 }
 
 fn copy_file_durable(src: &Path, dst: &Path, what: &str) -> Result<(), String> {
-    fs::copy(src, dst).map_err(|e| {
-        format!(
-            "Failed to copy {what} {} -> {}: {e}",
-            src.display(),
-            dst.display()
-        )
-    })?;
+    fs::copy(src, dst).map_err(|e| format!("Failed to copy {what} {} -> {}: {e}", src.display(), dst.display()))?;
     sync_path(dst)
 }
 
@@ -224,10 +194,7 @@ pub(super) fn relocate_file_pair(
             if meta_exists {
                 if let Err(e) = fs::rename(old_meta, new_meta) {
                     let _ = fs::rename(new_part, old_part);
-                    return Err(format!(
-                        "Failed to move chunk meta {}: {e}",
-                        old_meta.display()
-                    ));
+                    return Err(format!("Failed to move chunk meta {}: {e}", old_meta.display()));
                 }
             }
             Ok(())
@@ -253,25 +220,16 @@ pub(super) fn relocate_file_pair(
                 }
             }
             if let Err(e) = fs::remove_file(old_part) {
-                eprintln!(
-                    "Failed to remove source partial {}: {e}",
-                    old_part.display()
-                );
+                eprintln!("Failed to remove source partial {}: {e}", old_part.display());
             }
             if meta_exists {
                 if let Err(e) = fs::remove_file(old_meta) {
-                    eprintln!(
-                        "Failed to remove source chunk meta {}: {e}",
-                        old_meta.display()
-                    );
+                    eprintln!("Failed to remove source chunk meta {}: {e}", old_meta.display());
                 }
             }
             Ok(())
         }
-        Err(e) => Err(format!(
-            "Failed to move partial {}: {e}",
-            old_part.display()
-        )),
+        Err(e) => Err(format!("Failed to move partial {}: {e}", old_part.display())),
     }
 }
 
@@ -457,12 +415,7 @@ impl PieceQueue {
             let i = (start + di) % n;
             let p = &self.pieces[i];
             if p.state
-                .compare_exchange(
-                    PIECE_FREE,
-                    PIECE_INFLIGHT,
-                    Ordering::AcqRel,
-                    Ordering::Relaxed,
-                )
+                .compare_exchange(PIECE_FREE, PIECE_INFLIGHT, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
                 self.free_count.fetch_sub(1, Ordering::AcqRel);
@@ -551,11 +504,7 @@ impl PieceQueue {
                     Ok((g, _)) => g,
                     Err(e) => e.into_inner().0,
                 },
-                None => self
-                    .changed
-                    .1
-                    .wait(guard)
-                    .unwrap_or_else(|e| e.into_inner()),
+                None => self.changed.1.wait(guard).unwrap_or_else(|e| e.into_inner()),
             };
         }
         true
@@ -805,10 +754,7 @@ pub(crate) enum PieceDownloadError {
 }
 
 /// 可取消睡眠（阻塞版）：返回 false 表示期间被取消。
-pub(crate) fn cancellable_sleep(
-    cancel_token: &super::mirror::CancelToken,
-    dur: std::time::Duration,
-) -> bool {
+pub(crate) fn cancellable_sleep(cancel_token: &super::mirror::CancelToken, dur: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + dur;
     loop {
         if cancel_token.is_cancelled() {
@@ -823,9 +769,7 @@ pub(crate) fn cancellable_sleep(
 }
 
 pub fn url_decode(s: &str) -> String {
-    percent_encoding::percent_decode_str(s)
-        .decode_utf8_lossy()
-        .into_owned()
+    percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
 
 pub fn infer_filename_from_uri(uri: &str) -> String {
@@ -915,8 +859,7 @@ impl PositionedWriter {
         if let Some(w) = &self.worker_completed {
             w.fetch_add(written as u64, Ordering::Relaxed);
         }
-        self.piece_completed
-            .fetch_add(written as u32, Ordering::Relaxed);
+        self.piece_completed.fetch_add(written as u32, Ordering::Relaxed);
         Ok(written)
     }
 }
@@ -986,8 +929,7 @@ pub(crate) fn download_piece_stream(
     final_url: &mut Option<String>,
 ) -> Result<(), PieceDownloadError> {
     use reqwest::header::{
-        ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, ETAG, IF_MATCH, IF_UNMODIFIED_SINCE,
-        RANGE,
+        ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, ETAG, IF_MATCH, IF_UNMODIFIED_SINCE, RANGE,
     };
 
     if cancel_token.is_cancelled() {
@@ -1077,11 +1019,7 @@ pub(crate) fn download_piece_stream(
             "Expected 206 Partial Content with matching Content-Range, got {status}"
         )));
     }
-    let Some(cr) = resp
-        .headers()
-        .get(CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-    else {
+    let Some(cr) = resp.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()) else {
         return Err(PieceDownloadError::Source(
             "Expected 206 Partial Content with matching Content-Range, \
              but Content-Range header is missing"
@@ -1159,9 +1097,7 @@ pub(crate) fn download_piece_stream(
     }
 
     if received < max_bytes {
-        return Err(PieceDownloadError::Source(
-            "Stream error: unexpected EOF".to_string(),
-        ));
+        return Err(PieceDownloadError::Source("Stream error: unexpected EOF".to_string()));
     }
     Ok(())
 }
@@ -1242,10 +1178,7 @@ pub(crate) fn piece_worker(
             continue;
         }
 
-        let range = ChunkRange::new(
-            piece_offset + already as u64,
-            piece_offset + piece_length as u64 - 1,
-        );
+        let range = ChunkRange::new(piece_offset + already as u64, piece_offset + piece_length as u64 - 1);
 
         let (mirror_idx, mirror_key) = loop {
             match pool.acquire() {
@@ -1253,9 +1186,7 @@ pub(crate) fn piece_worker(
                 None => {
                     if !pool.has_live() {
                         queue.release(idx);
-                        return Err(format!(
-                            "Worker {worker_id}: all mirrors failed on piece {idx}"
-                        ));
+                        return Err(format!("Worker {worker_id}: all mirrors failed on piece {idx}"));
                     }
                     if cancel_token.is_cancelled() {
                         queue.release(idx);
@@ -1268,10 +1199,7 @@ pub(crate) fn piece_worker(
                 }
             }
         };
-        let base_headers = match mirror_headers
-            .get(mirror_idx)
-            .or_else(|| mirror_headers.first())
-        {
+        let base_headers = match mirror_headers.get(mirror_idx).or_else(|| mirror_headers.first()) {
             Some(h) => h,
             None => {
                 pool.release(&mirror_key);
@@ -1360,10 +1288,7 @@ pub(crate) fn piece_worker(
                         "Worker {worker_id} piece {idx} attempt \
                          {retry_count}/{max_retries}: early EOF, will retry"
                     );
-                    if !cancellable_sleep(
-                        &cancel_token,
-                        std::time::Duration::from_secs(retry_count as u64),
-                    ) {
+                    if !cancellable_sleep(&cancel_token, std::time::Duration::from_secs(retry_count as u64)) {
                         return Err("Download cancelled".to_string());
                     }
                 }
@@ -1386,8 +1311,7 @@ pub(crate) fn piece_worker(
             }
             Err(PieceDownloadError::Source(error)) => {
                 queue.release(idx);
-                if used_resolved && matches!(http_error_status(&error), Some(401 | 403 | 404 | 410))
-                {
+                if used_resolved && matches!(http_error_status(&error), Some(401 | 403 | 404 | 410)) {
                     eprintln!("Cached redirect target rejected ({error}); re-resolving");
                     pool.forget_resolved(mirror_idx);
                     continue;
@@ -1417,10 +1341,7 @@ pub(crate) fn piece_worker(
                     "Worker {worker_id} piece {idx} on {mirror_key} attempt \
                      {retry_count}/{max_retries}: {error}, will retry"
                 );
-                if !cancellable_sleep(
-                    &cancel_token,
-                    std::time::Duration::from_secs(retry_count as u64),
-                ) {
+                if !cancellable_sleep(&cancel_token, std::time::Duration::from_secs(retry_count as u64)) {
                     return Err("Download cancelled".to_string());
                 }
             }
@@ -1433,36 +1354,27 @@ pub(crate) fn piece_worker(
 // 差异：`tokio::task::spawn_blocking(...).await` 直接在调用线程执行。
 // ---------------------------------------------------------------------------
 
-fn parse_whole_checksum_option(
-    options: &Map<String, Value>,
-) -> Result<Option<super::hasher::WholeChecksum>, String> {
+fn parse_whole_checksum_option(options: &Map<String, Value>) -> Result<Option<super::hasher::WholeChecksum>, String> {
     match options.get("checksum").and_then(Value::as_str) {
         Some(s) if !s.trim().is_empty() => super::hasher::WholeChecksum::parse(s.trim()).map(Some),
         _ => Ok(None),
     }
 }
 
-fn parse_piece_checksums_option(
-    options: &Map<String, Value>,
-) -> Result<Option<super::hasher::PieceChecksums>, String> {
+fn parse_piece_checksums_option(options: &Map<String, Value>) -> Result<Option<super::hasher::PieceChecksums>, String> {
     match options.get("piece-checksums").and_then(Value::as_str) {
         Some(s) if !s.trim().is_empty() => super::hasher::PieceChecksums::parse(s.trim()).map(Some),
         _ => Ok(None),
     }
 }
 
-pub(crate) fn verify_whole_file(
-    path: &Path,
-    expected: &super::hasher::WholeChecksum,
-) -> Result<(), String> {
+pub(crate) fn verify_whole_file(path: &Path, expected: &super::hasher::WholeChecksum) -> Result<(), String> {
     use std::io::Read;
     let mut f = fs::File::open(path).map_err(|e| format!("open for verify: {e}"))?;
     let mut hasher = super::hasher::Hasher::new(expected.algo);
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("read for verify: {e}"))?;
+        let n = f.read(&mut buf).map_err(|e| format!("read for verify: {e}"))?;
         if n == 0 {
             break;
         }
@@ -1560,9 +1472,7 @@ pub(crate) fn verify_pieces_and_whole(
         }
     }
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("read for verify: {e}"))?;
+        let n = f.read(&mut buf).map_err(|e| format!("read for verify: {e}"))?;
         if n == 0 {
             break;
         }
@@ -1588,9 +1498,7 @@ pub(crate) fn verify_output(
     whole_checksum: &Option<super::hasher::WholeChecksum>,
 ) -> Result<(), String> {
     if let (Some(piece_expected), Some(whole_expected)) = (piece_checksums, whole_checksum) {
-        if let Err(e) =
-            verify_pieces_and_whole(path, content_length, piece_expected, whole_expected)
-        {
+        if let Err(e) = verify_pieces_and_whole(path, content_length, piece_expected, whole_expected) {
             eprintln!("integrity check failed, deleting output: {e}");
             let _ = fs::remove_file(path);
             return Err(e);
@@ -1614,10 +1522,7 @@ pub(crate) fn verify_output(
     Ok(())
 }
 
-pub(crate) fn verify_checksum_option(
-    path: &Path,
-    options: &Map<String, Value>,
-) -> Result<(), String> {
+pub(crate) fn verify_checksum_option(path: &Path, options: &Map<String, Value>) -> Result<(), String> {
     let whole_checksum = parse_whole_checksum_option(options)?;
     verify_output(path, 0, &None, &whole_checksum)
 }
@@ -1670,8 +1575,7 @@ pub(crate) fn run_speed_tracker(
         }
 
         let t = total.load(Ordering::Relaxed);
-        let armed =
-            watchdog_active && (t > 0 || now.duration_since(started_at) >= unknown_len_grace);
+        let armed = watchdog_active && (t > 0 || now.duration_since(started_at) >= unknown_len_grace);
         if armed {
             if ema.get() < stall.lowest_speed {
                 let started = below_since.get_or_insert(now);
@@ -1738,9 +1642,7 @@ pub(crate) fn finalize_download(
     } else {
         dir_path.join(&final_name)
     };
-    eprintln!(
-        "finalize_download: part_path={part_path:?}, filename={filename:?}, final_path={final_path:?}"
-    );
+    eprintln!("finalize_download: part_path={part_path:?}, filename={filename:?}, final_path={final_path:?}");
     if part_path != final_path {
         fs::rename(part_path, &final_path).map_err(|e| format!("Failed to rename: {e}"))?;
     }
@@ -1794,16 +1696,10 @@ pub(crate) fn run_multi_chunk(
         &validator_origin,
     );
     let (meta_etag, meta_last_modified, meta_origin) = match &resumed_meta {
-        Some(meta) if meta.validated_elsewhere(&validator_origin) => (
-            meta.etag.clone(),
-            meta.last_modified.clone(),
-            meta.origin.clone(),
-        ),
-        _ => (
-            expected_etag.clone(),
-            expected_last_modified.clone(),
-            validator_origin,
-        ),
+        Some(meta) if meta.validated_elsewhere(&validator_origin) => {
+            (meta.etag.clone(), meta.last_modified.clone(), meta.origin.clone())
+        }
+        _ => (expected_etag.clone(), expected_last_modified.clone(), validator_origin),
     };
     let piece_size = resumed_meta
         .as_ref()
@@ -1841,20 +1737,13 @@ pub(crate) fn run_multi_chunk(
             .truncate(false)
             .open(part_path)
             .map_err(|e| format!("Failed to create file: {e}"))?;
-        truncate_oversized_part(&f, content_length)
-            .map_err(|e| format!("Failed to prepare file: {e}"))?;
+        truncate_oversized_part(&f, content_length).map_err(|e| format!("Failed to prepare file: {e}"))?;
         super::falloc::allocate(&f, content_length, falloc_mode)
             .map_err(|e| format!("Failed to pre-allocate file: {e}"))?;
         std::sync::Arc::new(f)
     };
     {
-        let meta = snapshot_piece_meta(
-            &queue,
-            content_length,
-            &meta_etag,
-            &meta_last_modified,
-            &meta_origin,
-        );
+        let meta = snapshot_piece_meta(&queue, content_length, &meta_etag, &meta_last_modified, &meta_origin);
         write_piece_meta(part_path, &meta);
     }
 
@@ -1907,13 +1796,7 @@ pub(crate) fn run_multi_chunk(
                 continue;
             }
             last_saved = now;
-            let meta = snapshot_piece_meta(
-                &save_queue,
-                content_length,
-                &save_etag,
-                &save_lm,
-                &save_origin,
-            );
+            let meta = snapshot_piece_meta(&save_queue, content_length, &save_etag, &save_lm, &save_origin);
             if save_file.sync_data().is_err() {
                 continue;
             }
@@ -1931,11 +1814,7 @@ pub(crate) fn run_multi_chunk(
     let worker_token = cancel_token.child_token();
     let _tracked = tracker.attach(std::sync::Arc::clone(&pool));
     let mirror_headers_arc = std::sync::Arc::new(mirror_headers.to_vec());
-    let piece_etag = if multi_mirror {
-        None
-    } else {
-        expected_etag.clone()
-    };
+    let piece_etag = if multi_mirror { None } else { expected_etag.clone() };
     let piece_last_modified = if multi_mirror {
         None
     } else {
@@ -2025,13 +1904,7 @@ pub(crate) fn run_multi_chunk(
     }
 
     if stall.flag.load(Ordering::Acquire) {
-        let meta = snapshot_piece_meta(
-            &queue,
-            content_length,
-            &meta_etag,
-            &meta_last_modified,
-            &meta_origin,
-        );
+        let meta = snapshot_piece_meta(&queue, content_length, &meta_etag, &meta_last_modified, &meta_origin);
         if file.sync_data().is_ok() {
             write_piece_meta(part_path, &meta);
         }
@@ -2043,13 +1916,7 @@ pub(crate) fn run_multi_chunk(
     }
 
     if !errors.is_empty() {
-        let meta = snapshot_piece_meta(
-            &queue,
-            content_length,
-            &meta_etag,
-            &meta_last_modified,
-            &meta_origin,
-        );
+        let meta = snapshot_piece_meta(&queue, content_length, &meta_etag, &meta_last_modified, &meta_origin);
         if file.sync_data().is_ok() {
             write_piece_meta(part_path, &meta);
         }
@@ -2058,14 +1925,9 @@ pub(crate) fn run_multi_chunk(
             return Err("Download cancelled".to_string());
         }
         if !queue.is_finished() {
-            let real_errors: Vec<&String> =
-                errors.iter().filter(|e| !e.contains("cancelled")).collect();
+            let real_errors: Vec<&String> = errors.iter().filter(|e| !e.contains("cancelled")).collect();
             if !real_errors.is_empty() {
-                return Err(real_errors
-                    .iter()
-                    .map(|e| e.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; "));
+                return Err(real_errors.iter().map(|e| e.as_str()).collect::<Vec<_>>().join("; "));
             }
         }
     }
@@ -2108,10 +1970,7 @@ pub(crate) fn build_headers(options: &Map<String, Value>) -> HeaderMap {
             if let Some(colon) = trimmed.find(':') {
                 let name = trimmed[..colon].trim();
                 let value = trimmed[colon + 1..].trim();
-                if let (Ok(n), Ok(v)) = (
-                    HeaderName::from_bytes(name.as_bytes()),
-                    HeaderValue::from_str(value),
-                ) {
+                if let (Ok(n), Ok(v)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
                     headers.insert(n, v);
                 }
             }
@@ -2140,11 +1999,7 @@ pub(crate) fn build_headers(options: &Map<String, Value>) -> HeaderMap {
         }
     }
 
-    if let Some(cookie) = options
-        .get("cookie")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(cookie) = options.get("cookie").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         if let Ok(v) = HeaderValue::from_str(cookie) {
             headers.insert(COOKIE, v);
         }
@@ -2190,8 +2045,7 @@ pub(crate) fn build_client(
         .and_then(|v| v.as_str())
         .unwrap_or("Mozilla/5.0");
 
-    let connect_timeout =
-        parse_duration_secs_option(options.get("connect-timeout"), DEFAULT_CONNECT_TIMEOUT_SECS);
+    let connect_timeout = parse_duration_secs_option(options.get("connect-timeout"), DEFAULT_CONNECT_TIMEOUT_SECS);
 
     let mut builder = reqwest::blocking::Client::builder()
         .user_agent(ua)
@@ -2223,8 +2077,7 @@ pub(crate) fn build_client(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let mut proxy =
-            reqwest::Proxy::all(proxy_url).map_err(|e| format!("Invalid configured proxy: {e}"))?;
+        let mut proxy = reqwest::Proxy::all(proxy_url).map_err(|e| format!("Invalid configured proxy: {e}"))?;
         if let Some(matcher) = no_proxy.clone() {
             proxy = proxy.no_proxy(Some(matcher));
         }
@@ -2235,14 +2088,10 @@ pub(crate) fn build_client(
         builder = builder.cookie_provider(jar);
     }
 
-    builder
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+    builder.build().map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-pub(crate) fn load_cookie_jar(
-    options: &Map<String, Value>,
-) -> Option<std::sync::Arc<super::cookies::Jar>> {
+pub(crate) fn load_cookie_jar(options: &Map<String, Value>) -> Option<std::sync::Arc<super::cookies::Jar>> {
     let cookies_path = options
         .get("load-cookies")
         .and_then(|v| v.as_str())
@@ -2271,8 +2120,7 @@ pub(crate) fn same_origin(a: &str, b: &str) -> bool {
     match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
         (Ok(a), Ok(b)) => {
             a.scheme() == b.scheme()
-                && a.host_str().map(str::to_ascii_lowercase)
-                    == b.host_str().map(str::to_ascii_lowercase)
+                && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
                 && a.port_or_known_default() == b.port_or_known_default()
         }
         _ => false,
@@ -2318,10 +2166,7 @@ pub(crate) fn log_cloudflare_diagnostic(
         }
     };
 
-    let effective_cookie = req_headers
-        .get(COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let effective_cookie = req_headers.get(COOKIE).and_then(|v| v.to_str().ok()).map(str::to_owned);
 
     let (cookie_names, cookie_len, has_cf_clearance) = match effective_cookie {
         Some(raw) => {
@@ -2368,8 +2213,8 @@ pub(crate) fn probe_range_support(
     headers: &HeaderMap,
 ) -> Result<ProbeResult, String> {
     use reqwest::header::{
-        ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG,
-        LAST_MODIFIED, RANGE, TRANSFER_ENCODING,
+        ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, LAST_MODIFIED, RANGE,
+        TRANSFER_ENCODING,
     };
 
     let mut resp = client
@@ -2432,9 +2277,7 @@ pub(crate) fn probe_range_support(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !content_encoding.is_empty() && !content_encoding.eq_ignore_ascii_case("identity") {
-        eprintln!(
-            "Range probe: Content-Encoding={content_encoding}; falling back to single connection"
-        );
+        eprintln!("Range probe: Content-Encoding={content_encoding}; falling back to single connection");
         return Ok(no_range);
     }
     let transfer_encoding = resp
@@ -2519,10 +2362,7 @@ pub(crate) fn static_headers_for_uri(
     if uri != primary && !same_origin(uri, primary) && !(shared_auth && is_https_uri(uri)) {
         headers.remove(AUTHORIZATION);
     }
-    if let Some(mirrors) = options
-        .get(COOKIE_MIRRORS_OPTION)
-        .and_then(Value::as_object)
-    {
+    if let Some(mirrors) = options.get(COOKIE_MIRRORS_OPTION).and_then(Value::as_object) {
         if let Some(cookie_str) = mirrors.get(uri).and_then(Value::as_str) {
             match HeaderValue::from_str(cookie_str) {
                 Ok(value) if !cookie_str.is_empty() => {
@@ -2536,8 +2376,8 @@ pub(crate) fn static_headers_for_uri(
         }
     }
     if let Some(scope) = options.get(COOKIE_HOST_OPTION).and_then(Value::as_str) {
-        let in_scope = super::cookie_store::host_of(uri)
-            .is_some_and(|host| super::cookie_store::host_matches(&host, scope));
+        let in_scope =
+            super::cookie_store::host_of(uri).is_some_and(|host| super::cookie_store::host_matches(&host, scope));
         if !in_scope {
             headers.remove(COOKIE);
         } else if !is_https_uri(uri) {
@@ -2569,18 +2409,12 @@ pub(crate) fn headers_for_uri(
 
 pub(crate) fn apply_netrc_auth(headers: &mut HeaderMap, uri: &str, options: &Map<String, Value>) {
     apply_netrc_auth_with(headers, uri, options, |path| {
-        super::netrc::Netrc::from_path(path)
-            .ok()
-            .map(std::sync::Arc::new)
+        super::netrc::Netrc::from_path(path).ok().map(std::sync::Arc::new)
     });
 }
 
-pub(crate) fn apply_netrc_auth_with<F>(
-    headers: &mut HeaderMap,
-    uri: &str,
-    options: &Map<String, Value>,
-    load_netrc: F,
-) where
+pub(crate) fn apply_netrc_auth_with<F>(headers: &mut HeaderMap, uri: &str, options: &Map<String, Value>, load_netrc: F)
+where
     F: FnOnce(&std::path::Path) -> Option<std::sync::Arc<super::netrc::Netrc>>,
 {
     use super::options::json_bool;
@@ -2590,10 +2424,7 @@ pub(crate) fn apply_netrc_auth_with<F>(
         return;
     }
     if options.get("no-netrc").and_then(json_bool).unwrap_or(false)
-        || options
-            .get("risuko-rpc-untrusted")
-            .and_then(json_bool)
-            .unwrap_or(false)
+        || options.get("risuko-rpc-untrusted").and_then(json_bool).unwrap_or(false)
     {
         return;
     }
@@ -2679,47 +2510,6 @@ pub(crate) fn effective_cookies_have_name(
 // - `tracing::*` → `eprintln!`；`super::util::redact_url` 随本批搬入。
 // ---------------------------------------------------------------------------
 
-pub(crate) fn redact_url(raw: &str) -> String {
-    let trimmed = raw.trim_start();
-    if trimmed
-        .get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("ed2k:"))
-    {
-        return raw.to_string();
-    }
-    let Ok(url) = reqwest::Url::parse(raw) else {
-        return "<unparsable url>".to_string();
-    };
-    if url.scheme() == "magnet" {
-        let mut hash = None;
-        let mut trackers = 0usize;
-        for (key, value) in url.query_pairs() {
-            match key.as_ref() {
-                "xt" if hash.is_none() => hash = Some(value.into_owned()),
-                "tr" => trackers += 1,
-                _ => {}
-            }
-        }
-        return format!(
-            "magnet:?xt={} ({trackers} trackers)",
-            hash.unwrap_or_default()
-        );
-    }
-    if url.cannot_be_a_base() {
-        return format!("{}:<redacted>", url.scheme());
-    }
-    let mut out = format!("{}://{}", url.scheme(), url.host_str().unwrap_or_default());
-    if let Some(port) = url.port() {
-        out.push(':');
-        out.push_str(&port.to_string());
-    }
-    out.push_str(url.path());
-    if url.query().is_some_and(|query| !query.is_empty()) {
-        out.push_str("?<redacted>");
-    }
-    out
-}
-
 pub(crate) fn is_transient_single_error(e: &str, sole_source: bool) -> bool {
     if e.contains("cancelled")
         || e.contains(STALE_PART_REMOVED)
@@ -2802,9 +2592,7 @@ pub(crate) fn run_single_download(
     } else if force_range {
         req = req.header(RANGE, "bytes=0-");
     }
-    eprintln!(
-        "Single download request: uri={uri}, existing={existing_size}, force_range={force_range}"
-    );
+    eprintln!("Single download request: uri={uri}, existing={existing_size}, force_range={force_range}");
 
     if let Some(limit) = idle_timeout {
         req = req.timeout(limit);
@@ -2844,14 +2632,9 @@ pub(crate) fn run_single_download(
             .map(str::to_string),
         ..Default::default()
     };
-    let remote_changed = saved
-        .as_ref()
-        .is_some_and(|saved| saved.conflicts_with(&current));
+    let remote_changed = saved.as_ref().is_some_and(|saved| saved.conflicts_with(&current));
 
-    if status == 416
-        && existing_size > 0
-        && unsatisfied_range_total(resp.headers()) == Some(existing_size)
-    {
+    if status == 416 && existing_size > 0 && unsatisfied_range_total(resp.headers()) == Some(existing_size) {
         if remote_changed {
             eprintln!(
                 "Got 416 for a complete .part, but the remote file changed since the partial \
@@ -2961,10 +2744,7 @@ pub(crate) fn run_single_download(
     let final_filename = if filename_was_url_derived {
         filename_from_content_disposition(resp.headers())
             .or_else(|| {
-                filename_with_content_type_extension(
-                    filename,
-                    content_type_from_headers(resp.headers()).as_deref(),
-                )
+                filename_with_content_type_extension(filename, content_type_from_headers(resp.headers()).as_deref())
             })
             .unwrap_or_else(|| filename.to_string())
     } else {
@@ -3003,14 +2783,7 @@ pub(crate) fn run_single_download(
         let speed_stall = stall.clone();
         let stop = std::sync::Arc::clone(&speed_stop);
         std::thread::spawn(move || {
-            run_speed_tracker(
-                speed_completed,
-                speed_val,
-                speed_total,
-                speed_cancel,
-                speed_stall,
-                stop,
-            );
+            run_speed_tracker(speed_completed, speed_val, speed_total, speed_cancel, speed_stall, stop);
         })
     };
 
@@ -3053,9 +2826,7 @@ pub(crate) fn run_single_download(
 
     result?;
     verify_part(part_path, integrity)?;
-    eprintln!(
-        "run_single_download finalizing: part_path={part_path:?}, final_filename={final_filename:?}"
-    );
+    eprintln!("run_single_download finalizing: part_path={part_path:?}, final_filename={final_filename:?}");
     let final_path = finalize_download(part_path, &final_filename, dir_path, auto_rename)?;
     super::resume_meta::delete(part_path);
     Ok((final_path, resp_last_modified))
@@ -3145,10 +2916,7 @@ pub(crate) fn run_single_uri_download(
 ) -> Result<PathBuf, String> {
     use super::options::json_bool;
 
-    eprintln!(
-        "Starting download: uri={}, dir={dir}, out={out}",
-        redact_url(uri)
-    );
+    eprintln!("Starting download: uri={}, dir={dir}, out={out}", redact_url(uri));
     let dir_path = Path::new(dir);
     fs::create_dir_all(dir_path).map_err(|e| format!("Failed to create dir: {e}"))?;
 
@@ -3178,27 +2946,18 @@ pub(crate) fn run_single_uri_download(
 
     let split = options
         .get("split")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
         .unwrap_or(8)
         .max(1) as usize;
     let max_worker_retries = options
         .get("max-worker-retries")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
         .map(|v| v.max(1).min(u64::from(u32::MAX)) as u32)
         .unwrap_or(CHUNK_MAX_RETRIES);
 
     let max_conn_per_server = options
         .get("max-connection-per-server")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
         .map(|v| v.max(1).min(u64::from(u32::MAX)) as usize)
         .unwrap_or(split);
     let mirror_strategy = super::uri_selector::strategy_from_options(options);
@@ -3229,15 +2988,9 @@ pub(crate) fn run_single_uri_download(
     let whole_checksum = parse_whole_checksum_option(options)?;
     let piece_checksums = parse_piece_checksums_option(options)?;
 
-    let use_remote_time = options
-        .get("remote-time")
-        .and_then(json_bool)
-        .unwrap_or(false);
+    let use_remote_time = options.get("remote-time").and_then(json_bool).unwrap_or(false);
 
-    let auto_rename = options
-        .get("auto-file-renaming")
-        .and_then(json_bool)
-        .unwrap_or(true);
+    let auto_rename = options.get("auto-file-renaming").and_then(json_bool).unwrap_or(true);
 
     let existing_size = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
 
@@ -3245,8 +2998,7 @@ pub(crate) fn run_single_uri_download(
 
     let is_http = is_http_scheme(uri);
 
-    let has_cf_clearance =
-        effective_cookies_have_name(cookie_jar.as_ref(), &headers, uri, "cf_clearance");
+    let has_cf_clearance = effective_cookies_have_name(cookie_jar.as_ref(), &headers, uri, "cf_clearance");
     let wants_range_probe = split > 1 || filename_was_url_derived;
 
     let idle_timeout = Some(parse_duration_secs_option(
@@ -3274,10 +3026,7 @@ pub(crate) fn run_single_uri_download(
                 {
                     attempt += 1;
                     eprintln!("Range probe attempt {attempt}/{max_worker_retries} failed: {e}");
-                    if !cancellable_sleep(
-                        &cancel_token,
-                        std::time::Duration::from_secs(u64::from(attempt)),
-                    ) {
+                    if !cancellable_sleep(&cancel_token, std::time::Duration::from_secs(u64::from(attempt))) {
                         return Err("Download cancelled".to_string());
                     }
                 }
@@ -3298,30 +3047,20 @@ pub(crate) fn run_single_uri_download(
     };
 
     if filename_was_url_derived {
-        if let Some(suggested) = probe_for_name
-            .as_ref()
-            .and_then(|p| p.suggested_filename.as_ref())
-        {
-            if let Some((new_name, new_part)) =
-                adopt_suggested_filename(suggested, &filename, &part_path, dir_path)
-            {
+        if let Some(suggested) = probe_for_name.as_ref().and_then(|p| p.suggested_filename.as_ref()) {
+            if let Some((new_name, new_part)) = adopt_suggested_filename(suggested, &filename, &part_path, dir_path) {
                 eprintln!("Adopting Content-Disposition filename: {filename:?} -> {new_name:?}");
                 *adopted_filename.lock() = Some(new_name.clone());
                 filename = new_name;
                 part_path = new_part;
             }
         } else if is_http {
-            eprintln!(
-                "No Content-Disposition filename available, keeping URL-derived name {filename:?}"
-            );
+            eprintln!("No Content-Disposition filename available, keeping URL-derived name {filename:?}");
         }
     }
 
     if filename_was_url_derived {
-        if let Some(content_type) = probe_for_name
-            .as_ref()
-            .and_then(|p| p.content_type.as_deref())
-        {
+        if let Some(content_type) = probe_for_name.as_ref().and_then(|p| p.content_type.as_deref()) {
             if let Some((new_name, new_part)) =
                 adopt_content_type_extension(&filename, content_type, &part_path, dir_path)
             {
@@ -3333,14 +3072,8 @@ pub(crate) fn run_single_uri_download(
         }
     }
     let mut existing_size = existing_size;
-    let (part_claim, renamed) = super::part_claim::claim_or_rename(
-        dir_path,
-        &filename,
-        &part_path,
-        options,
-        auto_rename,
-        &cancel_token,
-    )?;
+    let (part_claim, renamed) =
+        super::part_claim::claim_or_rename(dir_path, &filename, &part_path, options, auto_rename, &cancel_token)?;
     if let Some(renamed) = renamed {
         *adopted_filename.lock() = Some(renamed.filename.clone());
         filename = renamed.filename;
@@ -3405,10 +3138,7 @@ pub(crate) fn run_single_uri_download(
                     max_worker_retries,
                     auto_rename,
                     idle_timeout,
-                    probe
-                        .final_url
-                        .as_ref()
-                        .map(|f| (uri.to_string(), f.clone())),
+                    probe.final_url.as_ref().map(|f| (uri.to_string(), f.clone())),
                     (&piece_checksums, &whole_checksum),
                     tracker,
                 );
@@ -3431,9 +3161,7 @@ pub(crate) fn run_single_uri_download(
             }
             None => {
                 if has_cf_clearance {
-                    eprintln!(
-                        "Range probe skipped (cf_clearance present), using single connection"
-                    );
+                    eprintln!("Range probe skipped (cf_clearance present), using single connection");
                 } else {
                     eprintln!("Server does not support ranges, using single connection");
                 }
@@ -3451,17 +3179,9 @@ pub(crate) fn run_single_uri_download(
     tracker.clear();
 
     // Reuse the probe's Range shape; some signed-URL CDNs (e.g. Quark) reject a plain GET with 412
-    let probe_confirmed_range = is_http
-        && split > 1
-        && probe_for_name
-            .as_ref()
-            .map(|p| p.range_supported)
-            .unwrap_or(false);
-    let single_client = if probe_confirmed_range {
-        &range_client
-    } else {
-        &client
-    };
+    let probe_confirmed_range =
+        is_http && split > 1 && probe_for_name.as_ref().map(|p| p.range_supported).unwrap_or(false);
+    let single_client = if probe_confirmed_range { &range_client } else { &client };
 
     let mut single_attempt: u32 = 0;
     let result = if let Some(e) = stale_from_multi {
@@ -3501,10 +3221,7 @@ pub(crate) fn run_single_uri_download(
                          ({e}); resuming from {resumed} bytes"
                     );
                     speed.store(0, Ordering::Relaxed);
-                    if !cancellable_sleep(
-                        &cancel_token,
-                        std::time::Duration::from_secs(single_attempt as u64),
-                    ) {
+                    if !cancellable_sleep(&cancel_token, std::time::Duration::from_secs(single_attempt as u64)) {
                         break Err("Download cancelled".to_string());
                     }
                     continue;
@@ -3633,9 +3350,7 @@ pub(crate) fn run_http_download_tracked(
         let idx = match super::uri_selector::pick(strategy, uris, &stats, &tried) {
             Some(i) => i,
             None => {
-                return Err(last_err.unwrap_or_else(|| {
-                    "all mirrors exhausted with no successful download".to_string()
-                }))
+                return Err(last_err.unwrap_or_else(|| "all mirrors exhausted with no successful download".to_string()))
             }
         };
         tried.push(idx);
@@ -3703,10 +3418,7 @@ pub(crate) fn apply_remote_file_time(path: &Path, last_modified_str: &str) {
         if let Err(e) = set_file_mtime(path, time) {
             eprintln!("Failed to set remote file time on {}: {e}", path.display());
         } else {
-            eprintln!(
-                "Set remote file time on {}: {last_modified_str}",
-                path.display()
-            );
+            eprintln!("Set remote file time on {}: {last_modified_str}", path.display());
         }
     } else {
         eprintln!("Could not parse Last-Modified header: {last_modified_str}");
@@ -3752,10 +3464,8 @@ pub(crate) fn adopt_suggested_filename(
         eprintln!("adopt_suggested_filename: rejected (empty or same name)");
         return None;
     }
-    let current_has_bytes = current_part_path.exists()
-        && fs::metadata(current_part_path)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false);
+    let current_has_bytes =
+        current_part_path.exists() && fs::metadata(current_part_path).map(|m| m.len() > 0).unwrap_or(false);
     eprintln!("adopt_suggested_filename: current_has_bytes={current_has_bytes}");
     if current_has_bytes {
         eprintln!("adopt_suggested_filename: rejected (current .part has bytes)");
@@ -3768,12 +3478,8 @@ pub(crate) fn adopt_suggested_filename(
     };
     let new_part_has_bytes = new_part != current_part_path
         && new_part.exists()
-        && fs::metadata(&new_part)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false);
-    eprintln!(
-        "adopt_suggested_filename: new_part={new_part:?}, new_part_has_bytes={new_part_has_bytes}"
-    );
+        && fs::metadata(&new_part).map(|m| m.len() > 0).unwrap_or(false);
+    eprintln!("adopt_suggested_filename: new_part={new_part:?}, new_part_has_bytes={new_part_has_bytes}");
     if new_part_has_bytes {
         eprintln!("adopt_suggested_filename: rejected (target .part has bytes)");
         return None;
@@ -3790,28 +3496,19 @@ pub(crate) fn adopt_content_type_extension(
 ) -> Option<(String, std::path::PathBuf)> {
     let candidate = filename_with_content_type_extension(current_filename, Some(content_type))?;
     let new_part = dir_path.join(format!("{candidate}{PART_SUFFIX}"));
-    if current_part_path.exists()
-        && fs::metadata(current_part_path)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
-    {
+    if current_part_path.exists() && fs::metadata(current_part_path).map(|m| m.len() > 0).unwrap_or(false) {
         return Some((candidate, current_part_path.to_path_buf()));
     }
     if new_part != current_part_path
         && new_part.exists()
-        && fs::metadata(&new_part)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
+        && fs::metadata(&new_part).map(|m| m.len() > 0).unwrap_or(false)
     {
         return None;
     }
     Some((candidate, new_part))
 }
 
-pub(crate) fn filename_with_content_type_extension(
-    filename: &str,
-    content_type: Option<&str>,
-) -> Option<String> {
+pub(crate) fn filename_with_content_type_extension(filename: &str, content_type: Option<&str>) -> Option<String> {
     if filename_has_extension(filename) {
         return None;
     }
@@ -3983,16 +3680,8 @@ mod tests {
     #[test]
     fn multi_chunk_needs_range_and_enough_pieces() {
         let big = 8 * DEFAULT_MIN_SPLIT_SIZE;
-        assert!(multi_chunk_eligible(
-            &probe(big, true),
-            false,
-            DEFAULT_MIN_SPLIT_SIZE
-        ));
-        assert!(!multi_chunk_eligible(
-            &probe(big, false),
-            false,
-            DEFAULT_MIN_SPLIT_SIZE
-        ));
+        assert!(multi_chunk_eligible(&probe(big, true), false, DEFAULT_MIN_SPLIT_SIZE));
+        assert!(!multi_chunk_eligible(&probe(big, false), false, DEFAULT_MIN_SPLIT_SIZE));
         assert!(!multi_chunk_eligible(
             &probe(DEFAULT_MIN_SPLIT_SIZE / 2, true),
             false,
@@ -4018,10 +3707,7 @@ mod tests {
     #[test]
     fn part_names_get_suffix_and_sanitizing() {
         let dir = Path::new("/tmp/x");
-        assert_eq!(
-            part_file_path(dir, "a.bin").file_name().unwrap(),
-            "a.bin.part"
-        );
+        assert_eq!(part_file_path(dir, "a.bin").file_name().unwrap(), "a.bin.part");
         let with_control = part_file_path(dir, "dir/a\u{7}b.bin");
         assert_eq!(with_control.file_name().unwrap(), "a_b.bin.part");
         let plain = part_file_path(dir, "dir/a:b.bin");
@@ -4043,8 +3729,7 @@ mod tests {
             pieces: vec![PieceProgress { i: 0, c: 32 }],
         };
         write_piece_meta(&part, &meta);
-        let loaded = load_piece_meta(&part, 32, &Some("\"abc\"".to_string()), &None, &None)
-            .expect("meta should load");
+        let loaded = load_piece_meta(&part, 32, &Some("\"abc\"".to_string()), &None, &None).expect("meta should load");
         assert_eq!(loaded.pieces.len(), 1);
         assert_eq!(loaded.pieces[0].c, 32);
 
@@ -4067,8 +3752,7 @@ mod tests {
             pieces: vec![PieceProgress { i: 0, c: 12 }, PieceProgress { i: 1, c: 4 }],
         };
         write_piece_meta(&part, &meta);
-        let loaded =
-            load_piece_meta(&part, 16, &Some("\"abc\"".to_string()), &None, &None).unwrap();
+        let loaded = load_piece_meta(&part, 16, &Some("\"abc\"".to_string()), &None, &None).unwrap();
         assert_eq!(loaded.pieces.len(), 1);
         assert_eq!(loaded.pieces[0].c, 8);
     }
@@ -4187,9 +3871,7 @@ mod tests {
     #[test]
     fn snapshot_piece_meta_only_records_started_pieces_with_validator() {
         let q = PieceQueue::with_piece_size(3 * PIECE_SIZE, PIECE_SIZE);
-        q.pieces[0]
-            .completed
-            .store(PIECE_SIZE as u32, Ordering::Relaxed);
+        q.pieces[0].completed.store(PIECE_SIZE as u32, Ordering::Relaxed);
         q.pieces[1].completed.store(123, Ordering::Relaxed);
         q.complete(0);
 
@@ -4301,18 +3983,9 @@ mod tests {
         assert_eq!(r, 2);
         assert!(!charge_retry_if_no_progress(&mut r, 17));
         assert_eq!(r, 0);
-        assert_eq!(
-            partial_error_backoff(1),
-            std::time::Duration::from_millis(50)
-        );
-        assert_eq!(
-            partial_error_backoff(99),
-            std::time::Duration::from_millis(250)
-        );
-        assert_eq!(
-            partial_error_backoff(0),
-            std::time::Duration::from_millis(50)
-        );
+        assert_eq!(partial_error_backoff(1), std::time::Duration::from_millis(50));
+        assert_eq!(partial_error_backoff(99), std::time::Duration::from_millis(250));
+        assert_eq!(partial_error_backoff(0), std::time::Duration::from_millis(50));
     }
 
     #[test]
@@ -4325,10 +3998,7 @@ mod tests {
 
     #[test]
     fn part_path_and_filename_inference() {
-        assert_eq!(
-            infer_filename_from_uri("https://x/a%20b.zip?q=1#f"),
-            "a b.zip"
-        );
+        assert_eq!(infer_filename_from_uri("https://x/a%20b.zip?q=1#f"), "a b.zip");
         assert_eq!(infer_filename_from_uri("https://x/"), "download");
         assert_eq!(infer_filename_from_uri("https://x/noext"), "download");
         let p = initial_part_path("/tmp", "", "https://x/movie.mkv");
@@ -4341,24 +4011,15 @@ mod tests {
     fn cancellable_sleep_honours_cancel_flag() {
         use super::super::mirror::CancelToken;
         let token = CancelToken::new();
-        assert!(cancellable_sleep(
-            &token,
-            std::time::Duration::from_millis(10)
-        ));
+        assert!(cancellable_sleep(&token, std::time::Duration::from_millis(10)));
         let token = CancelToken::new();
         token.cancel();
-        assert!(!cancellable_sleep(
-            &token,
-            std::time::Duration::from_secs(5)
-        ));
+        assert!(!cancellable_sleep(&token, std::time::Duration::from_secs(5)));
     }
 
     #[test]
     fn piece_download_error_variants_are_distinct() {
-        assert_ne!(
-            PieceDownloadError::Cancelled,
-            PieceDownloadError::Source("x".into())
-        );
+        assert_ne!(PieceDownloadError::Cancelled, PieceDownloadError::Source("x".into()));
         assert_eq!(
             PieceDownloadError::Changed("etag".into()),
             PieceDownloadError::Changed("etag".into())
@@ -4425,15 +4086,10 @@ mod tests {
             let body: Vec<u8> = (start..=end).map(|i| b'a' + (i - start) as u8).collect();
             let mut resp = tiny_http::Response::from_data(body).with_status_code(206);
             resp = resp.with_header(
-                tiny_http::Header::from_bytes(
-                    &b"Content-Range"[..],
-                    format!("bytes {start}-{end}/20").as_bytes(),
-                )
-                .unwrap(),
+                tiny_http::Header::from_bytes(&b"Content-Range"[..], format!("bytes {start}-{end}/20").as_bytes())
+                    .unwrap(),
             );
-            resp = resp.with_header(
-                tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..]).unwrap(),
-            );
+            resp = resp.with_header(tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..]).unwrap());
             req.respond(resp).unwrap();
         });
 
@@ -4441,10 +4097,7 @@ mod tests {
         let completed = Arc::new(AtomicU64::new(0));
         let piece_completed = Arc::new(AtomicU32::new(0));
         let token = super::super::mirror::CancelToken::new();
-        let throttle = Throttle::new(
-            Arc::new(RateLimiter::unlimited()),
-            Arc::new(RateLimiter::unlimited()),
-        );
+        let throttle = Throttle::new(Arc::new(RateLimiter::unlimited()), Arc::new(RateLimiter::unlimited()));
         let mut final_url = None;
         let mut headers = HeaderMap::new();
         headers.insert("x-test", "1".parse().unwrap());
@@ -4522,10 +4175,8 @@ mod tests {
                     )
                     .unwrap(),
                 );
-                resp = resp.with_header(
-                    tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..])
-                        .unwrap(),
-                );
+                resp = resp
+                    .with_header(tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..]).unwrap());
                 let _ = req.respond(resp);
             }
         });
@@ -4563,8 +4214,7 @@ mod tests {
             let completed = Arc::clone(&completed);
             let cancel = cancel.clone();
             let headers = headers.clone();
-            let throttle =
-                Throttle::new(Arc::clone(throttles.global()), Arc::clone(throttles.task()));
+            let throttle = Throttle::new(Arc::clone(throttles.global()), Arc::clone(throttles.task()));
             handles.push(std::thread::spawn(move || {
                 piece_worker(
                     worker_id,
@@ -4640,10 +4290,8 @@ mod tests {
                     )
                     .unwrap(),
                 );
-                resp = resp.with_header(
-                    tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..])
-                        .unwrap(),
-                );
+                resp = resp
+                    .with_header(tiny_http::Header::from_bytes(&b"Content-Encoding"[..], &b"identity"[..]).unwrap());
                 let _ = req.respond(resp);
             }
         });
@@ -4663,8 +4311,7 @@ mod tests {
         let completed = Arc::new(AtomicU64::new(0));
         let speed = Arc::new(AtomicU64::new(0));
         let cancel = CancelToken::new();
-        let chunk_completed: Vec<Arc<AtomicU64>> =
-            (0..2).map(|_| Arc::new(AtomicU64::new(0))).collect();
+        let chunk_completed: Vec<Arc<AtomicU64>> = (0..2).map(|_| Arc::new(AtomicU64::new(0))).collect();
         let tracker = MirrorTracker::default();
         let client = reqwest::blocking::Client::new();
 
@@ -4726,26 +4373,20 @@ mod tests {
         fs::write(&path, b"hello world").unwrap();
 
         // sha256("hello world")
-        let good = WholeChecksum::parse(
-            "sha-256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
-        )
-        .unwrap();
+        let good =
+            WholeChecksum::parse("sha-256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9").unwrap();
         verify_output(&path, 11, &None, &Some(good.clone())).expect("整文件校验应通过");
         assert!(path.exists());
 
-        let bad = WholeChecksum::parse(
-            "sha-256:0000000000000000000000000000000000000000000000000000000000000000",
-        )
-        .unwrap();
+        let bad =
+            WholeChecksum::parse("sha-256:0000000000000000000000000000000000000000000000000000000000000000").unwrap();
         let err = verify_output(&path, 11, &None, &Some(bad)).unwrap_err();
         assert!(err.contains("checksum mismatch"));
         assert!(!path.exists(), "校验失败应删除输出文件");
 
         fs::write(&path, b"hello world").unwrap();
-        let pieces = PieceChecksums::parse(
-            "sha-256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
-        )
-        .unwrap();
+        let pieces =
+            PieceChecksums::parse("sha-256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9").unwrap();
         verify_pieces_and_whole(&path, 11, &pieces, &good).expect("分片+整文件校验应通过");
 
         let too_many = PieceChecksums::parse(&format!(
@@ -4785,10 +4426,7 @@ mod tests {
 
     #[test]
     fn filename_from_rfc5987_utf8_multibyte() {
-        let headers = test_headers(&[(
-            "content-disposition",
-            "attachment; filename*=UTF-8''%E4%B8%AD.txt",
-        )]);
+        let headers = test_headers(&[("content-disposition", "attachment; filename*=UTF-8''%E4%B8%AD.txt")]);
         assert_eq!(
             filename_from_content_disposition(&headers).as_deref(),
             Some("\u{4e2d}.txt")
@@ -4797,10 +4435,7 @@ mod tests {
 
     #[test]
     fn filename_strips_path_traversal() {
-        let headers = test_headers(&[(
-            "content-disposition",
-            "attachment; filename=\"../../etc/passwd\"",
-        )]);
+        let headers = test_headers(&[("content-disposition", "attachment; filename=\"../../etc/passwd\"")]);
         let got = filename_from_content_disposition(&headers).unwrap();
         assert!(!got.contains('/'));
         assert!(!got.contains('\\'));
@@ -4846,8 +4481,7 @@ mod tests {
         let current_part = dir.join("download.part");
         fs::write(&current_part, b"").unwrap();
         fs::write(dir.join("Report.pdf"), b"existing").unwrap();
-        let (name, new_part) =
-            adopt_suggested_filename("Report.pdf", "download", &current_part, &dir).unwrap();
+        let (name, new_part) = adopt_suggested_filename("Report.pdf", "download", &current_part, &dir).unwrap();
         assert_eq!(name, "Report.pdf");
         assert_eq!(new_part, dir.join("Report.pdf.part"));
         let _ = fs::remove_dir_all(&dir);
@@ -4860,10 +4494,7 @@ mod tests {
         fs::write(&current_part, b"").unwrap();
         fs::write(dir.join("Report.pdf.part"), b"halfway").unwrap();
         let result = adopt_suggested_filename("Report.pdf", "download", &current_part, &dir);
-        assert!(
-            result.is_none(),
-            "must not adopt when another .part is mid-flight"
-        );
+        assert!(result.is_none(), "must not adopt when another .part is mid-flight");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4872,8 +4503,7 @@ mod tests {
         let dir = test_tmp_dir("adopt-clear");
         let current_part = dir.join("download.part");
         fs::write(&current_part, b"").unwrap();
-        let (name, new_part) =
-            adopt_suggested_filename("Report.pdf", "download", &current_part, &dir).unwrap();
+        let (name, new_part) = adopt_suggested_filename("Report.pdf", "download", &current_part, &dir).unwrap();
         assert_eq!(name, "Report.pdf");
         assert_eq!(new_part, dir.join("Report.pdf.part"));
         let _ = fs::remove_dir_all(&dir);
@@ -4888,9 +4518,7 @@ mod tests {
         let expected = parse_http_date(last_modified).unwrap();
         apply_remote_file_time(&path, last_modified);
         let actual = fs::metadata(&path).unwrap().modified().unwrap();
-        let difference = actual
-            .duration_since(expected)
-            .unwrap_or_else(|error| error.duration());
+        let difference = actual.duration_since(expected).unwrap_or_else(|error| error.duration());
         assert!(
             difference <= std::time::Duration::from_secs(2),
             "expected mtime {expected:?}, got {actual:?}"
@@ -4926,11 +4554,7 @@ mod tests {
                 let resp = match i {
                     0 => tiny_http::Response::from_string("a")
                         .with_status_code(206)
-                        .with_header(
-                            "Content-Range: bytes 0-0/1234"
-                                .parse::<tiny_http::Header>()
-                                .unwrap(),
-                        )
+                        .with_header("Content-Range: bytes 0-0/1234".parse::<tiny_http::Header>().unwrap())
                         .with_header("ETag: \"abc\"".parse::<tiny_http::Header>().unwrap())
                         .with_header(
                             "Last-Modified: Sun, 06 Nov 1994 08:49:37 GMT"
@@ -4942,18 +4566,10 @@ mod tests {
                                 .parse::<tiny_http::Header>()
                                 .unwrap(),
                         )
-                        .with_header(
-                            "Content-Type: application/pdf"
-                                .parse::<tiny_http::Header>()
-                                .unwrap(),
-                        ),
+                        .with_header("Content-Type: application/pdf".parse::<tiny_http::Header>().unwrap()),
                     1 => tiny_http::Response::from_string("x")
                         .with_status_code(200)
-                        .with_header(
-                            "Content-Encoding: gzip"
-                                .parse::<tiny_http::Header>()
-                                .unwrap(),
-                        ),
+                        .with_header("Content-Encoding: gzip".parse::<tiny_http::Header>().unwrap()),
                     _ => tiny_http::Response::from_string("no").with_status_code(403),
                 };
                 req.respond(resp).unwrap();
@@ -4966,10 +4582,7 @@ mod tests {
         assert!(probe.range_supported);
         assert_eq!(probe.content_length, 1234);
         assert_eq!(probe.etag.as_deref(), Some("\"abc\""));
-        assert_eq!(
-            probe.last_modified.as_deref(),
-            Some("Sun, 06 Nov 1994 08:49:37 GMT")
-        );
+        assert_eq!(probe.last_modified.as_deref(), Some("Sun, 06 Nov 1994 08:49:37 GMT"));
         assert_eq!(probe.suggested_filename.as_deref(), Some("report.pdf"));
         assert_eq!(probe.content_type.as_deref(), Some("application/pdf"));
         assert_eq!(probe.final_url.as_deref(), Some(uri_for_thread.as_str()));
@@ -4993,10 +4606,7 @@ mod tests {
         )
         .unwrap();
         let mut options = Map::new();
-        options.insert(
-            "load-cookies".into(),
-            Value::String(cookies.display().to_string()),
-        );
+        options.insert("load-cookies".into(), Value::String(cookies.display().to_string()));
         options.insert("user-agent".into(), Value::String("qwget-test/1.0".into()));
         let jar = load_cookie_jar(&options).expect("cookies.txt 应加载成功");
         let client = build_client(&options, true, true, Some(jar)).unwrap();
@@ -5013,12 +4623,7 @@ mod tests {
             let _ = req.respond(tiny_http::Response::from_string("ok"));
             ua
         });
-        let resp = client
-            .get(format!("http://{addr}/"))
-            .send()
-            .unwrap()
-            .text()
-            .unwrap();
+        let resp = client.get(format!("http://{addr}/")).send().unwrap().text().unwrap();
         assert_eq!(resp, "ok");
         assert_eq!(handle.join().unwrap().as_deref(), Some("qwget-test/1.0"));
 
@@ -5102,11 +4707,7 @@ mod tests {
             assert_eq!(range.as_deref(), Some("bytes=5-"));
             let resp = tiny_http::Response::from_data(b" world".to_vec())
                 .with_status_code(206)
-                .with_header(
-                    "Content-Range: bytes 5-10/11"
-                        .parse::<tiny_http::Header>()
-                        .unwrap(),
-                );
+                .with_header("Content-Range: bytes 5-10/11".parse::<tiny_http::Header>().unwrap());
             let _ = req.respond(resp);
         });
         let part = dir2.join("greet.txt.part");
@@ -5156,11 +4757,7 @@ mod tests {
             let req = server.recv().unwrap();
             let resp = tiny_http::Response::from_string("")
                 .with_status_code(416)
-                .with_header(
-                    "Content-Range: bytes */5"
-                        .parse::<tiny_http::Header>()
-                        .unwrap(),
-                );
+                .with_header("Content-Range: bytes */5".parse::<tiny_http::Header>().unwrap());
             let _ = req.respond(resp);
         });
         let client = build_client(&Map::new(), false, false, None).unwrap();
@@ -5249,32 +4846,22 @@ mod tests {
         let mut options = Map::new();
 
         // 同源保留 Authorization；跨源去掉
-        let cross =
-            static_headers_for_uri(&base, "https://mirror.other.net/file", primary, &options);
+        let cross = static_headers_for_uri(&base, "https://mirror.other.net/file", primary, &options);
         assert!(!cross.contains_key(AUTHORIZATION));
         assert!(cross.contains_key(COOKIE));
 
         // send-auth-to-all-mirrors + https 镜像保留 Authorization
         options.insert("send-auth-to-all-mirrors".into(), Value::Bool(true));
-        let shared =
-            static_headers_for_uri(&base, "https://mirror.other.net/file", primary, &options);
+        let shared = static_headers_for_uri(&base, "https://mirror.other.net/file", primary, &options);
         assert!(shared.contains_key(AUTHORIZATION));
-        let insecure =
-            static_headers_for_uri(&base, "http://mirror.other.net/file", primary, &options);
+        let insecure = static_headers_for_uri(&base, "http://mirror.other.net/file", primary, &options);
         assert!(!insecure.contains_key(AUTHORIZATION));
 
         // risuko-cookie-host 作用域外去掉 Cookie，作用域内明文 http 用 risuko-cookie-http 替换
         let mut scoped = Map::new();
-        scoped.insert(
-            COOKIE_HOST_OPTION.into(),
-            Value::String("example.com".into()),
-        );
-        scoped.insert(
-            COOKIE_HTTP_OPTION.into(),
-            Value::String("sid=http-fallback".into()),
-        );
-        let ok_http =
-            static_headers_for_uri(&base, "http://sub.example.com/file", primary, &scoped);
+        scoped.insert(COOKIE_HOST_OPTION.into(), Value::String("example.com".into()));
+        scoped.insert(COOKIE_HTTP_OPTION.into(), Value::String("sid=http-fallback".into()));
+        let ok_http = static_headers_for_uri(&base, "http://sub.example.com/file", primary, &scoped);
         assert_eq!(ok_http.get(COOKIE).unwrap(), "sid=http-fallback");
         let out_of_scope = static_headers_for_uri(&base, "https://evil.net/file", primary, &scoped);
         assert!(!out_of_scope.contains_key(COOKIE));
@@ -5285,8 +4872,7 @@ mod tests {
             COOKIE_MIRRORS_OPTION.into(),
             serde_json::json!({"https://m2.example.com/f": "m=2"}),
         );
-        let overridden =
-            static_headers_for_uri(&base, "https://m2.example.com/f", primary, &per_mirror);
+        let overridden = static_headers_for_uri(&base, "https://m2.example.com/f", primary, &per_mirror);
         assert_eq!(overridden.get(COOKIE).unwrap(), "m=2");
 
         // mirror headers 批量：首镜像 auth 保留，第二个跨源去掉
@@ -5316,8 +4902,7 @@ mod tests {
                 };
                 served += 1;
                 if req.url().starts_with("/bad") {
-                    let _ =
-                        req.respond(tiny_http::Response::from_string("nope").with_status_code(404));
+                    let _ = req.respond(tiny_http::Response::from_string("nope").with_status_code(404));
                     continue;
                 }
                 let range = req
@@ -5334,9 +4919,7 @@ mod tests {
                         let _ = req.respond(tiny_http::Response::from_data(body.clone()));
                     }
                     _ => {
-                        let _ = req.respond(
-                            tiny_http::Response::from_string("range?").with_status_code(416),
-                        );
+                        let _ = req.respond(tiny_http::Response::from_string("range?").with_status_code(416));
                     }
                 }
                 // 收到两次成功响应后退出（探测 + 单流）
@@ -5387,24 +4970,14 @@ mod tests {
         use reqwest::header::{HeaderMap, AUTHORIZATION};
         let dir = test_tmp_dir("netrc-auth");
         let netrc_path = dir.join(".netrc");
-        fs::write(
-            &netrc_path,
-            "machine example.com login alice password s3cret\n",
-        )
-        .unwrap();
+        fs::write(&netrc_path, "machine example.com login alice password s3cret\n").unwrap();
 
         let mut options = Map::new();
-        options.insert(
-            "netrc-path".into(),
-            Value::String(netrc_path.display().to_string()),
-        );
+        options.insert("netrc-path".into(), Value::String(netrc_path.display().to_string()));
 
         let mut headers = HeaderMap::new();
         apply_netrc_auth(&mut headers, "https://example.com/file.bin", &options);
-        let expected = format!(
-            "Basic {}",
-            super::super::proxy::base64_encode(b"alice:s3cret")
-        );
+        let expected = format!("Basic {}", super::super::proxy::base64_encode(b"alice:s3cret"));
         assert_eq!(headers.get(AUTHORIZATION).unwrap(), expected.as_str());
 
         // 已有 Authorization 不覆盖
@@ -5421,19 +4994,13 @@ mod tests {
 
         // no-netrc / risuko-rpc-untrusted 禁用
         let mut disabled = Map::new();
-        disabled.insert(
-            "netrc-path".into(),
-            Value::String(netrc_path.display().to_string()),
-        );
+        disabled.insert("netrc-path".into(), Value::String(netrc_path.display().to_string()));
         disabled.insert("no-netrc".into(), Value::Bool(true));
         let mut h = HeaderMap::new();
         apply_netrc_auth(&mut h, "https://example.com/f", &disabled);
         assert!(!h.contains_key(AUTHORIZATION));
         let mut untrusted = Map::new();
-        untrusted.insert(
-            "netrc-path".into(),
-            Value::String(netrc_path.display().to_string()),
-        );
+        untrusted.insert("netrc-path".into(), Value::String(netrc_path.display().to_string()));
         untrusted.insert("risuko-rpc-untrusted".into(), Value::Bool(true));
         let mut h = HeaderMap::new();
         apply_netrc_auth(&mut h, "https://example.com/f", &untrusted);
@@ -5441,10 +5008,7 @@ mod tests {
 
         // HTTP 不采用 default 条目（仅 HTTPS 允许）
         let mut http_only = Map::new();
-        http_only.insert(
-            "netrc-path".into(),
-            Value::String(netrc_path.display().to_string()),
-        );
+        http_only.insert("netrc-path".into(), Value::String(netrc_path.display().to_string()));
         let mut h = HeaderMap::new();
         apply_netrc_auth(&mut h, "https://other.example.com/f", &http_only);
         assert!(!h.contains_key(AUTHORIZATION));

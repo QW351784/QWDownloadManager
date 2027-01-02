@@ -10,13 +10,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::models::{
-    ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap, HttpTaskContext,
-    Refusal, RequestData,
+    ChunkConfirmedData, ChunkStatus, ConnectResult, CopyResult, HeaderMap, HttpTaskContext, Refusal, RequestData,
 };
 use super::response::{HttpResponseMeta, HttpResponseReader};
 use super::retry::{
-    classify, is_link_expired_status, retry_after_ms, DownloadClock, DownloadError, PartRetry,
-    RetryDecision, RetryTimings, Trouble,
+    classify, is_link_expired_status, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision,
+    RetryTimings, Trouble,
 };
 
 const FILL_BYTES: usize = 64 * 1024;
@@ -123,11 +122,7 @@ impl HttpChunkRetriever {
         let mut retry_count = 0u32;
         let mut max_byte_range: Option<i64> = None;
         let mut wait_ms = 5_000i64;
-        let mut part_retry = PartRetry::new(
-            self.controller.clock(),
-            self.config.max_retries,
-            self.config.timings,
-        );
+        let mut part_retry = PartRetry::new(self.controller.clock(), self.config.max_retries, self.config.timings);
 
         while !self.is_cancelled() {
             if self.is_already_done() {
@@ -143,11 +138,7 @@ impl HttpChunkRetriever {
                         return;
                     }
                     if let Some(final_url) = response.meta.final_url.clone() {
-                        *self
-                            .context
-                            .final_url
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()) = Some(final_url);
+                        *self.context.final_url.lock().unwrap_or_else(|e| e.into_inner()) = Some(final_url);
                     }
                     wait_ms = 5_000;
                     if let Some(len) = response.meta.content_length {
@@ -239,22 +230,17 @@ impl HttpChunkRetriever {
     }
 
     fn connect(&self, start: i64, end: Option<i64>) -> ConnectResult {
-        let request_url = self
-            .context
-            .final_url()
-            .unwrap_or_else(|| self.context.url());
+        let request_url = self.context.final_url().unwrap_or_else(|| self.context.url());
         let headers = self.context.range_headers(start, end.map(|end| end - 1));
-        let response = match self.client.get_response(
-            &request_url,
-            Some(&headers),
-            self.context.cookie.as_deref(),
-            start,
-            end,
-        ) {
-            Ok(response) => response,
-            Err(XdmClientError::Tls(_)) => return ConnectResult::TlsError,
-            Err(XdmClientError::Network(_)) => return ConnectResult::Retry { delay: 5 },
-        };
+        let response =
+            match self
+                .client
+                .get_response(&request_url, Some(&headers), self.context.cookie.as_deref(), start, end)
+            {
+                Ok(response) => response,
+                Err(XdmClientError::Tls(_)) => return ConnectResult::TlsError,
+                Err(XdmClientError::Network(_)) => return ConnectResult::Retry { delay: 5 },
+            };
         let meta = &response.meta;
         let retry_after = if meta.is_success() {
             None
@@ -270,11 +256,7 @@ impl HttpChunkRetriever {
         if is_link_expired_status(meta.status_code, authenticate) {
             if request_url != self.context.url() {
                 if self.context.final_url().as_deref() == Some(request_url.as_str()) {
-                    *self
-                        .context
-                        .final_url
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    *self.context.final_url.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 return ConnectResult::Retry { delay: 0 };
             }
@@ -283,8 +265,7 @@ impl HttpChunkRetriever {
             }
         }
         if !meta.is_success()
-            && classify(meta.status_code, authenticate, retry_after.is_some(), false)
-                != Some(Trouble::Server)
+            && classify(meta.status_code, authenticate, retry_after.is_some(), false) != Some(Trouble::Server)
         {
             return ConnectResult::InvalidResponse;
         }
@@ -304,11 +285,7 @@ impl HttpChunkRetriever {
         }
     }
 
-    fn copy_data_or_retry(
-        &mut self,
-        response: &mut HttpResponseReader,
-        max_byte_range: Option<i64>,
-    ) -> bool {
+    fn copy_data_or_retry(&mut self, response: &mut HttpResponseReader, max_byte_range: Option<i64>) -> bool {
         let copy_result = if response.meta.content_length.unwrap_or(-1) > 0 {
             self.copy_data_with_length(response, max_byte_range.unwrap_or(i64::MAX))
         } else {
@@ -339,11 +316,7 @@ impl HttpChunkRetriever {
         }
     }
 
-    fn copy_data_with_length(
-        &mut self,
-        response: &mut HttpResponseReader,
-        max_byte_range: i64,
-    ) -> CopyResult {
+    fn copy_data_with_length(&mut self, response: &mut HttpResponseReader, max_byte_range: i64) -> CopyResult {
         if self.is_cancelled() {
             return CopyResult::Cancel;
         }
@@ -387,11 +360,7 @@ impl HttpChunkRetriever {
                 return CopyResult::Cancel;
             }
             if read == 0 {
-                return if read_error {
-                    CopyResult::Retry
-                } else {
-                    CopyResult::Eof
-                };
+                return if read_error { CopyResult::Retry } else { CopyResult::Eof };
             }
             let offset = {
                 let chunks = self.context.chunks.lock();
@@ -411,19 +380,13 @@ impl HttpChunkRetriever {
                 let Some(chunk) = chunks.get(&self.id) else {
                     return CopyResult::Cancel;
                 };
-                if matches!(
-                    chunk.status(),
-                    ChunkStatus::Finished | ChunkStatus::Cancelled
-                ) {
+                if matches!(chunk.status(), ChunkStatus::Finished | ChunkStatus::Cancelled) {
                     return CopyResult::Cancel;
                 }
                 chunk.downloaded.fetch_add(read as i64, Ordering::SeqCst);
             }
-            self.context
-                .downloaded
-                .fetch_add(read as i64, Ordering::SeqCst);
-            self.controller
-                .update_bytes_downloaded(self.id, read as i64);
+            self.context.downloaded.fetch_add(read as i64, Ordering::SeqCst);
+            self.controller.update_bytes_downloaded(self.id, read as i64);
             if read_error {
                 return CopyResult::Retry;
             }
@@ -466,11 +429,8 @@ impl HttpChunkRetriever {
                 };
                 chunk.downloaded.fetch_add(read as i64, Ordering::SeqCst);
             }
-            self.context
-                .downloaded
-                .fetch_add(read as i64, Ordering::SeqCst);
-            self.controller
-                .update_bytes_downloaded(self.id, read as i64);
+            self.context.downloaded.fetch_add(read as i64, Ordering::SeqCst);
+            self.controller.update_bytes_downloaded(self.id, read as i64);
         }
     }
 
@@ -490,10 +450,7 @@ impl HttpChunkRetriever {
         if data.length <= 0 {
             (data.offset, None)
         } else {
-            (
-                data.offset + data.downloaded,
-                Some(data.offset + data.length),
-            )
+            (data.offset + data.downloaded, Some(data.offset + data.length))
         }
     }
 
@@ -567,10 +524,7 @@ impl HttpChunkRetriever {
             return true;
         }
         let length = chunk.length();
-        if self.context.init.load(Ordering::SeqCst)
-            && length > 0
-            && length - chunk.downloaded() <= 0
-        {
+        if self.context.init.load(Ordering::SeqCst) && length > 0 && length - chunk.downloaded() <= 0 {
             chunk.set_status(ChunkStatus::Finished);
             self.controller.on_chunk_finished(self.id);
             return true;
@@ -586,10 +540,7 @@ impl HttpChunkRetriever {
         let Some(chunk) = chunks.get(&self.id) else {
             return true;
         };
-        matches!(
-            chunk.status(),
-            ChunkStatus::Cancelled | ChunkStatus::Finished
-        )
+        matches!(chunk.status(), ChunkStatus::Cancelled | ChunkStatus::Finished)
     }
 }
 
@@ -687,20 +638,14 @@ mod tests {
                 };
                 meta.headers
                     .insert("content-length".into(), self.body.len().to_string());
-                return Ok(HttpResponseReader::new(
-                    meta,
-                    Box::new(Cursor::new(self.body.clone())),
-                ));
+                return Ok(HttpResponseReader::new(meta, Box::new(Cursor::new(self.body.clone()))));
             }
             let total = self.body.len() as i64;
             let end = end.unwrap_or(total).min(total);
             let start = start.max(0).min(total);
             let data = self.body[start as usize..end as usize].to_vec();
             let mut headers = HashMap::new();
-            headers.insert(
-                "content-range".into(),
-                format!("bytes {}-{}/{}", start, end - 1, total),
-            );
+            headers.insert("content-range".into(), format!("bytes {}-{}/{}", start, end - 1, total));
             let meta = HttpResponseMeta {
                 status_code: 206,
                 content_length: Some(data.len() as i64),
@@ -721,12 +666,7 @@ mod tests {
         // 并行测试不能共用毫秒级目录，否则一个用例清理目录会让另一个用例
         // 打开分片文件失败，导致偶发 DiskError。
         let unique = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "qw-xdm-{}-{}-{}",
-            std::process::id(),
-            now_millis(),
-            unique
-        ));
+        let dir = std::env::temp_dir().join(format!("qw-xdm-{}-{}-{}", std::process::id(), now_millis(), unique));
         std::fs::create_dir_all(&dir).unwrap();
         let ctx = Arc::new(HttpTaskContext::new(
             1,

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::host::{
-    part_file_name, CommitResult, DownloadHost, DownloadType, FinalInfo, HttpDownloadTaskInfo,
-    InitInfo, PauseEvent, ProgressInfo,
+    part_file_name, CommitResult, DownloadHost, DownloadType, FinalInfo, HttpDownloadTaskInfo, InitInfo, PauseEvent,
+    ProgressInfo,
 };
 use super::models::{Chunk, ChunkConfirmedData, ChunkStatus, HttpTaskContext, Refusal};
 use super::preview::{in_order_window, ready_from_start, FilePreview, PreviewSource, PreviewStatus};
@@ -377,8 +377,7 @@ impl HttpDownloaderTask {
             drop(chunks);
             task.throttle.disable();
             task.client.close();
-            task.host
-                .on_download_paused(task.context.id, PauseEvent::PausedByUser);
+            task.host.on_download_paused(task.context.id, PauseEvent::PausedByUser);
         });
     }
 
@@ -393,20 +392,14 @@ impl HttpDownloaderTask {
             .get(&id)
             .cloned()
             .map(|racer| racer.cancel());
-        self.chunk_errors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.chunk_errors.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         if self.context.completed.load(Ordering::SeqCst) {
             return;
         }
         if chunks.values().any(|c| c.status() != ChunkStatus::Finished) {
             // 先把手上的连接交给失败的分片，其次交给剩余最大的区间。
             self.split_chunk(&mut chunks);
-            let last_error = *self
-                .last_chunk_error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let last_error = *self.last_chunk_error.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(error) = last_error {
                 if self.is_all_error(&chunks) {
                     self.report_failure_with(error, &chunks);
@@ -439,19 +432,14 @@ impl HttpDownloaderTask {
         match result {
             CommitResult::Failed(error) => {
                 // 发布的取消意味着停止正在赶来（等着这把锁），它自己会报暂停。
-                if self.context.stop_flag.load(Ordering::SeqCst)
-                    || error == DownloadError::Cancelled
-                {
+                if self.context.stop_flag.load(Ordering::SeqCst) || error == DownloadError::Cancelled {
                     return;
                 }
                 self.context.disk_error.store(true, Ordering::SeqCst);
                 drop(chunks);
                 self.on_chunk_failed_impl(id, error);
             }
-            CommitResult::Success {
-                file_name,
-                output_dir,
-            } => {
+            CommitResult::Success { file_name, output_dir } => {
                 self.apply_server_time(&output_dir, &file_name);
                 drop(chunks);
                 self.host.on_download_success(&FinalInfo {
@@ -474,10 +462,7 @@ impl HttpDownloaderTask {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, error);
-        *self
-            .last_chunk_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(error);
+        *self.last_chunk_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
         if error == DownloadError::DiskSpaceError {
             // 磁盘错误不重试：整个下载失败，其它分片停。
             self.context.disk_error.store(true, Ordering::SeqCst);
@@ -568,9 +553,7 @@ impl HttpDownloaderTask {
         }
         let mut final_error = if errors.len() == 1 { errors[0] } else { error };
         // 一次都没下到数据就拒绝：说明链接一开始就无效。
-        if final_error == DownloadError::LinkExpired
-            && self.context.downloaded.load(Ordering::SeqCst) == 0
-        {
+        if final_error == DownloadError::LinkExpired && self.context.downloaded.load(Ordering::SeqCst) == 0 {
             final_error = DownloadError::InvalidResponse;
         }
         // 和暂停一样先保存再上报：立刻开始的恢复要能读到这份状态。
@@ -595,20 +578,11 @@ impl HttpDownloaderTask {
                         chunk.length.store(size, Ordering::SeqCst);
                     }
                 }
-                *self
-                    .context
-                    .validator
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = data.validator.clone();
-                *self
-                    .context
-                    .content_type
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = data.content_type.clone();
+                *self.context.validator.lock().unwrap_or_else(|e| e.into_inner()) = data.validator.clone();
+                *self.context.content_type.lock().unwrap_or_else(|e| e.into_inner()) = data.content_type.clone();
                 self.context.init.store(true, Ordering::SeqCst);
                 // 在拆分之前，拆分要等它；也在本分片打开分片文件之前。
-                let filling =
-                    size.is_some_and(|size| data.resume_support && self.needs_allocation(size));
+                let filling = size.is_some_and(|size| data.resume_support && self.needs_allocation(size));
                 if filling {
                     self.context.allocation.begin();
                 }
@@ -653,10 +627,7 @@ impl HttpDownloaderTask {
             if let Some(chunk) = chunks.get(&id).cloned() {
                 // 连接起来之前是 Ready，retriever 会把它改成 Downloading。
                 chunk.set_status(ChunkStatus::Ready);
-                self.chunk_errors
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
+                self.chunk_errors.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 self.start_chunk(id);
                 count += 1;
             }
@@ -715,9 +686,7 @@ impl HttpDownloaderTask {
             return;
         }
         // 失败已上报就不能背着用户再起；不支持 Range 时每次重起都是被拒的请求。
-        if self.failure_reported.load(Ordering::SeqCst)
-            || self.context.no_range_support.load(Ordering::SeqCst)
-        {
+        if self.failure_reported.load(Ordering::SeqCst) || self.context.no_range_support.load(Ordering::SeqCst) {
             return;
         }
         // 首个响应没有 Content-Length：长度未知，单流读到 EOF。
@@ -778,10 +747,7 @@ impl HttpDownloaderTask {
         if !self.in_order.load(Ordering::SeqCst) {
             return None;
         }
-        let window = in_order_window(
-            self.progress_tracker.download_speed(),
-            Self::active_count(chunks),
-        );
+        let window = in_order_window(self.progress_tracker.download_speed(), Self::active_count(chunks));
         let now = now_millis();
         let chunk = chunks
             .values()
@@ -833,10 +799,7 @@ impl HttpDownloaderTask {
         let position = chunk.offset + chunk.length();
         let mut next_id: i64 = -1;
         for next in chunks.values() {
-            if next.downloaded() == 0
-                && next.offset == position
-                && next.length() + next.offset <= max_byte_range
-            {
+            if next.downloaded() == 0 && next.offset == position && next.length() + next.offset <= max_byte_range {
                 next_id = next.id;
                 break;
             }
@@ -911,9 +874,7 @@ impl HttpDownloaderTask {
                 self.context.clone(),
                 self.client.clone(),
                 self.race_grace_ms.load(Ordering::SeqCst),
-                Arc::new(move |start, end, data| {
-                    racer_task.commit_race(chunk_id, start, end, data)
-                }),
+                Arc::new(move |start, end, data| racer_task.commit_race(chunk_id, start, end, data)),
                 Arc::new(move || {}),
             );
             let racer = Arc::new(racer);
@@ -927,12 +888,7 @@ impl HttpDownloaderTask {
 
     /// 上游 `cancelRacers`。
     fn cancel_racers(&self) {
-        for racer in self
-            .racers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-        {
+        for racer in self.racers.lock().unwrap_or_else(|e| e.into_inner()).values() {
             racer.cancel();
         }
     }
@@ -952,10 +908,7 @@ impl HttpDownloaderTask {
             let Some(chunk) = chunks.get(&chunk_id).cloned() else {
                 return false;
             };
-            if matches!(
-                chunk.status(),
-                ChunkStatus::Finished | ChunkStatus::Cancelled
-            ) {
+            if matches!(chunk.status(), ChunkStatus::Finished | ChunkStatus::Cancelled) {
                 return false;
             }
             if chunk.offset + chunk.length() != end {
@@ -967,11 +920,7 @@ impl HttpDownloaderTask {
             }
             let offset = (from - start) as usize;
             let length = (end - from) as usize;
-            if self
-                .context
-                .write_at(from, &data[offset..offset + length])
-                .is_err()
-            {
+            if self.context.write_at(from, &data[offset..offset + length]).is_err() {
                 // 留给分片自己的线程：真是磁盘问题由它报磁盘错误。
                 return false;
             }
@@ -1089,13 +1038,8 @@ impl HttpDownloaderTask {
         let spawned = std::thread::Builder::new()
             .name(format!("xdm-chunk-{id}"))
             .spawn(move || {
-                let mut retriever = HttpChunkRetriever::new(
-                    id,
-                    context,
-                    controller,
-                    client,
-                    RetrieverConfig::default(),
-                );
+                let mut retriever =
+                    HttpChunkRetriever::new(id, context, controller, client, RetrieverConfig::default());
                 retriever.retrieve_chunk();
             });
         if spawned.is_err() {
@@ -1128,9 +1072,7 @@ impl HttpDownloaderTask {
                 self.progress_tracker.slot_data(),
             )
         };
-        self.context
-            .downloaded
-            .fetch_add(downloaded, Ordering::SeqCst);
+        self.context.downloaded.fetch_add(downloaded, Ordering::SeqCst);
         if downloaded > 0 {
             self.clock.on_data();
             // 有数据进来：不再等服务器了。
@@ -1177,8 +1119,7 @@ impl HttpDownloaderTask {
         let unsynced = self.unsynced_bytes.fetch_add(downloaded, Ordering::SeqCst) + downloaded;
         if !self.context.stop_flag.load(Ordering::SeqCst)
             && unsynced > 0
-            && now - self.last_sync.load(Ordering::SeqCst)
-                >= self.sync_interval_ms.load(Ordering::SeqCst)
+            && now - self.last_sync.load(Ordering::SeqCst) >= self.sync_interval_ms.load(Ordering::SeqCst)
             && self
                 .syncing
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1187,9 +1128,7 @@ impl HttpDownloaderTask {
             self.sync_data();
             self.syncing.store(false, Ordering::SeqCst);
         }
-        if self.context.fills_gaps.load(Ordering::SeqCst)
-            && unsynced >= super::allocation::FLUSH_EVERY
-        {
+        if self.context.fills_gaps.load(Ordering::SeqCst) && unsynced >= super::allocation::FLUSH_EVERY {
             self.flush_backlog();
         }
         if !self.context.stop_flag.load(Ordering::SeqCst) {
@@ -1270,19 +1209,14 @@ impl HttpDownloaderTask {
             .commit_output_file(self.context.id, &tmp_file, DownloadType::Http);
         match result {
             CommitResult::Failed(error) => {
-                if self.context.stop_flag.load(Ordering::SeqCst)
-                    || error == DownloadError::Cancelled
-                {
+                if self.context.stop_flag.load(Ordering::SeqCst) || error == DownloadError::Cancelled {
                     return;
                 }
                 self.context.disk_error.store(true, Ordering::SeqCst);
                 self.save_state();
                 self.host.on_download_failed(self.context.id, error);
             }
-            CommitResult::Success {
-                file_name,
-                output_dir,
-            } => {
+            CommitResult::Success { file_name, output_dir } => {
                 self.apply_server_time(&output_dir, &file_name);
                 self.save_state();
                 self.host.on_download_success(&FinalInfo {
@@ -1356,12 +1290,7 @@ impl HttpDownloaderTask {
         if self.context.output_closed.load(Ordering::SeqCst) {
             return true;
         }
-        let has_output = self
-            .context
-            .output
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some();
+        let has_output = self.context.output.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if !has_output {
             return true;
         }
@@ -1493,12 +1422,7 @@ mod tests {
         fn fills_gaps(&self, _folder: &Path) -> bool {
             false
         }
-        fn commit_output_file(
-            &self,
-            _id: i64,
-            part: &Path,
-            _download_type: DownloadType,
-        ) -> CommitResult {
+        fn commit_output_file(&self, _id: i64, part: &Path, _download_type: DownloadType) -> CommitResult {
             let target = self.folder.join("final.bin");
             match std::fs::rename(part, &target) {
                 Ok(()) => CommitResult::Success {
@@ -1574,14 +1498,7 @@ mod tests {
             let chunks = downloader.context.chunks.lock();
             let dump: Vec<(i64, i64, i64, String)> = chunks
                 .values()
-                .map(|c| {
-                    (
-                        c.id,
-                        c.length(),
-                        c.downloaded(),
-                        format!("{:?}", c.status()),
-                    )
-                })
+                .map(|c| (c.id, c.length(), c.downloaded(), format!("{:?}", c.status())))
                 .collect();
             panic!(
                 "download did not finish, events {:?}, chunks {:?}, requests {:?}, downloaded {}",
@@ -1592,10 +1509,7 @@ mod tests {
             );
         }
         let published = std::fs::read(folder.join("final.bin")).unwrap();
-        assert_eq!(
-            published, data,
-            "published file differs from the served bytes"
-        );
+        assert_eq!(published, data, "published file differs from the served bytes");
         assert!(host
             .events
             .lock()
@@ -1603,12 +1517,7 @@ mod tests {
             .contains(&"success".to_string()));
         // 内存服务器太快时首个连接可能一次读完全文，不做分片请求数断言。
         assert!(!client.requests.lock().unwrap().is_empty());
-        let progress = host
-            .progress
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .unwrap();
+        let progress = host.progress.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
         assert_eq!(progress.progress, 100);
         let _ = std::fs::remove_dir_all(&dir);
     }

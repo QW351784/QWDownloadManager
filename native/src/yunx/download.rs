@@ -22,36 +22,40 @@ use super::detect::CloudPlatform;
 const QUARK_API_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch";
 const QUARK_DOWNLOAD_REFERER: &str = "https://pan.quark.cn/";
 
-const UC_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const UC_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const UC_GUEST_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
-const UC_GUEST_SEC_CH_UA: &str =
-    "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"100\", \"Google Chrome\";v=\"100\"";
+const UC_GUEST_SEC_CH_UA: &str = "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"100\", \"Google Chrome\";v=\"100\"";
 const UC_WEB_ORIGIN: &str = "https://drive.uc.cn";
 const UC_DOWNLOAD_REFERER: &str = "https://drive.uc.cn/";
 
 const XUNLEI_APP_UA: &str = "ANDROID-com.xunlei.downloadprovider/8.31.0.9726 netWorkType/5G appid/40 deviceName/Xiaomi_M2004j7ac deviceModel/M2004J7AC OSVersion/12 protocolVersion/301 platformVersion/10 sdkVersion/512000 Oauth2Client/0.9 (Linux 4_14_186-perf-gddfs8vbb238b) (JAVA 0)";
 
-const BAIDU_UA_NETDISK: &str =
-    "netdisk;12.24.6;piano;android-android;16;JSbridge4.4.0;jointBridge;1.1.0";
+const BAIDU_UA_NETDISK: &str = "netdisk;12.24.6;piano;android-android;16;JSbridge4.4.0;jointBridge;1.1.0";
 const BAIDU_UA_P2SP: &str = "netdisk;P2SP;3.0.20.242;netdisk;8.9.7.101;PC;PC-Windows;10.0.19045;WindowsBaiduYunGuanJia";
 const BAIDU_P2P_PREFIX: &str = "baidu-p2p://";
 
-const C139_PC_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const C139_PC_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-const PAN123_WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36";
+const PAN123_WEB_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36";
 const PAN123_DOWNLOAD_REFERER: &str = "https://yun.123pan.cn/";
 
 const PAN115_DOWNLOAD_REFERER: &str = "https://115.com/";
 const PAN115_CLIENT_UA_VERSION_FALLBACK: &str = "36.0.1";
 
-const GUANGYA_WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const GUANGYA_WEB_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const GUANGYA_DOWNLOAD_REFERER: &str = "https://www.guangyapan.com/";
 
 const ILANZOU_WEB_SITE: &str = "https://www.ilanzou.com";
-const ILANZOU_WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const ILANZOU_WEB_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ILANZOU_DOWNLOAD_REFERER: &str = "https://www.ilanzou.com/";
 
-const LANZOU_WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const LANZOU_WEB_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const LANZOU_DOWN_IP_COOKIE: &str = "down_ip=1";
 
 fn pan115_client_ua() -> String {
@@ -187,10 +191,8 @@ pub struct ContentRange {
     pub total: Option<u64>,
 }
 
-static RANGE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)^bytes\s+(\d+)-(\d+)/(\d+|\*)$").unwrap());
-static UNSATISFIED_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)^bytes\s+\*/(\d+)$").unwrap());
+static RANGE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^bytes\s+(\d+)-(\d+)/(\d+|\*)$").unwrap());
+static UNSATISFIED_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^bytes\s+\*/(\d+)$").unwrap());
 
 /// 解析 `Content-Range: bytes start-end/total`（HttpRangePolicy.parse 1:1）。
 pub fn parse_content_range(value: &str) -> Option<ContentRange> {
@@ -234,12 +236,10 @@ pub fn accepts_ranges(accept_ranges_header: Option<&str>, status_code: u16) -> b
         || status_code == 206
 }
 
-static FILE_NAME_STAR_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)filename\*\s*=\s*([^;]+)").unwrap());
+static FILE_NAME_STAR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)filename\*\s*=\s*([^;]+)").unwrap());
 static FILE_NAME_QUOTED_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?i)filename\s*=\s*"((?:[^"\\]|\\.)*)""#).unwrap());
-static FILE_NAME_PLAIN_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)filename\s*=\s*([^;\s]+)").unwrap());
+static FILE_NAME_PLAIN_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)filename\s*=\s*([^;\s]+)").unwrap());
 
 fn url_decode(input: &str, charset: &str) -> Option<String> {
     let plus_fixed = input.replace('+', " ");
@@ -289,9 +289,7 @@ pub fn file_name_from_disposition(header: Option<&str>) -> Option<String> {
                 .captures(header)
                 .and_then(|c| c.get(1).map(|m| m.as_str().trim_matches('"').to_string()))
         });
-    plain
-        .map(|p| p.replace("\\\"", "\""))
-        .filter(|p| !p.trim().is_empty())
+    plain.map(|p| p.replace("\\\"", "\"")).filter(|p| !p.trim().is_empty())
 }
 
 /// 从 URL 提取最后一段路径作为文件名（去掉查询串 / 锚点，UTF-8 百分号解码）。
@@ -349,7 +347,10 @@ mod tests {
         assert_eq!(uc_login.get("Cookie").map(String::as_str), Some("tk=login"));
 
         let xunlei = download_headers(CloudPlatform::Xunlei, "c=1", "https://example.com/a", "");
-        assert_eq!(xunlei.keys().map(String::as_str).collect::<Vec<_>>(), vec!["User-Agent"]);
+        assert_eq!(
+            xunlei.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["User-Agent"]
+        );
 
         let baidu = download_headers(CloudPlatform::Baidu, "BDUSS=1", "https://example.com/a", "");
         assert_eq!(baidu.get("Cookie").map(String::as_str), Some("BDUSS=1"));
@@ -363,7 +364,10 @@ mod tests {
         let pan115 = download_headers(CloudPlatform::Pan115, "UID=1", "https://example.com/a", "");
         assert_eq!(pan115.get("Cookie").map(String::as_str), Some("UID=1"));
         assert_eq!(pan115.get("Referer").map(String::as_str), Some("https://115.com/"));
-        assert_eq!(pan115.get("User-Agent").map(String::as_str), Some("Mozilla/5.0 115Browser/36.0.1"));
+        assert_eq!(
+            pan115.get("User-Agent").map(String::as_str),
+            Some("Mozilla/5.0 115Browser/36.0.1")
+        );
 
         let pan123 = download_headers(CloudPlatform::Pan123, "c=1", "https://example.com/a", "");
         assert!(!pan123.contains_key("Cookie"));
@@ -428,7 +432,8 @@ mod tests {
         );
         assert_eq!(file_name_from_disposition(Some("  ")), None);
         assert_eq!(
-            file_name_from_url("https://cdn.example.com/a/%E6%BC%94%E7%A4%BA%20%E8%A7%86%E9%A2%91.mp4?x=1#k").as_deref(),
+            file_name_from_url("https://cdn.example.com/a/%E6%BC%94%E7%A4%BA%20%E8%A7%86%E9%A2%91.mp4?x=1#k")
+                .as_deref(),
             Some("演示 视频.mp4")
         );
         // 上游 HttpRangePolicy.fileNameFromUrl 先 trimEnd('/') 再 substringAfterLast('/')，

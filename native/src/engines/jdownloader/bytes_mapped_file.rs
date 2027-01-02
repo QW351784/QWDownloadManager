@@ -81,10 +81,7 @@ impl BytesMappedFile {
     }
 
     /// 对应 `BytesMappedFile(File file, boolean trySparse)`。
-    pub fn with_sparse(
-        file: impl Into<PathBuf>,
-        try_sparse: bool,
-    ) -> Result<Self, BytesMappedFileError> {
+    pub fn with_sparse(file: impl Into<PathBuf>, try_sparse: bool) -> Result<Self, BytesMappedFileError> {
         Self::with_map(file, FileBytesMap::new(), try_sparse)
     }
 
@@ -96,9 +93,7 @@ impl BytesMappedFile {
         try_sparse: bool,
     ) -> Result<Self, BytesMappedFileError> {
         let file = file.into();
-        let file_size = fs::metadata(&file)
-            .map(|meta| meta.len() as i64)
-            .unwrap_or(0);
+        let file_size = fs::metadata(&file).map(|meta| meta.len() as i64).unwrap_or(0);
         let final_file_size = bytes_map.final_size();
         let marked_bytes = bytes_map.get_marked_bytes();
         if file_size < marked_bytes || final_file_size >= 0 && file_size > final_file_size {
@@ -193,11 +188,7 @@ impl BytesMappedFile {
     /// 对应 `synchronized boolean close(BytesMappedFileCallback callback)`：
     /// 移除首个同一回调对象；回调为空时 `force(true)` 并关闭文件，重置 `ioException` 与 `raf`。
     pub fn close(&mut self, callback: &Arc<dyn BytesMappedFileCallback>) -> io::Result<bool> {
-        let Some(index) = self
-            .callbacks
-            .iter()
-            .position(|entry| Arc::ptr_eq(entry, callback))
-        else {
+        let Some(index) = self.callbacks.iter().position(|entry| Arc::ptr_eq(entry, callback)) else {
             return Ok(false);
         };
         self.callbacks.remove(index);
@@ -252,13 +243,7 @@ impl BytesMappedFile {
     /// 对应 `synchronized void flush(byte[] writeCache, int writeCachePosition, int length, long fileWritePosition)`：
     /// 跳过 `FileBytesMap.skippable` 已标记前缀后写入剩余区间并标记；IO 错误存入 `io_exception`，
     /// `mark` 的长度/越界错误按上游未捕获运行时异常语义 panic（由 `FileBytesCache` 分组捕获）。
-    pub fn flush(
-        &mut self,
-        write_cache: &[u8],
-        write_cache_position: usize,
-        length: usize,
-        file_write_position: i64,
-    ) {
+    pub fn flush(&mut self, write_cache: &[u8], write_cache_position: usize, length: usize, file_write_position: i64) {
         if self.raf.as_ref().is_none() || self.io_exception.is_some() {
             return;
         }
@@ -269,10 +254,7 @@ impl BytesMappedFile {
             let file_position = file_write_position + skippable;
             let result = (|| -> io::Result<()> {
                 if file_position < 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Negative seek offset",
-                    ));
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "Negative seek offset"));
                 }
                 let raf = self.raf.as_mut().expect("raf checked above");
                 raf.seek(SeekFrom::Start(file_position as u64))?;
@@ -296,19 +278,10 @@ fn map_error_message(error: &BytesMapError) -> String {
 }
 
 impl FileBytesCacheFlusher for Mutex<BytesMappedFile> {
-    fn flush(
-        &self,
-        write_cache: &[u8],
-        write_cache_position: usize,
-        length: usize,
-        file_write_position: i64,
-    ) {
-        self.lock().unwrap().flush(
-            write_cache,
-            write_cache_position,
-            length,
-            file_write_position,
-        );
+    fn flush(&self, write_cache: &[u8], write_cache_position: usize, length: usize, file_write_position: i64) {
+        self.lock()
+            .unwrap()
+            .flush(write_cache, write_cache_position, length, file_write_position);
     }
 
     fn flushed(&self) {
@@ -526,9 +499,7 @@ impl BytesMappedFileManager {
 
     fn create_entry(file: &Path, map_file: &Path) -> io::Result<Arc<Mutex<BytesMappedFile>>> {
         let mut map = Self::read_file_bytes_map_at(map_file)?;
-        let file_size = fs::metadata(file)
-            .map(|meta| meta.len() as i64)
-            .unwrap_or(0);
+        let file_size = fs::metadata(file).map(|meta| meta.len() as i64).unwrap_or(0);
         let final_file_size = map.final_size();
         let marked_bytes = map.get_marked_bytes();
         if file_size < marked_bytes || final_file_size >= 0 && file_size > final_file_size {
@@ -548,10 +519,9 @@ impl BytesMappedFileManager {
         let mut ret = FileBytesMap::new();
         if map_file.exists() {
             let bytes = fs::read(map_file)?;
-            let text = String::from_utf8(bytes)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            let storable: BytesMappedFileStorable = serde_json::from_str(&text)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            let text = String::from_utf8(bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            let storable: BytesMappedFileStorable =
+                serde_json::from_str(&text).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             let view = FileBytesMapView {
                 final_size: storable.final_size,
                 marked_areas: storable.marked_areas.unwrap_or_default(),
@@ -564,10 +534,7 @@ impl BytesMappedFileManager {
         Ok(ret)
     }
 
-    fn write_bytes_mapped_file(
-        map_file: &Path,
-        bytes_mapped_file: &BytesMappedFile,
-    ) -> io::Result<()> {
+    fn write_bytes_mapped_file(map_file: &Path, bytes_mapped_file: &BytesMappedFile) -> io::Result<()> {
         let view = bytes_mapped_file.get_file_bytes_map().view();
         let storable = BytesMappedFileStorable {
             marked_areas: Some(view.marked_areas),
@@ -577,8 +544,7 @@ impl BytesMappedFileManager {
                 .map(|name| name.to_string_lossy().to_string()),
             final_size: view.final_size,
         };
-        let bytes = serde_json::to_vec(&storable)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let bytes = serde_json::to_vec(&storable).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         secure_write(map_file, &bytes)
     }
 }
@@ -602,11 +568,7 @@ fn secure_write(file: &Path, bytes: &[u8]) -> io::Result<()> {
         ));
     }
     let write_result = (|| -> io::Result<()> {
-        let mut handle = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&bac)?;
+        let mut handle = OpenOptions::new().write(true).create(true).truncate(true).open(&bac)?;
         handle.write_all(bytes)?;
         handle.sync_all()?;
         Ok(())
@@ -662,11 +624,7 @@ mod tests {
             self.events.lock().unwrap().push(format!(
                 "{}:{}",
                 name,
-                if io_exception.is_some() {
-                    "error"
-                } else {
-                    "ok"
-                }
+                if io_exception.is_some() { "error" } else { "ok" }
             ));
         }
     }
@@ -807,8 +765,7 @@ mod tests {
         manager.write(&mirrored).unwrap();
         let map_file = manager.get_map_file(&file);
         assert!(map_file.exists());
-        let json: serde_json::Value =
-            serde_json::from_slice(&fs::read(&map_file).unwrap()).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&map_file).unwrap()).unwrap();
         assert_eq!(json["name"], "part.bin");
         assert_eq!(json["finalSize"], 10);
         assert_eq!(json["markedAreas"], serde_json::json!([[0, 5]]));

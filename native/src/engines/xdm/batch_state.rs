@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use super::batch_models::{BatchFile, BatchTaskContext};
 use super::binary_io::{
-    read_long_string, read_nullable_long_string, read_transacted, write_long_string,
-    write_nullable_long_string, write_transacted,
+    read_long_string, read_nullable_long_string, read_transacted, write_long_string, write_nullable_long_string,
+    write_transacted,
 };
 use super::models::ChunkStatus;
 use super::retry::DownloadError;
@@ -82,9 +82,7 @@ fn read_track<R: Read>(index: i32, r: &mut R) -> io::Result<BatchFile> {
     let downloaded = read_i64(r)?;
     let length = read_i64(r)?;
     let error = parse_download_error(read_nullable_long_string(r)?);
-    Ok(BatchFile::with_values(
-        index, status, downloaded, length, None, error,
-    ))
+    Ok(BatchFile::with_values(index, status, downloaded, length, None, error))
 }
 
 fn write_batch_context<W: Write>(context: &BatchTaskContext, out: &mut W) -> io::Result<()> {
@@ -107,18 +105,12 @@ fn write_batch_context<W: Write>(context: &BatchTaskContext, out: &mut W) -> io:
         out.write_all(&(merged.len() as i32).to_be_bytes())?;
         for file in merged {
             out.write_all(&file.index.to_be_bytes())?;
-            let video = file.video().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "merged item missing video track",
-                )
-            })?;
-            let audio = file.audio().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "merged item missing audio track",
-                )
-            })?;
+            let video = file
+                .video()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "merged item missing video track"))?;
+            let audio = file
+                .audio()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "merged item missing audio track"))?;
             write_track(&video, out)?;
             write_track(&audio, out)?;
         }
@@ -127,10 +119,7 @@ fn write_batch_context<W: Write>(context: &BatchTaskContext, out: &mut W) -> io:
 }
 
 fn remaining(cursor: &Cursor<Vec<u8>>) -> usize {
-    cursor
-        .get_ref()
-        .len()
-        .saturating_sub(cursor.position() as usize)
+    cursor.get_ref().len().saturating_sub(cursor.position() as usize)
 }
 
 fn read_batch_context(cursor: &mut Cursor<Vec<u8>>) -> io::Result<BatchTaskContext> {
@@ -241,14 +230,7 @@ mod tests {
         merged.length.store(100, Ordering::SeqCst);
         merged.set_final_name(Some("movie.mp4".into()));
         merged.set_error(Some(DownloadError::NetworkError));
-        let video = Arc::new(BatchFile::with_values(
-            1,
-            ChunkStatus::Finished,
-            60,
-            60,
-            None,
-            None,
-        ));
+        let video = Arc::new(BatchFile::with_values(1, ChunkStatus::Finished, 60, 60, None, None));
         let audio = Arc::new(BatchFile::with_values(
             1,
             ChunkStatus::Downloading,

@@ -88,9 +88,7 @@ impl FtpEncoding {
             Self::Gb18030 => {
                 let (text, _, had_errors) = encoding_rs::GBK.decode(bytes);
                 if had_errors {
-                    Err(FtpOpError::Encoding(
-                        "FTP 数据不是有效的 GB18030 编码".to_string(),
-                    ))
+                    Err(FtpOpError::Encoding("FTP 数据不是有效的 GB18030 编码".to_string()))
                 } else {
                     Ok(text.into_owned())
                 }
@@ -113,10 +111,7 @@ impl FtpOpError {
         match error {
             FtpError::UnexpectedResponse(response) => Self::Status(response.code),
             FtpError::ConnectionError(error) => {
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) {
+                if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
                     Self::Timeout
                 } else {
                     Self::Other(error.to_string())
@@ -125,9 +120,7 @@ impl FtpOpError {
             FtpError::BadResponse => Self::Other("Bad response".to_string()),
             FtpError::SecureError(message) => Self::Other(message),
             FtpError::InvalidAddress(message) => Self::Other(message),
-            FtpError::DataConnectionAlreadyOpen => {
-                Self::Other("Data connection already open".to_string())
-            }
+            FtpError::DataConnectionAlreadyOpen => Self::Other("Data connection already open".to_string()),
         }
     }
 
@@ -151,8 +144,7 @@ fn to_task_error(error: &FtpOpError) -> TaskError {
         FtpOpError::Status(code) => match *code {
             530 => TaskError::new("FTP 登录认证失败"),
             550 => TaskError::new("FTP 路径不存在或无权访问"),
-            _ => TaskError::new("FTP 服务器返回了错误（{code}）")
-                .with_param("code", format!("{code:03}")),
+            _ => TaskError::new("FTP 服务器返回了错误（{code}）").with_param("code", format!("{code:03}")),
         },
         FtpOpError::Encoding(detail) | FtpOpError::Other(detail) => {
             let detail = if detail.is_empty() {
@@ -202,10 +194,7 @@ fn current_ftp_proxy() -> Option<SocksProxy> {
     let auto_url = std::env::var("ALL_PROXY")
         .ok()
         .or_else(|| std::env::var("all_proxy").ok());
-    select_ftp_proxy(
-        &super::current_general_config().proxy_server,
-        auto_url.as_deref(),
-    )
+    select_ftp_proxy(&super::current_general_config().proxy_server, auto_url.as_deref())
 }
 
 #[derive(Clone, Debug)]
@@ -265,10 +254,7 @@ impl FtpConnectionInfo {
         } else if self.port == FTPS_DEFAULT_PORT {
             vec![(self.port, TlsMode::Implicit)]
         } else {
-            vec![
-                (self.port, TlsMode::Explicit),
-                (self.port, TlsMode::Implicit),
-            ]
+            vec![(self.port, TlsMode::Explicit), (self.port, TlsMode::Implicit)]
         };
 
         let proxy = current_ftp_proxy();
@@ -368,9 +354,7 @@ impl FtpConnectionInfo {
             }
         }
         let Some(mut client) = connected else {
-            return Err(to_task_error(&FtpOpError::Other(
-                "无法建立 FTP 连接".to_string(),
-            )));
+            return Err(to_task_error(&FtpOpError::Other("无法建立 FTP 连接".to_string())));
         };
 
         let user_bytes = self.encoding.encode(&self.username);
@@ -401,16 +385,12 @@ struct FtpSession {
 impl FtpSession {
     fn command(&mut self, text: &str) -> Result<Response, FtpOpError> {
         let line = self.encoding.encode(text);
-        self.client
-            .send_raw_line(&line)
-            .map_err(FtpOpError::from_ftp)
+        self.client.send_raw_line(&line).map_err(FtpOpError::from_ftp)
     }
 
     fn data_command(&mut self, text: &str) -> Result<DataStream, FtpOpError> {
         let line = self.encoding.encode(text);
-        self.client
-            .open_data_line(&line)
-            .map_err(FtpOpError::from_ftp)
+        self.client.open_data_line(&line).map_err(FtpOpError::from_ftp)
     }
 
     fn list_command_text(&mut self, command: &str) -> Result<String, FtpOpError> {
@@ -420,17 +400,11 @@ impl FtpSession {
             drop(stream);
             return Err(FtpOpError::from_ftp(FtpError::ConnectionError(error)));
         }
-        self.client
-            .finish_stream(stream)
-            .map_err(FtpOpError::from_ftp)?;
+        self.client.finish_stream(stream).map_err(FtpOpError::from_ftp)?;
         self.encoding.decode(&data)
     }
 
-    fn download_stream(
-        &mut self,
-        remote_path: &str,
-        offset: Option<i64>,
-    ) -> Result<DataStream, FtpOpError> {
+    fn download_stream(&mut self, remote_path: &str, offset: Option<i64>) -> Result<DataStream, FtpOpError> {
         let response = self.command("TYPE I")?;
         if response.code != 200 {
             return Err(FtpOpError::Status(response.code));
@@ -638,10 +612,7 @@ impl FtpSession {
         let parent = parent_path(path);
         let text = self.list_command_text(&format!("LIST {parent}"))?;
         let target = posix_basename(path);
-        if let Some((_, stat)) = parse_list_entries(&text)
-            .into_iter()
-            .find(|(name, _)| *name == target)
-        {
+        if let Some((_, stat)) = parse_list_entries(&text).into_iter().find(|(name, _)| *name == target) {
             return Ok(stat);
         }
         Err(FtpOpError::Status(if (300..600).contains(&mlst_code) {
@@ -663,11 +634,7 @@ impl FtpSession {
     }
 }
 
-fn probe_path(
-    session: &mut FtpSession,
-    path: &str,
-    is_folder: bool,
-) -> Result<(&'static str, i64), FtpOpError> {
+fn probe_path(session: &mut FtpSession, path: &str, is_folder: bool) -> Result<(&'static str, i64), FtpOpError> {
     if path == "/" {
         return Ok(("dir", UNKNOWN));
     }
@@ -781,9 +748,7 @@ fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
-                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-            {
+            if let (Some(high), Some(low)) = (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
                 out.push((high << 4) | low);
                 index += 3;
                 continue;
@@ -923,12 +888,7 @@ pub struct FtpFile {
 }
 
 impl FtpFile {
-    pub fn new(
-        index: i32,
-        remote_path: impl Into<String>,
-        relative_path: impl Into<String>,
-        size: i64,
-    ) -> Self {
+    pub fn new(index: i32, remote_path: impl Into<String>, relative_path: impl Into<String>, size: i64) -> Self {
         Self {
             index,
             relative_path: to_posix_path(&relative_path.into()),
@@ -1046,20 +1006,12 @@ impl FtpStep {
             subworkers.push(FtpSubworker::new(index as usize, start, end));
             start = end + 1;
         }
-        subworkers.push(FtpSubworker::new(
-            (count - 1) as usize,
-            start,
-            self.file_size - 1,
-        ));
+        subworkers.push(FtpSubworker::new((count - 1) as usize, start, self.file_size - 1));
         subworkers
     }
 
     /// 对应 `FtpStep.run`：阻塞线程版 subworker、每秒进度/记录、暂停恢复与自动加速。
-    fn run(
-        &mut self,
-        hooks: RunHooks,
-        connection_info: &FtpConnectionInfo,
-    ) -> Result<RunOutcome, TaskError> {
+    fn run(&mut self, hooks: RunHooks, connection_info: &FtpConnectionInfo) -> Result<RunOutcome, TaskError> {
         self.is_accelerated = false;
         self.base.speed = 0;
 
@@ -1067,9 +1019,8 @@ impl FtpStep {
         let output_path = self.output_path();
         if let Some(parent) = output_path.parent() {
             if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|error| {
-                    TaskError::new("无法创建下载目录：{detail}").with_param("detail", error)
-                })?;
+                fs::create_dir_all(parent)
+                    .map_err(|error| TaskError::new("无法创建下载目录：{detail}").with_param("detail", error))?;
             }
         }
 
@@ -1187,10 +1138,7 @@ impl FtpStep {
         }
 
         if !failures.is_empty() || worker_panicked {
-            let error = if failures
-                .iter()
-                .any(|failure| matches!(failure, WorkerFailure::FatalIo))
-            {
+            let error = if failures.iter().any(|failure| matches!(failure, WorkerFailure::FatalIo)) {
                 TaskError::new("磁盘空间不足")
             } else if let Some(error) = failures.iter().find_map(|failure| match failure {
                 WorkerFailure::Task(error) => Some(error.clone()),
@@ -1227,14 +1175,8 @@ impl FtpWriter {
                 fs::create_dir_all(parent)?;
             }
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(path)?;
-        Ok(Self {
-            file: Mutex::new(file),
-        })
+        let file = OpenOptions::new().create(true).read(true).write(true).open(path)?;
+        Ok(Self { file: Mutex::new(file) })
     }
 
     fn write_at(&self, offset: i64, data: &[u8]) -> io::Result<()> {
@@ -1378,11 +1320,7 @@ impl FtpShared {
                     WorkerFailure::Aborted => {}
                     WorkerFailure::Cancelled => {
                         shared.abort.store(true, Ordering::SeqCst);
-                        shared
-                            .failures
-                            .lock()
-                            .unwrap()
-                            .push(WorkerFailure::Cancelled);
+                        shared.failures.lock().unwrap().push(WorkerFailure::Cancelled);
                     }
                     other => {
                         shared.abort.store(true, Ordering::SeqCst);
@@ -1419,10 +1357,7 @@ fn sleep_retry(shared: &FtpShared, duration: Duration) -> bool {
     }
 }
 
-fn open_download(
-    shared: &FtpShared,
-    offset: Option<i64>,
-) -> Result<(FtpSession, DataStream), FtpOpError> {
+fn open_download(shared: &FtpShared, offset: Option<i64>) -> Result<(FtpSession, DataStream), FtpOpError> {
     let mut session = shared.connection_info.connect().map_err(FtpOpError::Task)?;
     let stream = session
         .download_stream(&shared.remote_path, offset)
@@ -1443,17 +1378,13 @@ fn run_subworker(shared: &Arc<FtpShared>, cell: &Arc<FtpCell>) -> Result<(), Wor
     }
 }
 
-fn run_unknown_size_worker(
-    shared: &Arc<FtpShared>,
-    cell: &Arc<FtpCell>,
-) -> Result<(), WorkerFailure> {
+fn run_unknown_size_worker(shared: &Arc<FtpShared>, cell: &Arc<FtpCell>) -> Result<(), WorkerFailure> {
     loop {
         if let Some(stop) = check_stop(shared) {
             return Err(stop);
         }
         let attempt: Result<(), AttemptError> = (|| {
-            let (_session, mut stream) =
-                open_download(shared, Some(cell.position())).map_err(op_error)?;
+            let (_session, mut stream) = open_download(shared, Some(cell.position())).map_err(op_error)?;
             let mut buffer = [0u8; 65536];
             loop {
                 if (shared.hooks.cancelled)() {
@@ -1480,9 +1411,7 @@ fn run_unknown_size_worker(
             Ok(()) => return Ok(()),
             Err(AttemptError::Cancelled) => return Err(WorkerFailure::Cancelled),
             Err(AttemptError::Aborted) => return Err(WorkerFailure::Aborted),
-            Err(AttemptError::Io(error)) if is_fatal_io(&error) => {
-                return Err(WorkerFailure::FatalIo)
-            }
+            Err(AttemptError::Io(error)) if is_fatal_io(&error) => return Err(WorkerFailure::FatalIo),
             Err(AttemptError::Preserved(error)) => return Err(WorkerFailure::Task(error)),
             Err(error) => {
                 if let Some(stop) = check_stop(shared) {
@@ -1497,10 +1426,7 @@ fn run_unknown_size_worker(
     }
 }
 
-fn run_single_stream_worker(
-    shared: &Arc<FtpShared>,
-    cell: &Arc<FtpCell>,
-) -> Result<(), WorkerFailure> {
+fn run_single_stream_worker(shared: &Arc<FtpShared>, cell: &Arc<FtpCell>) -> Result<(), WorkerFailure> {
     loop {
         if let Some(stop) = check_stop(shared) {
             return Err(stop);
@@ -1537,9 +1463,7 @@ fn run_single_stream_worker(
             Ok(()) => return Ok(()),
             Err(AttemptError::Cancelled) => return Err(WorkerFailure::Cancelled),
             Err(AttemptError::Aborted) => return Err(WorkerFailure::Aborted),
-            Err(AttemptError::Io(error)) if is_fatal_io(&error) => {
-                return Err(WorkerFailure::FatalIo)
-            }
+            Err(AttemptError::Io(error)) if is_fatal_io(&error) => return Err(WorkerFailure::FatalIo),
             Err(AttemptError::Preserved(error)) => return Err(WorkerFailure::Task(error)),
             Err(error) => {
                 if let Some(stop) = check_stop(shared) {
@@ -1563,8 +1487,8 @@ fn run_single_stream_worker(
                     } else {
                         detail
                     };
-                    let task_error = TaskError::new("连接已中断，已下载的内容已保留（{detail}）")
-                        .with_param("detail", detail);
+                    let task_error =
+                        TaskError::new("连接已中断，已下载的内容已保留（{detail}）").with_param("detail", detail);
                     return Err(WorkerFailure::Task(task_error));
                 }
                 if !sleep_retry(shared, shared.retry_delay) {
@@ -1575,10 +1499,7 @@ fn run_single_stream_worker(
     }
 }
 
-fn run_known_range_worker(
-    shared: &Arc<FtpShared>,
-    cell: &Arc<FtpCell>,
-) -> Result<(), WorkerFailure> {
+fn run_known_range_worker(shared: &Arc<FtpShared>, cell: &Arc<FtpCell>) -> Result<(), WorkerFailure> {
     while cell.position() <= cell.end() {
         if let Some(stop) = check_stop(shared) {
             return Err(stop);
@@ -1601,9 +1522,7 @@ fn run_known_range_worker(
                     break;
                 }
                 let limit = remaining.min(65536) as usize;
-                let count = stream
-                    .read(&mut buffer[..limit])
-                    .map_err(AttemptError::Io)?;
+                let count = stream.read(&mut buffer[..limit]).map_err(AttemptError::Io)?;
                 if count == 0 {
                     return Err(AttemptError::Retry("FTP 数据流提前结束".to_string()));
                 }
@@ -1629,9 +1548,7 @@ fn run_known_range_worker(
             Ok(()) => break,
             Err(AttemptError::Cancelled) => return Err(WorkerFailure::Cancelled),
             Err(AttemptError::Aborted) => return Err(WorkerFailure::Aborted),
-            Err(AttemptError::Io(error)) if is_fatal_io(&error) => {
-                return Err(WorkerFailure::FatalIo)
-            }
+            Err(AttemptError::Io(error)) if is_fatal_io(&error) => return Err(WorkerFailure::FatalIo),
             Err(AttemptError::Preserved(error)) => return Err(WorkerFailure::Task(error)),
             Err(error) => {
                 if let Some(stop) = check_stop(shared) {
@@ -1766,8 +1683,7 @@ fn auto_speed_up(shared: &Arc<FtpShared>, speed: u64) {
             return;
         }
         let current_workers = shared.subs.lock().unwrap().len();
-        let worker_ratio =
-            (current_workers as f64 - initial_workers as f64) / initial_workers as f64;
+        let worker_ratio = (current_workers as f64 - initial_workers as f64) / initial_workers as f64;
         let speed_ratio = (average - initial_speed) / initial_speed;
         if speed_ratio < 0.8 * worker_ratio {
             shared.accelerated.store(true, Ordering::SeqCst);
@@ -1946,9 +1862,7 @@ impl FtpTask {
             if step.base.status == TaskStatus::Completed {
                 continue;
             }
-            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
-                && step.base.status == TaskStatus::Failed
-            {
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running) && step.base.status == TaskStatus::Failed {
                 step.base.status = TaskStatus::Waiting;
                 step.base.progress = 0.0;
                 step.base.received_bytes = 0;
@@ -2056,8 +1970,7 @@ impl FtpTask {
             if let Some(parent) = output_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     if let Err(error) = fs::create_dir_all(parent) {
-                        let task_error = TaskError::new("无法创建下载目录：{detail}")
-                            .with_param("detail", error);
+                        let task_error = TaskError::new("无法创建下载目录：{detail}").with_param("detail", error);
                         self.steps[index].base.set_error(task_error.clone());
                         self.update_status();
                         return Err(task_error);
@@ -2114,17 +2027,12 @@ impl FtpParser {
 
     pub fn parse(&self, options: &TaskOptions) -> Result<FtpTask, TaskError> {
         let url = options.url.trim();
-        let parsed = Url::parse(url).map_err(|error| {
-            TaskError::new("FTP 错误：{detail}").with_param("detail", error.to_string())
-        })?;
+        let parsed = Url::parse(url)
+            .map_err(|error| TaskError::new("FTP 错误：{detail}").with_param("detail", error.to_string()))?;
         let scheme = parsed.scheme().to_ascii_lowercase();
 
         let path_text = {
-            let raw_path = percent_decode_bytes(if parsed.path().is_empty() {
-                "/"
-            } else {
-                parsed.path()
-            });
+            let raw_path = percent_decode_bytes(if parsed.path().is_empty() { "/" } else { parsed.path() });
             match String::from_utf8(raw_path.clone()) {
                 Ok(text) => text,
                 Err(_) => encoding_rs::GBK.decode(&raw_path).0.into_owned(),
@@ -2172,28 +2080,17 @@ impl FtpParser {
                 let (source_type, source_size) = probe_path(&mut session, &source_path, is_folder)?;
                 let files = if source_type == "file" {
                     let name = posix_basename(&source_path);
-                    let relative_path = if name.is_empty() {
-                        "ftp_file".to_string()
-                    } else {
-                        name
-                    };
+                    let relative_path = if name.is_empty() { "ftp_file".to_string() } else { name };
                     vec![FtpFile::new(0, &source_path, relative_path, source_size)]
                 } else {
                     let listed = list_recursive(&mut session, &source_path)?;
                     let mut files = Vec::new();
                     for (remote_path, size) in listed {
                         let relative_path = relative_to_source(&source_path, &remote_path);
-                        files.push(FtpFile::new(
-                            files.len() as i32,
-                            remote_path,
-                            relative_path,
-                            size,
-                        ));
+                        files.push(FtpFile::new(files.len() as i32, remote_path, relative_path, size));
                     }
                     if files.is_empty() {
-                        return Err(FtpOpError::Task(TaskError::new(
-                            "该 FTP 目录中没有可下载的普通文件",
-                        )));
+                        return Err(FtpOpError::Task(TaskError::new("该 FTP 目录中没有可下载的普通文件")));
                     }
                     files
                 };
@@ -2231,8 +2128,7 @@ impl FtpParser {
                 }
                 Err(error) => {
                     if encoding == FtpEncoding::Utf8
-                        && (error.is_encoding()
-                            || (!source_path.is_ascii() && error.status() == Some(550)))
+                        && (error.is_encoding() || (!source_path.is_ascii() && error.status() == Some(550)))
                     {
                         continue;
                     }
@@ -2249,6 +2145,4 @@ impl FtpParser {
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::{
-    files_map as test_files_map, FtpServerConfig as TestFtpServerConfig, TestFtpServer,
-};
+pub(crate) use tests::{files_map as test_files_map, FtpServerConfig as TestFtpServerConfig, TestFtpServer};

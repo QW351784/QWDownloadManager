@@ -13,10 +13,7 @@ pub fn safe_filename(name: &str, fallback: &str) -> String {
         .map(|c| {
             if c.is_control()
                 || is_invisible_format_char(c)
-                || matches!(
-                    c,
-                    '/' | '\\' | ':' | '<' | '>' | '|' | '?' | '*' | '"' | '\0'
-                )
+                || matches!(c, '/' | '\\' | ':' | '<' | '>' | '|' | '?' | '*' | '"' | '\0')
             {
                 '_'
             } else {
@@ -80,10 +77,7 @@ fn char_prefix(s: &str, max_bytes: usize) -> &str {
 pub fn is_windows_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim();
     let upper = stem.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
         return true;
     }
     let numbered = |prefix: &str| {

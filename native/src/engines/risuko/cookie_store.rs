@@ -130,17 +130,10 @@ impl CookieStore {
         if candidates.is_empty() {
             return None;
         }
-        candidates.sort_by(|a, b| {
-            b.host
-                .len()
-                .cmp(&a.host.len())
-                .then_with(|| a.host.cmp(&b.host))
-        });
+        candidates.sort_by(|a, b| b.host.len().cmp(&a.host.len()).then_with(|| a.host.cmp(&b.host)));
         for entry in candidates {
             let mut scoped = entry.clone();
-            scoped
-                .cookies
-                .retain(|c| cookie_matches_url(c, &host, &req_path));
+            scoped.cookies.retain(|c| cookie_matches_url(c, &host, &req_path));
             if !scoped.cookies.is_empty() {
                 return Some(scoped);
             }
@@ -249,9 +242,7 @@ impl CookieStore {
             let mut s = self.state.write();
             if !s.entries.is_empty() {
                 persist.dirty = true;
-                persist
-                    .pending_removals
-                    .extend(s.entries.drain().map(|(host, _)| host));
+                persist.pending_removals.extend(s.entries.drain().map(|(host, _)| host));
             }
         }
         let json = serialize_store(&StoreFile::default())?;
@@ -259,11 +250,7 @@ impl CookieStore {
         Ok(())
     }
 
-    fn write_serialized(
-        &self,
-        persist: &mut MutexGuard<'_, PersistState>,
-        json: &str,
-    ) -> Result<(), String> {
+    fn write_serialized(&self, persist: &mut MutexGuard<'_, PersistState>, json: &str) -> Result<(), String> {
         super::resume_meta::write_file_atomically(&self.path, json.as_bytes())
             .map_err(|e| format!("write cookie store failed: {e}"))?;
         persist.dirty = false;
@@ -276,9 +263,7 @@ pub(crate) fn host_of(target_url: &str) -> Option<String> {
     if let Ok(url) = reqwest::Url::parse(target_url) {
         return url.host_str().map(|s| s.to_ascii_lowercase());
     }
-    let trimmed = target_url
-        .trim_start_matches("http://")
-        .trim_start_matches("https://");
+    let trimmed = target_url.trim_start_matches("http://").trim_start_matches("https://");
     let host = trimmed.split('/').next()?.split(':').next()?;
     if host.is_empty() {
         None
@@ -296,9 +281,7 @@ pub(crate) fn path_of(target_url: &str) -> String {
             path.to_string()
         };
     }
-    let trimmed = target_url
-        .trim_start_matches("http://")
-        .trim_start_matches("https://");
+    let trimmed = target_url.trim_start_matches("http://").trim_start_matches("https://");
     match trimmed.find('/') {
         Some(idx) => trimmed[idx..]
             .split(['?', '#'])
@@ -327,11 +310,7 @@ fn cookie_path_matches(request_path: &str, cookie_path: &str) -> bool {
     if cp.is_empty() || cp == "/" {
         return true;
     }
-    let req = if request_path.is_empty() {
-        "/"
-    } else {
-        request_path
-    };
+    let req = if request_path.is_empty() { "/" } else { request_path };
     if req == cp {
         return true;
     }
@@ -343,8 +322,7 @@ fn cookie_path_matches(request_path: &str, cookie_path: &str) -> bool {
 }
 
 fn cookie_matches_url(cookie: &StoredCookie, request_host: &str, request_path: &str) -> bool {
-    cookie_domain_matches(request_host, &cookie.domain)
-        && cookie_path_matches(request_path, &cookie.path)
+    cookie_domain_matches(request_host, &cookie.domain) && cookie_path_matches(request_path, &cookie.path)
 }
 
 pub(crate) fn host_matches(request_host: &str, entry_host: &str) -> bool {
@@ -353,8 +331,7 @@ pub(crate) fn host_matches(request_host: &str, entry_host: &str) -> bool {
     }
     if request_host.len() > entry_host.len() {
         let split = request_host.len() - entry_host.len();
-        return request_host.as_bytes()[split - 1] == b'.'
-            && request_host[split..].eq_ignore_ascii_case(entry_host);
+        return request_host.as_bytes()[split - 1] == b'.' && request_host[split..].eq_ignore_ascii_case(entry_host);
     }
     false
 }
@@ -363,8 +340,7 @@ fn load_from_disk(path: &Path) -> Result<StoreFile, String> {
     if !path.exists() {
         return Ok(StoreFile::default());
     }
-    let data =
-        std::fs::read_to_string(path).map_err(|e| format!("read cookie store failed: {e}"))?;
+    let data = std::fs::read_to_string(path).map_err(|e| format!("read cookie store failed: {e}"))?;
     serde_json::from_str(&data).map_err(|e| format!("parse cookie store failed: {e}"))
 }
 
@@ -593,10 +569,7 @@ mod tests {
 
         let store = CookieStore::new(dir.path());
         assert!(store.list().is_empty());
-        assert!(
-            !path.exists(),
-            "original corrupt file should be moved aside"
-        );
+        assert!(!path.exists(), "original corrupt file should be moved aside");
 
         let backups: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -619,8 +592,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let store = CookieStore::new(dir.path());
         store.upsert(dummy_entry("example.com")).unwrap();
-        let stamp =
-            |store: &CookieStore| store.state.read().entries["example.com"].last_validated_at;
+        let stamp = |store: &CookieStore| store.state.read().entries["example.com"].last_validated_at;
         let fresh = stamp(&store);
         store
             .state
@@ -630,11 +602,7 @@ mod tests {
             .unwrap()
             .last_validated_at = fresh - 10;
         store.touch("example.com");
-        assert_eq!(
-            stamp(&store),
-            fresh - 10,
-            "fresh stamp must not be rewritten"
-        );
+        assert_eq!(stamp(&store), fresh - 10, "fresh stamp must not be rewritten");
 
         store
             .state
@@ -690,9 +658,7 @@ mod tests {
         };
 
         assert!(failing.upsert(dummy_entry("uncommitted.example")).is_err());
-        assert!(failing
-            .find_for_url("https://uncommitted.example/a")
-            .is_none());
+        assert!(failing.find_for_url("https://uncommitted.example/a").is_none());
         assert!(failing.find_for_url("https://kept.example/a").is_some());
     }
 
@@ -818,10 +784,7 @@ mod tests {
             names("https://sub.example.com/app/file.bin"),
             vec!["wide", "empty_path"]
         );
-        assert_eq!(
-            names("https://sub.example.com/application"),
-            vec!["empty_path"]
-        );
+        assert_eq!(names("https://sub.example.com/application"), vec!["empty_path"]);
     }
 
     #[test]

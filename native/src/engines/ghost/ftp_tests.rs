@@ -183,15 +183,11 @@ fn accept_data(listener: TcpListener) -> io::Result<TcpStream> {
             Err(error) => return Err(error),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "data connection timed out",
-    ))
+    Err(io::Error::new(io::ErrorKind::TimedOut, "data connection timed out"))
 }
 
 fn transfer_data(listener: Option<TcpListener>, payload: &[u8]) -> io::Result<()> {
-    let listener = listener
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no passive listener"))?;
+    let listener = listener.ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no passive listener"))?;
     let mut stream = accept_data(listener)?;
     let _ = stream.write_all(payload);
     let _ = stream.flush();
@@ -260,11 +256,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<FtpServerConfig>) -> io::Res
                     match argument.parse::<usize>() {
                         Ok(value) => {
                             offset = value;
-                            send_line(
-                                &mut stream,
-                                &format!("350 Restarting at {value}"),
-                                encoding,
-                            )?;
+                            send_line(&mut stream, &format!("350 Restarting at {value}"), encoding)?;
                         }
                         Err(_) => send_line(&mut stream, "501 Invalid offset", encoding)?,
                     }
@@ -292,11 +284,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<FtpServerConfig>) -> io::Res
                 if !config.supports_mlst {
                     send_line(&mut stream, "502 MLST not supported", encoding)?;
                 } else if let Some(data) = config.files.get(&argument) {
-                    let response = format!(
-                        "250-Listing\r\n type=file;size={}; {}\r\n250 End",
-                        data.len(),
-                        argument
-                    );
+                    let response = format!("250-Listing\r\n type=file;size={}; {}\r\n250 End", data.len(), argument);
                     send_multiline(&mut stream, &response, encoding)?;
                 } else if is_dir(&config.files, &argument) {
                     let kind = if argument == "/" { "cdir" } else { "dir" };
@@ -319,12 +307,8 @@ fn handle_client(mut stream: TcpStream, config: Arc<FtpServerConfig>) -> io::Res
                     } else {
                         send_line(
                             &mut stream,
-                            &format!(
-                                "227 Entering Passive Mode (127,0,0,1,{}, {})",
-                                port >> 8,
-                                port & 255
-                            )
-                            .replace(", ", ","),
+                            &format!("227 Entering Passive Mode (127,0,0,1,{}, {})", port >> 8, port & 255)
+                                .replace(", ", ","),
                             encoding,
                         )?;
                     }
@@ -364,14 +348,8 @@ fn handle_client(mut stream: TcpStream, config: Arc<FtpServerConfig>) -> io::Res
                 } else {
                     let mut text = String::new();
                     for (name, kind, size) in children(&config.files, &directory) {
-                        let permission = if kind == "dir" {
-                            "drwxr-xr-x"
-                        } else {
-                            "-rw-r--r--"
-                        };
-                        text.push_str(&format!(
-                            "{permission} 1 owner group {size} Jan 01 00:00 {name}\r\n"
-                        ));
+                        let permission = if kind == "dir" { "drwxr-xr-x" } else { "-rw-r--r--" };
+                        text.push_str(&format!("{permission} 1 owner group {size} Jan 01 00:00 {name}\r\n"));
                     }
                     send_line(&mut stream, "150 Opening data connection", encoding)?;
                     transfer_data(passive.take(), &encode_server(&text, encoding))?;
@@ -414,9 +392,7 @@ pub(crate) fn files_map(entries: &[(&str, &[u8])]) -> BTreeMap<String, Vec<u8>> 
 }
 
 fn build_content(length: usize) -> Vec<u8> {
-    (0..length)
-        .map(|index| ((index * 37 + 11) % 251) as u8)
-        .collect()
+    (0..length).map(|index| ((index * 37 + 11) % 251) as u8).collect()
 }
 
 fn options(url: &str, folder: &Path) -> TaskOptions {
@@ -581,10 +557,7 @@ fn single_stream_fallback_without_rest_support() {
     assert!(!task.steps[0].can_pause());
     assert_eq!(task.set_status(TaskStatus::Running), TaskStatus::Running);
     assert!(!task.task.can_pause());
-    assert_eq!(
-        task.run(RunHooks::default()).unwrap(),
-        RunOutcome::Completed
-    );
+    assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
     assert_eq!(task.task.status, TaskStatus::Completed);
     assert_eq!(fs::read(dir.path().join("stream.bin")).unwrap(), content);
     assert!(!dir.path().join("stream.bin.ghd").exists());
@@ -628,10 +601,7 @@ fn parse_stalled_server_times_out() {
     let dir = tempfile::tempdir().unwrap();
     let started = Instant::now();
     let error = parser
-        .parse(&options(
-            &format!("ftp://127.0.0.1:{}/a.bin", server.port),
-            dir.path(),
-        ))
+        .parse(&options(&format!("ftp://127.0.0.1:{}/a.bin", server.port), dir.path()))
         .unwrap_err();
     assert!(error.to_string().contains("超时"));
     assert!(started.elapsed() < Duration::from_secs(3));
@@ -639,10 +609,7 @@ fn parse_stalled_server_times_out() {
 
 #[test]
 fn error_mapping_matches_upstream() {
-    assert_eq!(
-        to_task_error(&FtpOpError::Status(530)).to_string(),
-        "FTP 登录认证失败"
-    );
+    assert_eq!(to_task_error(&FtpOpError::Status(530)).to_string(), "FTP 登录认证失败");
     assert_eq!(
         to_task_error(&FtpOpError::Status(550)).to_string(),
         "FTP 路径不存在或无权访问"
@@ -651,10 +618,7 @@ fn error_mapping_matches_upstream() {
         to_task_error(&FtpOpError::Status(502)).to_string(),
         "FTP 服务器返回了错误（502）"
     );
-    assert_eq!(
-        to_task_error(&FtpOpError::Timeout).to_string(),
-        "FTP 连接超时"
-    );
+    assert_eq!(to_task_error(&FtpOpError::Timeout).to_string(), "FTP 连接超时");
     assert_eq!(
         to_task_error(&FtpOpError::Other("boom".to_string())).to_string(),
         "FTP 错误：boom"
@@ -746,10 +710,7 @@ fn task_status_and_selection_match_upstream() {
     assert_eq!(task.count_selected(), 1);
     assert_eq!(task.task.file_size, 200);
     assert_eq!(task.set_status(TaskStatus::Running), TaskStatus::Running);
-    assert_eq!(
-        task.set_status(TaskStatus::Completed),
-        TaskStatus::Completed
-    );
+    assert_eq!(task.set_status(TaskStatus::Completed), TaskStatus::Completed);
     assert_eq!(task.steps[1].base.status, TaskStatus::Completed);
     assert_eq!(task.steps[1].base.progress, 100.0);
     assert_eq!(task.steps[0].base.status, TaskStatus::Waiting);
@@ -787,8 +748,7 @@ fn pause_preserves_gbd_record_and_resume_completes() {
     let cancel_for_check = Arc::clone(&cancel);
     let hooks = RunHooks {
         report_speed: Arc::new(move |bytes| {
-            let total =
-                reported_for_report.fetch_add(bytes as usize, Ordering::SeqCst) + bytes as usize;
+            let total = reported_for_report.fetch_add(bytes as usize, Ordering::SeqCst) + bytes as usize;
             if total >= 256 * 1024 {
                 cancel_for_report.store(true, Ordering::SeqCst);
             }
@@ -917,11 +877,7 @@ fn ftp_client_uses_socks5_proxy_with_auth_for_control_and_data() {
         ..FtpServerConfig::default()
     });
     let socks = TestSocksProxy::start(Some(("user name", "p@ss")));
-    let proxy = SocksProxy::parse(&format!(
-        "socks5h://user%20name:p%40ss@127.0.0.1:{}",
-        socks.port
-    ))
-    .unwrap();
+    let proxy = SocksProxy::parse(&format!("socks5h://user%20name:p%40ss@127.0.0.1:{}", socks.port)).unwrap();
     assert_eq!(proxy.username.as_deref(), Some("user name"));
     assert_eq!(proxy.password.as_deref(), Some("p@ss"));
 
@@ -999,8 +955,7 @@ fn ftp_socks4a_connector_reaches_target_with_domain_request() {
     });
     let proxy = SocksProxy::parse(&format!("socks4a://127.0.0.1:{proxy_port}")).unwrap();
     let timeout = Duration::from_secs(5);
-    let mut stream =
-        tcp_connect_via_socks(&format!("localhost:{echo_port}"), &proxy, timeout, timeout).unwrap();
+    let mut stream = tcp_connect_via_socks(&format!("localhost:{echo_port}"), &proxy, timeout, timeout).unwrap();
     stream.write_all(b"ping").unwrap();
     let mut echoed = [0u8; 4];
     stream.read_exact(&mut echoed).unwrap();

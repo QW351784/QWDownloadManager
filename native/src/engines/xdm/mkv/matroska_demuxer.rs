@@ -105,10 +105,7 @@ impl MatroskaDemuxer {
     }
 
     pub fn tracks(&self) -> Vec<Track> {
-        self.ordered
-            .iter()
-            .map(|state| state.borrow().track.clone())
-            .collect()
+        self.ordered.iter().map(|state| state.borrow().track.clone()).collect()
     }
 
     /// `from` is where the Matroska data starts when the file has other bytes in front of it.
@@ -135,11 +132,7 @@ impl MatroskaDemuxer {
             let data_start = reader.position();
             let unknown = size < 0;
             // An element running past the end of the file (a cut download) is read as far as it goes.
-            let data_end = if unknown {
-                end
-            } else {
-                (data_start + size).min(end)
-            };
+            let data_end = if unknown { end } else { (data_start + size).min(end) };
             match id {
                 // Entering a Segment: its children are the next level-1 elements — just fall through.
                 Ebml::SEGMENT => {}
@@ -260,8 +253,7 @@ impl MatroskaDemuxer {
         if undo.iter().any(|e| !e.supported()) {
             let _ = (kind, codec_id.clone());
             if kind == Ebml::TRACK_TYPE_VIDEO || kind == Ebml::TRACK_TYPE_AUDIO {
-                self.lost_streams
-                    .push(format!("Matroska track {number} ({codec_id})"));
+                self.lost_streams.push(format!("Matroska track {number} ({codec_id})"));
             }
             let mut track = Track::new(codec_for(&codec_id, kind == Ebml::TRACK_TYPE_VIDEO));
             let _ = &mut track;
@@ -284,16 +276,14 @@ impl MatroskaDemuxer {
             }
             codec_private = Some(decoded);
         }
-        let frame_encodings: Vec<ContentEncoding> =
-            undo.into_iter().filter(|e| e.scope & 1 != 0).collect();
+        let frame_encodings: Vec<ContentEncoding> = undo.into_iter().filter(|e| e.scope & 1 != 0).collect();
 
         // `Tracks` again: the same track number and codec continue the existing track.
         let existing = self.by_number.get(&number).cloned();
         if let Some(ex) = &existing {
             let same = {
                 let state = ex.borrow();
-                !state.dropped
-                    && state.track.matroska_codec_id.as_deref() == Some(codec_id.as_str())
+                !state.dropped && state.track.matroska_codec_id.as_deref() == Some(codec_id.as_str())
             };
             if same {
                 {
@@ -309,11 +299,7 @@ impl MatroskaDemuxer {
         let is_video = kind == Ebml::TRACK_TYPE_VIDEO;
         let mut track = Track::new(codec_for(&codec_id, is_video));
         if codec_id.starts_with("A_MPEG/L") {
-            track.mpeg_audio_layer = codec_id
-                .chars()
-                .last()
-                .map(|c| c as i32 - '0' as i32)
-                .unwrap_or(3);
+            track.mpeg_audio_layer = codec_id.chars().last().map(|c| c as i32 - '0' as i32).unwrap_or(3);
         }
         track.matroska_codec_id = Some(codec_id);
         track.decoder_config_record = codec_private;
@@ -339,12 +325,7 @@ impl MatroskaDemuxer {
         self.ordered.push(state);
     }
 
-    fn parse_content_encodings(
-        &mut self,
-        reader: &mut EbmlReader,
-        start: i64,
-        end: i64,
-    ) -> Vec<ContentEncoding> {
+    fn parse_content_encodings(&mut self, reader: &mut EbmlReader, start: i64, end: i64) -> Vec<ContentEncoding> {
         let mut out = Vec::new();
         reader.seek(start);
         while reader.position() < end {
@@ -384,9 +365,7 @@ impl MatroskaDemuxer {
                                 let pde = reader.position() + psize;
                                 match pid {
                                     Ebml::CONTENT_COMP_ALGO => algo = reader.read_uint(psize),
-                                    Ebml::CONTENT_COMP_SETTINGS => {
-                                        settings = Some(reader.read_bytes(psize))
-                                    }
+                                    Ebml::CONTENT_COMP_SETTINGS => settings = Some(reader.read_bytes(psize)),
                                     _ => {}
                                 }
                                 reader.seek(pde);
@@ -409,12 +388,7 @@ impl MatroskaDemuxer {
         out
     }
 
-    fn parse_video(
-        &mut self,
-        reader: &mut EbmlReader,
-        start: i64,
-        end: i64,
-    ) -> (i32, i32, Option<[i32; 9]>) {
+    fn parse_video(&mut self, reader: &mut EbmlReader, start: i64, end: i64) -> (i32, i32, Option<[i32; 9]>) {
         reader.seek(start);
         let mut w = 0i32;
         let mut h = 0i32;
@@ -440,12 +414,7 @@ impl MatroskaDemuxer {
 
     /// The display matrix of a rectangular projection's pose (rotation, and yaw 180 for a mirrored
     /// picture), as ffmpeg writes it; None for none, or for a 360° projection (not carried).
-    fn parse_projection(
-        &mut self,
-        reader: &mut EbmlReader,
-        start: i64,
-        end: i64,
-    ) -> Option<[i32; 9]> {
+    fn parse_projection(&mut self, reader: &mut EbmlReader, start: i64, end: i64) -> Option<[i32; 9]> {
         reader.seek(start);
         let mut kind = 0i64;
         let mut yaw = 0.0f64;
@@ -498,14 +467,7 @@ impl MatroskaDemuxer {
 
     // ---- Cluster / blocks ----
 
-    fn parse_cluster(
-        &mut self,
-        reader: &mut EbmlReader,
-        start: i64,
-        end: i64,
-        unknown: bool,
-        hard_end: i64,
-    ) {
+    fn parse_cluster(&mut self, reader: &mut EbmlReader, start: i64, end: i64, unknown: bool, hard_end: i64) {
         reader.seek(start);
         let mut cluster_tc = 0i64;
         let limit = if unknown { hard_end } else { end };
@@ -519,9 +481,7 @@ impl MatroskaDemuxer {
             let ds = reader.position();
             let de = ds + size;
             // A block cut off by the end of the file: the segment ends before it.
-            if (id == Ebml::SIMPLE_BLOCK || id == Ebml::BLOCK_GROUP)
-                && (size < 0 || de > self.file_length)
-            {
+            if (id == Ebml::SIMPLE_BLOCK || id == Ebml::BLOCK_GROUP) && (size < 0 || de > self.file_length) {
                 reader.seek(self.file_length);
                 return;
             }
@@ -555,13 +515,7 @@ impl MatroskaDemuxer {
         }
     }
 
-    fn parse_block_group(
-        &mut self,
-        reader: &mut EbmlReader,
-        start: i64,
-        end: i64,
-        cluster_tc: i64,
-    ) {
+    fn parse_block_group(&mut self, reader: &mut EbmlReader, start: i64, end: i64, cluster_tc: i64) {
         let mut block_start: i64 = -1;
         let mut block_end: i64 = -1;
         let mut has_reference = false;
@@ -597,17 +551,8 @@ impl MatroskaDemuxer {
             return;
         }
         let state = self.block_state(reader, block_start);
-        let before = state
-            .as_ref()
-            .map(|s| s.borrow().track.samples.size())
-            .unwrap_or(0);
-        self.parse_block(
-            reader,
-            block_start,
-            block_end,
-            cluster_tc,
-            Some(!has_reference),
-        );
+        let before = state.as_ref().map(|s| s.borrow().track.samples.size()).unwrap_or(0);
+        self.parse_block(reader, block_start, block_end, cluster_tc, Some(!has_reference));
         // Audio to drop from the end of this block's last frame (Opus end trimming): kept for the
         // Ogg writer's final granule position. Only the stream's last such block matters.
         if let Some(state) = state {
@@ -621,11 +566,7 @@ impl MatroskaDemuxer {
     }
 
     /// The track a Block at `block_start` belongs to (its first vint).
-    fn block_state(
-        &self,
-        reader: &mut EbmlReader,
-        block_start: i64,
-    ) -> Option<Rc<RefCell<TrackState>>> {
+    fn block_state(&self, reader: &mut EbmlReader, block_start: i64) -> Option<Rc<RefCell<TrackState>>> {
         reader.seek(block_start);
         let number = reader.read_size();
         self.by_number
@@ -668,11 +609,7 @@ impl MatroskaDemuxer {
             Self::read_lace_sizes(reader, lacing, payload_start, end)
         };
 
-        let mut offset = if lacing == 0 {
-            payload_start
-        } else {
-            reader.position()
-        };
+        let mut offset = if lacing == 0 { payload_start } else { reader.position() };
         let encodings = state.borrow().frame_encodings.clone();
         let track = state.borrow().track.clone();
         let mut decoded_size = 0i32;
@@ -693,11 +630,7 @@ impl MatroskaDemuxer {
             let pts = base_pts_ms + i as i64 * frame_dur_ms;
             track.samples.add(
                 out_offset,
-                if encodings.is_empty() {
-                    sz
-                } else {
-                    decoded_size
-                },
+                if encodings.is_empty() { sz } else { decoded_size },
                 pts,
                 pts,
                 keyframe,
@@ -708,12 +641,7 @@ impl MatroskaDemuxer {
     }
 
     /// Reads lace sizes; leaves the reader positioned at the first frame's bytes.
-    fn read_lace_sizes(
-        reader: &mut EbmlReader,
-        lacing: i32,
-        payload_start: i64,
-        end: i64,
-    ) -> Vec<i64> {
+    fn read_lace_sizes(reader: &mut EbmlReader, lacing: i32, payload_start: i64, end: i64) -> Vec<i64> {
         reader.seek(payload_start);
         let frame_count = reader.read_uint(1) as i32 + 1;
         let mut sizes = vec![0i64; frame_count.max(0) as usize];
@@ -948,10 +876,7 @@ mod tests {
                     e.uint(Ebml::TRACK_NUMBER, 2);
                     e.uint(Ebml::TRACK_TYPE, 2);
                     e.str(Ebml::CODEC_ID, "A_OPUS");
-                    e.bin(
-                        Ebml::CODEC_PRIVATE,
-                        b"OpusHead\x01\x02\x00\x00\x00\x00\x00\x00",
-                    );
+                    e.bin(Ebml::CODEC_PRIVATE, b"OpusHead\x01\x02\x00\x00\x00\x00\x00\x00");
                     e.uint(Ebml::DEFAULT_DURATION, 20_000_000);
                     e.uint(Ebml::CODEC_DELAY, 6_500_000);
                     e.uint(Ebml::SEEK_PRE_ROLL, 80_000_000);
@@ -1159,10 +1084,7 @@ mod tests {
         let mut d = MatroskaDemuxer::new(Box::new(CaptureSink(sink.clone())));
         d.parse_segment(&path, 0);
         let ts = d.tracks();
-        assert_eq!(
-            ts[0].decoder_config_record.as_deref(),
-            Some(b"ABXYZ".as_slice())
-        );
+        assert_eq!(ts[0].decoder_config_record.as_deref(), Some(b"ABXYZ".as_slice()));
         assert_eq!(ts[0].samples.size(), 1);
         assert_eq!(ts[0].samples.sample_size(0), 5);
         assert_eq!(ts[1].samples.size(), 2);
@@ -1225,20 +1147,14 @@ mod tests {
             }));
             s.raw(&cluster(
                 0,
-                &[
-                    simple_block(1, 0, 0x80, b"skip"),
-                    simple_block(2, 0, 0x80, b"keep"),
-                ],
+                &[simple_block(1, 0, 0x80, b"skip"), simple_block(2, 0, 0x80, b"keep")],
             ));
         });
         let path = temp_file("dropped", &file);
         let sink = Rc::new(RefCell::new(Vec::new()));
         let mut d = MatroskaDemuxer::new(Box::new(CaptureSink(sink.clone())));
         d.parse_segment(&path, 0);
-        assert_eq!(
-            d.lost_streams,
-            vec!["Matroska track 1 (V_MPEG4/ISO/AVC)".to_string()]
-        );
+        assert_eq!(d.lost_streams, vec!["Matroska track 1 (V_MPEG4/ISO/AVC)".to_string()]);
         let ts = d.tracks();
         assert_eq!(ts.len(), 1);
         assert_eq!(ts[0].codec, Codec::Opus);

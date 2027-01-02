@@ -203,27 +203,19 @@ impl PluginProgressBase {
     }
 
     pub fn get_progress_source(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.progress_source
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.progress_source.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_progress_source(&self, source: Option<Arc<dyn Any + Send + Sync>>) {
-        *self
-            .progress_source
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = source;
+        *self.progress_source.lock().unwrap_or_else(|e| e.into_inner()) = source;
     }
 
     pub fn is_display_in_progress_column_enabled(&self) -> bool {
-        self.display_in_progress_column_enabled
-            .load(Ordering::SeqCst)
+        self.display_in_progress_column_enabled.load(Ordering::SeqCst)
     }
 
     pub fn set_display_in_progress_column_enabled(&self, enabled: bool) {
-        self.display_in_progress_column_enabled
-            .store(enabled, Ordering::SeqCst);
+        self.display_in_progress_column_enabled.store(enabled, Ordering::SeqCst);
     }
 }
 
@@ -245,8 +237,7 @@ pub trait PluginProgress: Send + Sync {
 
     /// 对应 `PluginProgress.getPercent()`：`Math.round(current*10000.0/total)/100.0`。
     fn get_percent(&self) -> f64 {
-        let rounded =
-            ((self.get_current() as f64 * 10000.0) / self.get_total() as f64).round() as i64;
+        let rounded = ((self.get_current() as f64 * 10000.0) / self.get_total() as f64).round() as i64;
         rounded as f64 / 100.0
     }
 
@@ -279,8 +270,7 @@ pub trait PluginProgress: Send + Sync {
         if runtime > 0 {
             let speed = current as f64 / runtime as f64;
             if speed > 0.0 {
-                self.base()
-                    .set_eta(((total - current) as f64 / speed) as i64);
+                self.base().set_eta(((total - current) as f64 / speed) as i64);
             } else {
                 self.base().set_eta(-1);
             }
@@ -509,13 +499,11 @@ impl PluginProgress for HashCheckPluginProgress {
         let last_current = self.last_current.load(Ordering::SeqCst);
         if last_current == -1 || last_current > current {
             self.last_current.store(current, Ordering::SeqCst);
-            self.start_time_stamp
-                .store(now_millis_for_progress(), Ordering::SeqCst);
+            self.start_time_stamp.store(now_millis_for_progress(), Ordering::SeqCst);
             self.set_eta(-1);
             return;
         }
-        let current_time_difference =
-            now_millis_for_progress() - self.start_time_stamp.load(Ordering::SeqCst);
+        let current_time_difference = now_millis_for_progress() - self.start_time_stamp.load(Ordering::SeqCst);
         if current_time_difference <= 0 {
             return;
         }
@@ -562,17 +550,11 @@ impl PluginProgress for SleepPluginProgress {
         if let Some(message) = &self.message {
             return Some(message.clone());
         }
-        self.plugin_message
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.plugin_message.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn set_current(&self, current: i64) {
-        let mut plugin_message = self
-            .plugin_message
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut plugin_message = self.plugin_message.lock().unwrap_or_else(|e| e.into_inner());
         if current > 0 {
             *plugin_message = Some(format!("Wait {}", format_seconds(current / 1000)));
         } else {
@@ -724,15 +706,11 @@ mod tests {
         assert_eq!(progress.get_speed(), 100);
         assert!(progress.get_duration() >= 50);
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::TaskColumn)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::TaskColumn).as_deref(),
             Some("Download")
         );
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::Other)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::Other).as_deref(),
             Some("6s")
         );
         assert_eq!(progress.get_icon(PluginProgressRequestor::EtaColumn), None);
@@ -743,9 +721,7 @@ mod tests {
 
         status.total.store(-1, Ordering::SeqCst);
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::Other)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::Other).as_deref(),
             Some("Unknown file size \u{221E}")
         );
         status.total.store(5000, Ordering::SeqCst);
@@ -762,29 +738,21 @@ mod tests {
         assert_eq!(progress.get_total(), 1);
         assert_eq!(progress.get_eta(), -1);
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::Other)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::Other).as_deref(),
             Some("[MD5] CRC running")
         );
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::EtaColumn)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::EtaColumn).as_deref(),
             Some("")
         );
         // eta 单位为毫秒；ETA 列使用 TimeFormatter.formatMilliSeconds(eta, 0)。
         progress.set_eta(65_000);
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::EtaColumn)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::EtaColumn).as_deref(),
             Some("01m:05s")
         );
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::TaskColumn)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::TaskColumn).as_deref(),
             Some("[MD5] CRC running")
         );
         // 首次 setCurrent 初始化起点并清 ETA；进度回退（小于首个 lastCurrent）也重置起点。
@@ -799,16 +767,12 @@ mod tests {
 
         let waiting = HashCheckPluginProgress::new(None, None, None);
         assert_eq!(
-            waiting
-                .get_message(PluginProgressRequestor::Other)
-                .as_deref(),
+            waiting.get_message(PluginProgressRequestor::Other).as_deref(),
             Some("Waiting for Hashcheck")
         );
         waiting.set_eta(5_000);
         assert_eq!(
-            waiting
-                .get_message(PluginProgressRequestor::EtaColumn)
-                .as_deref(),
+            waiting.get_message(PluginProgressRequestor::EtaColumn).as_deref(),
             Some("")
         );
         assert_eq!(waiting.hash_type(), None);
@@ -837,9 +801,7 @@ mod tests {
         let explicit = SleepPluginProgress::new(1000, Some("Captcha wait"));
         explicit.set_current(5000);
         assert_eq!(
-            explicit
-                .get_message(PluginProgressRequestor::Other)
-                .as_deref(),
+            explicit.get_message(PluginProgressRequestor::Other).as_deref(),
             Some("Captcha wait")
         );
     }
@@ -853,27 +815,17 @@ mod tests {
         assert_eq!(progress.get_eta(), -1);
         assert_eq!(progress.get_icon(PluginProgressRequestor::EtaColumn), None);
         assert_eq!(
-            progress
-                .get_icon(PluginProgressRequestor::ProgressColumn)
-                .as_deref(),
+            progress.get_icon(PluginProgressRequestor::ProgressColumn).as_deref(),
             Some("logo/ffmpeg")
         );
         assert_eq!(
             progress.get_icon(PluginProgressRequestor::Other).as_deref(),
             Some("logo/ffmpeg")
         );
+        assert_eq!(progress.get_message(PluginProgressRequestor::EtaColumn), None);
+        assert_eq!(progress.get_message(PluginProgressRequestor::ProgressColumn), None);
         assert_eq!(
-            progress.get_message(PluginProgressRequestor::EtaColumn),
-            None
-        );
-        assert_eq!(
-            progress.get_message(PluginProgressRequestor::ProgressColumn),
-            None
-        );
-        assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::TaskColumn)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::TaskColumn).as_deref(),
             Some("Merging...")
         );
     }

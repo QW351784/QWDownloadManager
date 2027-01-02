@@ -66,9 +66,7 @@ pub struct FilenameSourceContext<'a> {
 
 impl FilenameSourceContext<'_> {
     fn connection_extension(&self) -> Option<String> {
-        self.connection
-            .as_ref()
-            .and_then(ConnectionInfo::connection_extension)
+        self.connection.as_ref().and_then(ConnectionInfo::connection_extension)
     }
 
     fn correct_if_plugin(&self, filename: Option<String>) -> Option<String> {
@@ -91,9 +89,7 @@ pub fn filename_from_source(
     context: &FilenameSourceContext<'_>,
 ) -> Option<String> {
     match source {
-        FilenameSource::Custom => {
-            context.correct_if_plugin(context.custom_name.map(str::to_string))
-        }
+        FilenameSource::Custom => context.correct_if_plugin(context.custom_name.map(str::to_string)),
         FilenameSource::Connection => {
             let header = filename_from_source(FilenameSource::Header, link, context);
             if header.is_some() {
@@ -101,12 +97,10 @@ pub fn filename_from_source(
             }
             filename_from_source(FilenameSource::Url, link, context)
         }
-        FilenameSource::Final => {
-            context.correct_if_plugin(link.get_final_file_name().map(str::to_string))
-        }
-        FilenameSource::Header => context.connection.and_then(|connection| {
-            get_file_name_from_disposition_header(connection.disposition_header)
-        }),
+        FilenameSource::Final => context.correct_if_plugin(link.get_final_file_name().map(str::to_string)),
+        FilenameSource::Header => context
+            .connection
+            .and_then(|connection| get_file_name_from_disposition_header(connection.disposition_header)),
         FilenameSource::Url => {
             let url_filename = context
                 .connection
@@ -151,11 +145,7 @@ pub fn apply_filename_sources(
 
 /// 对应 `basicLinkCheck` 的响应长度写入：`completeContentLength > 0` 时，解码内容清
 /// verifiedFileSize(-1) 并写 downloadSize，未解码内容写 verifiedFileSize。
-pub fn apply_basic_link_check_size(
-    link: &mut DownloadLink,
-    complete_content_length: i64,
-    is_content_decoded: bool,
-) {
+pub fn apply_basic_link_check_size(link: &mut DownloadLink, complete_content_length: i64, is_content_decoded: bool) {
     if complete_content_length > 0 {
         if is_content_decoded {
             link.set_verified_file_size(-1);
@@ -234,10 +224,7 @@ pub fn throw_final_connection_exception() -> Result<(), PluginException> {
 
 /// 对应 `handleConnectionErrors`：内容看起来可下载时通过；否则先按 403/404/429/503 抛异常，
 /// 未命中时抛终态 `Content broken?`。
-pub fn handle_connection_errors(
-    looks_like_downloadable: bool,
-    response_code: u16,
-) -> Result<(), PluginException> {
+pub fn handle_connection_errors(looks_like_downloadable: bool, response_code: u16) -> Result<(), PluginException> {
     if looks_like_downloadable {
         return Ok(());
     }
@@ -250,11 +237,7 @@ mod tests {
     use super::*;
 
     fn link() -> DownloadLink {
-        DownloadLink::new(
-            "clip.bin",
-            "https://example.test/path/clip.bin",
-            "example.test",
-        )
+        DownloadLink::new("clip.bin", "https://example.test/path/clip.bin", "example.test")
     }
 
     #[test]
@@ -306,10 +289,7 @@ mod tests {
             filename_from_source(FilenameSource::Plugin, &link, &context).as_deref(),
             Some("plugin.mp4")
         );
-        assert_eq!(
-            filename_from_source(FilenameSource::Header, &link, &context),
-            None
-        );
+        assert_eq!(filename_from_source(FilenameSource::Header, &link, &context), None);
         assert_eq!(
             filename_from_source(FilenameSource::Url, &link, &context).as_deref(),
             Some("file.unknown.mp4")
@@ -333,21 +313,13 @@ mod tests {
 
         // 按来源顺序写最终文件名：首个非 null 生效。
         context.plugin_present = true;
-        assert!(apply_filename_sources(
-            &mut link,
-            &context,
-            &FilenameSource::ALL
-        ));
+        assert!(apply_filename_sources(&mut link, &context, &FilenameSource::ALL));
         assert_eq!(link.get_final_file_name(), Some("custom.mp4"));
         assert!(!apply_filename_sources(&mut link, &context, &[]));
         // 空来源/全 null 不写。
         let mut empty = DownloadLink::new("", "", "example.test");
         let context = FilenameSourceContext::default();
-        assert!(!apply_filename_sources(
-            &mut empty,
-            &context,
-            &FilenameSource::ALL
-        ));
+        assert!(!apply_filename_sources(&mut empty, &context, &FilenameSource::ALL));
         assert_eq!(empty.get_final_file_name(), None);
     }
 
@@ -386,12 +358,7 @@ mod tests {
                 "Server error 404",
                 3_600_000,
             ),
-            (
-                429,
-                link_status::ERROR_IP_BLOCKED,
-                "429 Too Many Requests",
-                60_000,
-            ),
+            (429, link_status::ERROR_IP_BLOCKED, "429 Too Many Requests", 60_000),
             (
                 503,
                 link_status::ERROR_HOSTER_TEMPORARILY_UNAVAILABLE,
@@ -401,10 +368,7 @@ mod tests {
         ] {
             let exception = throw_connection_exceptions(code).unwrap_err();
             assert_eq!(exception.link_status.status, status);
-            assert_eq!(
-                exception.link_status.error_message.as_deref(),
-                Some(message)
-            );
+            assert_eq!(exception.link_status.error_message.as_deref(), Some(message));
             assert_eq!(exception.value, value);
         }
         assert!(throw_connection_exceptions(200).is_ok());
@@ -425,10 +389,7 @@ mod tests {
         let exception = handle_connection_errors(false, 429).unwrap_err();
         assert_eq!(exception.link_status.status, link_status::ERROR_IP_BLOCKED);
         let exception = handle_connection_errors(false, 500).unwrap_err();
-        assert_eq!(
-            exception.link_status.error_message.as_deref(),
-            Some("Content broken?")
-        );
+        assert_eq!(exception.link_status.error_message.as_deref(), Some("Content broken?"));
 
         // basicLinkCheck 顺序：先写大小，再按来源写文件名。
         let mut combined = self::link();

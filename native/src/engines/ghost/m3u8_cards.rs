@@ -23,16 +23,10 @@ pub fn to_trim_time_text(seconds: i64) -> String {
 
 /// 对应 `SubtitleCard._refreshSummary`：已选语言有标签就显示标签，否则显示语言码；空选显示“不下载”。
 pub fn subtitle_summary(task: &M3U8Task, selected: &[String]) -> String {
-    let labels: std::collections::HashMap<String, String> =
-        task.subtitle_choices().into_iter().collect();
+    let labels: std::collections::HashMap<String, String> = task.subtitle_choices().into_iter().collect();
     let names: Vec<String> = selected
         .iter()
-        .map(|language| {
-            labels
-                .get(language)
-                .cloned()
-                .unwrap_or_else(|| language.clone())
-        })
+        .map(|language| labels.get(language).cloned().unwrap_or_else(|| language.clone()))
         .collect();
     if names.is_empty() {
         "不下载".to_string()
@@ -111,9 +105,7 @@ pub fn track_select_choices(choices: &[TrackChoice], initial: &str) -> (Vec<Trac
     let selected = if initial.is_empty() {
         0
     } else {
-        list.iter()
-            .position(|choice| choice.value == initial)
-            .unwrap_or(0)
+        list.iter().position(|choice| choice.value == initial).unwrap_or(0)
     };
     (list, selected)
 }
@@ -390,10 +382,7 @@ impl DecryptionKeyState {
         if self.drm.systems.is_empty() {
             None
         } else {
-            Some(format!(
-                "检测到 {} 加密，请填写 KID:KEY",
-                self.drm.systems.join(" / ")
-            ))
+            Some(format!("检测到 {} 加密，请填写 KID:KEY", self.drm.systems.join(" / ")))
         }
     }
 
@@ -532,10 +521,7 @@ mod tests {
         task.status = TaskStatus::Waiting;
         assert_eq!(to_m3u8_size_text(&task, 0, 2048).unwrap(), "2.00 KB/--");
         task.file_size = 4096;
-        assert_eq!(
-            to_m3u8_size_text(&task, 0, 1024).unwrap(),
-            "1.00 KB/4.00 KB"
-        );
+        assert_eq!(to_m3u8_size_text(&task, 0, 1024).unwrap(), "1.00 KB/4.00 KB");
         task.status = TaskStatus::Running;
         task.file_size = 0;
         task.main_step.received_bytes = 2048;
@@ -615,9 +601,7 @@ mod tests {
             bandwidth: 500,
         });
         task.main_step.select_video = "none".into();
-        assert!(apply_draft_track_controls(
-            &mut task, false, "video=1", true, "all"
-        ));
+        assert!(apply_draft_track_controls(&mut task, false, "video=1", true, "all"));
         assert_eq!(task.main_step.select_video, "video=1");
         assert!(!draft_card_state(&task).audio_enabled);
 
@@ -657,10 +641,7 @@ mod tests {
         task.subtitle_languages = vec!["zh".into()];
         let mut subtitle = SubtitleCardState::new(&task);
         assert_eq!(subtitle.summary, "zh");
-        assert_eq!(
-            subtitle.options(),
-            serde_json::json!({"subtitleLanguages": ["zh"]})
-        );
+        assert_eq!(subtitle.options(), serde_json::json!({"subtitleLanguages": ["zh"]}));
         subtitle.select(&task, vec!["en".into()]);
         assert_eq!(subtitle.summary, "en");
         subtitle.reset();
@@ -689,10 +670,7 @@ mod tests {
             "检测到 Widevine / FairPlay 加密，请填写 KID:KEY"
         );
         assert_eq!(keys.placeholder(), "KID1:<KEY>\nkid2:<KEY>");
-        assert_eq!(
-            keys.options().0,
-            vec!["kid1:KEY1".to_string(), "plain".to_string()]
-        );
+        assert_eq!(keys.options().0, vec!["kid1:KEY1".to_string(), "plain".to_string()]);
         assert_eq!(keys.options().1, "/tmp/secret/keys.txt");
         assert!(keys.fill_kids());
         assert_eq!(keys.text, "kid1:KEY1\nbad:\nplain\nkid2:");

@@ -116,10 +116,7 @@ impl LinkCrawlerRule {
     /// 对应 `setCookies(Object)`：只接受 `[key]` / `[key, value]` / `[key, value, hostPattern]`。
     pub fn set_cookies(&mut self, cookies: Option<Vec<Vec<String>>>) {
         self.cookies = cookies.and_then(|items| {
-            let filtered: Vec<Vec<String>> = items
-                .into_iter()
-                .filter(|item| (1..=3).contains(&item.len()))
-                .collect();
+            let filtered: Vec<Vec<String>> = items.into_iter().filter(|item| (1..=3).contains(&item.len())).collect();
             if filtered.is_empty() {
                 None
             } else {
@@ -130,10 +127,7 @@ impl LinkCrawlerRule {
 
     pub fn set_headers(&mut self, headers: Option<Vec<(String, String)>>) {
         self.headers = headers.and_then(|items| {
-            let filtered: Vec<(String, String)> = items
-                .into_iter()
-                .filter(|(name, _)| !name.is_empty())
-                .collect();
+            let filtered: Vec<(String, String)> = items.into_iter().filter(|(name, _)| !name.is_empty()).collect();
             if filtered.is_empty() {
                 None
             } else {
@@ -195,11 +189,7 @@ impl LinkCrawlerRule {
         let Some(headers) = self.headers.as_ref() else {
             return Vec::new();
         };
-        headers
-            .iter()
-            .filter(|(name, _)| !name.is_empty())
-            .cloned()
-            .collect()
+        headers.iter().filter(|(name, _)| !name.is_empty()).cloned().collect()
     }
 
     /// 对应 `applyCookiesAndHeaders(Browser, String, boolean)`。
@@ -208,10 +198,7 @@ impl LinkCrawlerRule {
         url: &str,
         only_on_pattern_match: bool,
     ) -> (Vec<(String, String)>, Vec<(String, String)>) {
-        (
-            self.apply_cookies(url, only_on_pattern_match),
-            self.apply_headers(),
-        )
+        (self.apply_cookies(url, only_on_pattern_match), self.apply_headers())
     }
 
     /// 对应 `updateCookies(Browser, String, boolean, boolean)`：把当前 cookie 列表替换为
@@ -266,12 +253,7 @@ impl LinkCrawlerRule {
                     cookies.push((update.name, update.value));
                 }
             }
-            self.set_cookies(Some(
-                cookies
-                    .into_iter()
-                    .map(|(key, value)| vec![key, value])
-                    .collect(),
-            ));
+            self.set_cookies(Some(cookies.into_iter().map(|(key, value)| vec![key, value]).collect()));
             return true;
         }
         false
@@ -291,14 +273,8 @@ impl LinkCrawlerRule {
         };
         let mut parsed = Self {
             id,
-            enabled: object
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            name: object
-                .get("name")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
+            enabled: object.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            name: object.get("name").and_then(Value::as_str).map(ToString::to_string),
             pattern: None,
             rule,
             cookies: None,
@@ -308,10 +284,7 @@ impl LinkCrawlerRule {
                 .or_else(|| object.get("update_cookies"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            logging: object
-                .get("logging")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            logging: object.get("logging").and_then(Value::as_bool).unwrap_or(false),
             max_decrypt_depth: 0,
         };
         if let Some(pattern) = object.get("pattern").and_then(Value::as_str) {
@@ -457,9 +430,7 @@ fn parse_headers_json(value: &Value) -> Option<Vec<(String, String)>> {
             for item in items {
                 if let Some(pair) = item.as_array() {
                     if pair.len() == 2 {
-                        if let (Some(name), Some(header_value)) =
-                            (pair[0].as_str(), pair[1].as_str())
-                        {
+                        if let (Some(name), Some(header_value)) = (pair[0].as_str(), pair[1].as_str()) {
                             if !name.is_empty() {
                                 headers.push((name.to_string(), header_value.to_string()));
                             }
@@ -514,14 +485,11 @@ pub fn remove_link_crawler_rule(id: i64) -> Option<LinkCrawlerRule> {
 
 /// 把 HTTP 响应头中的 `Set-Cookie` 回写到注册表中的规则（仅 `updateCookies` 规则且 URL
 /// 匹配 pattern 时生效，对应上游 `rule.updateCookies(br, url, false, true)`）。
-pub fn update_registered_rule_cookies_from_headers(
-    id: i64,
-    url: &str,
-    headers: &[(String, String)],
-) -> bool {
-    if !headers.iter().any(|(key, value)| {
-        key.eq_ignore_ascii_case("set-cookie") && parse_set_cookie_header(value).is_some()
-    }) {
+pub fn update_registered_rule_cookies_from_headers(id: i64, url: &str, headers: &[(String, String)]) -> bool {
+    if !headers
+        .iter()
+        .any(|(key, value)| key.eq_ignore_ascii_case("set-cookie") && parse_set_cookie_header(value).is_some())
+    {
         return false;
     }
     let Ok(mut registry) = rule_registry().lock() else {
@@ -564,10 +532,7 @@ mod tests {
     #[test]
     fn rule_kind_parse_and_roundtrip() {
         assert_eq!(RuleKind::parse("directhttp"), Some(RuleKind::DirectHttp));
-        assert_eq!(
-            RuleKind::parse(" FOLLOWREDIRECT "),
-            Some(RuleKind::FollowRedirect)
-        );
+        assert_eq!(RuleKind::parse(" FOLLOWREDIRECT "), Some(RuleKind::FollowRedirect));
         assert_eq!(RuleKind::parse("unknown"), None);
         assert_eq!(RuleKind::DirectHttp.as_str(), "DIRECTHTTP");
     }
@@ -608,9 +573,7 @@ mod tests {
         assert!(rule.matches("https://example.com/secret/file"));
         assert!(rule.matches("https://user:pass@example.com/secret/file"));
         assert!(!rule.matches("https://example.com/public/file"));
-        assert!(rule
-            .apply_cookies("https://example.com/public/file", true)
-            .is_empty());
+        assert!(rule.apply_cookies("https://example.com/public/file", true).is_empty());
         assert_eq!(
             rule.apply_cookies("https://example.com/secret/file", true),
             vec![("a".to_string(), "b".to_string())]
@@ -624,10 +587,7 @@ mod tests {
             ("X-Test".to_string(), "1".to_string()),
             (String::new(), "skip".to_string()),
         ]));
-        assert_eq!(
-            rule.apply_headers(),
-            vec![("X-Test".to_string(), "1".to_string())]
-        );
+        assert_eq!(rule.apply_headers(), vec![("X-Test".to_string(), "1".to_string())]);
         rule.set_cookies(Some(vec![vec!["old".to_string(), "1".to_string()]]));
         assert!(!rule.update_cookies(
             "https://example.com/",
@@ -693,13 +653,11 @@ mod tests {
         assert!(!live.expired);
         let deleted = parse_set_cookie_header("sid=gone; Path=/; Max-Age=0").unwrap();
         assert!(deleted.expired);
-        let epoch = parse_set_cookie_header("old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
-            .unwrap();
+        let epoch = parse_set_cookie_header("old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/").unwrap();
         assert!(epoch.expired);
         // Max-Age 优先于 Expires。
         let overridden =
-            parse_set_cookie_header("sid=keep; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60")
-                .unwrap();
+            parse_set_cookie_header("sid=keep; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60").unwrap();
         assert!(!overridden.expired);
         assert!(parse_set_cookie_header("novalue; Path=/").is_none());
         assert!(parse_set_cookie_header("=value; Path=/").is_none());
@@ -717,19 +675,11 @@ mod tests {
         rule.set_update_cookies(true);
         register_link_crawler_rule(rule);
         let headers = vec![
-            (
-                "Set-Cookie".to_string(),
-                "sid=new; Path=/; HttpOnly".to_string(),
-            ),
-            (
-                "set-cookie".to_string(),
-                "added=2; Max-Age=3600".to_string(),
-            ),
+            ("Set-Cookie".to_string(), "sid=new; Path=/; HttpOnly".to_string()),
+            ("set-cookie".to_string(), "added=2; Max-Age=3600".to_string()),
             ("Set-Cookie".to_string(), "stale=; Max-Age=0".to_string()),
         ];
-        assert!(update_registered_rule_cookies_from_headers(
-            700_010, url, &headers
-        ));
+        assert!(update_registered_rule_cookies_from_headers(700_010, url, &headers));
         let updated = get_link_crawler_rule(700_010).unwrap();
         assert_eq!(
             updated.apply_cookies(url, false),
@@ -749,13 +699,9 @@ mod tests {
             rule.set_update_cookies(false);
             register_link_crawler_rule(rule);
         }
-        assert!(!update_registered_rule_cookies_from_headers(
-            700_010, url, &headers
-        ));
+        assert!(!update_registered_rule_cookies_from_headers(700_010, url, &headers));
         assert_eq!(
-            get_link_crawler_rule(700_010)
-                .unwrap()
-                .apply_cookies(url, false),
+            get_link_crawler_rule(700_010).unwrap().apply_cookies(url, false),
             vec![
                 ("sid".to_string(), "new".to_string()),
                 ("added".to_string(), "2".to_string()),

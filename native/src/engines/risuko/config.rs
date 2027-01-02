@@ -17,11 +17,7 @@ pub fn normalize_proxy_config(value: &Value) -> Value {
     let root = value.as_object().cloned().unwrap_or_default();
     let empty_http = Map::new();
     let has_legacy_fields = proxy_has_legacy_fields(value);
-    let mut merged_http = if has_legacy_fields {
-        root.clone()
-    } else {
-        Map::new()
-    };
+    let mut merged_http = if has_legacy_fields { root.clone() } else { Map::new() };
     if let Some(nested) = root.get("http").and_then(Value::as_object) {
         merged_http.extend(nested.clone());
     }
@@ -30,26 +26,15 @@ pub fn normalize_proxy_config(value: &Value) -> Value {
     } else {
         &merged_http
     };
-    let p2p_source = root
-        .get("p2p")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let p2p_source = root.get("p2p").and_then(Value::as_object).cloned().unwrap_or_default();
 
     let scopes = normalize_proxy_scopes(http_source.get("scope"));
 
     let mut http = Map::new();
-    http.insert(
-        "enable".into(),
-        json!(value_as_bool(http_source.get("enable"))),
-    );
+    http.insert("enable".into(), json!(value_as_bool(http_source.get("enable"))));
     http.insert(
         "server".into(),
-        json!(http_source
-            .get("server")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()),
+        json!(http_source.get("server").and_then(Value::as_str).unwrap_or("").trim()),
     );
     http.insert(
         "bypass".into(),
@@ -61,17 +46,10 @@ pub fn normalize_proxy_config(value: &Value) -> Value {
     );
 
     let mut p2p = Map::new();
-    p2p.insert(
-        "enable".into(),
-        json!(value_as_bool(p2p_source.get("enable"))),
-    );
+    p2p.insert("enable".into(), json!(value_as_bool(p2p_source.get("enable"))));
     p2p.insert(
         "server".into(),
-        json!(p2p_source
-            .get("server")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()),
+        json!(p2p_source.get("server").and_then(Value::as_str).unwrap_or("").trim()),
     );
     p2p.insert(
         "bypass".into(),
@@ -86,11 +64,7 @@ pub fn normalize_proxy_config(value: &Value) -> Value {
     let mut udp = Map::new();
     udp.insert(
         "server".into(),
-        json!(udp_source
-            .get("server")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()),
+        json!(udp_source.get("server").and_then(Value::as_str).unwrap_or("").trim()),
     );
     udp.insert(
         "bypass".into(),
@@ -195,13 +169,7 @@ pub fn proxy_profiles(normalized: &Value) -> ProxyProfiles {
             scope: http
                 .get("scope")
                 .and_then(Value::as_array)
-                .map(|scope| {
-                    scope
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
+                .map(|scope| scope.iter().filter_map(Value::as_str).map(str::to_string).collect())
                 .unwrap_or_default(),
         });
     let p2p = normalized.get("p2p").and_then(Value::as_object).map(|p2p| {
@@ -231,11 +199,7 @@ fn value_as_bool(value: Option<&Value>) -> bool {
 fn normalize_proxy_bypass_value(value: Option<&Value>) -> String {
     let raw = match value {
         Some(Value::String(value)) => value.clone(),
-        Some(Value::Array(values)) => values
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(","),
+        Some(Value::Array(values)) => values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
         _ => String::new(),
     };
     NoProxy::normalize(raw)
@@ -258,18 +222,14 @@ fn normalize_user_map(map: &Map<String, Value>) -> Map<String, Value> {
 
 fn normalize_proxy_scopes(value: Option<&Value>) -> Vec<String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
-        return PROXY_SCOPES
-            .iter()
-            .map(|scope| (*scope).to_string())
-            .collect();
+        return PROXY_SCOPES.iter().map(|scope| (*scope).to_string()).collect();
     };
 
     let mut result = Vec::new();
     let mut add = |raw: &str| {
         for scope in raw.split([',', '\r', '\n']) {
             let scope = scope.trim().to_ascii_lowercase();
-            if PROXY_SCOPES.contains(&scope.as_str()) && !result.iter().any(|known| known == &scope)
-            {
+            if PROXY_SCOPES.contains(&scope.as_str()) && !result.iter().any(|known| known == &scope) {
                 result.push(scope);
             }
         }

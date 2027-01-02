@@ -13,10 +13,7 @@ pub fn avc(format: &str, avc_c: &[u8]) -> Option<String> {
     if avc_c.len() < 4 {
         return None;
     }
-    Some(format!(
-        "{}.{:02x}{:02x}{:02x}",
-        format, avc_c[1], avc_c[2], avc_c[3]
-    ))
+    Some(format!("{}.{:02x}{:02x}{:02x}", format, avc_c[1], avc_c[2], avc_c[3]))
 }
 
 /// 上游 `CodecStrings.hevc`：
@@ -85,13 +82,7 @@ pub fn av1(av1_c: &[u8]) -> Option<String> {
     } else {
         10
     };
-    Some(format!(
-        "av01.{}.{}{}.{}",
-        profile,
-        pad2(level),
-        tier,
-        pad2(depth)
-    ))
+    Some(format!("av01.{}.{}{}.{}", profile, pad2(level), tier, pad2(depth)))
 }
 
 /// 上游 `CodecStrings.vp9`：`vp09.PP.LL.DD`，profile、level、bit depth 取 `vpcC`（完整盒：先 version/flags）。
@@ -102,12 +93,7 @@ pub fn vp9(vpc_c: &[u8]) -> Option<String> {
     let profile = vpc_c[4] as u32;
     let level = vpc_c[5] as u32;
     let depth = (vpc_c[6] as u32) >> 4;
-    Some(format!(
-        "vp09.{}.{}.{}",
-        pad2(profile),
-        pad2(level),
-        pad2(depth)
-    ))
+    Some(format!("vp09.{}.{}.{}", pad2(profile), pad2(level), pad2(depth)))
 }
 
 fn pad2(v: u32) -> String {
@@ -124,14 +110,8 @@ mod tests {
 
     #[test]
     fn avc_codec_string_reads_profile_constraints_and_level() {
-        assert_eq!(
-            avc("avc1", &[1, 0x64, 0x00, 0x1f]).as_deref(),
-            Some("avc1.64001f")
-        );
-        assert_eq!(
-            avc("avc3", &[1, 0x42, 0xe0, 0x1e]).as_deref(),
-            Some("avc3.42e01e")
-        );
+        assert_eq!(avc("avc1", &[1, 0x64, 0x00, 0x1f]).as_deref(), Some("avc1.64001f"));
+        assert_eq!(avc("avc3", &[1, 0x42, 0xe0, 0x1e]).as_deref(), Some("avc3.42e01e"));
         assert_eq!(avc("avc1", &[1, 0x64, 0x00]), None);
     }
 
@@ -151,10 +131,7 @@ mod tests {
     fn av1_and_vp9_match_upstream_shapes() {
         assert_eq!(av1(&[0x81, 0x04, 0x0c]).as_deref(), Some("av01.0.04M.08"));
         assert_eq!(av1(&[0x81, 0x45, 0x60]).as_deref(), Some("av01.2.05M.12"));
-        assert_eq!(
-            vp9(&[0, 0, 0, 0, 0, 31, 0x80]).as_deref(),
-            Some("vp09.00.31.08")
-        );
+        assert_eq!(vp9(&[0, 0, 0, 0, 0, 31, 0x80]).as_deref(), Some("vp09.00.31.08"));
         assert_eq!(vp9(&[0, 0, 0, 0, 0, 10]), None);
     }
 }

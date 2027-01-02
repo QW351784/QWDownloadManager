@@ -16,9 +16,7 @@ use super::account_data::{json_to_property_value, property_value_to_json};
 use super::clean_url::clean_url;
 use super::contract::{link_status, AvailableStatus, DownloadLink, PropertyValue};
 use super::final_link_state::FinalLinkState;
-use super::jd_crypt::{
-    base64_decode_fast, base64_encode, decrypt_string, encrypt, CRYPTED_PREFIX, JD_CRYPT_KEY,
-};
+use super::jd_crypt::{base64_decode_fast, base64_encode, decrypt_string, encrypt, CRYPTED_PREFIX, JD_CRYPT_KEY};
 use super::url_protection::UrlProtection;
 
 /// 对应 `DownloadLinkStorable`：持有待序列化/反序列化的 DownloadLink。
@@ -109,9 +107,7 @@ impl DownloadLinkStorable {
     }
 
     pub fn get_final_link_state(&self) -> Option<String> {
-        self.link
-            .get_final_link_state()
-            .map(|state| state.as_str().to_string())
+        self.link.get_final_link_state().map(|state| state.as_str().to_string())
     }
 
     /// 对应 `setLinkStatus(Map<String,String>)`：只识别 `status` 键中的
@@ -126,21 +122,16 @@ impl DownloadLinkStorable {
         let Ok(link_status_value) = raw.parse::<i32>() else {
             return;
         };
-        if link_status_value == link_status::FINISHED
-            || has_status(link_status_value, link_status::FINISHED)
-        {
-            self.link
-                .set_final_link_state(Some(FinalLinkState::Finished));
+        if link_status_value == link_status::FINISHED || has_status(link_status_value, link_status::FINISHED) {
+            self.link.set_final_link_state(Some(FinalLinkState::Finished));
         } else if link_status_value == link_status::ERROR_FILE_NOT_FOUND
             || has_status(link_status_value, link_status::ERROR_FILE_NOT_FOUND)
         {
-            self.link
-                .set_final_link_state(Some(FinalLinkState::Offline));
+            self.link.set_final_link_state(Some(FinalLinkState::Offline));
         } else if link_status_value == link_status::ERROR_FATAL
             || has_status(link_status_value, link_status::ERROR_FATAL)
         {
-            self.link
-                .set_final_link_state(Some(FinalLinkState::FailedFatal));
+            self.link.set_final_link_state(Some(FinalLinkState::FailedFatal));
         }
     }
 
@@ -182,8 +173,7 @@ impl DownloadLinkStorable {
             Some(value) if value.starts_with(CRYPTED_PREFIX) => {
                 let decoded = base64_decode_fast(&value[CRYPTED_PREFIX.len()..])
                     .and_then(|bytes| decrypt_string(&bytes, &JD_CRYPT_KEY));
-                self.link
-                    .set_plugin_pattern_matcher_unsafe(decoded.as_deref());
+                self.link.set_plugin_pattern_matcher_unsafe(decoded.as_deref());
             }
             Some(value) => self.link.set_plugin_pattern_matcher_unsafe(Some(value)),
         }
@@ -309,16 +299,10 @@ fn has_status(is: i32, expected: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::jdownloader::contract::{
-        URL_CONTENT, URL_CUSTOM, URL_ORIGIN, URL_REFERRER,
-    };
+    use crate::engines::jdownloader::contract::{URL_CONTENT, URL_CUSTOM, URL_ORIGIN, URL_REFERRER};
 
     fn link() -> DownloadLink {
-        DownloadLink::new(
-            "movie.mp4",
-            "https://example.test/movie.mp4",
-            "example.test",
-        )
+        DownloadLink::new("movie.mp4", "https://example.test/movie.mp4", "example.test")
     }
 
     #[test]
@@ -336,20 +320,11 @@ mod tests {
         assert_eq!(storable.get_availablestatus(), AvailableStatus::True);
 
         storable.set_final_link_state(Some("FAILED_FATAL"));
-        assert_eq!(
-            storable.get_final_link_state().as_deref(),
-            Some("FAILED_FATAL")
-        );
+        assert_eq!(storable.get_final_link_state().as_deref(), Some("FAILED_FATAL"));
         storable.set_final_link_state(Some("NOT_A_STATE"));
-        assert_eq!(
-            storable.get_final_link_state().as_deref(),
-            Some("FAILED_FATAL")
-        );
+        assert_eq!(storable.get_final_link_state().as_deref(), Some("FAILED_FATAL"));
         storable.set_final_link_state(None);
-        assert_eq!(
-            storable.get_final_link_state().as_deref(),
-            Some("FAILED_FATAL")
-        );
+        assert_eq!(storable.get_final_link_state().as_deref(), Some("FAILED_FATAL"));
 
         let mut status = HashMap::new();
         status.insert("status".to_string(), "6".to_string()); // FINISHED | ERROR_RETRY
@@ -360,16 +335,10 @@ mod tests {
         assert_eq!(storable.get_final_link_state().as_deref(), Some("OFFLINE"));
         status.insert("status".to_string(), "131072".to_string()); // ERROR_FATAL
         storable.set_link_status(Some(&status));
-        assert_eq!(
-            storable.get_final_link_state().as_deref(),
-            Some("FAILED_FATAL")
-        );
+        assert_eq!(storable.get_final_link_state().as_deref(), Some("FAILED_FATAL"));
         status.insert("status".to_string(), "not-a-number".to_string());
         storable.set_link_status(Some(&status));
-        assert_eq!(
-            storable.get_final_link_state().as_deref(),
-            Some("FAILED_FATAL")
-        );
+        assert_eq!(storable.get_final_link_state().as_deref(), Some("FAILED_FATAL"));
         storable.set_link_status(None);
 
         storable.set_size(1000);
@@ -403,14 +372,8 @@ mod tests {
         link.set_property("flag", PropertyValue::Bool(true));
         link.set_property("count", PropertyValue::Int(42));
         link.set_property("label", PropertyValue::Str("中文".to_string()));
-        link.set_property(
-            "list",
-            PropertyValue::StrList(vec!["a".to_string(), "b".to_string()]),
-        );
-        link.set_property(
-            "pairs",
-            PropertyValue::Pairs(vec![("k".to_string(), "v".to_string())]),
-        );
+        link.set_property("list", PropertyValue::StrList(vec!["a".to_string(), "b".to_string()]));
+        link.set_property("pairs", PropertyValue::Pairs(vec![("k".to_string(), "v".to_string())]));
         link.set_url_protection(Some(UrlProtection::ProtectedContainer));
         let mut storable = DownloadLinkStorable::new(link);
 
@@ -425,10 +388,7 @@ mod tests {
         // 新链接反序列化：密文 URL / 属性串恢复为原值。
         let mut restored = DownloadLinkStorable::new(DownloadLink::new("", "", "example.test"));
         restored.set_url(Some(&crypted_url));
-        assert_eq!(
-            restored.get_link().get_plugin_pattern_matcher(),
-            plain_url_before
-        );
+        assert_eq!(restored.get_link().get_plugin_pattern_matcher(), plain_url_before);
         assert!(restored.set_properties_string(Some(&properties_string)));
         assert_eq!(
             restored.get_link().properties.get("flag"),
@@ -444,17 +404,11 @@ mod tests {
         );
         assert_eq!(
             restored.get_link().properties.get("list"),
-            Some(&PropertyValue::StrList(vec![
-                "a".to_string(),
-                "b".to_string()
-            ]))
+            Some(&PropertyValue::StrList(vec!["a".to_string(), "b".to_string()]))
         );
         assert_eq!(
             restored.get_link().properties.get("pairs"),
-            Some(&PropertyValue::Pairs(vec![(
-                "k".to_string(),
-                "v".to_string()
-            )]))
+            Some(&PropertyValue::Pairs(vec![("k".to_string(), "v".to_string())]))
         );
 
         // 非受保护状态：属性表明文可见，getPropertiesString 返回 None，URL 原样。
@@ -480,26 +434,15 @@ mod tests {
         source.set_origin_url(Some("https://decrypted.example.com/ref"));
         source.set_content_url(Some("https://cdn.example.com/content.mp4"));
         let cleaned = DownloadLinkStorable::new(source).into_download_link();
-        assert_eq!(
-            cleaned.get_container_url(),
-            Some("http://cdn.example.com/box")
-        );
-        assert_eq!(
-            cleaned.get_referrer_url(),
-            Some("https://cdn.example.com/list.m3u8")
-        );
+        assert_eq!(cleaned.get_container_url(), Some("http://cdn.example.com/box"));
+        assert_eq!(cleaned.get_referrer_url(), Some("https://cdn.example.com/list.m3u8"));
         assert_eq!(cleaned.get_origin_url(), None);
-        assert_eq!(
-            cleaned.get_content_url(),
-            Some("https://cdn.example.com/content.mp4")
-        );
+        assert_eq!(cleaned.get_content_url(), Some("https://cdn.example.com/content.mp4"));
         // unsupported/uncleanable URL 同样清空属性。
         let mut link = link();
         link.set_origin_url(Some("www.example.com/not-a-url"));
         assert_eq!(
-            DownloadLinkStorable::new(link)
-                .into_download_link()
-                .get_origin_url(),
+            DownloadLinkStorable::new(link).into_download_link().get_origin_url(),
             None
         );
     }

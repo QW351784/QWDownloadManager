@@ -28,12 +28,11 @@ use super::ed2k::Ed2kParser;
 use super::ffmpeg::VideoParser;
 use super::ftp::FtpParser;
 use super::github::{
-    to_proxy_site, validate_proxy_site, GitHubParser, AUTO_SITE_KEY,
-    CUSTOM_SITE_KEY as GITHUB_CUSTOM_SITE_KEY, GITHUB_PROXY_SITES,
+    to_proxy_site, validate_proxy_site, GitHubParser, AUTO_SITE_KEY, CUSTOM_SITE_KEY as GITHUB_CUSTOM_SITE_KEY,
+    GITHUB_PROXY_SITES,
 };
 use super::huggingface::{
-    correct_mirror_site, HuggingFaceConfig, HuggingFaceParser,
-    CUSTOM_SITE_KEY as HF_CUSTOM_SITE_KEY, MIRROR_SITES,
+    correct_mirror_site, HuggingFaceConfig, HuggingFaceParser, CUSTOM_SITE_KEY as HF_CUSTOM_SITE_KEY, MIRROR_SITES,
 };
 use super::m3u8_pack::match_options as match_m3u8_options;
 use super::pack::HttpParser;
@@ -241,19 +240,14 @@ impl ParserChainConfig {
             GhostParserId::Bili => BilibiliParser::new().match_options(options),
             // 上游 `isinstance(options, MergeTaskOptions)`：普通 URL 任务不会命中。
             GhostParserId::Merge => false,
-            GhostParserId::YtDlp => YtDlpParser::new(super::yt_dlp_pack::default_yt_dlp_runtime())
-                .match_options(options),
+            GhostParserId::YtDlp => {
+                YtDlpParser::new(super::yt_dlp_pack::default_yt_dlp_runtime()).match_options(options)
+            }
             GhostParserId::GitHub => self.github_enabled && self.github.match_url(options),
-            GhostParserId::Arxiv => {
-                self.arxiv_enabled && ArxivParser::new().match_url(&options.url)
-            }
+            GhostParserId::Arxiv => self.arxiv_enabled && ArxivParser::new().match_url(&options.url),
             GhostParserId::M3U8 => match_m3u8_options(options, options.is_probed()),
-            GhostParserId::Bittorrent => {
-                TorrentParser::new(self.bittorrent.clone()).match_options(options)
-            }
-            GhostParserId::HuggingFace => {
-                HuggingFaceParser::new(self.huggingface.clone()).match_options(options)
-            }
+            GhostParserId::Bittorrent => TorrentParser::new(self.bittorrent.clone()).match_options(options),
+            GhostParserId::HuggingFace => HuggingFaceParser::new(self.huggingface.clone()).match_options(options),
             GhostParserId::Ftp => FtpParser::new().match_options(options),
             GhostParserId::Zip => ZipParser.match_options(options),
             GhostParserId::Video => VideoParser.match_options(options),
@@ -302,10 +296,7 @@ pub fn read_parser_chain_config_file(path: &Path) -> ParserChainConfig {
 }
 
 /// 原子写回配置；Windows 上 rename 不能覆盖已有文件，先删旧文件再换入。
-pub fn write_parser_chain_config_file(
-    path: &Path,
-    config: &ParserChainConfig,
-) -> std::io::Result<()> {
+pub fn write_parser_chain_config_file(path: &Path, config: &ParserChainConfig) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -350,10 +341,7 @@ pub fn current_parser_chain_config() -> ParserChainConfig {
 
 pub fn update_parser_chain_config(config: ParserChainConfig) -> Result<ParserChainConfig, String> {
     let normalized = config.normalized();
-    let path = chain_config_path_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+    let path = chain_config_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
         write_parser_chain_config_file(&path, &normalized).map_err(|error| error.to_string())?;
     }
@@ -392,10 +380,7 @@ mod tests {
 
     #[test]
     fn chain_order_is_sorted_and_matches_upstream_priorities() {
-        let priorities: Vec<i32> = PARSER_CHAIN_ORDER
-            .iter()
-            .map(|parser| parser.priority())
-            .collect();
+        let priorities: Vec<i32> = PARSER_CHAIN_ORDER.iter().map(|parser| parser.priority()).collect();
         assert!(priorities.windows(2).all(|pair| pair[0] <= pair[1]));
         // 与上游各 pack.py 的 priority 常量一致。
         assert_eq!(WrappedLinkParser::PRIORITY, 10);
@@ -417,12 +402,7 @@ mod tests {
     #[test]
     fn same_priority_keeps_upstream_registration_order() {
         // 80：arxiv 与 m3u8 并列，上游 arxiv 先注册；85：bittorrent 先于 huggingface。
-        let index = |id: GhostParserId| {
-            PARSER_CHAIN_ORDER
-                .iter()
-                .position(|value| *value == id)
-                .unwrap()
-        };
+        let index = |id: GhostParserId| PARSER_CHAIN_ORDER.iter().position(|value| *value == id).unwrap();
         assert!(index(GhostParserId::Arxiv) < index(GhostParserId::M3U8));
         assert!(index(GhostParserId::Bittorrent) < index(GhostParserId::HuggingFace));
     }
@@ -479,10 +459,7 @@ mod tests {
             true,
             "application/octet-stream",
         );
-        assert_eq!(
-            plan_parse(&zip, &config),
-            vec![GhostParserId::Zip, GhostParserId::Http]
-        );
+        assert_eq!(plan_parse(&zip, &config), vec![GhostParserId::Zip, GhostParserId::Http]);
         let video = probed(
             "https://example.com/download?id=3",
             "movie.mp4",
@@ -511,23 +488,15 @@ mod tests {
         let ftp = options("ftp://user@example.com/pub/file.bin");
         assert_eq!(matched_parsers(&ftp, &config), vec![GhostParserId::Ftp]);
         let wrapped = options("thunder://QUFodHRwOi8vZXhhbXBsZS5jb20vYS56aXBaWg==");
-        assert_eq!(
-            matched_parsers(&wrapped, &config),
-            vec![GhostParserId::WrappedLink]
-        );
+        assert_eq!(matched_parsers(&wrapped, &config), vec![GhostParserId::WrappedLink]);
     }
 
     #[test]
     fn github_parser_requires_enabled_flag_and_unprobed_options() {
-        let value = options(
-            "https://github.com/QW351784/QWDownloadManager/releases/download/v1.0.0/app.zip",
-        );
+        let value = options("https://github.com/QW351784/QWDownloadManager/releases/download/v1.0.0/app.zip");
         let disabled = ParserChainConfig::default();
         assert!(!disabled.github_enabled);
-        assert_eq!(
-            matched_parsers(&value, &disabled),
-            vec![GhostParserId::Http]
-        );
+        assert_eq!(matched_parsers(&value, &disabled), vec![GhostParserId::Http]);
         let enabled = ParserChainConfig {
             github_enabled: true,
             ..ParserChainConfig::default()
@@ -559,19 +528,12 @@ mod tests {
             arxiv_enabled: false,
             ..ParserChainConfig::default()
         };
-        assert_eq!(
-            matched_parsers(&arxiv, &disabled),
-            vec![GhostParserId::Http]
-        );
+        assert_eq!(matched_parsers(&arxiv, &disabled), vec![GhostParserId::Http]);
         // huggingface.co/papers 同时命中 arxiv 与 huggingface，arxiv 优先。
         let paper = options("https://huggingface.co/papers/2401.00001");
         assert_eq!(
             matched_parsers(&paper, &config),
-            vec![
-                GhostParserId::Arxiv,
-                GhostParserId::HuggingFace,
-                GhostParserId::Http
-            ]
+            vec![GhostParserId::Arxiv, GhostParserId::HuggingFace, GhostParserId::Http]
         );
         let model = options("https://huggingface.co/org/model/resolve/main/config.json");
         assert_eq!(
@@ -611,10 +573,7 @@ mod tests {
         );
         assert_eq!(plan_parse(&youtube, &config), vec![GhostParserId::YtDlp]);
         let magnet = options("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567");
-        assert_eq!(
-            matched_parsers(&magnet, &config),
-            vec![GhostParserId::Bittorrent]
-        );
+        assert_eq!(matched_parsers(&magnet, &config), vec![GhostParserId::Bittorrent]);
         let torrent = probed(
             "https://example.com/file",
             "a.torrent",
@@ -633,10 +592,7 @@ mod tests {
             },
             ..config
         };
-        assert_eq!(
-            matched_parsers(&torrent, &disabled),
-            vec![GhostParserId::Http]
-        );
+        assert_eq!(matched_parsers(&torrent, &disabled), vec![GhostParserId::Http]);
     }
 
     #[test]

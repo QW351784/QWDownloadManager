@@ -11,9 +11,7 @@ pub(crate) const TASK_P2P_PROXY_OVERRIDE_KEY: &str = "risuko-task-p2p-proxy-over
 
 fn is_reserved_engine_key(key: &str) -> bool {
     let normalized = key.to_ascii_lowercase();
-    normalized.starts_with("rpc-")
-        || normalized.ends_with("-port")
-        || normalized.ends_with("-secret")
+    normalized.starts_with("rpc-") || normalized.ends_with("-port") || normalized.ends_with("-secret")
 }
 
 fn apply_engine_overrides(global: &mut Map<String, Value>, user: &Map<String, Value>) {
@@ -69,9 +67,7 @@ pub fn parse_seed_ratio(value: &Value) -> Option<f64> {
 }
 
 pub fn parse_seed_time(value: &Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
+    value.as_u64().or_else(|| value.as_str()?.trim().parse().ok())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,10 +183,9 @@ impl EngineOptions {
     }
 
     pub fn get_u64(&self, key: &str) -> Option<u64> {
-        self.global.get(key).and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
+        self.global
+            .get(key)
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
     }
 
     pub fn get_bool(&self, key: &str) -> Option<bool> {
@@ -258,8 +253,7 @@ impl EngineOptions {
 
     #[cfg(test)]
     pub fn pbh_listen_port(&self) -> u16 {
-        self.pbh_listen_port_checked()
-            .unwrap_or(DEFAULT_PBH_LISTEN_PORT)
+        self.pbh_listen_port_checked().unwrap_or(DEFAULT_PBH_LISTEN_PORT)
     }
 
     pub fn pbh_rpc_secret(&self) -> String {
@@ -284,17 +278,11 @@ impl EngineOptions {
     }
 
     pub fn seed_ratio(&self) -> f64 {
-        self.global
-            .get("seed-ratio")
-            .and_then(parse_seed_ratio)
-            .unwrap_or(0.0)
+        self.global.get("seed-ratio").and_then(parse_seed_ratio).unwrap_or(0.0)
     }
 
     pub fn seed_time(&self) -> u64 {
-        self.global
-            .get("seed-time")
-            .and_then(parse_seed_time)
-            .unwrap_or(0)
+        self.global.get("seed-time").and_then(parse_seed_time).unwrap_or(0)
     }
 
     pub fn seed_goal(&self) -> SeedGoal {
@@ -331,10 +319,7 @@ impl EngineOptions {
         if !self.get_bool("bt-ban-corrupt-peers").unwrap_or(true) {
             return None;
         }
-        let strikes = self
-            .get_u64("bt-ban-corrupt-strikes")
-            .filter(|&v| v != 0)
-            .unwrap_or(3);
+        let strikes = self.get_u64("bt-ban-corrupt-strikes").filter(|&v| v != 0).unwrap_or(3);
         Some(strikes.min(u64::from(u8::MAX)) as u8)
     }
 
@@ -380,11 +365,7 @@ impl EngineOptions {
         for part in raw.split(',') {
             let part = part.trim();
             let bounds = match part.split_once('-') {
-                Some((lo, hi)) => lo
-                    .trim()
-                    .parse::<u16>()
-                    .ok()
-                    .zip(hi.trim().parse::<u16>().ok()),
+                Some((lo, hi)) => lo.trim().parse::<u16>().ok().zip(hi.trim().parse::<u16>().ok()),
                 None => part.parse::<u16>().ok().map(|port| (port, port)),
             };
             let Some((lo, hi)) = bounds else {
@@ -463,8 +444,7 @@ impl EngineOptions {
     }
 
     pub fn ed2k_kad_port(&self) -> u16 {
-        self.ed2k_kad_port_checked()
-            .unwrap_or(DEFAULT_ED2K_KAD_PORT)
+        self.ed2k_kad_port_checked().unwrap_or(DEFAULT_ED2K_KAD_PORT)
     }
 
     pub fn task_routing_rules(&self) -> Vec<super::routing::TaskRoutingRule> {
@@ -510,9 +490,8 @@ impl EngineOptions {
             .and_then(|proxy| proxy.get("p2p"))
             .and_then(Value::as_object)
             .is_some_and(|p2p| p2p.contains_key("udp"));
-        let task_has_http_route = task_opts.contains_key("all-proxy")
-            || task_opts.contains_key("no-proxy")
-            || task_has_proxy;
+        let task_has_http_route =
+            task_opts.contains_key("all-proxy") || task_opts.contains_key("no-proxy") || task_has_proxy;
         let task_has_p2p_route = task_opts.contains_key("p2p-proxy")
             || task_opts.contains_key("p2p-no-proxy")
             || task_opts.contains_key("p2p-udp-proxy")
@@ -543,19 +522,11 @@ impl EngineOptions {
                         let http_active = http.enabled && !http.server.is_empty();
                         merged.insert(
                             "all-proxy".into(),
-                            Value::String(if http_active {
-                                http.server
-                            } else {
-                                String::new()
-                            }),
+                            Value::String(if http_active { http.server } else { String::new() }),
                         );
                         merged.insert(
                             "no-proxy".into(),
-                            Value::String(if http_active {
-                                http.bypass
-                            } else {
-                                String::new()
-                            }),
+                            Value::String(if http_active { http.bypass } else { String::new() }),
                         );
                     }
                     if let Some(p2p) = profiles.p2p {
@@ -643,10 +614,7 @@ impl EngineOptions {
 pub fn json_bool(value: &Value) -> Option<bool> {
     match value {
         Value::Bool(b) => Some(*b),
-        Value::Number(n) => n
-            .as_i64()
-            .map(|v| v != 0)
-            .or_else(|| n.as_u64().map(|v| v != 0)),
+        Value::Number(n) => n.as_i64().map(|v| v != 0).or_else(|| n.as_u64().map(|v| v != 0)),
         Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
             "true" | "1" | "yes" | "on" => Some(true),
             "false" | "0" | "no" | "off" => Some(false),
@@ -665,9 +633,7 @@ fn parse_port(value: &Value, key: &str) -> Result<u16, String> {
             .trim()
             .parse::<u64>()
             .map_err(|_| format!("invalid {key} value {text:?}: expected an integer in 1..=65535")),
-        other => Err(format!(
-            "invalid {key} value {other}: expected an integer in 1..=65535"
-        )),
+        other => Err(format!("invalid {key} value {other}: expected an integer in 1..=65535")),
     }?;
 
     if parsed == 0 || parsed > u16::MAX as u64 {
@@ -707,15 +673,12 @@ pub(crate) fn build_p2p_proxy_connector(
         super::proxy::ProxyConnector::from_proxy(proxy)
     };
 
-    if effective_udp_server.is_empty()
-        || (effective_udp_server == tcp_server && effective_udp_bypass == tcp_bypass)
-    {
+    if effective_udp_server.is_empty() || (effective_udp_server == tcp_server && effective_udp_bypass == tcp_bypass) {
         return Ok(tcp);
     }
 
-    let udp_proxy =
-        super::proxy::Proxy::all_with_bypass(effective_udp_server, effective_udp_bypass)
-            .map_err(|error| format!("invalid P2P UDP proxy: {error}"))?;
+    let udp_proxy = super::proxy::Proxy::all_with_bypass(effective_udp_server, effective_udp_bypass)
+        .map_err(|error| format!("invalid P2P UDP proxy: {error}"))?;
     let udp = super::proxy::ProxyConnector::from_proxy(udp_proxy);
     Ok(tcp.with_udp_proxy(Some(udp)))
 }
@@ -828,10 +791,7 @@ mod tests {
         let mut system = make_system();
         system.insert("p2p-proxy".into(), json!("socks5://system-p2p:1080"));
         system.insert("p2p-no-proxy".into(), json!("localhost"));
-        system.insert(
-            "p2p-udp-proxy".into(),
-            json!("socks5h://system-p2p-udp:1080"),
-        );
+        system.insert("p2p-udp-proxy".into(), json!("socks5h://system-p2p-udp:1080"));
         system.insert("p2p-udp-no-proxy".into(), json!("127.0.0.1"));
         let user = serde_json::from_value::<Map<String, Value>>(json!({
             "proxy": {
@@ -857,10 +817,7 @@ mod tests {
         let opts = EngineOptions::from_config(&system, &user);
         assert_eq!(opts.get_str("p2p-proxy"), Some("socks5://system-p2p:1080"));
         assert_eq!(opts.get_str("p2p-no-proxy"), Some("localhost"));
-        assert_eq!(
-            opts.get_str("p2p-udp-proxy"),
-            Some("socks5h://system-p2p-udp:1080")
-        );
+        assert_eq!(opts.get_str("p2p-udp-proxy"), Some("socks5h://system-p2p-udp:1080"));
         assert_eq!(opts.get_str("p2p-udp-no-proxy"), Some("127.0.0.1"));
     }
 
@@ -925,9 +882,7 @@ mod tests {
         let mut system = Map::new();
         system.insert("p2p-proxy".into(), json!("https://proxy.example:443"));
         let opts = EngineOptions::from_config(&system, &Map::new());
-        let error = opts
-            .p2p_proxy_connector()
-            .expect_err("https proxies are unsupported");
+        let error = opts.p2p_proxy_connector().expect_err("https proxies are unsupported");
         assert!(error.contains("unsupported") || error.contains("not yet supported"));
     }
 
@@ -955,18 +910,12 @@ mod tests {
         .unwrap();
         let opts = EngineOptions::from_config(&Map::new(), &user);
         assert_eq!(opts.get_str("p2p-proxy"), Some("http://tcp.example:8080"));
-        assert_eq!(
-            opts.get_str("p2p-udp-proxy"),
-            Some("socks5h://udp.example:1080")
-        );
+        assert_eq!(opts.get_str("p2p-udp-proxy"), Some("socks5h://udp.example:1080"));
         let connector = opts.p2p_proxy_connector().unwrap();
         assert!(connector.proxy().is_some());
         assert!(connector.udp_proxy().is_some());
         assert!(connector.supports_udp());
-        assert!(connector
-            .no_proxy()
-            .unwrap()
-            .matches_host_port("tcp.example", Some(80)));
+        assert!(connector.no_proxy().unwrap().matches_host_port("tcp.example", Some(80)));
         assert!(connector
             .udp_no_proxy()
             .unwrap()
@@ -990,10 +939,7 @@ mod tests {
         .unwrap();
         let opts = EngineOptions::from_config(&Map::new(), &user);
         assert_eq!(opts.get_str("p2p-proxy"), Some(""));
-        assert_eq!(
-            opts.get_str("p2p-udp-proxy"),
-            Some("socks5h://udp.example:1080")
-        );
+        assert_eq!(opts.get_str("p2p-udp-proxy"), Some("socks5h://udp.example:1080"));
         let connector = opts.p2p_proxy_connector().unwrap();
         assert!(connector.proxy().is_none());
         assert!(connector.udp_proxy().is_some());
@@ -1142,14 +1088,8 @@ mod tests {
         let opts = EngineOptions::from_config(&global, &Map::new());
         let merged = opts.merge_task_options(&Map::new());
         assert_eq!(merged.get("dir").unwrap(), "/downloads");
-        assert_eq!(
-            merged.get("all-proxy"),
-            Some(&json!("http://http-profile:8080"))
-        );
-        assert_eq!(
-            merged.get("p2p-proxy"),
-            Some(&json!("socks5://p2p-profile:1080"))
-        );
+        assert_eq!(merged.get("all-proxy"), Some(&json!("http://http-profile:8080")));
+        assert_eq!(merged.get("p2p-proxy"), Some(&json!("socks5://p2p-profile:1080")));
         assert!(merged.get(TASK_P2P_PROXY_OVERRIDE_KEY).is_none());
     }
 
@@ -1200,19 +1140,10 @@ mod tests {
         .unwrap();
 
         let merged = opts.merge_task_options(&task);
-        assert_eq!(
-            merged.get("p2p-proxy"),
-            Some(&json!("http://task-tcp:8080"))
-        );
+        assert_eq!(merged.get("p2p-proxy"), Some(&json!("http://task-tcp:8080")));
         assert_eq!(merged.get("p2p-no-proxy"), Some(&json!("task-tcp.example")));
-        assert_eq!(
-            merged.get("p2p-udp-proxy"),
-            Some(&json!("socks5h://task-udp:1080"))
-        );
-        assert_eq!(
-            merged.get("p2p-udp-no-proxy"),
-            Some(&json!("task-udp.example"))
-        );
+        assert_eq!(merged.get("p2p-udp-proxy"), Some(&json!("socks5h://task-udp:1080")));
+        assert_eq!(merged.get("p2p-udp-no-proxy"), Some(&json!("task-udp.example")));
     }
 
     #[test]
@@ -1234,10 +1165,7 @@ mod tests {
         .unwrap();
 
         let merged = opts.merge_task_options(&task);
-        assert_eq!(
-            merged.get("p2p-udp-proxy"),
-            Some(&json!("socks5://task:1080"))
-        );
+        assert_eq!(merged.get("p2p-udp-proxy"), Some(&json!("socks5://task:1080")));
         assert_eq!(merged.get("p2p-udp-no-proxy"), Some(&json!("task.example")));
     }
 
@@ -1396,10 +1324,7 @@ mod tests {
                 let map = produce(proxy);
                 let keys = PROXY_KEYS
                     .iter()
-                    .map(|key| {
-                        map.get(*key)
-                            .map(|value| value.as_str().unwrap().to_string())
-                    })
+                    .map(|key| map.get(*key).map(|value| value.as_str().unwrap().to_string()))
                     .collect::<Vec<_>>();
                 (*case, keys)
             })
@@ -1533,14 +1458,8 @@ mod tests {
                     Some("localhost"),
                 ],
             ),
-            (
-                "c",
-                [Some(""), Some(""), Some(""), Some(""), Some(""), Some("")],
-            ),
-            (
-                "d",
-                [Some(""), Some(""), Some(""), Some(""), Some(""), Some("")],
-            ),
+            ("c", [Some(""), Some(""), Some(""), Some(""), Some(""), Some("")]),
+            ("d", [Some(""), Some(""), Some(""), Some(""), Some(""), Some("")]),
             (
                 "e",
                 [
@@ -1585,10 +1504,7 @@ mod tests {
                     Some("udp.example"),
                 ],
             ),
-            (
-                "i",
-                [Some(""), Some(""), Some(""), Some(""), Some(""), Some("")],
-            ),
+            ("i", [Some(""), Some(""), Some(""), Some(""), Some(""), Some("")]),
             (
                 "j",
                 [
@@ -1659,13 +1575,7 @@ mod tests {
 
     #[test]
     fn json_bool_accepts_legacy_values() {
-        for v in [
-            json!(" TRUE "),
-            json!("On"),
-            json!("yes"),
-            json!(-1),
-            json!(2),
-        ] {
+        for v in [json!(" TRUE "), json!("On"), json!("yes"), json!(-1), json!(2)] {
             assert_eq!(json_bool(&v), Some(true), "{v}");
         }
         for v in [json!(" False"), json!("OFF"), json!("no"), json!(0)] {
@@ -1734,10 +1644,7 @@ mod tests {
         let mut sys = Map::new();
         sys.insert("bt-upnp-lease".into(), json!(120));
         let opts = EngineOptions::from_config(&sys, &Map::new());
-        assert_eq!(
-            opts.bt_upnp_lease(),
-            Some(std::time::Duration::from_secs(120))
-        );
+        assert_eq!(opts.bt_upnp_lease(), Some(std::time::Duration::from_secs(120)));
     }
 
     #[test]
@@ -1779,10 +1686,7 @@ mod tests {
         assert_eq!(ports(json!(21301)), vec![21301]);
         assert_eq!(ports(json!("6881-6883")), vec![6881, 6882, 6883]);
         assert_eq!(ports(json!("6881,6890")), vec![6881, 6890]);
-        assert_eq!(
-            ports(json!("6881-6882, 6890,6882,6891-6890")),
-            vec![6881, 6882, 6890]
-        );
+        assert_eq!(ports(json!("6881-6882, 6890,6882,6891-6890")), vec![6881, 6882, 6890]);
         assert_eq!(ports(json!("65534-65535")), vec![65534, 65535]);
         assert_eq!(ports(json!("1-65535")).len(), MAX_LISTEN_PORT_CANDIDATES);
         assert!(ports(json!("0")).is_empty());

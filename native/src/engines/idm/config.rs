@@ -46,8 +46,8 @@ pub fn default_categories() -> Vec<IdmCategory> {
             enabled: true,
             auto_subfolder: true,
             extensions: exts(&[
-                "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso", "cab", "arj",
-                "lzh", "lha", "ace", "z", "001", "r00", "sit", "sitx", "jar", "apk",
+                "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso", "cab", "arj", "lzh", "lha", "ace",
+                "z", "001", "r00", "sit", "sitx", "jar", "apk",
             ]),
         },
         IdmCategory {
@@ -57,8 +57,8 @@ pub fn default_categories() -> Vec<IdmCategory> {
             enabled: true,
             auto_subfolder: true,
             extensions: exts(&[
-                "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods",
-                "odp", "epub", "mobi", "csv", "md", "chm", "wps", "et", "dps",
+                "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods", "odp", "epub", "mobi",
+                "csv", "md", "chm", "wps", "et", "dps",
             ]),
         },
         IdmCategory {
@@ -68,8 +68,8 @@ pub fn default_categories() -> Vec<IdmCategory> {
             enabled: true,
             auto_subfolder: true,
             extensions: exts(&[
-                "mp3", "wav", "flac", "aac", "ogg", "oga", "m4a", "wma", "ape", "opus", "aiff",
-                "aif", "mid", "midi", "mka", "dsf", "alac",
+                "mp3", "wav", "flac", "aac", "ogg", "oga", "m4a", "wma", "ape", "opus", "aiff", "aif", "mid", "midi",
+                "mka", "dsf", "alac",
             ]),
         },
         IdmCategory {
@@ -79,8 +79,8 @@ pub fn default_categories() -> Vec<IdmCategory> {
             enabled: true,
             auto_subfolder: true,
             extensions: exts(&[
-                "exe", "msi", "msp", "msu", "bat", "cmd", "com", "scr", "dll", "appx", "msix",
-                "deb", "rpm", "dmg", "pkg", "run", "sh", "appimage", "ipa", "vbs", "ps1",
+                "exe", "msi", "msp", "msu", "bat", "cmd", "com", "scr", "dll", "appx", "msix", "deb", "rpm", "dmg",
+                "pkg", "run", "sh", "appimage", "ipa", "vbs", "ps1",
             ]),
         },
         IdmCategory {
@@ -90,8 +90,8 @@ pub fn default_categories() -> Vec<IdmCategory> {
             enabled: true,
             auto_subfolder: true,
             extensions: exts(&[
-                "mp4", "mkv", "avi", "mov", "wmv", "flv", "f4v", "webm", "ts", "m2ts", "mts",
-                "m4v", "3gp", "3g2", "mpg", "mpeg", "vob", "rm", "rmvb", "asf", "ogv", "divx",
+                "mp4", "mkv", "avi", "mov", "wmv", "flv", "f4v", "webm", "ts", "m2ts", "mts", "m4v", "3gp", "3g2",
+                "mpg", "mpeg", "vob", "rm", "rmvb", "asf", "ogv", "divx",
             ]),
         },
         IdmCategory {
@@ -282,9 +282,9 @@ impl IdmConfig {
         if ext.is_empty() {
             return None;
         }
-        self.categories.iter().find(|category| {
-            category.enabled && category.id != "other" && category.extensions.contains(&ext)
-        })
+        self.categories
+            .iter()
+            .find(|category| category.enabled && category.id != "other" && category.extensions.contains(&ext))
     }
 
     pub fn category_for_name(&self, name: &str) -> Option<&IdmCategory> {
@@ -349,17 +349,14 @@ impl IdmConfig {
 
 pub fn parse_idm_config_json(text: &str) -> Result<IdmConfig, String> {
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| "配置必须是 JSON 对象".to_string())?;
+    let object = value.as_object().ok_or_else(|| "配置必须是 JSON 对象".to_string())?;
     let mut base = IdmConfig::default().to_value();
     if let Some(target) = base.as_object_mut() {
         for (key, value) in object {
             target.insert(key.clone(), value.clone());
         }
     }
-    let config: IdmConfig =
-        serde_json::from_value(base).map_err(|error| format!("配置字段错误：{error}"))?;
+    let config: IdmConfig = serde_json::from_value(base).map_err(|error| format!("配置字段错误：{error}"))?;
     Ok(config.normalized())
 }
 

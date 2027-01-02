@@ -273,9 +273,7 @@ impl AnnexBReader {
         let vcl = self.handler.is_vcl(&self.nal.buffer, start);
         // 每个切片都要看（读取器可能记住上一个切片的位置），不只是 AU 首个切片之后的。
         let starts_au = if vcl {
-            self.handler
-                .is_first_slice_of_picture(&self.nal.buffer, start, end)
-                && self.au_has_vcl
+            self.handler.is_first_slice_of_picture(&self.nal.buffer, start, end) && self.au_has_vcl
         } else {
             self.au_has_vcl && self.handler.starts_access_unit(&self.nal.buffer, start)
         };
@@ -310,10 +308,7 @@ impl AnnexBReader {
             if self.handler.is_keyframe(&self.nal.buffer, start) {
                 self.au_keyframe = true;
             }
-        } else if self
-            .handler
-            .marks_random_access(&self.nal.buffer, start, end)
-        {
+        } else if self.handler.marks_random_access(&self.nal.buffer, start, end) {
             self.au_keyframe = true;
         }
         let decision = self.handler.keep_nal(&self.nal.buffer, start, end);
@@ -338,8 +333,7 @@ impl AnnexBReader {
         if self.au_pts != NO_TS
             && self.last_real_dts != NO_TS
             && self.au_section == self.section
-            && (self.au_dts < self.last_real_dts - JUMP_BACK
-                || self.au_dts > self.last_real_dts + JUMP_FORWARD)
+            && (self.au_dts < self.last_real_dts - JUMP_BACK || self.au_dts > self.last_real_dts + JUMP_FORWARD)
         {
             self.section += 1;
             self.au_section = self.section;
@@ -386,16 +380,8 @@ impl AnnexBReader {
             };
         } else if !self.provisional.is_empty() && self.last_real_dts == NO_TS {
             // 流首个时间戳之前的图像：从它往回排。
-            back_fill_leading(
-                &self.track.samples,
-                self.provisional.len(),
-                dts,
-                DEFAULT_INTERVAL,
-            );
-        } else if !self.provisional.is_empty()
-            && self.last_real_dts != NO_TS
-            && dts > self.last_real_dts
-        {
+            back_fill_leading(&self.track.samples, self.provisional.len(), dts, DEFAULT_INTERVAL);
+        } else if !self.provisional.is_empty() && self.last_real_dts != NO_TS && dts > self.last_real_dts {
             let n = (self.provisional.len() + 1) as i64;
             let span = dts - self.last_real_dts;
             let provisional = self.provisional.clone();

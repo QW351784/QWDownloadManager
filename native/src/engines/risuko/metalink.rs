@@ -57,9 +57,7 @@ fn keep_fetchable(uris: Vec<String>) -> Vec<String> {
     if uris.iter().any(|u| is_http_url(u)) {
         uris.into_iter().filter(|u| is_http_url(u)).collect()
     } else {
-        uris.into_iter()
-            .filter(|u| is_file_transfer_url(u))
-            .collect()
+        uris.into_iter().filter(|u| is_file_transfer_url(u)).collect()
     }
 }
 
@@ -89,11 +87,7 @@ fn parse_xml_attr(attrs: &str, name: &str) -> Option<String> {
             break;
         }
         let key_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-        {
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
             i += 1;
         }
         if i == key_start {
@@ -219,8 +213,7 @@ fn extract_raw_urls(section: &str) -> Vec<RawUrl> {
             }
             Some(RawUrl {
                 priority: parse_xml_attr(u_attrs, "priority").and_then(|s| s.trim().parse().ok()),
-                preference: parse_xml_attr(u_attrs, "preference")
-                    .and_then(|s| s.trim().parse().ok()),
+                preference: parse_xml_attr(u_attrs, "preference").and_then(|s| s.trim().parse().ok()),
                 kind: parse_xml_attr(u_attrs, "type"),
                 value: val,
             })
@@ -302,14 +295,11 @@ fn parse_v3(body: &str) -> Result<Vec<MetalinkFile>, String> {
                 .urls
                 .into_iter()
                 .filter_map(|u| {
-                    let typed_http = u.kind.as_deref().is_none_or(|k| {
-                        matches!(
-                            k.trim().to_ascii_lowercase().as_str(),
-                            "http" | "https" | ""
-                        )
-                    });
-                    (typed_http && is_http_url(&u.value))
-                        .then_some((-(u.preference.unwrap_or(0) as i64), u.value))
+                    let typed_http = u
+                        .kind
+                        .as_deref()
+                        .is_none_or(|k| matches!(k.trim().to_ascii_lowercase().as_str(), "http" | "https" | ""));
+                    (typed_http && is_http_url(&u.value)).then_some((-(u.preference.unwrap_or(0) as i64), u.value))
                 })
                 .collect();
             urls.sort_by_key(|(k, _)| *k);
@@ -440,10 +430,7 @@ mod tests {
         let f = &files[0];
         assert_eq!(f.name, "Fedora.iso");
 
-        assert_eq!(
-            f.uris,
-            vec!["https://a/Fedora.iso", "https://b/Fedora.iso",]
-        );
+        assert_eq!(f.uris, vec!["https://a/Fedora.iso", "https://b/Fedora.iso",]);
         assert_eq!(f.checksum.as_ref().unwrap().algo, Algo::Sha256);
     }
 

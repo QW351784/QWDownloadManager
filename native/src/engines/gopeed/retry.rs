@@ -63,11 +63,7 @@ impl RetryPolicy {
         max_delay: Duration,
         streaming: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Self {
-        let unit = if unit.is_zero() {
-            Duration::from_secs(1)
-        } else {
-            unit
-        };
+        let unit = if unit.is_zero() { Duration::from_secs(1) } else { unit };
         let max_delay = if max_delay < unit { unit } else { max_delay };
         Self {
             max_retries,
@@ -202,39 +198,20 @@ impl RetryPolicy {
 
     /// 测试与诊断用：当前成员状态。
     pub fn state_of(&self, id: u64) -> Option<RetryState> {
-        self.inner
-            .lock()
-            .unwrap()
-            .members
-            .get(&id)
-            .map(RetryMember::state)
+        self.inner.lock().unwrap().members.get(&id).map(RetryMember::state)
     }
 
     /// 测试与诊断用：本连接已计入配额的重试次数。
     pub fn used_of(&self, id: u64) -> i32 {
-        self.inner
-            .lock()
-            .unwrap()
-            .members
-            .get(&id)
-            .map(|m| m.used)
-            .unwrap_or(0)
+        self.inner.lock().unwrap().members.get(&id).map(|m| m.used).unwrap_or(0)
     }
 
     fn recoverable(&self, inner: &RetryInner) -> bool {
-        self.any_healthy(inner)
-            || inner
-                .members
-                .values()
-                .any(|m| m.state() == RetryState::Pending)
+        self.any_healthy(inner) || inner.members.values().any(|m| m.state() == RetryState::Pending)
     }
 
     fn any_healthy(&self, inner: &RetryInner) -> bool {
-        if inner
-            .members
-            .values()
-            .any(|m| m.state() == RetryState::Healthy)
-        {
+        if inner.members.values().any(|m| m.state() == RetryState::Healthy) {
             return true;
         }
         self.streaming.as_ref().map(|f| f()).unwrap_or(false)
@@ -275,10 +252,7 @@ mod tests {
         p.success(1);
         p.join(2);
         p.attempt(2);
-        assert!(matches!(
-            p.next(2, &AtomicBool::new(false)),
-            RetryOutcome::Delay(_)
-        ));
+        assert!(matches!(p.next(2, &AtomicBool::new(false)), RetryOutcome::Delay(_)));
         assert_eq!(p.used_of(2), 0, "对端健康时不应扣本连接配额");
     }
 

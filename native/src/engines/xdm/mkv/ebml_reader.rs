@@ -24,9 +24,7 @@ impl EbmlReader {
     }
 
     pub fn seek(&mut self, p: i64) {
-        self.raf
-            .seek(SeekFrom::Start(p.max(0) as u64))
-            .expect("ebml seek");
+        self.raf.seek(SeekFrom::Start(p.max(0) as u64)).expect("ebml seek");
     }
 
     pub fn length(&self) -> i64 {
@@ -112,9 +110,7 @@ impl EbmlReader {
 
     pub fn read_string(&mut self, len: i64) -> String {
         let bytes = self.read_bytes(len);
-        String::from_utf8_lossy(&bytes)
-            .trim_end_matches('\0')
-            .to_string()
+        String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_string()
     }
 
     pub fn read_bytes(&mut self, len: i64) -> Vec<u8> {
@@ -159,8 +155,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp(name: &str, bytes: &[u8]) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("qw-ebml-reader-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qw-ebml-reader-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("in.bin");
@@ -174,8 +169,7 @@ mod tests {
         // EBML id 0x1A45DFA3, 2-byte size vint 0x40 0x7F -> 127, uint 2 bytes 0x01 0x02,
         // 4-byte float 1.5, string "ab\0", s16 -2.
         let bytes = [
-            0x1A, 0x45, 0xDF, 0xA3, 0x40, 0x7F, 0x01, 0x02, 0x3F, 0xC0, 0x00, 0x00, b'a', b'b', 0,
-            0xFF, 0xFE,
+            0x1A, 0x45, 0xDF, 0xA3, 0x40, 0x7F, 0x01, 0x02, 0x3F, 0xC0, 0x00, 0x00, b'a', b'b', 0, 0xFF, 0xFE,
         ];
         let path = temp("prims", &bytes);
         let mut r = EbmlReader::new(File::open(&path).unwrap());

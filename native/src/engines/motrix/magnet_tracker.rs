@@ -9,14 +9,11 @@
 //! 与 `run_motrix_task` 承担；本模块保留可独立测试的状态机与安全不变量。
 
 use crate::engines::motrix::magnet_cleanup_quarantine::{
-    get_magnet_cleanup_artifact_paths, get_magnet_cleanup_restore_graph,
-    is_magnet_cleanup_quarantined, is_magnet_cleanup_tombstone_hidden,
-    with_magnet_cleanup_quarantined, with_magnet_cleanup_tombstone_hidden,
+    get_magnet_cleanup_artifact_paths, get_magnet_cleanup_restore_graph, is_magnet_cleanup_quarantined,
+    is_magnet_cleanup_tombstone_hidden, with_magnet_cleanup_quarantined, with_magnet_cleanup_tombstone_hidden,
 };
 use crate::engines::motrix::magnet_follow_reconciler::get_followed_bt_gid;
-use crate::engines::motrix::types::{
-    Aria2RawStatus, Aria2TaskStatus, TaskInstancePhase, TaskStatus,
-};
+use crate::engines::motrix::types::{Aria2RawStatus, Aria2TaskStatus, TaskInstancePhase, TaskStatus};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -138,15 +135,9 @@ pub struct PersistedMagnetInstance {
 }
 
 /// 上游 `metadataFetchPayload`。
-pub fn metadata_fetch_payload(
-    metadata_dir: &str,
-    timeout_multiplier: u32,
-) -> BTreeMap<String, Value> {
+pub fn metadata_fetch_payload(metadata_dir: &str, timeout_multiplier: u32) -> BTreeMap<String, Value> {
     let mut payload = BTreeMap::new();
-    payload.insert(
-        "metadataDir".to_string(),
-        Value::String(metadata_dir.to_string()),
-    );
+    payload.insert("metadataDir".to_string(), Value::String(metadata_dir.to_string()));
     payload.insert(
         METADATA_TIMEOUT_MULTIPLIER_PAYLOAD_KEY.to_string(),
         json!(timeout_multiplier),
@@ -183,9 +174,7 @@ pub fn truncate_name(uri: &str) -> String {
 pub fn is_aria2_not_found_error(message: &str, gid: &str) -> bool {
     let msg = message.to_lowercase();
     let gid_lower = gid.to_lowercase();
-    let has_not_found_phrase = msg.contains("not found")
-        || msg.contains("cannot find")
-        || msg.contains("no such");
+    let has_not_found_phrase = msg.contains("not found") || msg.contains("cannot find") || msg.contains("no such");
     if !has_not_found_phrase {
         return false;
     }
@@ -197,10 +186,7 @@ pub fn base32_to_hex(input: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let mut bits = String::with_capacity(input.len() * 5);
     for ch in input.to_ascii_uppercase().chars() {
-        let Some(value) = ALPHABET
-            .iter()
-            .position(|candidate| *candidate == ch as u8)
-        else {
+        let Some(value) = ALPHABET.iter().position(|candidate| *candidate == ch as u8) else {
             return String::new();
         };
         bits.push_str(&format!("{value:05b}"));
@@ -273,11 +259,7 @@ fn normalize_absolute_path(path: &str) -> Option<String> {
         ("/".to_string(), replaced.trim_start_matches('/'))
     } else {
         let bytes = replaced.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'/'
-        {
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
             (format!("{}/", replaced[..2].to_ascii_uppercase()), &replaced[3..])
         } else {
             return None;
@@ -355,17 +337,9 @@ pub fn is_safe_swap_cleanup_artifact_path(entry: &MagnetCacheEntry, artifact_pat
         }
     }
 
-    let torrent_meta_path = entry
-        .torrent_meta_path
-        .as_deref()
-        .and_then(normalize_absolute_path);
-    let torrent_meta_dir = entry
-        .torrent_meta_dir
-        .as_deref()
-        .and_then(normalize_absolute_path);
-    if let (Some(torrent_meta_path), Some(torrent_meta_dir)) =
-        (torrent_meta_path, torrent_meta_dir)
-    {
+    let torrent_meta_path = entry.torrent_meta_path.as_deref().and_then(normalize_absolute_path);
+    let torrent_meta_dir = entry.torrent_meta_dir.as_deref().and_then(normalize_absolute_path);
+    if let (Some(torrent_meta_path), Some(torrent_meta_dir)) = (torrent_meta_path, torrent_meta_dir) {
         return normalized == torrent_meta_path
             && path_dirname(&normalized) == torrent_meta_dir
             && path_basename(&normalized) == format!("{}.torrent", entry.task_id);
@@ -374,10 +348,7 @@ pub fn is_safe_swap_cleanup_artifact_path(entry: &MagnetCacheEntry, artifact_pat
 }
 
 /// 上游 `submit` 的 aria2 addUri metadata-only 选项集合。
-pub fn metadata_submit_options(
-    metadata_dir: &str,
-    gid: Option<&str>,
-) -> serde_json::Map<String, Value> {
+pub fn metadata_submit_options(metadata_dir: &str, gid: Option<&str>) -> serde_json::Map<String, Value> {
     let mut options = serde_json::Map::new();
     options.insert("dir".into(), json!(metadata_dir));
     options.insert("bt-metadata-only".into(), json!("true"));
@@ -447,10 +418,8 @@ pub fn entry_from_persisted_instance(record: &PersistedMagnetInstance) -> Option
         .unwrap_or("")
         .to_string();
     let is_quarantined = is_magnet_cleanup_quarantined(record.phase, &record.payload);
-    let cleanup_artifact_paths =
-        get_magnet_cleanup_artifact_paths(record.phase, &record.payload);
-    let restore_graph =
-        get_magnet_cleanup_restore_graph(record.phase, &record.payload, &record.task_id);
+    let cleanup_artifact_paths = get_magnet_cleanup_artifact_paths(record.phase, &record.payload);
+    let restore_graph = get_magnet_cleanup_restore_graph(record.phase, &record.payload, &record.task_id);
     let cleanup_torrent_meta_path = cleanup_artifact_paths
         .iter()
         .find(|artifact| {
@@ -461,8 +430,7 @@ pub fn entry_from_persisted_instance(record: &PersistedMagnetInstance) -> Option
         })
         .cloned()
         .or_else(|| record.task_torrent_meta_path.clone());
-    let failed_swap_cleanup = is_hidden
-        && (!cleanup_artifact_paths.is_empty() || restore_graph.is_some());
+    let failed_swap_cleanup = is_hidden && (!cleanup_artifact_paths.is_empty() || restore_graph.is_some());
     Some(MagnetCacheEntry {
         gid: record.gid.clone(),
         task_id: record.task_id.clone(),
@@ -485,8 +453,7 @@ pub fn entry_from_persisted_instance(record: &PersistedMagnetInstance) -> Option
         cleanup_first_failure_at: None,
         quarantined: is_quarantined,
         pending_user_delete: is_hidden && record.payload.get("cleanupRestoreGraph").is_none(),
-        retire_engine_gid_reservation_on_cleanup: is_hidden
-            && record.payload.get("cleanupRestoreGraph").is_some(),
+        retire_engine_gid_reservation_on_cleanup: is_hidden && record.payload.get("cleanupRestoreGraph").is_some(),
         cleanup_in_flight: false,
     })
 }
@@ -535,19 +502,11 @@ impl MagnetTrackerState {
         self.cache.values().find(|entry| entry.task_id == task_id)
     }
 
-    pub fn find_entry_by_task_id_mut(
-        &mut self,
-        task_id: &str,
-    ) -> Option<&mut MagnetCacheEntry> {
-        self.cache
-            .values_mut()
-            .find(|entry| entry.task_id == task_id)
+    pub fn find_entry_by_task_id_mut(&mut self, task_id: &str) -> Option<&mut MagnetCacheEntry> {
+        self.cache.values_mut().find(|entry| entry.task_id == task_id)
     }
 
-    pub fn prime_from_database(
-        &mut self,
-        records: &[PersistedMagnetInstance],
-    ) -> Vec<MagnetCacheEntry> {
+    pub fn prime_from_database(&mut self, records: &[PersistedMagnetInstance]) -> Vec<MagnetCacheEntry> {
         if self.stopped {
             return Vec::new();
         }
@@ -567,11 +526,7 @@ impl MagnetTrackerState {
             .is_some_and(|entry| entry.failed_swap_cleanup)
     }
 
-    fn replace_failed_swap_entry(
-        &mut self,
-        input: FailedSwapCleanupRegistration,
-        schedule_cleanup: bool,
-    ) {
+    fn replace_failed_swap_entry(&mut self, input: FailedSwapCleanupRegistration, schedule_cleanup: bool) {
         if self.stopped {
             return;
         }
@@ -602,8 +557,7 @@ impl MagnetTrackerState {
             cleanup_first_failure_at: None,
             quarantined: schedule_cleanup,
             pending_user_delete: input.delete_parent_on_success && schedule_cleanup,
-            retire_engine_gid_reservation_on_cleanup: input
-                .retire_engine_gid_reservation_on_cleanup,
+            retire_engine_gid_reservation_on_cleanup: input.retire_engine_gid_reservation_on_cleanup,
             cleanup_in_flight: false,
         };
         self.cache.insert(input.gid, entry);
@@ -622,9 +576,10 @@ impl MagnetTrackerState {
 
     /// 上游 `releaseFailedSwapCleanup`：仅当 taskId 与 GID 都匹配时才释放。
     pub fn release_failed_swap_cleanup(&mut self, task_id: &str, gid: &str) {
-        let matches = self.cache.get(gid).is_some_and(|entry| {
-            entry.task_id == task_id && entry.failed_swap_cleanup
-        });
+        let matches = self
+            .cache
+            .get(gid)
+            .is_some_and(|entry| entry.task_id == task_id && entry.failed_swap_cleanup);
         if matches {
             self.cache.remove(gid);
         }
@@ -632,11 +587,7 @@ impl MagnetTrackerState {
 
     /// 上游 `observe`：缓存命中即屏蔽通用轮询；若失败交换的 BT 拥有者已正式安装则自愈清除。
     /// `owner` 为 `(owned task id, 该 GID 是否已属于 BtDownload 实例)`。
-    pub fn observe(
-        &mut self,
-        raw: &Aria2TaskStatus,
-        owner: Option<(&str, bool)>,
-    ) -> bool {
+    pub fn observe(&mut self, raw: &Aria2TaskStatus, owner: Option<(&str, bool)>) -> bool {
         let Some(entry) = self.cache.get(&raw.base.gid) else {
             return false;
         };
@@ -721,15 +672,9 @@ impl MagnetTrackerState {
 }
 
 /// 上游 `retryMetadata` 的 payload 更新：重试实例写回 2 倍超时标记。
-pub fn retry_metadata_payload(
-    metadata_dir: &str,
-    base: &BTreeMap<String, Value>,
-) -> BTreeMap<String, Value> {
+pub fn retry_metadata_payload(metadata_dir: &str, base: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     let mut next = base.clone();
-    next.insert(
-        "metadataDir".to_string(),
-        Value::String(metadata_dir.to_string()),
-    );
+    next.insert("metadataDir".to_string(), Value::String(metadata_dir.to_string()));
     next.insert(
         METADATA_TIMEOUT_MULTIPLIER_PAYLOAD_KEY.to_string(),
         json!(RETRY_METADATA_TIMEOUT_MULTIPLIER),
@@ -761,10 +706,7 @@ mod tests {
     fn metadata_payload_and_multiplier_roundtrip() {
         let payload = metadata_fetch_payload("/tmp/meta", INITIAL_METADATA_TIMEOUT_MULTIPLIER);
         assert_eq!(metadata_timeout_multiplier(&payload), 1);
-        assert_eq!(
-            payload.get("metadataDir").and_then(Value::as_str),
-            Some("/tmp/meta")
-        );
+        assert_eq!(payload.get("metadataDir").and_then(Value::as_str), Some("/tmp/meta"));
         let retry = retry_metadata_payload("/tmp/meta2", &payload);
         assert_eq!(metadata_timeout_multiplier(&retry), 2);
         let mut bogus = payload.clone();
@@ -803,24 +745,15 @@ mod tests {
             UNKNOWN_INFO_HASH
         );
         let known = "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U"; // "abcdefghijklmnopqrst" RFC4648
-        assert_eq!(
-            base32_to_hex(known),
-            "6162636465666768696a6b6c6d6e6f7071727374"
-        );
-        assert_eq!(
-            extract_info_hash("magnet:?xt=urn:btmh:1220deadbeef"),
-            UNKNOWN_INFO_HASH
-        );
+        assert_eq!(base32_to_hex(known), "6162636465666768696a6b6c6d6e6f7071727374");
+        assert_eq!(extract_info_hash("magnet:?xt=urn:btmh:1220deadbeef"), UNKNOWN_INFO_HASH);
         assert_eq!(extract_info_hash("not a magnet"), UNKNOWN_INFO_HASH);
     }
 
     #[test]
     fn safe_artifact_paths_accept_only_trusted_roots() {
         let entry = sample_entry();
-        assert!(is_safe_swap_cleanup_artifact_path(
-            &entry,
-            "/downloads/task-1.motrix"
-        ));
+        assert!(is_safe_swap_cleanup_artifact_path(&entry, "/downloads/task-1.motrix"));
         assert!(is_safe_swap_cleanup_artifact_path(
             &entry,
             "/downloads/task-1.motrix/../task-1.motrix"
@@ -833,10 +766,7 @@ mod tests {
         let workspace = bt_workspace_path("task-1", "/downloads");
         let mut workspace_entry = sample_entry();
         workspace_entry.metadata_dir = workspace.clone();
-        assert!(is_safe_swap_cleanup_artifact_path(
-            &workspace_entry,
-            &workspace
-        ));
+        assert!(is_safe_swap_cleanup_artifact_path(&workspace_entry, &workspace));
 
         let mut torrent_entry = sample_entry();
         torrent_entry.torrent_meta_path = Some("/cache/task-1.torrent".into());
@@ -878,7 +808,10 @@ mod tests {
         let entry = state.entry("0123456789abcdef").unwrap();
         assert!(entry.quarantined);
         assert_eq!(entry.cleanup_first_failure_at, Some(1_000));
-        assert_eq!(state.cleanup_result_for_gid("0123456789abcdef"), CleanupResult::Quarantined);
+        assert_eq!(
+            state.cleanup_result_for_gid("0123456789abcdef"),
+            CleanupResult::Quarantined
+        );
     }
 
     #[test]
@@ -956,10 +889,7 @@ mod tests {
     #[test]
     fn primitive_from_persisted_restores_timeouts_and_tombstones() {
         let mut payload = metadata_fetch_payload("/downloads/task-1.motrix", 2);
-        payload = with_magnet_cleanup_artifact_paths(
-            &payload,
-            &["/downloads/task-1.motrix".into()],
-        );
+        payload = with_magnet_cleanup_artifact_paths(&payload, &["/downloads/task-1.motrix".into()]);
         let record = PersistedMagnetInstance {
             gid: "g1".into(),
             task_id: "task-1".into(),
@@ -1023,9 +953,7 @@ mod tests {
         fs::write(dir.join("new.torrent"), b"new-bytes").unwrap();
         fs::write(dir.join("ignore.txt"), b"ignored").unwrap();
         let encoded = read_saved_torrent_base64(dir.to_str().unwrap()).unwrap();
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
         assert_eq!(decoded, b"new-bytes");
         let _ = fs::remove_dir_all(&dir);
     }

@@ -20,8 +20,8 @@ use super::sftp_wire::{Limits, OpenFlags, RawSftpSession, SftpError, StatusCode,
 use super::ssh_auth::authenticate;
 use super::ssh_known_hosts::TofuHandler;
 use super::upload_sink::{
-    stalled, validate_remote_base_path, validate_remote_relative, SftpConfig, UploadControl,
-    UploadError, UploadFile, UploadSink, UPLOAD_CLEANUP_TIMEOUT, UPLOAD_STALL_TIMEOUT,
+    stalled, validate_remote_base_path, validate_remote_relative, SftpConfig, UploadControl, UploadError, UploadFile,
+    UploadSink, UPLOAD_CLEANUP_TIMEOUT, UPLOAD_STALL_TIMEOUT,
 };
 
 const DEFAULT_WRITE_LEN: usize = 32 * 1024;
@@ -67,10 +67,7 @@ fn sftp_error(context: &str, error: &SftpError) -> UploadError {
             StatusCode::NoConnection | StatusCode::ConnectionLost
         ),
         SftpError::Limited(_) => true,
-        SftpError::Io(_)
-        | SftpError::Timeout
-        | SftpError::UnexpectedPacket
-        | SftpError::UnexpectedBehavior(_) => false,
+        SftpError::Io(_) | SftpError::Timeout | SftpError::UnexpectedPacket | SftpError::UnexpectedBehavior(_) => false,
     };
     if refused {
         UploadError::fatal(message)
@@ -115,9 +112,9 @@ impl Write for BridgeStream {
         if data.is_empty() {
             return Ok(0);
         }
-        self.write_tx.send(data.to_vec()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "SSH channel closed")
-        })?;
+        self.write_tx
+            .send(data.to_vec())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "SSH channel closed"))?;
         Ok(data.len())
     }
 
@@ -150,15 +147,10 @@ impl Drop for SftpConnection {
 }
 
 fn run_ssh_thread(cfg: SftpConfig, ready_tx: mpsc::SyncSender<Result<BridgeParts, UploadError>>) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            let _ = ready_tx.send(Err(UploadError::transient(format!(
-                "SSH runtime init failed: {e}"
-            ))));
+            let _ = ready_tx.send(Err(UploadError::transient(format!("SSH runtime init failed: {e}"))));
             return;
         }
     };
@@ -214,9 +206,7 @@ fn run_ssh_thread(cfg: SftpConfig, ready_tx: mpsc::SyncSender<Result<BridgeParts
         let channel = match session.channel_open_session().await {
             Ok(channel) => channel,
             Err(e) => {
-                let _ = ready_tx.send(Err(UploadError::transient(format!(
-                    "SSH channel open failed: {e}"
-                ))));
+                let _ = ready_tx.send(Err(UploadError::transient(format!("SSH channel open failed: {e}"))));
                 return;
             }
         };
@@ -346,9 +336,7 @@ impl SftpSink {
         };
         let sftp = RawSftpSession::new(stream);
         sftp.set_timeout(SFTP_REQUEST_TIMEOUT.as_secs());
-        let version = sftp
-            .init()
-            .map_err(|e| sftp_error("SFTP session init failed", &e))?;
+        let version = sftp.init().map_err(|e| sftp_error("SFTP session init failed", &e))?;
         let mut limits = Limits::default();
         if version.extensions.get(LIMITS_EXT).is_some_and(|v| v == "1") {
             match sftp.limits() {
@@ -416,8 +404,7 @@ impl UploadSink for SftpSink {
         if ctl.cancel.is_cancelled() {
             return Err(UploadError::fatal("cancelled"));
         }
-        let safe_rel =
-            validate_remote_relative(&file.remote_relative).map_err(UploadError::fatal)?;
+        let safe_rel = validate_remote_relative(&file.remote_relative).map_err(UploadError::fatal)?;
 
         let (_connection, sftp, limits) = self.connect().inspect_err(|e| {
             eprintln!("SFTP connect failed: {e}");
@@ -430,10 +417,7 @@ impl UploadSink for SftpSink {
 
         let remote_tmp = format!("{remote}.part");
         let handle: Arc<[u8]> = sftp
-            .open(
-                &remote_tmp,
-                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
-            )
+            .open(&remote_tmp, OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE)
             .map_err(|e| {
                 eprintln!("SFTP open {remote_tmp}: {e}");
                 eprintln!("SFTP open failed: {e}");
@@ -510,10 +494,7 @@ impl UploadSink for SftpSink {
             let _ = sftp.remove(&remote);
             if let Err(e2) = sftp.rename(&remote_tmp, &remote) {
                 let _ = sftp.remove(&remote_tmp);
-                return Err(sftp_error(
-                    &format!("SFTP rename {remote_tmp} -> {remote}"),
-                    &e2,
-                ));
+                return Err(sftp_error(&format!("SFTP rename {remote_tmp} -> {remote}"), &e2));
             }
         }
 
@@ -534,9 +515,7 @@ impl UploadSink for SftpSink {
         };
         match sftp.stat(&probe) {
             Ok(_) => Ok(()),
-            Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
-                Ok(())
-            }
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(()),
             Err(e) => Err(format!("stat {probe}: {e}")),
         }
     }
@@ -625,10 +604,7 @@ mod tests {
     #[test]
     fn full_remote_with_base() {
         let s = SftpSink::new(cfg("h", "u", "p", "", "/data/uploads")).unwrap();
-        assert_eq!(
-            s.full_remote_path("foo/bar.bin"),
-            "/data/uploads/foo/bar.bin"
-        );
+        assert_eq!(s.full_remote_path("foo/bar.bin"), "/data/uploads/foo/bar.bin");
     }
 
     #[test]
@@ -696,12 +672,7 @@ mod tests {
         let chunk_len = max_write_len_for_handle(limits, handle.len()).unwrap();
         assert_eq!(chunk_len, packet_len - WRITE_PACKET_OVERHEAD - handle.len());
 
-        let encoded = super::super::sftp_wire::encode_write_packet(
-            1,
-            handle.as_bytes(),
-            0,
-            &vec![0u8; chunk_len],
-        );
+        let encoded = super::super::sftp_wire::encode_write_packet(1, handle.as_bytes(), 0, &vec![0u8; chunk_len]);
         assert_eq!(encoded.len(), packet_len);
 
         let small = max_write_len_for_handle(
@@ -760,14 +731,7 @@ mod tests {
         assert_eq!(write_ahead_limit(1), SFTP_MAX_WRITE_AHEAD);
         assert_eq!(write_ahead_limit(0), SFTP_MAX_WRITE_AHEAD);
         assert_eq!(write_ahead_limit(SFTP_MAX_IN_FLIGHT_BYTES + 1), 1);
-        for chunk_len in [
-            1,
-            4096,
-            DEFAULT_WRITE_LEN,
-            64 * 1024,
-            128 * 1024,
-            MAX_WRITE_LEN,
-        ] {
+        for chunk_len in [1, 4096, DEFAULT_WRITE_LEN, 64 * 1024, 128 * 1024, MAX_WRITE_LEN] {
             let ahead = write_ahead_limit(chunk_len);
             assert!((1..=SFTP_MAX_WRITE_AHEAD).contains(&ahead));
             assert!(ahead * chunk_len <= SFTP_MAX_IN_FLIGHT_BYTES);

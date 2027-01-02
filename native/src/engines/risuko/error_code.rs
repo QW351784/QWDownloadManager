@@ -69,8 +69,7 @@ impl fmt::Display for ErrorCode {
 }
 
 const COUNTER_WORDS: [&str; 11] = [
-    "piece", "pieces", "segment", "segments", "block", "blocks", "chunk", "chunks", "part",
-    "worker", "retries",
+    "piece", "pieces", "segment", "segments", "block", "blocks", "chunk", "chunks", "part", "worker", "retries",
 ];
 
 fn is_counter(haystack: &str, start: usize, end: usize) -> bool {
@@ -86,9 +85,7 @@ fn is_counter(haystack: &str, start: usize, end: usize) -> bool {
     let list_item = |c: char| c.is_ascii_digit() || c == ',' || c == ' ';
     before.contains("unavailable segments:")
         && before.trim_end_matches(list_item).ends_with(":[")
-        && haystack[end..]
-            .trim_start_matches(list_item)
-            .starts_with(']')
+        && haystack[end..].trim_start_matches(list_item).starts_with(']')
 }
 
 fn contains_status(haystack: &str, code: &str) -> bool {
@@ -125,10 +122,7 @@ fn has_word(haystack: &str, word: &str) -> bool {
 pub fn classify_error(msg: &str, protocol: &str) -> ErrorCode {
     let lower = keyword_text(msg);
 
-    if has_word(&lower, "dns")
-        || lower.contains("name resolution")
-        || lower.contains("resolve host")
-    {
+    if has_word(&lower, "dns") || lower.contains("name resolution") || lower.contains("resolve host") {
         return ErrorCode::DNS_RESOLUTION_FAILED;
     }
     if lower.contains("connection refused") {
@@ -164,8 +158,7 @@ pub fn classify_error(msg: &str, protocol: &str) -> ErrorCode {
         if contains_status(&lower, "403") || lower.contains("forbidden") {
             return ErrorCode::HTTP_FORBIDDEN;
         }
-        if (contains_status(&lower, "404") || lower.contains("not found"))
-            && (protocol == "http" || protocol == "m3u8")
+        if (contains_status(&lower, "404") || lower.contains("not found")) && (protocol == "http" || protocol == "m3u8")
         {
             return ErrorCode::HTTP_NOT_FOUND;
         }
@@ -235,15 +228,10 @@ pub fn classify_error(msg: &str, protocol: &str) -> ErrorCode {
             if lower.contains("auth") || lower.contains("credential") {
                 return ErrorCode::USENET_AUTH_FAILED;
             }
-            if lower.contains("unsafe archive")
-                || lower.contains("unsafe path")
-                || lower.contains("unsafe par2")
-            {
+            if lower.contains("unsafe archive") || lower.contains("unsafe path") || lower.contains("unsafe par2") {
                 return ErrorCode::USENET_ARCHIVE_UNSAFE;
             }
-            if lower.contains("archive limit")
-                || lower.contains("archive bomb")
-                || lower.contains("par2 safety limit")
+            if lower.contains("archive limit") || lower.contains("archive bomb") || lower.contains("par2 safety limit")
             {
                 return ErrorCode::USENET_ARCHIVE_LIMIT;
             }
@@ -286,18 +274,14 @@ pub fn classify_error(msg: &str, protocol: &str) -> ErrorCode {
             if lower.contains("requested format") || lower.contains("format is not available") {
                 return ErrorCode::MEDIA_FORMAT_UNAVAILABLE;
             }
-            if lower.contains("http error 404")
-                || (contains_status(&lower, "404") && lower.contains("http"))
-            {
+            if lower.contains("http error 404") || (contains_status(&lower, "404") && lower.contains("http")) {
                 return ErrorCode::HTTP_NOT_FOUND;
             }
         }
         _ => {}
     }
 
-    if (protocol == "http" || protocol == "m3u8")
-        && (lower.contains("status") || lower.contains("http"))
-    {
+    if (protocol == "http" || protocol == "m3u8") && (lower.contains("status") || lower.contains("http")) {
         return ErrorCode::HTTP_RESPONSE_ERROR;
     }
 
@@ -390,10 +374,7 @@ mod tests {
                 "{msg}"
             );
         }
-        assert_eq!(
-            classify_error(cases[0].0, "http"),
-            ErrorCode::HTTP_SERVICE_UNAVAILABLE
-        );
+        assert_eq!(classify_error(cases[0].0, "http"), ErrorCode::HTTP_SERVICE_UNAVAILABLE);
     }
 
     #[test]
@@ -407,10 +388,7 @@ mod tests {
             ),
             ("server returned 503", ErrorCode::HTTP_SERVICE_UNAVAILABLE),
             ("status 429", ErrorCode::HTTP_TOO_MANY_REQUESTS),
-            (
-                "Range probe HTTP error: 416",
-                ErrorCode::HTTP_RANGE_NOT_SATISFIABLE,
-            ),
+            ("Range probe HTTP error: 416", ErrorCode::HTTP_RANGE_NOT_SATISFIABLE),
             ("HTTP error: 502 Bad Gateway", ErrorCode::HTTP_SERVER_ERROR),
             (
                 "mirrors answered with status:[503]",
@@ -448,10 +426,7 @@ mod tests {
             classify_error("530 Login incorrect", "ftp"),
             ErrorCode::FTP_LOGIN_FAILED
         );
-        assert_eq!(
-            classify_error("550 No such file", "ftp"),
-            ErrorCode::FTP_FILE_NOT_FOUND
-        );
+        assert_eq!(classify_error("550 No such file", "ftp"), ErrorCode::FTP_FILE_NOT_FOUND);
         assert_eq!(
             classify_error("host key mismatch", "sftp"),
             ErrorCode::SFTP_HOST_KEY_FAILED
@@ -472,19 +447,13 @@ mod tests {
             classify_error("unexpected HTTP answer", "http"),
             ErrorCode::HTTP_RESPONSE_ERROR
         );
-        assert_eq!(
-            classify_error("something odd happened", "http"),
-            ErrorCode::UNKNOWN
-        );
+        assert_eq!(classify_error("something odd happened", "http"), ErrorCode::UNKNOWN);
     }
 
     #[test]
     fn disk_and_permission_errors_come_after_http_arms() {
         assert_eq!(
-            classify_error(
-                "Write failed: No space left on device (os error 28)",
-                "http"
-            ),
+            classify_error("Write failed: No space left on device (os error 28)", "http"),
             ErrorCode::DISK_FULL
         );
         assert_eq!(

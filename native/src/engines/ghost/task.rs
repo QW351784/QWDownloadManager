@@ -363,11 +363,7 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn new(
-        name: impl Into<String>,
-        url: impl Into<String>,
-        pack_id: impl Into<String>,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, url: impl Into<String>, pack_id: impl Into<String>) -> Self {
         let mut task = Self {
             name: to_safe_filename(&name.into(), "download", 200),
             url: url.into(),
@@ -395,10 +391,7 @@ impl Task {
     }
 
     pub fn is_output_folder(&self) -> bool {
-        self.files
-            .as_ref()
-            .map(|files| files.len() > 1)
-            .unwrap_or(false)
+        self.files.as_ref().map(|files| files.len() > 1).unwrap_or(false)
     }
 
     pub fn to_file_path(&self, file_index: Option<i32>) -> PathBuf {
@@ -509,9 +502,7 @@ impl Task {
     }
 
     pub fn is_step_selected(&self, step: &TaskStep, selected: &HashSet<i32>) -> bool {
-        self.files.is_none()
-            || step.file_index.is_none()
-            || selected.contains(&step.file_index.unwrap())
+        self.files.is_none() || step.file_index.is_none() || selected.contains(&step.file_index.unwrap())
     }
 
     fn update_files_from_steps(&mut self) {
@@ -568,10 +559,7 @@ impl Task {
         }
         let next = if statuses.iter().any(|status| *status == TaskStatus::Failed) {
             TaskStatus::Failed
-        } else if statuses
-            .iter()
-            .all(|status| *status == TaskStatus::Completed)
-        {
+        } else if statuses.iter().all(|status| *status == TaskStatus::Completed) {
             if self.completed_at == 0 {
                 self.completed_at = now_seconds();
             }
@@ -600,18 +588,13 @@ impl Task {
         let has_files = self.files.is_some();
         let selected = self.selected_indexes();
         for step in &mut self.steps {
-            if has_files
-                && step.file_index.is_some()
-                && !selected.contains(&step.file_index.unwrap())
-            {
+            if has_files && step.file_index.is_some() && !selected.contains(&step.file_index.unwrap()) {
                 continue;
             }
             if step.status == TaskStatus::Completed {
                 continue;
             }
-            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
-                && step.status == TaskStatus::Failed
-            {
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running) && step.status == TaskStatus::Failed {
                 step.status = TaskStatus::Waiting;
                 step.progress = 0.0;
                 step.received_bytes = 0;
@@ -661,11 +644,7 @@ impl Task {
             for file in files.iter_mut() {
                 file.selected = selected.contains(&file.index);
             }
-            total_size = files
-                .iter()
-                .filter(|file| file.selected)
-                .map(|file| file.size)
-                .sum();
+            total_size = files.iter().filter(|file| file.selected).map(|file| file.size).sum();
         }
         self.file_size = total_size;
         self.update_status();
@@ -714,10 +693,7 @@ impl Task {
 
     /// 模型层 relink；HTTP 执行步骤的完整切换见 `pack.rs::BuiltHttpTask::relink`。
     pub fn relink(&mut self, new_task: &Task) -> Result<(), TaskError> {
-        if !matches!(
-            new_task.pack_id.as_str(),
-            "http" | "github" | "zip" | "ffmpeg"
-        ) {
+        if !matches!(new_task.pack_id.as_str(), "http" | "github" | "zip" | "ffmpeg") {
             return Err(TaskError::new("该链接不能用于更换"));
         }
         let old = self
@@ -851,13 +827,7 @@ mod tests {
     fn side_path_keeps_compound_extension() {
         let mut task = Task::new("movie.tar.gz", "https://example.com/movie.tar.gz", "http");
         task.output_folder = PathBuf::from("/downloads");
-        assert_eq!(
-            task.part_path(),
-            PathBuf::from("/downloads/movie.tar.gz.ghd")
-        );
-        assert_eq!(
-            task.to_side_path(None, "ghd"),
-            PathBuf::from("/downloads/movie.ghd")
-        );
+        assert_eq!(task.part_path(), PathBuf::from("/downloads/movie.tar.gz.ghd"));
+        assert_eq!(task.to_side_path(None, "ghd"), PathBuf::from("/downloads/movie.ghd"));
     }
 }

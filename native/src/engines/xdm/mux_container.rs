@@ -15,8 +15,8 @@ const MP4_FAMILY: &[&str] = &["mp4", "m4a", "m4v"];
 /// MP4 写入器没有对应 sample entry 的编码（清单 `CODECS`/`codecs`，RFC 6381 形式），只能落入 Matroska。
 const MATROSKA_ONLY_CODECS: &[&str] = &["vorbis", "theora", "vp8", "vp08"];
 const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "m4a", "m4v", "mov", "mkv", "mka", "webm", "weba", "ts", "m2ts", "mts", "aac", "ac3",
-    "ec3", "mp3", "flv", "3gp", "ogg", "opus",
+    "mp4", "m4a", "m4v", "mov", "mkv", "mka", "webm", "weba", "ts", "m2ts", "mts", "aac", "ac3", "ec3", "mp3", "flv",
+    "3gp", "ogg", "opus",
 ];
 
 /// 对应上游 `MuxContainer`。
@@ -28,10 +28,7 @@ impl MuxContainer {
         let all_mp4 = mime_types
             .iter()
             .all(|mime| mime.is_some_and(|value| value.to_ascii_lowercase().contains("mp4")));
-        let codecs_fit = codecs
-            .iter()
-            .flatten()
-            .all(|codec| MuxContainer::mp4_can_carry(codec));
+        let codecs_fit = codecs.iter().flatten().all(|codec| MuxContainer::mp4_can_carry(codec));
         if all_mp4 && codecs_fit {
             MP4
         } else {
@@ -68,11 +65,7 @@ impl MuxContainer {
             return "mka".to_string();
         }
         if matroska_input || mp4_incapable {
-            return if r == "m4a" {
-                "mka".to_string()
-            } else {
-                MKV.to_string()
-            };
+            return if r == "m4a" { "mka".to_string() } else { MKV.to_string() };
         }
         if MP4_FAMILY.contains(&r.as_str()) {
             return r;
@@ -92,11 +85,7 @@ impl MuxContainer {
     pub fn with_extension(name: &str, container: &str) -> String {
         let ext = container.trim_start_matches('.');
         let dot = name.rfind('.').map(|index| index as isize).unwrap_or(-1);
-        let current = if dot > 0 {
-            &name[dot as usize + 1..]
-        } else {
-            ""
-        };
+        let current = if dot > 0 { &name[dot as usize + 1..] } else { "" };
         if current.eq_ignore_ascii_case(ext) {
             name.to_string()
         } else if MEDIA_EXTENSIONS.contains(&current.to_ascii_lowercase().as_str()) {
@@ -125,10 +114,7 @@ mod tests {
             MuxContainer::for_streams(&[Some("video/mp4"), Some("audio/webm")], &[]),
             "mkv"
         );
-        assert_eq!(
-            MuxContainer::for_streams(&[Some("video/mp4"), None], &[]),
-            "mkv"
-        );
+        assert_eq!(MuxContainer::for_streams(&[Some("video/mp4"), None], &[]), "mkv");
         assert_eq!(
             MuxContainer::for_streams(
                 &[Some("video/mp4"), Some("audio/mp4")],
@@ -159,13 +145,7 @@ mod tests {
         ] {
             assert!(MuxContainer::mp4_can_carry(codec), "{codec}");
         }
-        for codec in [
-            "vorbis",
-            "theora",
-            "vp8",
-            "vp08.00.41.08",
-            "avc1.42E01E,vorbis",
-        ] {
+        for codec in ["vorbis", "theora", "vp8", "vp08.00.41.08", "avc1.42E01E,vorbis"] {
             assert!(!MuxContainer::mp4_can_carry(codec), "{codec}");
         }
     }
@@ -195,10 +175,7 @@ mod tests {
             MuxContainer::with_extension("Part 1. Intro", "mkv"),
             "Part 1. Intro.mkv"
         );
-        assert_eq!(
-            MuxContainer::with_extension(".hidden", "mkv"),
-            ".hidden.mkv"
-        );
+        assert_eq!(MuxContainer::with_extension(".hidden", "mkv"), ".hidden.mkv");
         assert!(MuxContainer::is_matroska("MKV"));
         assert!(!MuxContainer::is_matroska("mp4"));
     }

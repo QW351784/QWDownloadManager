@@ -6,10 +6,8 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-static DOUBLE_PATTERN: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"([0-9]+)[.,:]([0-9]+)").expect("valid DOUBLE pattern"));
-static NUMBER_PATTERN: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"([0-9]+)").expect("valid NUMBER pattern"));
+static DOUBLE_PATTERN: Lazy<Regex> = Lazy::new(|| Regex::new(r"([0-9]+)[.,:]([0-9]+)").expect("valid DOUBLE pattern"));
+static NUMBER_PATTERN: Lazy<Regex> = Lazy::new(|| Regex::new(r"([0-9]+)").expect("valid NUMBER pattern"));
 
 /// 对应 `SizeFormatter.Unit`（枚举顺序 TB/GB/MB/KB/B 决定 ordinal）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -135,20 +133,11 @@ pub fn get_size_with_options(string: &str, kibi: bool, allow_negative: bool) -> 
     let double_matches = DOUBLE_PATTERN.captures(string);
     let captures: Vec<String> = if let Some(captures) = double_matches {
         vec![
-            captures
-                .get(1)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default(),
-            captures
-                .get(2)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default(),
+            captures.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(),
+            captures.get(2).map(|m| m.as_str().to_string()).unwrap_or_default(),
         ]
     } else if let Some(captures) = NUMBER_PATTERN.captures(string) {
-        vec![captures
-            .get(1)
-            .map(|m| m.as_str().to_string())
-            .unwrap_or_default()]
+        vec![captures.get(1).map(|m| m.as_str().to_string()).unwrap_or_default()]
     } else {
         return -1;
     };
@@ -290,18 +279,9 @@ mod tests {
         assert_eq!(get_size_with_options("1.5 GB", false, false), 1_500_000_000);
         // allowNegative=false 忽略负号；true 仅识别首个数字前的负号。
         assert_eq!(get_size("-2 GB"), 2 * 1_073_741_824);
-        assert_eq!(
-            get_size_with_options("-2 GB", true, true),
-            -2 * 1_073_741_824
-        );
-        assert_eq!(
-            get_size_with_options("usd -2 GB", true, true),
-            -2 * 1_073_741_824
-        );
-        assert_eq!(
-            get_size_with_options("2- GB", true, true),
-            2 * 1_073_741_824
-        );
+        assert_eq!(get_size_with_options("-2 GB", true, true), -2 * 1_073_741_824);
+        assert_eq!(get_size_with_options("usd -2 GB", true, true), -2 * 1_073_741_824);
+        assert_eq!(get_size_with_options("2- GB", true, true), 2 * 1_073_741_824);
         // 无数字返回 -1。
         assert_eq!(get_size("unknown"), -1);
         assert_eq!(get_size(""), -1);

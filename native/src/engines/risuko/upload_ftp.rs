@@ -7,8 +7,7 @@ use std::net::TcpStream;
 
 use super::ftp_client::{FtpClient, FtpError};
 use super::upload_sink::{
-    validate_remote_base_path, validate_remote_relative, FtpConfig, UploadControl, UploadError,
-    UploadFile, UploadSink,
+    validate_remote_base_path, validate_remote_relative, FtpConfig, UploadControl, UploadError, UploadFile, UploadSink,
 };
 
 const COPY_BUF: usize = 64 * 1024;
@@ -16,15 +15,13 @@ const COPY_BUF: usize = 64 * 1024;
 fn ftp_error(context: &str, error: &FtpError) -> UploadError {
     let message = format!("{context}: {error}");
     match error {
-        FtpError::UnexpectedResponse(reply) if reply.body.first() == Some(&b'5') => {
-            UploadError::fatal(message)
-        }
+        FtpError::UnexpectedResponse(reply) if reply.body.first() == Some(&b'5') => UploadError::fatal(message),
         FtpError::UnexpectedResponse(_) | FtpError::ConnectionError(_) | FtpError::BadResponse => {
             UploadError::transient(message)
         }
-        FtpError::SecureError(_)
-        | FtpError::InvalidAddress(_)
-        | FtpError::DataConnectionAlreadyOpen => UploadError::fatal(message),
+        FtpError::SecureError(_) | FtpError::InvalidAddress(_) | FtpError::DataConnectionAlreadyOpen => {
+            UploadError::fatal(message)
+        }
     }
 }
 
@@ -88,8 +85,7 @@ impl FtpSink {
             let res = if is_implicit_ftps_port(self.cfg.port) {
                 FtpClient::connect_secure_implicit(&addr, &self.cfg.host, self.cfg.insecure)
             } else {
-                FtpClient::connect(&addr)
-                    .and_then(|c| c.into_secure(&self.cfg.host, self.cfg.insecure))
+                FtpClient::connect(&addr).and_then(|c| c.into_secure(&self.cfg.host, self.cfg.insecure))
             };
             res.map_err(|e| {
                 let err = ftp_error("FTPS connect failed", &e);
@@ -133,8 +129,8 @@ impl FtpSink {
         size: u64,
         ctl: &UploadControl,
     ) -> Result<(), UploadError> {
-        let mut local_file = std::fs::File::open(local)
-            .map_err(|e| UploadError::fatal(format!("open {}: {e}", local.display())))?;
+        let mut local_file =
+            std::fs::File::open(local).map_err(|e| UploadError::fatal(format!("open {}: {e}", local.display())))?;
 
         let part_remote = format!("{remote}.part");
         let mut writer = ftp
@@ -171,8 +167,7 @@ impl FtpSink {
             let _ = ftp.rm(&part_remote);
             return Err(e);
         }
-        ftp.finish_stream(writer)
-            .map_err(|e| ftp_error("FTP finalize", &e))?;
+        ftp.finish_stream(writer).map_err(|e| ftp_error("FTP finalize", &e))?;
 
         if ftp.rename(&part_remote, remote).is_err() {
             let _ = ftp.rm(remote);
@@ -188,18 +183,15 @@ impl UploadSink for FtpSink {
         if ctl.cancel.is_cancelled() {
             return Err(UploadError::fatal("cancelled"));
         }
-        let safe_rel =
-            validate_remote_relative(&file.remote_relative).map_err(UploadError::fatal)?;
+        let safe_rel = validate_remote_relative(&file.remote_relative).map_err(UploadError::fatal)?;
         let remote = self.full_remote(&safe_rel);
         let size = file.size;
         let user = self.user();
         let pass = self.pass();
 
         let mut ftp = self.connect()?;
-        ftp.login(&user, &pass)
-            .map_err(|e| ftp_error("FTP login failed", &e))?;
-        ftp.binary_mode()
-            .map_err(|e| ftp_error("FTP binary mode", &e))?;
+        ftp.login(&user, &pass).map_err(|e| ftp_error("FTP login failed", &e))?;
+        ftp.binary_mode().map_err(|e| ftp_error("FTP binary mode", &e))?;
         self.ensure_dirs(&mut ftp, &remote);
         self.copy_to(&mut ftp, &file.local_path, &remote, size, ctl)?;
         let _ = ftp.quit();
@@ -211,8 +203,7 @@ impl UploadSink for FtpSink {
         let user = self.user();
         let pass = self.pass();
         let mut ftp = self.connect().map_err(|e| e.message)?;
-        ftp.login(&user, &pass)
-            .map_err(|e| format!("FTP login failed: {e}"))?;
+        ftp.login(&user, &pass).map_err(|e| format!("FTP login failed: {e}"))?;
         ftp.pwd().map_err(|e| format!("FTP PWD: {e}"))?;
         let _ = ftp.quit();
         Ok(())
@@ -254,8 +245,7 @@ mod tests {
 
     #[test]
     fn dropped_connections_retry_and_bad_addresses_do_not() {
-        let dropped =
-            FtpError::ConnectionError(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let dropped = FtpError::ConnectionError(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
         assert!(ftp_error("x", &dropped).retryable);
         assert!(ftp_error("x", &FtpError::BadResponse).retryable);
         assert!(!ftp_error("x", &FtpError::InvalidAddress("nope".into())).retryable);
@@ -282,9 +272,6 @@ mod tests {
             "ftp://anonymous@ftp.example.com:21/uploads/file.bin"
         );
         let s = FtpSink::new(cfg("ftp.example.com", "alice", "p", "", true)).unwrap();
-        assert_eq!(
-            s.result_url("file.bin"),
-            "ftps://alice@ftp.example.com:990/file.bin"
-        );
+        assert_eq!(s.result_url("file.bin"), "ftps://alice@ftp.example.com:990/file.bin");
     }
 }

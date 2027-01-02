@@ -187,12 +187,7 @@ impl HttpProxy {
 
     /// 解析 `local` 绑定地址；为空或 Direct/None 时返回 `None`。
     pub fn local_ip(&self) -> Result<Option<std::net::IpAddr>, String> {
-        let Some(local) = self
-            .local
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        else {
+        let Some(local) = self.local.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
             return Ok(None);
         };
         local
@@ -208,11 +203,7 @@ impl HttpProxy {
         let endpoint = match self.proxy_type {
             ProxyType::None | ProxyType::Direct => return Ok(None),
             ProxyType::Pac => return Err("暂不支持 PAC 代理".to_string()),
-            ProxyType::Http
-            | ProxyType::Https
-            | ProxyType::Socks4
-            | ProxyType::Socks4a
-            | ProxyType::Socks5 => {
+            ProxyType::Http | ProxyType::Https | ProxyType::Socks4 | ProxyType::Socks4a | ProxyType::Socks5 => {
                 let host = self.host.trim();
                 if host.is_empty() {
                     return Err("代理主机不能为空".to_string());
@@ -223,8 +214,8 @@ impl HttpProxy {
                 format!("{}://{host}:{}", self.proxy_type.as_str(), self.port)
             }
         };
-        let mut proxy = reqwest::Proxy::all(&endpoint)
-            .map_err(|error| format!("初始化 {endpoint} 代理失败: {error}"))?;
+        let mut proxy =
+            reqwest::Proxy::all(&endpoint).map_err(|error| format!("初始化 {endpoint} 代理失败: {error}"))?;
         if let Some(user) = self.user.as_deref().filter(|value| !value.is_empty()) {
             proxy = proxy.basic_auth(user, self.password.as_deref().unwrap_or(""));
         }
@@ -281,16 +272,13 @@ impl ProxyData {
     /// `connectMethodPreferred`、`filter`（`type` + `entries`，可选 `enabled`）。
     /// 任务显式提供代理时默认启用该选择器。
     pub fn from_task_json(value: &serde_json::Value) -> Result<Self, String> {
-        let object = value
-            .as_object()
-            .ok_or_else(|| "proxy 配置必须是对象".to_string())?;
+        let object = value.as_object().ok_or_else(|| "proxy 配置必须是对象".to_string())?;
         let type_text = object
             .get("type")
             .or_else(|| object.get("proxyType"))
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| "proxy.type 不能为空".to_string())?;
-        let proxy_type =
-            ProxyType::parse(type_text).ok_or_else(|| format!("未知的代理类型: {type_text}"))?;
+        let proxy_type = ProxyType::parse(type_text).ok_or_else(|| format!("未知的代理类型: {type_text}"))?;
         let host = object
             .get("host")
             .and_then(serde_json::Value::as_str)
@@ -299,19 +287,11 @@ impl ProxyData {
             .to_string();
         let port = object
             .get("port")
-            .and_then(|value| {
-                value
-                    .as_i64()
-                    .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
-            })
+            .and_then(|value| value.as_i64().or_else(|| value.as_str()?.trim().parse::<i64>().ok()))
             .unwrap_or(0) as i32;
         if matches!(
             proxy_type,
-            ProxyType::Http
-                | ProxyType::Https
-                | ProxyType::Socks4
-                | ProxyType::Socks4a
-                | ProxyType::Socks5
+            ProxyType::Http | ProxyType::Https | ProxyType::Socks4 | ProxyType::Socks4a | ProxyType::Socks5
         ) && (host.is_empty() || !(1..=65535).contains(&port))
         {
             return Err("代理需要有效的 host 与 port".to_string());
@@ -342,9 +322,7 @@ impl ProxyData {
         let filter = match object.get("filter") {
             None | Some(serde_json::Value::Null) => None,
             Some(value) => {
-                let filter_object = value
-                    .as_object()
-                    .ok_or_else(|| "proxy.filter 必须是对象".to_string())?;
+                let filter_object = value.as_object().ok_or_else(|| "proxy.filter 必须是对象".to_string())?;
                 let filter_type = match filter_object
                     .get("type")
                     .and_then(serde_json::Value::as_str)
@@ -499,10 +477,7 @@ impl FilterList {
 }
 
 fn compile_case_insensitive(pattern: &str) -> Option<regex::Regex> {
-    RegexBuilder::new(pattern)
-        .case_insensitive(true)
-        .build()
-        .ok()
+    RegexBuilder::new(pattern).case_insensitive(true).build().ok()
 }
 
 fn compile_account_pattern(pattern: &str) -> Option<regex::Regex> {
@@ -590,12 +565,7 @@ impl ConnectionBan {
     }
 
     pub fn auth_exception_generic(selector_id: u64, proxy: HttpProxy, url: &str) -> Self {
-        Self::new(
-            selector_id,
-            proxy,
-            BanKind::AuthExceptionGeneric,
-            Some(url.to_string()),
-        )
+        Self::new(selector_id, proxy, BanKind::AuthExceptionGeneric, Some(url.to_string()))
     }
 
     pub fn generic_connect_exception(selector_id: u64, proxy: HttpProxy, url: &str) -> Self {
@@ -618,11 +588,7 @@ impl ConnectionBan {
         )
     }
 
-    pub fn connect_exception_in_plugin(
-        selector_id: u64,
-        proxy: HttpProxy,
-        plugin_host: &str,
-    ) -> Self {
+    pub fn connect_exception_in_plugin(selector_id: u64, proxy: HttpProxy, plugin_host: &str) -> Self {
         Self::new(
             selector_id,
             proxy,
@@ -637,9 +603,7 @@ impl ConnectionBan {
         Self::new(
             selector_id,
             proxy,
-            BanKind::EndPointConnectException {
-                url: url.to_string(),
-            },
+            BanKind::EndPointConnectException { url: url.to_string() },
             Some(url.to_string()),
         )
     }
@@ -706,10 +670,8 @@ impl ConnectionBan {
                     _ => String::new(),
                 };
                 let base_ok = match &other.kind {
-                    BanKind::PluginRelated { host }
-                    | BanKind::ConnectExceptionInPlugin { host } => {
-                        self.proxy.endpoint_equals(&other.proxy)
-                            && self_host.eq_ignore_ascii_case(host)
+                    BanKind::PluginRelated { host } | BanKind::ConnectExceptionInPlugin { host } => {
+                        self.proxy.endpoint_equals(&other.proxy) && self_host.eq_ignore_ascii_case(host)
                     }
                     _ => false,
                 };
@@ -744,16 +706,10 @@ impl ConnectionBan {
         }
     }
 
-    pub fn is_selector_banned_by_plugin(
-        &self,
-        plugin_host: Option<&str>,
-        ignore_connect_bans: bool,
-    ) -> bool {
+    pub fn is_selector_banned_by_plugin(&self, plugin_host: Option<&str>, ignore_connect_bans: bool) -> bool {
         match &self.kind {
             BanKind::AuthExceptionGeneric | BanKind::PluginRelated { .. } => true,
-            BanKind::GenericConnectException | BanKind::ConnectExceptionInPlugin { .. } => {
-                !ignore_connect_bans
-            }
+            BanKind::GenericConnectException | BanKind::ConnectExceptionInPlugin { .. } => !ignore_connect_bans,
             BanKind::EndPointConnectException { .. } => {
                 if ignore_connect_bans {
                     return false;
@@ -761,8 +717,7 @@ impl ConnectionBan {
                 let Some(plugin_host) = plugin_host else {
                     return false;
                 };
-                let Some(ban_host) = self.url.as_deref().and_then(url_parts).map(|parts| parts.1)
-                else {
+                let Some(ban_host) = self.url.as_deref().and_then(url_parts).map(|parts| parts.1) else {
                     return false;
                 };
                 ban_host
@@ -788,8 +743,7 @@ impl ConnectionBan {
                 if ignore_connect_bans || !self.proxy.endpoint_equals(org_reference) {
                     return false;
                 }
-                let (Some(ban_parts), Some(url_parts)) =
-                    (self.url.as_deref().and_then(url_parts), url_parts(url))
+                let (Some(ban_parts), Some(url_parts)) = (self.url.as_deref().and_then(url_parts), url_parts(url))
                 else {
                     return false;
                 };
@@ -951,12 +905,7 @@ impl SelectorBase {
         self.ban_list.lock().unwrap().clone()
     }
 
-    pub fn check_proxy_banned_for(
-        &self,
-        org_reference: &HttpProxy,
-        url: &str,
-        ignore_connect_bans: bool,
-    ) -> bool {
+    pub fn check_proxy_banned_for(&self, org_reference: &HttpProxy, url: &str, ignore_connect_bans: bool) -> bool {
         let mut bans = self.ban_list.lock().unwrap();
         let mut index = 0;
         while index < bans.len() {
@@ -964,8 +913,7 @@ impl SelectorBase {
                 bans.remove(index);
                 continue;
             }
-            if bans[index].is_proxy_banned_by_url_or_plugin(org_reference, url, ignore_connect_bans)
-            {
+            if bans[index].is_proxy_banned_by_url_or_plugin(org_reference, url, ignore_connect_bans) {
                 return true;
             }
             index += 1;
@@ -973,11 +921,7 @@ impl SelectorBase {
         false
     }
 
-    pub fn check_selector_banned_for(
-        &self,
-        plugin_host: Option<&str>,
-        ignore_connect_bans: bool,
-    ) -> bool {
+    pub fn check_selector_banned_for(&self, plugin_host: Option<&str>, ignore_connect_bans: bool) -> bool {
         let mut bans = self.ban_list.lock().unwrap();
         let mut index = 0;
         while index < bans.len() {
@@ -1087,19 +1031,13 @@ pub trait ProxySelector: Send + Sync {
         self.base().get_ban_list()
     }
 
-    fn is_proxy_banned_for(
-        &self,
-        org_reference: &HttpProxy,
-        url: &str,
-        ignore_connect_bans: bool,
-    ) -> bool {
+    fn is_proxy_banned_for(&self, org_reference: &HttpProxy, url: &str, ignore_connect_bans: bool) -> bool {
         self.base()
             .check_proxy_banned_for(org_reference, url, ignore_connect_bans)
     }
 
     fn is_selector_banned_for(&self, plugin_host: Option<&str>, ignore_connect_bans: bool) -> bool {
-        self.base()
-            .check_selector_banned_for(plugin_host, ignore_connect_bans)
+        self.base().check_selector_banned_for(plugin_host, ignore_connect_bans)
     }
 
     fn add_select_proxy_by_url_hook(&self, hook: Arc<dyn SelectProxyByUrlHook>) {
@@ -1151,9 +1089,7 @@ impl SingleBasicProxySelector {
         selector.set_filter(proxy_data.filter.clone());
         selector.set_resume_allowed(proxy_data.range_requests_supported);
         selector.base.set_enabled(proxy_data.enabled);
-        selector
-            .base
-            .set_reconnect_supported(proxy_data.reconnect_supported);
+        selector.base.set_reconnect_supported(proxy_data.reconnect_supported);
         selector
     }
 
@@ -1271,12 +1207,7 @@ impl SingleBasicProxySelector {
         }
     }
 
-    fn export_string_for(
-        &self,
-        proxy: &HttpProxy,
-        username: Option<&str>,
-        password: Option<&str>,
-    ) -> Option<String> {
+    fn export_string_for(&self, proxy: &HttpProxy, username: Option<&str>, password: Option<&str>) -> Option<String> {
         let mut out = String::new();
         match proxy.proxy_type {
             ProxyType::Http => out.push_str("http://"),
@@ -1335,11 +1266,7 @@ impl ProxySelector for SingleBasicProxySelector {
 
     fn set_proxy_type(&self, value: ProxyType) -> Result<(), String> {
         match value {
-            ProxyType::Http
-            | ProxyType::Https
-            | ProxyType::Socks4
-            | ProxyType::Socks4a
-            | ProxyType::Socks5 => {
+            ProxyType::Http | ProxyType::Https | ProxyType::Socks4 | ProxyType::Socks4a | ProxyType::Socks5 => {
                 let mut state = self.state.lock().unwrap();
                 // SingleDirectGatewaySelector 禁止改类型/主机/端口。
                 if state.proxy.proxy_type == ProxyType::Direct {
@@ -1388,11 +1315,7 @@ impl ProxySelector for SingleBasicProxySelector {
     }
 
     fn is_prefer_native_implementation(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .proxy
-            .prefer_native_implementation
+        self.state.lock().unwrap().proxy.prefer_native_implementation
     }
 
     fn set_prefer_native_implementation(&self, value: bool) -> Result<(), String> {
@@ -1410,12 +1333,7 @@ impl ProxySelector for SingleBasicProxySelector {
         Ok(())
     }
 
-    fn is_proxy_banned_for(
-        &self,
-        org_reference: &HttpProxy,
-        url: &str,
-        ignore_connect_bans: bool,
-    ) -> bool {
+    fn is_proxy_banned_for(&self, org_reference: &HttpProxy, url: &str, ignore_connect_bans: bool) -> bool {
         if self.selected_proxy().proxy != *org_reference {
             return false;
         }
@@ -1424,8 +1342,7 @@ impl ProxySelector for SingleBasicProxySelector {
     }
 
     fn is_selector_banned_for(&self, plugin_host: Option<&str>, ignore_connect_bans: bool) -> bool {
-        self.base
-            .check_selector_banned_for(plugin_host, ignore_connect_bans)
+        self.base.check_selector_banned_for(plugin_host, ignore_connect_bans)
     }
 }
 
@@ -1560,11 +1477,7 @@ pub fn classify_reqwest_proxy_error(error: &reqwest::Error) -> Option<ProxyFailu
         return Some(ProxyFailureKind::Auth);
     }
     if error.is_connect() || error.is_timeout() {
-        if lower.contains("proxy")
-            || lower.contains("socks")
-            || lower.contains("tunnel")
-            || error.is_connect()
-        {
+        if lower.contains("proxy") || lower.contains("socks") || lower.contains("tunnel") || error.is_connect() {
             return Some(ProxyFailureKind::Connect);
         }
     }
@@ -1695,11 +1608,7 @@ impl ProxyController {
             .filter(|item| !transfer_ids.contains(&item.id()))
             .cloned()
             .collect();
-        before.extend(
-            list.iter()
-                .filter(|item| transfer_ids.contains(&item.id()))
-                .cloned(),
-        );
+        before.extend(list.iter().filter(|item| transfer_ids.contains(&item.id())).cloned());
         before.extend(after);
         *list = before;
         drop(list);
@@ -1736,11 +1645,9 @@ impl ProxyController {
                     Some(Arc::new(SingleBasicProxySelector::new(proxy.clone())))
                 }
             }
-            ProxyType::Http
-            | ProxyType::Https
-            | ProxyType::Socks4
-            | ProxyType::Socks4a
-            | ProxyType::Socks5 => Some(Arc::new(SingleBasicProxySelector::new(proxy.clone()))),
+            ProxyType::Http | ProxyType::Https | ProxyType::Socks4 | ProxyType::Socks4a | ProxyType::Socks5 => {
+                Some(Arc::new(SingleBasicProxySelector::new(proxy.clone())))
+            }
             ProxyType::Pac => None,
         }
     }
@@ -1776,9 +1683,7 @@ impl ProxyController {
                 if selector.is_allowed_by_filter(host, account_user) {
                     max_results -= 1;
                     selectors.remove(index);
-                    if ignore_all_bans
-                        || !selector.is_selector_banned_for(Some(plugin_host), ignore_connect_bans)
-                    {
+                    if ignore_all_bans || !selector.is_selector_banned_for(Some(plugin_host), ignore_connect_bans) {
                         if !result.iter().any(|item| item.id() == selector.id()) {
                             result.push(selector);
                         }
@@ -1800,10 +1705,7 @@ impl ProxyController {
             hosts.push(tld_host);
         }
         if let Some(full_host) = DirectHttp::site_host(url, true) {
-            if !hosts
-                .iter()
-                .any(|host| host.eq_ignore_ascii_case(&full_host))
-            {
+            if !hosts.iter().any(|host| host.eq_ignore_ascii_case(&full_host)) {
                 hosts.insert(0, full_host);
             }
         }
@@ -1851,16 +1753,9 @@ impl ProxyController {
                     let list = selector.get_proxies_by_url(url);
                     for selected in list {
                         if ignore_all_bans
-                            || !selector.is_proxy_banned_for(
-                                &selected.proxy,
-                                url,
-                                ignore_connection_bans,
-                            )
+                            || !selector.is_proxy_banned_for(&selected.proxy, url, ignore_connection_bans)
                         {
-                            if !result
-                                .iter()
-                                .any(|existing| existing.proxy == selected.proxy)
-                            {
+                            if !result.iter().any(|existing| existing.proxy == selected.proxy) {
                                 result.push(selected);
                             }
                         } else if !proxy_rotation_enabled {
@@ -1876,11 +1771,7 @@ impl ProxyController {
     }
 
     /// 对应 `getProxiesWithNoneFallBack`：无可用代理时补入 NoProxy（必要时创建）。
-    pub fn get_proxies_with_none_fallback(
-        &self,
-        url: &str,
-        include_none_fallback: bool,
-    ) -> Vec<SelectedProxy> {
+    pub fn get_proxies_with_none_fallback(&self, url: &str, include_none_fallback: bool) -> Vec<SelectedProxy> {
         let mut result = self.get_proxies_by_url(url);
         if result.is_empty() && include_none_fallback {
             let none = self.get_none_selector();
@@ -1914,27 +1805,18 @@ impl ProxyController {
 
     /// 对应 `ProxyController.reportHTTPProxyException`：把 HTTP 代理异常按
     /// EndpointConnect / Connect / Auth 写入对应选择器的会话封禁表。
-    pub fn report_http_proxy_exception(
-        &self,
-        selected: &SelectedProxy,
-        url: &str,
-        kind: ProxyFailureKind,
-    ) -> bool {
+    pub fn report_http_proxy_exception(&self, selected: &SelectedProxy, url: &str, kind: ProxyFailureKind) -> bool {
         let Some(selector) = self.find_selector(selected.selector_id) else {
             return false;
         };
         let ban = match kind {
-            ProxyFailureKind::EndpointConnect => ConnectionBan::endpoint_connect_exception(
-                selector.id(),
-                selected.proxy.clone(),
-                url,
-            ),
+            ProxyFailureKind::EndpointConnect => {
+                ConnectionBan::endpoint_connect_exception(selector.id(), selected.proxy.clone(), url)
+            }
             ProxyFailureKind::Connect => {
                 ConnectionBan::generic_connect_exception(selector.id(), selected.proxy.clone(), url)
             }
-            ProxyFailureKind::Auth => {
-                ConnectionBan::auth_exception_generic(selector.id(), selected.proxy.clone(), url)
-            }
+            ProxyFailureKind::Auth => ConnectionBan::auth_exception_generic(selector.id(), selected.proxy.clone(), url),
         };
         selector.add_session_ban(ban);
         true
@@ -1956,23 +1838,13 @@ impl ProxyController {
             return false;
         };
         let ban = if let Some(plugin_host) = plugin_host.filter(|host| !host.is_empty()) {
-            ConnectionBan::connect_exception_in_plugin(
-                selector.id(),
-                selected.proxy.clone(),
-                plugin_host,
-            )
+            ConnectionBan::connect_exception_in_plugin(selector.id(), selected.proxy.clone(), plugin_host)
         } else {
             match kind {
-                ProxyFailureKind::EndpointConnect => ConnectionBan::endpoint_connect_exception(
-                    selector.id(),
-                    selected.proxy.clone(),
-                    url,
-                ),
-                _ => ConnectionBan::generic_connect_exception(
-                    selector.id(),
-                    selected.proxy.clone(),
-                    url,
-                ),
+                ProxyFailureKind::EndpointConnect => {
+                    ConnectionBan::endpoint_connect_exception(selector.id(), selected.proxy.clone(), url)
+                }
+                _ => ConnectionBan::generic_connect_exception(selector.id(), selected.proxy.clone(), url),
             }
         };
         selector.add_session_ban(ban);
@@ -2004,9 +1876,7 @@ impl ProxyController {
             return false;
         }
         if proxy_ref.is_some()
-            && proxy_auths
-                .iter()
-                .any(|method| method.eq_ignore_ascii_case("NTLM"))
+            && proxy_auths.iter().any(|method| method.eq_ignore_ascii_case("NTLM"))
             && !selector.is_prefer_native_implementation()
         {
             let _ = selector.set_prefer_native_implementation(true);
@@ -2040,14 +1910,7 @@ impl ProxyController {
         let Some(selector) = self.find_selector(selected.selector_id) else {
             return None;
         };
-        while self.update_proxy(
-            selected,
-            Some(proxy_ref),
-            proxy_auths,
-            url,
-            retry,
-            prompt_auth,
-        ) {
+        while self.update_proxy(selected, Some(proxy_ref), proxy_auths, url, retry, prompt_auth) {
             let current = selector.selected_proxy();
             if !current.proxy.equals_with_settings(proxy_ref) {
                 return Some(current);
@@ -2073,12 +1936,7 @@ impl ProxyController {
     }
 
     fn validate_gateways(&self) {
-        let any_enabled = self
-            .selectors
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|item| item.is_enabled());
+        let any_enabled = self.selectors.lock().unwrap().iter().any(|item| item.is_enabled());
         if !any_enabled {
             let none = self.get_none_selector();
             none.set_enabled(true);
@@ -2134,14 +1992,10 @@ mod tests {
 
     #[test]
     fn single_basic_selector_export_details_and_temp_auth() {
-        let proxy =
-            HttpProxy::new(ProxyType::Http, "proxy.local", 8080).with_auth("alice", "secret");
+        let proxy = HttpProxy::new(ProxyType::Http, "proxy.local", 8080).with_auth("alice", "secret");
         let s = SingleBasicProxySelector::new(proxy);
         assert_eq!(s.proxy_type(), ProxyType::Http);
-        assert_eq!(
-            s.details_string(),
-            "alice@alice:*****@proxy.local:8080 (Http Proxy)"
-        );
+        assert_eq!(s.details_string(), "alice@alice:*****@proxy.local:8080 (Http Proxy)");
         assert_eq!(
             s.to_export_string().as_deref(),
             Some("http://alice:secret@proxy.local:8080")
@@ -2151,29 +2005,13 @@ mod tests {
         assert_eq!(s._get_username().as_deref(), Some("bob"));
         assert_eq!(s.password().as_deref(), Some("(Temp)pw"));
         assert_eq!(s._get_password().as_deref(), Some("pw"));
-        assert_eq!(
-            s.details_string(),
-            "(Temp)bob@bob:*****@proxy.local:8080 (Http Proxy)"
-        );
-        assert_eq!(
-            s.to_export_string().as_deref(),
-            Some("http://bob:pw@proxy.local:8080")
-        );
+        assert_eq!(s.details_string(), "(Temp)bob@bob:*****@proxy.local:8080 (Http Proxy)");
+        assert_eq!(s.to_export_string().as_deref(), Some("http://bob:pw@proxy.local:8080"));
 
-        let socks = SingleBasicProxySelector::new(
-            HttpProxy::new(ProxyType::Socks5, "127.0.0.1", 0).with_auth("u", ""),
-        );
-        assert_eq!(
-            socks.to_export_string().as_deref(),
-            Some("socks5://u@127.0.0.1")
-        );
-        let direct = SingleBasicProxySelector::new(
-            HttpProxy::new(ProxyType::Direct, "gw", 0).with_local("127.0.0.1"),
-        );
-        assert_eq!(
-            direct.to_export_string().as_deref(),
-            Some("direct://127.0.0.1")
-        );
+        let socks = SingleBasicProxySelector::new(HttpProxy::new(ProxyType::Socks5, "127.0.0.1", 0).with_auth("u", ""));
+        assert_eq!(socks.to_export_string().as_deref(), Some("socks5://u@127.0.0.1"));
+        let direct = SingleBasicProxySelector::new(HttpProxy::new(ProxyType::Direct, "gw", 0).with_local("127.0.0.1"));
+        assert_eq!(direct.to_export_string().as_deref(), Some("direct://127.0.0.1"));
         assert!(direct.is_local());
         assert!(!direct.is_reconnect_supported());
         assert_eq!(direct.set_proxy_type(ProxyType::Http).is_err(), true);
@@ -2181,17 +2019,12 @@ mod tests {
 
     #[test]
     fn single_basic_proxy_data_roundtrip_and_setter_bans() {
-        let mut data = ProxyData::new(
-            HttpProxy::new(ProxyType::Socks5, "p.example", 1080).with_auth("u", "p"),
-        );
+        let mut data = ProxyData::new(HttpProxy::new(ProxyType::Socks5, "p.example", 1080).with_auth("u", "p"));
         data.enabled = true;
         data.range_requests_supported = false;
         data.reconnect_supported = true;
         data.proxy.prefer_native_implementation = true;
-        data.filter = Some(FilterList::new(
-            FilterType::Blacklist,
-            &["blocked\\.test".to_string()],
-        ));
+        data.filter = Some(FilterList::new(FilterType::Blacklist, &["blocked\\.test".to_string()]));
         let s = SingleBasicProxySelector::from_proxy_data(&data);
         assert!(s.is_enabled());
         assert!(!s.is_resume_allowed());
@@ -2275,11 +2108,7 @@ mod tests {
 
         let auth = selector(HttpProxy::new(ProxyType::Http, "p3", 8080));
         let p3 = auth.selected_proxy().proxy;
-        auth.add_session_ban(ConnectionBan::auth_exception_generic(
-            auth.id(),
-            p3.clone(),
-            "http://x",
-        ));
+        auth.add_session_ban(ConnectionBan::auth_exception_generic(auth.id(), p3.clone(), "http://x"));
         assert!(auth.is_selector_banned_for(Some("anything"), true));
         assert!(auth.is_proxy_banned_for(&p3, "http://x", true));
     }
@@ -2295,10 +2124,7 @@ mod tests {
         let s2: Arc<dyn ProxySelector> = Arc::new(SingleBasicProxySelector::from_proxy_data(&{
             let mut d = ProxyData::new(HttpProxy::new(ProxyType::Socks5, "p2", 1080));
             d.enabled = true;
-            d.filter = Some(FilterList::new(
-                FilterType::Whitelist,
-                &["good\\.example".to_string()],
-            ));
+            d.filter = Some(FilterList::new(FilterType::Whitelist, &["good\\.example".to_string()]));
             d
         }));
         controller.add_proxy(s1.clone());
@@ -2315,14 +2141,8 @@ mod tests {
         assert_eq!(blocked[0].proxy.host, "p1");
 
         // 插件 host 过滤 + 账号白名单。
-        let by_account = controller.get_proxies_by_url_with(
-            "http://other.example/file",
-            false,
-            false,
-            None,
-            Some("alice"),
-            true,
-        );
+        let by_account =
+            controller.get_proxies_by_url_with("http://other.example/file", false, false, None, Some("alice"), true);
         assert_eq!(by_account.len(), 1);
         assert_eq!(by_account[0].proxy.host, "p1");
         assert_eq!(by_account[0].selector_id, s1.id());
@@ -2341,20 +2161,14 @@ mod tests {
         // setProxy 已像上游那样补入 NoProxy 并因自定义代理启用而将其禁用。
         let list = controller.get_list();
         assert_eq!(list.len(), 2);
-        let none = list
-            .iter()
-            .find(|item| item.proxy_type() == ProxyType::None)
-            .unwrap();
+        let none = list.iter().find(|item| item.proxy_type() == ProxyType::None).unwrap();
         assert!(!none.is_enabled());
         controller.set_enabled(&s_dyn, false);
         assert!(!s_dyn.is_enabled());
         // 禁用最后一个代理后自动重新启用 NoProxy。
         let list = controller.get_list();
         assert_eq!(list.len(), 2);
-        let none = list
-            .iter()
-            .find(|item| item.proxy_type() == ProxyType::None)
-            .unwrap();
+        let none = list.iter().find(|item| item.proxy_type() == ProxyType::None).unwrap();
         assert!(none.is_enabled());
         let proxies = controller.get_proxies_by_url("http://anything/file");
         assert_eq!(proxies.len(), 1);
@@ -2378,10 +2192,7 @@ mod tests {
         )));
         assert!(controller.set_proxy(s2));
         let list = controller.get_list();
-        let none = list
-            .iter()
-            .find(|item| item.proxy_type() == ProxyType::None)
-            .unwrap();
+        let none = list.iter().find(|item| item.proxy_type() == ProxyType::None).unwrap();
         assert!(!none.is_enabled());
     }
 
@@ -2489,21 +2300,12 @@ mod tests {
     #[test]
     fn controller_move_and_convert() {
         let controller = ProxyController::new();
-        let a: Arc<dyn ProxySelector> = Arc::new(SingleBasicProxySelector::new(HttpProxy::new(
-            ProxyType::Http,
-            "a",
-            1,
-        )));
-        let b: Arc<dyn ProxySelector> = Arc::new(SingleBasicProxySelector::new(HttpProxy::new(
-            ProxyType::Socks5,
-            "b",
-            2,
-        )));
-        let c: Arc<dyn ProxySelector> = Arc::new(SingleBasicProxySelector::new(HttpProxy::new(
-            ProxyType::Https,
-            "c",
-            3,
-        )));
+        let a: Arc<dyn ProxySelector> =
+            Arc::new(SingleBasicProxySelector::new(HttpProxy::new(ProxyType::Http, "a", 1)));
+        let b: Arc<dyn ProxySelector> =
+            Arc::new(SingleBasicProxySelector::new(HttpProxy::new(ProxyType::Socks5, "b", 2)));
+        let c: Arc<dyn ProxySelector> =
+            Arc::new(SingleBasicProxySelector::new(HttpProxy::new(ProxyType::Https, "c", 3)));
         controller.add_proxy(a.clone());
         controller.add_proxy(b.clone());
         controller.add_proxy(c.clone());
@@ -2528,9 +2330,7 @@ mod tests {
             .unwrap();
         assert_eq!(direct.proxy_type(), ProxyType::Direct);
         assert!(direct.is_local());
-        assert!(controller
-            .convert(&HttpProxy::new(ProxyType::Pac, "pac", 0))
-            .is_none());
+        assert!(controller.convert(&HttpProxy::new(ProxyType::Pac, "pac", 0)).is_none());
     }
 
     #[test]
@@ -2575,16 +2375,8 @@ mod tests {
             .unwrap()
             .build();
         assert!(client.is_ok());
-        assert!(
-            super::super::probe_executor::ReqwestProbeTransport::with_proxy(Some(&data.proxy))
-                .is_ok()
-        );
-        assert!(
-            super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(
-                &data.proxy
-            ))
-            .is_ok()
-        );
+        assert!(super::super::probe_executor::ReqwestProbeTransport::with_proxy(Some(&data.proxy)).is_ok());
+        assert!(super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(&data.proxy)).is_ok());
 
         for proxy_type in [
             ProxyType::Socks4,
@@ -2595,9 +2387,7 @@ mod tests {
             let proxy = HttpProxy::new(proxy_type, "127.0.0.1", 1080);
             assert!(proxy.reqwest_proxy().unwrap().is_some());
         }
-        assert!(HttpProxy::new(ProxyType::Pac, "pac.local", 1)
-            .reqwest_proxy()
-            .is_err());
+        assert!(HttpProxy::new(ProxyType::Pac, "pac.local", 1).reqwest_proxy().is_err());
         let bad = HttpProxy::new(ProxyType::Http, "", 0);
         assert!(bad.reqwest_proxy().is_err());
 
@@ -2611,12 +2401,8 @@ mod tests {
             .local_ip()
             .is_err());
 
-        assert!(
-            ProxyData::from_task_json(&serde_json::json!({"type": "http", "host": "x"})).is_err()
-        );
-        let direct =
-            ProxyData::from_task_json(&serde_json::json!({"type": "direct", "local": "127.0.0.1"}))
-                .unwrap();
+        assert!(ProxyData::from_task_json(&serde_json::json!({"type": "http", "host": "x"})).is_err());
+        let direct = ProxyData::from_task_json(&serde_json::json!({"type": "direct", "local": "127.0.0.1"})).unwrap();
         assert_eq!(direct.proxy.proxy_type, ProxyType::Direct);
         assert_eq!(direct.proxy.local.as_deref(), Some("127.0.0.1"));
     }
@@ -2633,10 +2419,7 @@ mod tests {
         let s_dyn: Arc<dyn ProxySelector> = s.clone();
         controller.set_proxy(s_dyn);
         assert_eq!(
-            controller
-                .get_selected_proxy(&selected.proxy)
-                .unwrap()
-                .proxy,
+            controller.get_selected_proxy(&selected.proxy).unwrap().proxy,
             selected.proxy
         );
         assert!(controller.report_http_proxy_exception(
@@ -2646,10 +2429,7 @@ mod tests {
         ));
         let bans = s.get_ban_list();
         assert_eq!(bans.len(), 1);
-        assert!(matches!(
-            bans[0].kind,
-            BanKind::EndPointConnectException { .. }
-        ));
+        assert!(matches!(bans[0].kind, BanKind::EndPointConnectException { .. }));
         // 端点封禁只匹配同端点，其他 URL 仍可用该代理。
         assert!(s.is_proxy_banned_for(&selected.proxy, "http://example.com/other", false));
         assert!(!s.is_proxy_banned_for(&selected.proxy, "http://other.example/file", false));
@@ -2695,10 +2475,7 @@ mod tests {
             None,
             ProxyFailureKind::Connect
         ));
-        assert!(matches!(
-            s3.get_ban_list()[0].kind,
-            BanKind::GenericConnectException
-        ));
+        assert!(matches!(s3.get_ban_list()[0].kind, BanKind::GenericConnectException));
     }
 
     #[test]
@@ -2726,9 +2503,7 @@ mod tests {
         assert_eq!(probe.take_proxy_failure(), Some(ProxyFailureKind::Connect));
         assert_eq!(probe.peek_proxy_failure(), None);
 
-        let download =
-            super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(&dead))
-                .unwrap();
+        let download = super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(&dead)).unwrap();
         let request = DownloadRequest {
             method: RequestMethod::Get,
             url: "http://example.invalid/file.bin".to_string(),
@@ -2736,10 +2511,7 @@ mod tests {
             post_data: None,
         };
         assert!(download.open(&request).is_err());
-        assert_eq!(
-            download.peek_proxy_failure(),
-            Some(ProxyFailureKind::Connect)
-        );
+        assert_eq!(download.peek_proxy_failure(), Some(ProxyFailureKind::Connect));
 
         // 代理返回 407 时记录 Auth，并让探测执行层立即中断重试。
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -2755,10 +2527,8 @@ mod tests {
         let response = probe.execute(&plan).unwrap();
         assert_eq!(response.status, Some(407));
         assert_eq!(probe.peek_proxy_failure(), Some(ProxyFailureKind::Auth));
-        let download = super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(
-            &auth_proxy,
-        ))
-        .unwrap();
+        let download =
+            super::super::download_executor::ReqwestDownloadTransport::with_proxy(Some(&auth_proxy)).unwrap();
         assert!(download.open(&request).is_ok());
         assert_eq!(download.peek_proxy_failure(), Some(ProxyFailureKind::Auth));
         let _ = handle.join();
@@ -2782,27 +2552,21 @@ mod tests {
             let _ = request.respond(Response::from_string("proxied"));
             (seen_url, auth)
         });
-        let proxy = HttpProxy::new(ProxyType::Http, addr.ip().to_string(), addr.port() as i32)
-            .with_auth("alice", "secret");
+        let proxy =
+            HttpProxy::new(ProxyType::Http, addr.ip().to_string(), addr.port() as i32).with_auth("alice", "secret");
         let client = proxy
-            .configure_reqwest_builder(
-                reqwest::blocking::Client::builder().timeout(Duration::from_secs(10)),
-            )
+            .configure_reqwest_builder(reqwest::blocking::Client::builder().timeout(Duration::from_secs(10)))
             .unwrap()
             .build()
             .unwrap();
-        let response = client
-            .get("http://example.invalid/via-proxy")
-            .send()
-            .unwrap();
+        let response = client.get("http://example.invalid/via-proxy").send().unwrap();
         assert_eq!(response.status().as_u16(), 200);
         assert_eq!(response.text().unwrap(), "proxied");
         let (seen_url, auth) = handle.join().unwrap();
         assert!(seen_url.contains("example.invalid"), "{seen_url}");
         assert!(seen_url.contains("/via-proxy"), "{seen_url}");
         assert!(
-            auth.as_deref()
-                .is_some_and(|value| value.starts_with("Basic ")),
+            auth.as_deref().is_some_and(|value| value.starts_with("Basic ")),
             "{auth:?}"
         );
     }
@@ -2817,19 +2581,12 @@ mod tests {
             HttpProxy::new(ProxyType::Direct, "gw", 0).to_status_string(),
             "Direct null"
         );
-        let http =
-            HttpProxy::new(ProxyType::Http, "proxy.local", 8080).with_auth("alice", "secret");
+        let http = HttpProxy::new(ProxyType::Http, "proxy.local", 8080).with_auth("alice", "secret");
         assert_eq!(http.to_status_string(), "proxy.local:8080 (Http Proxy)");
-        assert_eq!(
-            http.to_display_string(),
-            "alice:*****@proxy.local:8080 (Http Proxy)"
-        );
+        assert_eq!(http.to_display_string(), "alice:*****@proxy.local:8080 (Http Proxy)");
         let no_pass = HttpProxy::new(ProxyType::Https, "proxy.local", 8443).with_auth("alice", "");
         assert_eq!(no_pass.to_status_string(), "proxy.local:8443 (Https Proxy)");
-        assert_eq!(
-            no_pass.to_display_string(),
-            "alice:-@proxy.local:8443 (Https Proxy)"
-        );
+        assert_eq!(no_pass.to_display_string(), "alice:-@proxy.local:8443 (Https Proxy)");
         let mut native = HttpProxy::new(ProxyType::Http, "proxy.local", 3128);
         native.prefer_native_implementation = true;
         assert_eq!(

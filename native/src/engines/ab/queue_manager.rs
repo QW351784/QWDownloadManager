@@ -13,10 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::queue::{
-    LocalTimeSnapshot, QueueControl, QueueEvent, QueueModel, QueueRuntime, RuntimeTick,
-    ScheduleTimes,
-};
+use super::queue::{LocalTimeSnapshot, QueueControl, QueueEvent, QueueModel, QueueRuntime, RuntimeTick, ScheduleTimes};
 
 /// 上游 `DefaultQueueInfo`：默认主队列。
 pub const DEFAULT_QUEUE_ID: i64 = 0;
@@ -44,9 +41,7 @@ pub struct FileQueueDatabase {
 
 impl FileQueueDatabase {
     pub fn new(folder: impl Into<PathBuf>) -> Self {
-        Self {
-            folder: folder.into(),
-        }
+        Self { folder: folder.into() }
     }
 
     pub fn folder(&self) -> &Path {
@@ -64,9 +59,7 @@ impl FileQueueDatabase {
         entries
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.path())
-            .filter(|path| {
-                path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json")
-            })
+            .filter(|path| path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json"))
             .collect()
     }
 
@@ -225,9 +218,7 @@ impl QueueManager {
             runtime.boot(now);
             runtimes.push(runtime);
         }
-        let has_default = runtimes
-            .iter()
-            .any(|queue| queue.queue_id() == DEFAULT_QUEUE_ID);
+        let has_default = runtimes.iter().any(|queue| queue.queue_id() == DEFAULT_QUEUE_ID);
         self.queues = runtimes;
         self.booted = true;
         if !has_default {
@@ -246,11 +237,7 @@ impl QueueManager {
     }
 
     /// 上游 `addQueue(name)`：分配新 id（至少从 11 开始）并落库启动。
-    pub fn add_queue(
-        &mut self,
-        name: impl Into<String>,
-        now: LocalTimeSnapshot,
-    ) -> Result<i64, String> {
+    pub fn add_queue(&mut self, name: impl Into<String>, now: LocalTimeSnapshot) -> Result<i64, String> {
         self.ensure_booted()?;
         let max_id = self
             .db
@@ -274,11 +261,7 @@ impl QueueManager {
         if queue_id == DEFAULT_QUEUE_ID {
             return Ok(());
         }
-        if let Some(index) = self
-            .queues
-            .iter()
-            .position(|queue| queue.queue_id() == queue_id)
-        {
+        if let Some(index) = self.queues.iter().position(|queue| queue.queue_id() == queue_id) {
             self.queues[index].dispose();
             self.db.delete_queue(queue_id);
             self.queues.remove(index);
@@ -342,11 +325,7 @@ impl QueueManager {
     }
 
     /// 改动队列状态的统一入口：闭包执行完后自动落库。
-    pub fn update_queue<R>(
-        &mut self,
-        queue_id: i64,
-        update: impl FnOnce(&mut QueueRuntime) -> R,
-    ) -> Result<R, String> {
+    pub fn update_queue<R>(&mut self, queue_id: i64, update: impl FnOnce(&mut QueueRuntime) -> R) -> Result<R, String> {
         let result = {
             let queue = self.get_queue_mut(queue_id)?;
             update(queue)
@@ -356,12 +335,7 @@ impl QueueManager {
     }
 
     /// 上游 `addToQueue(queueId, downloadId)`：已在本队列直接忽略，在别的队列先移出。
-    pub fn add_to_queue(
-        &mut self,
-        queue_id: i64,
-        download_id: i64,
-        now: LocalTimeSnapshot,
-    ) -> Result<(), String> {
+    pub fn add_to_queue(&mut self, queue_id: i64, download_id: i64, now: LocalTimeSnapshot) -> Result<(), String> {
         self.ensure_booted()?;
         let target = self.get_queue(queue_id)?.queue_id();
         let existing = self.find_item_in_queue(download_id);
@@ -405,24 +379,12 @@ impl QueueManager {
         self.update_queue(queue_id, |queue| queue.set_scheduled_times(times, now))
     }
 
-    pub fn set_max_concurrent(
-        &mut self,
-        queue_id: i64,
-        value: i64,
-        now_ms: i64,
-    ) -> Result<(), String> {
+    pub fn set_max_concurrent(&mut self, queue_id: i64, value: i64, now_ms: i64) -> Result<(), String> {
         self.update_queue(queue_id, |queue| queue.set_max_concurrent(value, now_ms))
     }
 
-    pub fn set_stop_queue_on_empty(
-        &mut self,
-        queue_id: i64,
-        enabled: bool,
-        now_ms: i64,
-    ) -> Result<(), String> {
-        self.update_queue(queue_id, |queue| {
-            queue.set_stop_queue_on_empty(enabled, now_ms)
-        })
+    pub fn set_stop_queue_on_empty(&mut self, queue_id: i64, enabled: bool, now_ms: i64) -> Result<(), String> {
+        self.update_queue(queue_id, |queue| queue.set_stop_queue_on_empty(enabled, now_ms))
     }
 
     pub fn set_name(&mut self, queue_id: i64, name: impl Into<String>) -> Result<(), String> {
@@ -439,11 +401,7 @@ impl QueueManager {
         result
     }
 
-    pub fn stop_queue(
-        &mut self,
-        queue_id: i64,
-        control: &mut dyn QueueControl,
-    ) -> Result<(), String> {
+    pub fn stop_queue(&mut self, queue_id: i64, control: &mut dyn QueueControl) -> Result<(), String> {
         {
             let queue = self.get_queue_mut(queue_id)?;
             queue.stop(control);
@@ -452,26 +410,12 @@ impl QueueManager {
         Ok(())
     }
 
-    pub fn on_download_finished(
-        &mut self,
-        queue_id: i64,
-        download_id: i64,
-        now_ms: i64,
-    ) -> Result<(), String> {
-        self.update_queue(queue_id, |queue| {
-            queue.on_download_finished(download_id, now_ms)
-        })
+    pub fn on_download_finished(&mut self, queue_id: i64, download_id: i64, now_ms: i64) -> Result<(), String> {
+        self.update_queue(queue_id, |queue| queue.on_download_finished(download_id, now_ms))
     }
 
-    pub fn on_download_canceled(
-        &mut self,
-        queue_id: i64,
-        download_id: i64,
-        now_ms: i64,
-    ) -> Result<(), String> {
-        self.update_queue(queue_id, |queue| {
-            queue.on_download_canceled(download_id, now_ms)
-        })
+    pub fn on_download_canceled(&mut self, queue_id: i64, download_id: i64, now_ms: i64) -> Result<(), String> {
+        self.update_queue(queue_id, |queue| queue.on_download_canceled(download_id, now_ms))
     }
 
     pub fn on_download_removed(&mut self, queue_id: i64, download_id: i64) -> Result<(), String> {
@@ -486,12 +430,7 @@ impl QueueManager {
         self.update_queue(queue_id, |queue| queue.move_down(ids))
     }
 
-    pub fn swap_orders(
-        &mut self,
-        queue_id: i64,
-        order: usize,
-        to_order: usize,
-    ) -> Result<(), String> {
+    pub fn swap_orders(&mut self, queue_id: i64, order: usize, to_order: usize) -> Result<(), String> {
         self.update_queue(queue_id, |queue| queue.swap_orders(order, to_order))
     }
 
@@ -693,9 +632,7 @@ mod tests {
         manager.add_to_queue_many(0, &[1, 2, 3], now).unwrap();
         manager.set_max_concurrent(0, 1, now.now_ms).unwrap();
         assert_eq!(db.get_queue(0).unwrap().max_concurrent, 1);
-        manager
-            .set_stop_queue_on_empty(0, true, now.now_ms)
-            .unwrap();
+        manager.set_stop_queue_on_empty(0, true, now.now_ms).unwrap();
         assert!(db.get_queue(0).unwrap().stop_queue_on_empty);
         manager.move_up(0, &[2]).unwrap();
         assert_eq!(db.get_queue(0).unwrap().queue_items, vec![2, 1, 3]);
@@ -731,9 +668,7 @@ mod tests {
             .unwrap();
         assert!(tick[0].1.shake.started.is_empty(), "队列还未激活不启动");
         // 到 01:00 定时器触发。
-        let events = manager
-            .tick_events(now_at(base + 3600_000), &mut control)
-            .unwrap();
+        let events = manager.tick_events(now_at(base + 3600_000), &mut control).unwrap();
         assert!(events.contains(&QueueEvent::OnQueueStartTimeReached {
             queue_id: 0,
             was_active: false,

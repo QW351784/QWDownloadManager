@@ -89,18 +89,15 @@ impl Jar {
                                         None
                                     }
                                     Ok(v) => {
-                                        let max_secs = (now_secs.max(0) as u64)
-                                            .saturating_add(MAX_COOKIE_LIFETIME_SECS);
-                                        UNIX_EPOCH.checked_add(Duration::from_secs(
-                                            (v as u64).min(max_secs),
-                                        ))
+                                        let max_secs =
+                                            (now_secs.max(0) as u64).saturating_add(MAX_COOKIE_LIFETIME_SECS);
+                                        UNIX_EPOCH.checked_add(Duration::from_secs((v as u64).min(max_secs)))
                                     }
                                     Err(_) => None,
                                 }
                             };
                             if !expired {
-                                let bare_domain =
-                                    domain_field.trim().trim_matches('.').to_ascii_lowercase();
+                                let bare_domain = domain_field.trim().trim_matches('.').to_ascii_lowercase();
                                 if !bare_domain.is_empty() {
                                     let cookie_path = if path.starts_with('/') {
                                         path.to_string()
@@ -155,9 +152,7 @@ impl Jar {
                 continue;
             };
             if remove {
-                store.retain(|c| {
-                    !(c.name == entry.name && c.domain == entry.domain && c.path == entry.path)
-                });
+                store.retain(|c| !(c.name == entry.name && c.domain == entry.domain && c.path == entry.path));
             } else {
                 upsert_cookie(&mut store, entry);
             }
@@ -262,12 +257,7 @@ fn path_matches(req_path: &str, cookie_path: &str) -> bool {
     false
 }
 
-fn parse_set_cookie(
-    raw: &str,
-    url: &Url,
-    req_host: &str,
-    now: SystemTime,
-) -> Option<(StoredCookie, bool)> {
+fn parse_set_cookie(raw: &str, url: &Url, req_host: &str, now: SystemTime) -> Option<(StoredCookie, bool)> {
     let mut parts = raw.split(';');
     let pair = parts.next()?.trim();
     let (name, value) = pair.split_once('=')?;
@@ -378,12 +368,8 @@ fn parse_cookie_date(input: &str) -> Option<SystemTime> {
         }
         if time.is_none() && token.contains(':') {
             let mut hms = token.split(':');
-            if let (Some(h), Some(m), Some(s), None) =
-                (hms.next(), hms.next(), hms.next(), hms.next())
-            {
-                if let (Ok(h), Ok(m), Ok(s)) =
-                    (h.parse::<u32>(), m.parse::<u32>(), s.parse::<u32>())
-                {
+            if let (Some(h), Some(m), Some(s), None) = (hms.next(), hms.next(), hms.next(), hms.next()) {
+                if let (Ok(h), Ok(m), Ok(s)) = (h.parse::<u32>(), m.parse::<u32>(), s.parse::<u32>()) {
                     if h <= 23 && m <= 59 && s <= 59 {
                         time = Some((h, m, s));
                         continue;
@@ -528,10 +514,7 @@ fn normalize_psl_rule(rule: &str) -> Option<String> {
 }
 
 static PUBLIC_SUFFIXES: LazyLock<Option<PslRules>> = LazyLock::new(|| {
-    let raw = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/data/public_suffix_list.dat"
-    ));
+    let raw = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/public_suffix_list.dat"));
     Some(PslRules::parse(raw))
 });
 
@@ -548,10 +531,7 @@ fn is_host_only_domain(domain: &str) -> bool {
 #[cfg(test)]
 fn spans_unrelated_sites(domain: &str, url: &Url) -> bool {
     let domain = domain.trim_matches('.').to_ascii_lowercase();
-    if url
-        .host_str()
-        .is_some_and(|host| normalize_host(host) == domain)
-    {
+    if url.host_str().is_some_and(|host| normalize_host(host) == domain) {
         return false;
     }
     is_host_only_domain(&domain)
@@ -590,9 +570,7 @@ mod tests {
 
         let uk = Url::parse("https://shop.co.uk/").unwrap();
         set("wide=1; Domain=co.uk", &uk);
-        assert!(jar
-            .cookies(&Url::parse("https://bank.co.uk/").unwrap())
-            .is_none());
+        assert!(jar.cookies(&Url::parse("https://bank.co.uk/").unwrap()).is_none());
 
         let local = Url::parse("http://localhost/").unwrap();
         set("dev=1; Domain=localhost", &local);
@@ -606,12 +584,7 @@ mod tests {
         for domain in ["github.io", "co.uk", "pvt.k12.ma.us", "anything.ck", "COM."] {
             assert!(spans_unrelated_sites(domain, &page), "{domain}");
         }
-        for domain in [
-            "mallory.github.io",
-            "example.co.uk",
-            "www.ck",
-            "example.com",
-        ] {
+        for domain in ["mallory.github.io", "example.co.uk", "www.ck", "example.com"] {
             assert!(!spans_unrelated_sites(domain, &page), "{domain}");
         }
         let apex = Url::parse("https://github.io/").unwrap();
@@ -742,9 +715,7 @@ mod tests {
         let h_local = HeaderValue::from_static("dev=1; Domain=localhost; Path=/");
         jar.set_cookies(&mut std::iter::once(&h_local), &local);
         assert_eq!(jar.cookies(&local).unwrap().to_str().unwrap(), "dev=1");
-        assert!(jar
-            .cookies(&Url::parse("http://sub.localhost/").unwrap())
-            .is_none());
+        assert!(jar.cookies(&Url::parse("http://sub.localhost/").unwrap()).is_none());
     }
 
     #[test]
@@ -755,9 +726,6 @@ mod tests {
             let header = HeaderValue::from_static(raw);
             jar.set_cookies(&mut std::iter::once(&header), &url);
         }
-        assert_eq!(
-            jar.cookies(&url).unwrap().to_str().unwrap(),
-            "deep=3; mid=2; root=1"
-        );
+        assert_eq!(jar.cookies(&url).unwrap().to_str().unwrap(), "deep=3; mid=2; root=1");
     }
 }

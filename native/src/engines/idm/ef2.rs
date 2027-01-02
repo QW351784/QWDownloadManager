@@ -74,9 +74,8 @@ impl Ef2Item {
         self.directory = self.directory.trim().trim_matches('"').to_string();
         self.category = self.category.trim().to_lowercase();
         self.queue = self.queue.trim().to_string();
-        self.headers.retain(|key, value| {
-            !key.trim().is_empty() && !value.trim().is_empty() && !key.contains(['\r', '\n'])
-        });
+        self.headers
+            .retain(|key, value| !key.trim().is_empty() && !value.trim().is_empty() && !key.contains(['\r', '\n']));
         self
     }
 
@@ -203,8 +202,7 @@ pub fn parse_ef2_text(text: &str) -> Result<Ef2Package, String> {
 }
 
 fn parse_json_ef2(text: &str) -> Result<Ef2Package, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|error| format!("JSON 解析失败：{error}"))?;
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("JSON 解析失败：{error}"))?;
     let mut items_value = if value.is_array() {
         value.clone()
     } else {
@@ -309,8 +307,7 @@ fn parse_text_ef2(text: &str) -> Result<Ef2Package, String> {
                     }
                     _ => {
                         let (name, val) = value.split_once(':').unwrap_or((key, value));
-                        item.headers
-                            .insert(name.trim().to_string(), val.trim().to_string());
+                        item.headers.insert(name.trim().to_string(), val.trim().to_string());
                     }
                 }
             }
@@ -320,9 +317,7 @@ fn parse_text_ef2(text: &str) -> Result<Ef2Package, String> {
             continue;
         };
         let lower = key.to_ascii_lowercase();
-        let lower = lower
-            .trim_start_matches("download ")
-            .trim_start_matches("http ");
+        let lower = lower.trim_start_matches("download ").trim_start_matches("http ");
         let is_first = lower == "url" || lower == "address" || lower == "download url";
         if is_first || current.is_none() {
             if current.is_some() {
@@ -336,9 +331,7 @@ fn parse_text_ef2(text: &str) -> Result<Ef2Package, String> {
             last_header = None;
         }
         match lower {
-            "url" | "address" | "download url" | "source url" | "link" => {
-                item.url = value.to_string()
-            }
+            "url" | "address" | "download url" | "source url" | "link" => item.url = value.to_string(),
             "filename" | "file name" | "name" | "saved filename" | "local filename" => {
                 item.filename = sanitize_ef2_filename(value)
             }
@@ -348,8 +341,7 @@ fn parse_text_ef2(text: &str) -> Result<Ef2Package, String> {
                 last_header = Some("header".into());
                 if let Some((name, val)) = value.split_once(':') {
                     if !name.trim().is_empty() {
-                        item.headers
-                            .insert(name.trim().to_string(), val.trim().to_string());
+                        item.headers.insert(name.trim().to_string(), val.trim().to_string());
                     }
                 }
             }
@@ -442,16 +434,10 @@ pub fn write_ef2_text(package: &Ef2Package) -> String {
             out.push_str(&format!("password: {}\n", item.password));
         }
         if !item.comment.is_empty() {
-            out.push_str(&format!(
-                "comment: {}\n",
-                item.comment.replace('\n', "\n  ")
-            ));
+            out.push_str(&format!("comment: {}\n", item.comment.replace('\n', "\n  ")));
         }
         if !item.description.is_empty() {
-            out.push_str(&format!(
-                "description: {}\n",
-                item.description.replace('\n', "\n  ")
-            ));
+            out.push_str(&format!("description: {}\n", item.description.replace('\n', "\n  ")));
         }
         if item.size > 0 {
             out.push_str(&format!("size: {}\n", item.size));
@@ -556,14 +542,8 @@ mod tests {
         let text = "URL: https://a.example/1.bin\nfilename: 1.bin\nheader: X-A: one\n  X-B: two\n---\nURL: https://a.example/2.bin\nfilename: 2.bin\n";
         let parsed = parse_ef2_text(text).unwrap();
         assert_eq!(parsed.items.len(), 2);
-        assert_eq!(
-            parsed.items[0].headers.get("X-A").map(String::as_str),
-            Some("one")
-        );
-        assert_eq!(
-            parsed.items[0].headers.get("X-B").map(String::as_str),
-            Some("two")
-        );
+        assert_eq!(parsed.items[0].headers.get("X-A").map(String::as_str), Some("one"));
+        assert_eq!(parsed.items[0].headers.get("X-B").map(String::as_str), Some("two"));
         assert_eq!(parsed.items[1].filename, "2.bin");
     }
 }

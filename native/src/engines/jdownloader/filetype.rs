@@ -87,34 +87,14 @@ pub const SUBTITLE_EXTENSIONS: &[FiletypeExtension] = &[
 
 pub const DOCUMENT_EXTENSIONS: &[FiletypeExtension] = &[
     ext("CSS", FiletypeGroup::Document, "CSS", Some("(?i)text/css")),
-    ext(
-        "TXT",
-        FiletypeGroup::Document,
-        "TXT",
-        Some("(?i)text/plain"),
-    ),
+    ext("TXT", FiletypeGroup::Document, "TXT", Some("(?i)text/plain")),
     named("LOG", FiletypeGroup::Document),
-    ext(
-        "HTML",
-        FiletypeGroup::Document,
-        "(html?)",
-        Some("(?i)text/html"),
-    ),
+    ext("HTML", FiletypeGroup::Document, "(html?)", Some("(?i)text/html")),
     named("PHP", FiletypeGroup::Document),
     named("JSP", FiletypeGroup::Document),
     named("JAVA", FiletypeGroup::Document),
-    ext(
-        "JS",
-        FiletypeGroup::Document,
-        "JS",
-        Some("(?i)text/javascript"),
-    ),
-    ext(
-        "JSON",
-        FiletypeGroup::Document,
-        "JSON",
-        Some("(?i)application/json"),
-    ),
+    ext("JS", FiletypeGroup::Document, "JS", Some("(?i)text/javascript")),
+    ext("JSON", FiletypeGroup::Document, "JSON", Some("(?i)application/json")),
     ext("DOC", FiletypeGroup::Document, r"(doc(m)?|dot(x|m)?)", None),
     ext(
         "DOCX",
@@ -153,34 +133,19 @@ pub const DOCUMENT_EXTENSIONS: &[FiletypeExtension] = &[
     named("CHM", FiletypeGroup::Document),
     named("CSV", FiletypeGroup::Document),
     named("RTF", FiletypeGroup::Document),
-    ext(
-        "PDF",
-        FiletypeGroup::Document,
-        "PDF",
-        Some("(?i)application/pdf"),
-    ),
+    ext("PDF", FiletypeGroup::Document, "PDF", Some("(?i)application/pdf")),
     named("NFO", FiletypeGroup::Document),
     named("USF", FiletypeGroup::Document),
 ];
 
 pub const AUDIO_EXTENSIONS: &[FiletypeExtension] = &[
     named("AC3", FiletypeGroup::Audio),
-    ext(
-        "MP3",
-        FiletypeGroup::Audio,
-        "MP3",
-        Some("(?i)audio/(mpeg|mp3)"),
-    ),
+    ext("MP3", FiletypeGroup::Audio, "MP3", Some("(?i)audio/(mpeg|mp3)")),
     named("MO3", FiletypeGroup::Audio),
     named("WMA", FiletypeGroup::Audio),
     named("AAC", FiletypeGroup::Audio),
     ext("WAV", FiletypeGroup::Audio, "WAV", Some("(?i)audio/wav")),
-    ext(
-        "FLAC",
-        FiletypeGroup::Audio,
-        "FLAC",
-        Some("(?i)audio/x-flac"),
-    ),
+    ext("FLAC", FiletypeGroup::Audio, "FLAC", Some("(?i)audio/x-flac")),
     named("MID", FiletypeGroup::Audio),
     named("MOD", FiletypeGroup::Audio),
     ext("OGG", FiletypeGroup::Audio, "OGG", Some("(?i)audio/ogg")),
@@ -192,12 +157,7 @@ pub const AUDIO_EXTENSIONS: &[FiletypeExtension] = &[
     named("AIFF", FiletypeGroup::Audio),
     named("AU", FiletypeGroup::Audio),
     named("M3U", FiletypeGroup::Audio),
-    ext(
-        "M4a",
-        FiletypeGroup::Audio,
-        "M4a",
-        Some("(?i)audio/(mp4|x-m4a)"),
-    ),
+    ext("M4a", FiletypeGroup::Audio, "M4a", Some("(?i)audio/(mp4|x-m4a)")),
     named("M4b", FiletypeGroup::Audio),
     named("M4P", FiletypeGroup::Audio),
     named("MKA", FiletypeGroup::Audio),
@@ -243,23 +203,13 @@ pub const VIDEO_EXTENSIONS: &[FiletypeExtension] = &[
 pub const ARCHIVE_EXTENSIONS: &[FiletypeExtension] = &[
     named("REV", FiletypeGroup::Archive),
     named("RAR", FiletypeGroup::Archive),
-    ext(
-        "ZIP",
-        FiletypeGroup::Archive,
-        "ZIP",
-        Some("(?i)application/zip"),
-    ),
+    ext("ZIP", FiletypeGroup::Archive, "ZIP", Some("(?i)application/zip")),
     ext("R_NUM", FiletypeGroup::Archive, r"[r-z]\d{2}", None),
     ext("NUM", FiletypeGroup::Archive, r"\d{1,4}", None),
     ext("MultiZip", FiletypeGroup::Archive, r"z\d{1,4}", None),
     ext("ACE", FiletypeGroup::Archive, r"(ace|c\d{2,4})", None),
     named("TAR", FiletypeGroup::Archive),
-    ext(
-        "GZ",
-        FiletypeGroup::Archive,
-        "GZ",
-        Some("(?i)application/gzip"),
-    ),
+    ext("GZ", FiletypeGroup::Archive, "GZ", Some("(?i)application/gzip")),
     named("AR", FiletypeGroup::Archive),
     named("BZ2", FiletypeGroup::Archive),
     named("ARJ", FiletypeGroup::Archive),
@@ -273,12 +223,7 @@ pub const ARCHIVE_EXTENSIONS: &[FiletypeExtension] = &[
     named("S7Z", FiletypeGroup::Archive),
     named("DMG", FiletypeGroup::Archive),
     named("SFX", FiletypeGroup::Archive),
-    ext(
-        "XZ",
-        FiletypeGroup::Archive,
-        "XZ",
-        Some("(?i)application/x-xz"),
-    ),
+    ext("XZ", FiletypeGroup::Archive, "XZ", Some("(?i)application/x-xz")),
     named("TXZ", FiletypeGroup::Archive),
     named("TGZ", FiletypeGroup::Archive),
     named("LZH", FiletypeGroup::Archive),
@@ -305,25 +250,10 @@ pub const IMAGE_EXTENSIONS: &[FiletypeExtension] = &[
     named("GPR", FiletypeGroup::Image),
     named("EPS", FiletypeGroup::Image),
     ext("PNG", FiletypeGroup::Image, "PNG", Some("(?i)image/png")),
-    ext(
-        "BMP",
-        FiletypeGroup::Image,
-        "BMP",
-        Some("(?i)image/(bmp|x-bmp)"),
-    ),
-    ext(
-        "TIFF",
-        FiletypeGroup::Image,
-        "tiff?",
-        Some("(?i)image/tiff"),
-    ),
+    ext("BMP", FiletypeGroup::Image, "BMP", Some("(?i)image/(bmp|x-bmp)")),
+    ext("TIFF", FiletypeGroup::Image, "tiff?", Some("(?i)image/tiff")),
     named("RAW", FiletypeGroup::Image),
-    ext(
-        "SVG",
-        FiletypeGroup::Image,
-        "SVG",
-        Some("(?i)image/svg\\+xml"),
-    ),
+    ext("SVG", FiletypeGroup::Image, "SVG", Some("(?i)image/svg\\+xml")),
     named("ICO", FiletypeGroup::Image),
     named("CUR", FiletypeGroup::Image),
     ext("WEBP", FiletypeGroup::Image, "WEBP", Some("(?i)image/webp")),
@@ -423,9 +353,8 @@ impl FiletypeExtension {
         if let Some(stripped) = file_extension.strip_prefix('.') {
             file_extension = stripped;
         }
-        all_extensions().find(|extension| {
-            !file_extension.is_empty() && extension.pattern_regex().is_match(file_extension)
-        })
+        all_extensions()
+            .find(|extension| !file_extension.is_empty() && extension.pattern_regex().is_match(file_extension))
     }
 
     pub fn by_mime_type(mime_type: &str) -> Vec<FiletypeExtension> {
@@ -471,8 +400,7 @@ mod tests {
 
         let png = FiletypeExtension::filter_interface(Some("png")).unwrap();
         assert!(jpg.is_same_extension_group(&png));
-        assert!(!png
-            .is_same_extension_group(&FiletypeExtension::filter_interface(Some("mp4")).unwrap()));
+        assert!(!png.is_same_extension_group(&FiletypeExtension::filter_interface(Some("mp4")).unwrap()));
 
         let ogg = FiletypeExtension::filter_interface(Some("ogg")).unwrap();
         assert!(ogg.is_valid_extension("oga"));
@@ -484,10 +412,7 @@ mod tests {
         // DOC 的 `(doc(m)?|...)` 在枚举顺序上先于 DOCM，因此查找会命中 DOC。
         assert_eq!(docm.name, "DOC");
         assert!(docm.is_valid_extension("docm"));
-        let docm_row = DOCUMENT_EXTENSIONS
-            .iter()
-            .find(|row| row.name == "DOCM")
-            .unwrap();
+        let docm_row = DOCUMENT_EXTENSIONS.iter().find(|row| row.name == "DOCM").unwrap();
         assert!(docm_row.is_valid_extension("doc"));
         let seven = FiletypeExtension::filter_interface(Some("7zip")).unwrap();
         assert_eq!(seven.name, "SevenZ");

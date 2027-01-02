@@ -168,9 +168,7 @@ impl SegmentBudget {
             ));
         }
         if self.used + count > MAX_SEGMENTS_PER_MANIFEST {
-            return Err(format!(
-                "Manifest has more than {MAX_SEGMENTS_PER_MANIFEST} segments"
-            ));
+            return Err(format!("Manifest has more than {MAX_SEGMENTS_PER_MANIFEST} segments"));
         }
         Ok(())
     }
@@ -346,12 +344,7 @@ fn strip_xml_prolog(raw: &str) -> String {
 /// 对应上游 `XlinkResolver`：给远程 xlink 实体的绝对 URL，返回 XML 文本。
 pub type XlinkResolver<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
-fn fetch_remote_elements(
-    href: &str,
-    tag_name: &str,
-    base_url: &str,
-    resolver: &XlinkResolver<'_>,
-) -> Vec<XmlNode> {
+fn fetch_remote_elements(href: &str, tag_name: &str, base_url: &str, resolver: &XlinkResolver<'_>) -> Vec<XmlNode> {
     let Ok(absolute) = resolve_uri(base_url, href) else {
         return Vec::new();
     };
@@ -386,12 +379,11 @@ fn resolve_xlinks(
         let href = child.attr(XLINK_HREF).map(str::to_string);
         if child.name == tag_name && href.is_some() {
             let href = href.unwrap_or_default();
-            let replacements =
-                if href == RESOLVE_TO_ZERO || resolver.is_none() || depth >= MAX_XLINK_DEPTH {
-                    Vec::new()
-                } else {
-                    fetch_remote_elements(&href, tag_name, base_url, resolver.unwrap())
-                };
+            let replacements = if href == RESOLVE_TO_ZERO || resolver.is_none() || depth >= MAX_XLINK_DEPTH {
+                Vec::new()
+            } else {
+                fetch_remote_elements(&href, tag_name, base_url, resolver.unwrap())
+            };
             for mut remote in replacements {
                 resolve_xlinks(&mut remote, tag_name, base_url, resolver, depth + 1);
                 new_children.push(remote);
@@ -505,10 +497,7 @@ fn match_template_url(url: Option<&str>) -> Vec<TemplateMatch> {
     template_regex()
         .captures_iter(url)
         .map(|captures| TemplateMatch {
-            variable: captures
-                .get(1)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default(),
+            variable: captures.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(),
             timedigits: captures.name("timedigits").map(|m| m.as_str().to_string()),
             timedx: captures.name("timedx").map(|m| m.as_str().to_string()),
             numdigits: captures.name("numdigits").map(|m| m.as_str().to_string()),
@@ -594,9 +583,7 @@ fn parse_segment_list(
     let segment_url_nodes = xml_segment_list.descendants("SegmentURL");
     budget.check(segment_url_nodes.len() as u64 + 1)?;
     let mut segments = Vec::new();
-    if let Some(xml_init) =
-        xml_segment_list.first_tag_in(&["Initialization", "RepresentationIndex"])
-    {
+    if let Some(xml_init) = xml_segment_list.first_tag_in(&["Initialization", "RepresentationIndex"]) {
         let source_url = xml_init.attr("sourceURL");
         let init_range = parse_range_attr(xml_init.attr("range"));
         if let Some(source_url) = source_url {
@@ -705,19 +692,12 @@ fn parse_segment_time_line_simple(
         .attr("media")
         .map(|value| value.replace("$$", "\u{0}"));
     let media_matches = match_template_url(media_url.as_deref());
-    let mut segments: Vec<DashSegment> =
-        Vec::with_capacity(segment_count + usize::from(init_url.is_some()));
+    let mut segments: Vec<DashSegment> = Vec::with_capacity(segment_count + usize::from(init_url.is_some()));
     if let Some(init_url) = init_url.as_deref() {
         let init_matches = match_template_url(Some(init_url));
-        let initialization_url = parse_template(
-            &init_matches,
-            init_url,
-            number,
-            time,
-            bandwidth_str,
-            representation_id,
-        )
-        .replace('\u{0}', "$");
+        let initialization_url =
+            parse_template(&init_matches, init_url, number, time, bandwidth_str, representation_id)
+                .replace('\u{0}', "$");
         segments.push(DashSegment {
             url: resolve_uri(base_url, &initialization_url)?,
             range: None,
@@ -805,15 +785,9 @@ fn parse_segment_time_line_explicit(
     let mut segments = Vec::new();
     if let Some(init_url) = init_url.as_deref() {
         let init_matches = match_template_url(Some(init_url));
-        let initialization_url = parse_template(
-            &init_matches,
-            init_url,
-            number,
-            time,
-            bandwidth_str,
-            representation_id,
-        )
-        .replace('\u{0}', "$");
+        let initialization_url =
+            parse_template(&init_matches, init_url, number, time, bandwidth_str, representation_id)
+                .replace('\u{0}', "$");
         segments.push(DashSegment {
             url: resolve_uri(base_url, &initialization_url)?,
             range: None,
@@ -826,18 +800,12 @@ fn parse_segment_time_line_explicit(
     };
     let period_end_ticks = (period_duration as f64 / 1000.0 * timescale as f64) as i64;
     for (index, xml_s) in xml_ss.iter().enumerate() {
-        let d = xml_s
-            .attr("d")
-            .and_then(|value| value.parse::<i64>().ok())
-            .unwrap_or(0);
+        let d = xml_s.attr("d").and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
         let t = xml_s
             .attr("t")
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(-1);
-        let r = xml_s
-            .attr("r")
-            .and_then(|value| value.parse::<i64>().ok())
-            .unwrap_or(0);
+        let r = xml_s.attr("r").and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
         if t >= 0 {
             time = t;
         }
@@ -929,10 +897,7 @@ fn self_or_parent_attr<'a>(
     parent_attrs: &'a BTreeMap<String, String>,
     name: &str,
 ) -> Option<&'a str> {
-    attrs
-        .get(name)
-        .or_else(|| parent_attrs.get(name))
-        .map(String::as_str)
+    attrs.get(name).or_else(|| parent_attrs.get(name)).map(String::as_str)
 }
 
 fn find_self_or_parent_tag<'a>(
@@ -1016,14 +981,10 @@ fn parse_representation(
         );
     }
 
-    if let Some(xml_segment_template) = find_self_or_parent_tag(
-        xml_representation,
-        adaptation_set,
-        period,
-        "SegmentTemplate",
-    ) {
-        if let Some(xml_segment_timeline) = xml_segment_template.first_descendant("SegmentTimeline")
-        {
+    if let Some(xml_segment_template) =
+        find_self_or_parent_tag(xml_representation, adaptation_set, period, "SegmentTemplate")
+    {
+        if let Some(xml_segment_timeline) = xml_segment_template.first_descendant("SegmentTimeline") {
             let xml_ss = xml_segment_timeline.descendants("S");
             if !xml_ss.is_empty() {
                 return parse_segment_time_line_explicit(
@@ -1117,9 +1078,7 @@ fn parse_adaptation_set(
 fn subtitle_track(adaptation_set: &XmlNode, rep: &Representation) -> SubtitleTrack {
     let label = adaptation_set.attr("label").unwrap_or("");
     let label = if label.trim().is_empty() {
-        adaptation_set
-            .direct_child_value("Label")
-            .unwrap_or_default()
+        adaptation_set.direct_child_value("Label").unwrap_or_default()
     } else {
         label.to_string()
     };
@@ -1221,8 +1180,7 @@ pub fn parse_mpd_manifest(
     if root.attr("type") == Some("dynamic") {
         return Err("Manifest type dynamic is not supported".to_string());
     }
-    let media_presentation_duration =
-        parse_xs_duration(root.attr("mediaPresentationDuration").unwrap_or("0"))?;
+    let media_presentation_duration = parse_xs_duration(root.attr("mediaPresentationDuration").unwrap_or("0"))?;
     let mut base_url = validate_manifest_url(playlist_url)?;
     if let Some(root_base_url) = root.direct_child_value("BaseURL") {
         base_url = resolve_uri(&base_url, &root_base_url)?;
@@ -1239,15 +1197,9 @@ pub fn parse_mpd_manifest(
     let mut budget = SegmentBudget::new();
     let mut media_list = Vec::new();
     if periods.len() > 1 {
-        let period_durations =
-            calculate_period_durations_if_missing(&periods, media_presentation_duration)?;
+        let period_durations = calculate_period_durations_if_missing(&periods, media_presentation_duration)?;
         for (index, period) in periods.iter().enumerate() {
-            media_list.extend(parse_period(
-                period,
-                &base_url,
-                period_durations[index],
-                &mut budget,
-            )?);
+            media_list.extend(parse_period(period, &base_url, period_durations[index], &mut budget)?);
         }
     } else {
         media_list.extend(parse_period(
@@ -1266,24 +1218,12 @@ mod tests {
     use std::cell::RefCell;
 
     fn parse(mpd: &str, url: &str) -> Result<Vec<MpdEntry>, String> {
-        let dedented = mpd
-            .lines()
-            .map(str::trim_start)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let dedented = mpd.lines().map(str::trim_start).collect::<Vec<_>>().join("\n");
         parse_mpd_manifest(&dedented, url, None)
     }
 
-    fn parse_with(
-        mpd: &str,
-        url: &str,
-        resolver: &XlinkResolver<'_>,
-    ) -> Result<Vec<MpdEntry>, String> {
-        let dedented = mpd
-            .lines()
-            .map(str::trim_start)
-            .collect::<Vec<_>>()
-            .join("\n");
+    fn parse_with(mpd: &str, url: &str, resolver: &XlinkResolver<'_>) -> Result<Vec<MpdEntry>, String> {
+        let dedented = mpd.lines().map(str::trim_start).collect::<Vec<_>>().join("\n");
         parse_mpd_manifest(&dedented, url, Some(resolver))
     }
 
@@ -1325,9 +1265,9 @@ mod tests {
         let audio = entry.audio.as_ref().unwrap();
         for segment in &video.segments {
             assert!(
-                segment.url.starts_with(
-                    "https://storage.googleapis.com/bitmovin-demos/av1/AV1_480/video/480/"
-                ),
+                segment
+                    .url
+                    .starts_with("https://storage.googleapis.com/bitmovin-demos/av1/AV1_480/video/480/"),
                 "got {}",
                 segment.url
             );
@@ -1385,10 +1325,7 @@ mod tests {
         .unwrap();
         let timeline_segments = &timeline[0].video.as_ref().unwrap().segments;
         assert_eq!(
-            timeline_segments
-                .iter()
-                .map(|s| s.duration)
-                .collect::<Vec<_>>(),
+            timeline_segments.iter().map(|s| s.duration).collect::<Vec<_>>(),
             vec![0.0, 2.0, 2.0, 1.0]
         );
         assert_eq!(
@@ -1421,10 +1358,7 @@ mod tests {
             .iter()
             .map(|s| s.url.as_str())
             .collect();
-        assert!(
-            urls.iter().any(|url| url.ends_with("/seg-$-0.m4s")),
-            "{urls:?}"
-        );
+        assert!(urls.iter().any(|url| url.ends_with("/seg-$-0.m4s")), "{urls:?}");
         assert!(urls.iter().all(|url| !url.contains(' ')));
     }
 
@@ -1508,13 +1442,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec![
-                "seg-0.m4s",
-                "seg-1.m4s",
-                "seg-2.m4s",
-                "seg-3.m4s",
-                "seg-4.m4s"
-            ]
+            vec!["seg-0.m4s", "seg-1.m4s", "seg-2.m4s", "seg-3.m4s", "seg-4.m4s"]
         );
     }
 
@@ -1605,10 +1533,7 @@ mod tests {
             *requested.borrow_mut() = Some(url.to_string());
             Some(REMOTE_PERIOD.to_string())
         });
-        assert_eq!(
-            requested.borrow().as_deref(),
-            Some("http://host/path/ads/ad.period")
-        );
+        assert_eq!(requested.borrow().as_deref(), Some("http://host/path/ads/ad.period"));
     }
 
     #[test]
@@ -1676,21 +1601,12 @@ mod tests {
 <MPD type="static" mediaPresentationDuration="PT2S" xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink">
   <Period xlink:href="https://cdn.example.com/ads"/>
 </MPD>"#;
-        let entries = parse_with(mpd, "http://host/path/manifest.mpd", &|_| {
-            Some(two_periods.to_string())
-        })
-        .unwrap();
+        let entries = parse_with(mpd, "http://host/path/manifest.mpd", &|_| Some(two_periods.to_string())).unwrap();
         let prefixes: Vec<String> = entries
             .iter()
             .map(|entry| {
                 let url = &entry.video.as_ref().unwrap().segments[0].url;
-                url.rsplit('/')
-                    .next()
-                    .unwrap()
-                    .split('-')
-                    .next()
-                    .unwrap()
-                    .to_string()
+                url.rsplit('/').next().unwrap().split('-').next().unwrap().to_string()
             })
             .collect();
         assert!(prefixes.iter().any(|p| p == "a"));

@@ -232,8 +232,8 @@ pub fn derive_packagename_from_filename(name: &str) -> String {
         let ext = &name[last_point + 1..];
         let ext_length = ext.chars().count();
         let known_ext = FiletypeExtension::filter_interface(Some(ext));
-        let is_archive_num = known_ext
-            .is_some_and(|known| known.group == FiletypeGroup::Archive && known.name == "NUM");
+        let is_archive_num =
+            known_ext.is_some_and(|known| known.group == FiletypeGroup::Archive && known.name == "NUM");
         if known_ext.is_some() && !is_archive_num {
             name.truncate(last_point);
         } else if ext_length <= 4 && ext_charset_allowed(ext) {
@@ -267,10 +267,8 @@ static INVALID_PATH_CHARS: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"([\\<>|\r\n\t":*?/\x00-\x1f])+"#).expect("invalid path chars"));
 static LEADING_DOTS: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\.+").expect("leading dots"));
 static TRAILING_DOTS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\.+$").expect("trailing dots"));
-static FORBIDDEN_WINDOWS_FILENAME: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(CON|PRN|AUX|NUL|COM\d+|LPT\d+|CLOCK)\s*?(\.|$)")
-        .expect("forbidden windows filename")
-});
+static FORBIDDEN_WINDOWS_FILENAME: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^(CON|PRN|AUX|NUL|COM\d+|LPT\d+|CLOCK)\s*?(\.|$)").expect("forbidden windows filename"));
 
 /// 对应 Java `String.trim()`：仅去掉两端 <= U+0020 的字符。
 fn java_trim(value: &str) -> &str {
@@ -362,13 +360,10 @@ pub fn shorten_filename(
         return Ok(None);
     }
     let max_length_without_ext = max_length - ext_java_len;
-    let mut filename_without_extension = pfilename
-        .get_filename_without_extension_advanced()
-        .to_string();
+    let mut filename_without_extension = pfilename.get_filename_without_extension_advanced().to_string();
     filename_without_extension = java_trim(&filename_without_extension).to_string();
     if java_len(&filename_without_extension) > max_length_without_ext {
-        filename_without_extension =
-            take_java_prefix(&filename_without_extension, max_length_without_ext);
+        filename_without_extension = take_java_prefix(&filename_without_extension, max_length_without_ext);
         filename_without_extension = java_trim(&filename_without_extension).to_string();
     }
     if let Some(ext) = ext {
@@ -400,10 +395,7 @@ mod tests {
     fn derive_packagename_strips_single_and_multipart_rars() {
         assert_eq!(derive_packagename_from_filename("movie.rar"), "movie");
         assert_eq!(derive_packagename_from_filename("movie.part1.rar"), "movie");
-        assert_eq!(
-            derive_packagename_from_filename("movie.part01.rar"),
-            "movie"
-        );
+        assert_eq!(derive_packagename_from_filename("movie.part01.rar"), "movie");
         assert_eq!(derive_packagename_from_filename("movie.r00"), "movie");
         assert_eq!(derive_packagename_from_filename("movie.rev"), "movie");
         assert_eq!(derive_packagename_from_filename("movie.rar.html"), "movie");
@@ -413,10 +405,7 @@ mod tests {
     fn derive_packagename_strips_zip_7z_split_and_par_volumes() {
         assert_eq!(derive_packagename_from_filename("archive.zip"), "archive");
         assert_eq!(derive_packagename_from_filename("archive.z01"), "archive");
-        assert_eq!(
-            derive_packagename_from_filename("archive.7z.001"),
-            "archive"
-        );
+        assert_eq!(derive_packagename_from_filename("archive.7z.001"), "archive");
         assert_eq!(derive_packagename_from_filename("set.vol12.par2"), "set");
         assert_eq!(derive_packagename_from_filename("set.par2"), "set");
         assert_eq!(derive_packagename_from_filename("set.p01"), "set");
@@ -425,10 +414,7 @@ mod tests {
 
     #[test]
     fn derive_packagename_removes_part_marker_and_trailing_separators() {
-        assert_eq!(
-            derive_packagename_from_filename("series.part12.rar"),
-            "series"
-        );
+        assert_eq!(derive_packagename_from_filename("series.part12.rar"), "series");
         assert_eq!(derive_packagename_from_filename("name_part7_-.txt"), "name");
         // part1 去标记后仅剩 1 个字符，<=3 不替换（上游 tmpname.length()>3 判定）。
         assert_eq!(derive_packagename_from_filename("xpart1"), "xpart1");
@@ -437,25 +423,16 @@ mod tests {
     #[test]
     fn derive_packagename_removes_known_extensions_after_split_detection() {
         assert_eq!(derive_packagename_from_filename("report.pdf"), "report");
-        assert_eq!(
-            derive_packagename_from_filename("archive.zip.txt"),
-            "archive"
-        );
+        assert_eq!(derive_packagename_from_filename("archive.zip.txt"), "archive");
         // 非已知且超过 4 字符的尾扩展名不切，包名保持原样。
         assert_eq!(
             derive_packagename_from_filename("archive.zip.unknown"),
             "archive.zip.unknown"
         );
-        assert_eq!(
-            derive_packagename_from_filename("archive.zip.abcd"),
-            "archive"
-        );
+        assert_eq!(derive_packagename_from_filename("archive.zip.abcd"), "archive");
         // 未识别到分卷时，<=4 字符的纯字母数字尾扩展名会连续剥离。
         assert_eq!(derive_packagename_from_filename("plain.name.abc"), "plain");
-        assert_eq!(
-            derive_packagename_from_filename("plain.longext"),
-            "plain.longext"
-        );
+        assert_eq!(derive_packagename_from_filename("plain.longext"), "plain.longext");
     }
 
     #[test]
@@ -500,19 +477,13 @@ mod tests {
             Ok(Some("abc.mp4".to_string()))
         );
         // 扩展名本身超过上限返回 None。
-        assert_eq!(
-            shorten_filename(&ParsedFilename::new("a.longextension"), 5),
-            Ok(None)
-        );
+        assert_eq!(shorten_filename(&ParsedFilename::new("a.longextension"), 5), Ok(None));
         // 双点分卷扩展名整体保留。
         assert_eq!(
             shorten_filename(&ParsedFilename::new("movie.part01.rar"), 12),
             Ok(Some("m.part01.rar".to_string()))
         );
-        assert_eq!(
-            shorten_filename(&ParsedFilename::new("movie.part01.rar"), 8),
-            Ok(None)
-        );
+        assert_eq!(shorten_filename(&ParsedFilename::new("movie.part01.rar"), 8), Ok(None));
         // 截断后恰好落在一个完整单词上。
         assert_eq!(
             shorten_filename(&ParsedFilename::new("hello world.txt"), 9),

@@ -19,8 +19,8 @@ pub const CLOSE_WAIT_MS: u64 = 2000;
 
 /// 上游 `Previews.MEDIA_EXTENSIONS`：按扩展名判断能否边下边看。
 pub const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "mkv", "webm", "avi", "flv", "wmv", "mpg", "mpeg", "ts", "m2ts", "mts",
-    "3gp", "ogv", "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wav", "wma", "mka", "weba",
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "flv", "wmv", "mpg", "mpeg", "ts", "m2ts", "mts", "3gp", "ogv", "mp3",
+    "m4a", "aac", "ogg", "oga", "opus", "flac", "wav", "wma", "mka", "weba",
 ];
 
 struct EntryState {
@@ -322,13 +322,7 @@ impl Previews {
     }
 
     /// 上游 `Previews.link`：给 [id] 生成播放器链接；拿不到可预览源时返回 `None`。
-    pub fn link_with<F>(
-        &self,
-        id: i64,
-        file_name: &str,
-        port: u16,
-        source_of: F,
-    ) -> Option<PreviewLink>
+    pub fn link_with<F>(&self, id: i64, file_name: &str, port: u16, source_of: F) -> Option<PreviewLink>
     where
         F: FnOnce(i64) -> PreviewStatus,
     {
@@ -345,10 +339,7 @@ impl Previews {
         };
         let entry = self.open(id);
         Some(PreviewLink {
-            url: format!(
-                "http://127.0.0.1:{port}/play/{}/{}",
-                entry.token, name
-            ),
+            url: format!("http://127.0.0.1:{port}/play/{}/{}", entry.token, name),
             entry,
         })
     }
@@ -368,8 +359,7 @@ impl Previews {
 
     /// 上游 `Previews.playlistFile`：`preview-<id 的无符号十六进制>.m3u`。
     pub fn playlist_file(&self, id: i64) -> PathBuf {
-        self.folder
-            .join(format!("preview-{:x}.m3u", id as u64))
+        self.folder.join(format!("preview-{:x}.m3u", id as u64))
     }
 
     /// 上游 `Previews.cleanUp`：启动时删除上次运行留下的预览播放列表。
@@ -472,10 +462,8 @@ pub fn close_preview(id: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::xdm::preview::{FilePreview, PreviewSource, SegmentFile, SegmentPreview};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use crate::engines::xdm::preview::{
-        FilePreview, PreviewSource, SegmentFile, SegmentPreview,
-    };
 
     struct FakeFile;
     impl PreviewSource for FakeFile {
@@ -603,16 +591,12 @@ mod tests {
     #[test]
     fn links_encode_file_names_and_pick_the_entry_name() {
         let previews = Previews::new(temp_dir("link"));
-        let file = previews.link_with(1, "a b,电影.mp4", 1234, |_| {
-            PreviewStatus::Ready(Arc::new(FakeFile))
-        });
+        let file = previews.link_with(1, "a b,电影.mp4", 1234, |_| PreviewStatus::Ready(Arc::new(FakeFile)));
         let file = file.expect("file link");
         assert!(file.url.ends_with("/a%20b%2C%E7%94%B5%E5%BD%B1.mp4"));
         assert!(file.url.starts_with("http://127.0.0.1:1234/play/"));
 
-        let segment = previews.link_with(2, "ignored.mkv", 1234, |_| {
-            PreviewStatus::Ready(Arc::new(FakeSegment))
-        });
+        let segment = previews.link_with(2, "ignored.mkv", 1234, |_| PreviewStatus::Ready(Arc::new(FakeSegment)));
         assert!(segment.expect("segment link").url.ends_with("/index.m3u8"));
         assert!(previews
             .link_with(3, "a.mp4", 1234, |_| PreviewStatus::NotReady)
@@ -627,7 +611,10 @@ mod tests {
         let path = previews
             .write_playlist(-2, "a, b\u{0007},c.mp4", "http://127.0.0.1:1/play/x/movie.mp4")
             .unwrap();
-        assert_eq!(path.file_name().unwrap().to_string_lossy(), "preview-fffffffffffffffe.m3u");
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            "preview-fffffffffffffffe.m3u"
+        );
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(
             text,

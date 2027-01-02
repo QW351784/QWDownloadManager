@@ -16,11 +16,7 @@ pub fn to_inner_url(url: &str) -> Result<String, TaskError> {
     let bad = || TaskError::new("无法解析该链接");
     let trimmed = url.trim();
     let (scheme, payload) = trimmed.split_once("://").ok_or_else(bad)?;
-    let payload = payload
-        .split('&')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('/');
+    let payload = payload.split('&').next().unwrap_or("").trim_end_matches('/');
     let padded = format!("{payload}{}", "=".repeat((4 - payload.len() % 4) % 4));
     let mut cleaned = String::with_capacity(padded.len());
     for ch in padded.chars() {
@@ -113,14 +109,10 @@ mod tests {
     use std::path::PathBuf;
 
     const INNER: &str = "https://example.com/files/a.zip?sign=1&expires=2";
-    const ED2K: &str =
-        "ed2k://|file|[SubGroup] Show 01.mkv|1024|0123456789ABCDEF0123456789ABCDEF|/";
+    const ED2K: &str = "ed2k://|file|[SubGroup] Show 01.mkv|1024|0123456789ABCDEF0123456789ABCDEF|/";
 
     fn wrap(scheme: &str, text: &[u8]) -> String {
-        format!(
-            "{scheme}://{}",
-            base64::engine::general_purpose::STANDARD.encode(text)
-        )
+        format!("{scheme}://{}", base64::engine::general_purpose::STANDARD.encode(text))
     }
 
     #[test]
@@ -132,20 +124,13 @@ mod tests {
         let unpadded = format!(
             "{}://{}",
             "Thunder",
-            base64::engine::general_purpose::STANDARD_NO_PAD
-                .encode(format!("AA{INNER}ZZ").as_bytes())
+            base64::engine::general_purpose::STANDARD_NO_PAD.encode(format!("AA{INNER}ZZ").as_bytes())
         );
         // 上游样例通常带尾部斜杠，Python 在 split("&") 后 rstrip("/")。
         assert_eq!(to_inner_url(&format!("{unpadded}/")).unwrap(), INNER);
-        let flash = wrap(
-            "flashget",
-            format!("[FLASHGET]{INNER}[FLASHGET]").as_bytes(),
-        );
+        let flash = wrap("flashget", format!("[FLASHGET]{INNER}[FLASHGET]").as_bytes());
         assert_eq!(to_inner_url(&format!("{flash}&abc")).unwrap(), INNER);
-        assert_eq!(
-            to_inner_url(&wrap("qqdl", INNER.as_bytes())).unwrap(),
-            INNER
-        );
+        assert_eq!(to_inner_url(&wrap("qqdl", INNER.as_bytes())).unwrap(), INNER);
     }
 
     #[test]
@@ -169,19 +154,11 @@ mod tests {
 
     #[test]
     fn rejects_nested_invalid_and_missing_marker_links() {
-        let nested = wrap(
-            "thunder",
-            format!("AA{}ZZ", wrap("qqdl", INNER.as_bytes())).as_bytes(),
-        );
-        assert_eq!(
-            to_inner_url(&nested).unwrap_err().message,
-            "不支持多层包裹的链接"
-        );
+        let nested = wrap("thunder", format!("AA{}ZZ", wrap("qqdl", INNER.as_bytes())).as_bytes());
+        assert_eq!(to_inner_url(&nested).unwrap_err().message, "不支持多层包裹的链接");
         assert!(to_inner_url("thunder://!!!").is_err());
         assert_eq!(
-            to_inner_url(&wrap("thunder", INNER.as_bytes()))
-                .unwrap_err()
-                .message,
+            to_inner_url(&wrap("thunder", INNER.as_bytes())).unwrap_err().message,
             "无法解析该链接"
         );
     }

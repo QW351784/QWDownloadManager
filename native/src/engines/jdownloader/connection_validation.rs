@@ -117,8 +117,7 @@ pub fn validate_connection(
     if validation_workaround {
         return result;
     }
-    let initial_disposition =
-        parse_disposition_header_auto(initial.header_first("content-disposition").as_deref());
+    let initial_disposition = parse_disposition_header_auto(initial.header_first("content-disposition").as_deref());
     let validating_disposition =
         parse_disposition_header_auto(validating.header_first("content-disposition").as_deref());
     if initial_disposition.is_some() && validating_disposition.is_some() {
@@ -157,10 +156,7 @@ pub fn validate_connection(
 pub fn chunk_validation_outcome(result: &ValidationResult) -> ChunkValidationOutcome {
     if result.is_ok() {
         ChunkValidationOutcome::Ok
-    } else if result.count_ok() > 0
-        && result.count_failed() == 1
-        && result.has_failed(Validation::ContentLength)
-    {
+    } else if result.count_ok() > 0 && result.count_failed() == 1 && result.has_failed(Validation::ContentLength) {
         ChunkValidationOutcome::OnlyContentLengthFailed
     } else {
         ChunkValidationOutcome::Failed
@@ -202,11 +198,7 @@ pub fn is_file_complete(map: Option<&FileBytesMap>, verified_file_size: i64) -> 
 }
 
 /// 对应 `HTTPDownloader.isDownloadComplete()`：文件完整或未外部停止且无错误时返回 true。
-pub fn is_download_complete(
-    file_complete: bool,
-    external_download_stop: bool,
-    has_errors: bool,
-) -> bool {
+pub fn is_download_complete(file_complete: bool, external_download_stop: bool, has_errors: bool) -> bool {
     if file_complete {
         true
     } else {
@@ -240,13 +232,7 @@ mod tests {
 
     #[test]
     fn iis_validating_server_skips_all_checks() {
-        let initial = head(
-            200,
-            &[
-                ("Content-Type", "application/pdf"),
-                ("Content-Length", "10"),
-            ],
-        );
+        let initial = head(200, &[("Content-Type", "application/pdf"), ("Content-Length", "10")]);
         let validating = head(
             206,
             &[
@@ -353,19 +339,13 @@ mod tests {
         let mut ok = ValidationResult::new();
         assert_eq!(chunk_validation_outcome(&ok), ChunkValidationOutcome::Ok);
         ok.set_failed(Validation::ContentLength);
-        assert_eq!(
-            chunk_validation_outcome(&ok),
-            ChunkValidationOutcome::Failed
-        );
+        assert_eq!(chunk_validation_outcome(&ok), ChunkValidationOutcome::Failed);
         ok.set_ok(Validation::ContentDisposition);
         assert_eq!(
             chunk_validation_outcome(&ok),
             ChunkValidationOutcome::OnlyContentLengthFailed
         );
         ok.set_failed(Validation::ContentType);
-        assert_eq!(
-            chunk_validation_outcome(&ok),
-            ChunkValidationOutcome::Failed
-        );
+        assert_eq!(chunk_validation_outcome(&ok), ChunkValidationOutcome::Failed);
     }
 }

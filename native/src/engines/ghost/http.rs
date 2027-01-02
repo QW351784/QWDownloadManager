@@ -106,10 +106,7 @@ impl HttpSubworker {
     pub fn remaining(&self) -> i64 {
         // 未知长度流在运行期用 `i64::MAX` 作哨兵（上游 Python 为任意精度整数），
         // 这里饱和运算避免 `end - position + 1` 溢出。
-        self.end
-            .saturating_sub(self.position())
-            .saturating_add(1)
-            .max(0)
+        self.end.saturating_sub(self.position()).saturating_add(1).max(0)
     }
 }
 
@@ -183,8 +180,7 @@ impl HttpTaskStep {
 
     pub fn finish(&mut self) {
         self.is_finishing = true;
-        self.finish_flag
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.finish_flag.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn set_options(
@@ -210,8 +206,7 @@ impl HttpTaskStep {
 
     /// 生成一个只覆盖 start..=end 的子步骤，用于慢分片再拆分。
     pub fn range_step(&self, start: i64, end: i64, path: &Path) -> Self {
-        let is_small =
-            end - start < crate::engines::ghost::current_general_config().max_reassign_size * 1024;
+        let is_small = end - start < crate::engines::ghost::current_general_config().max_reassign_size * 1024;
         let mut step = Self::new(self.base.step_index);
         step.url = self.url.clone();
         step.headers = self.headers.clone();
@@ -263,11 +258,7 @@ impl HttpTaskStep {
                 fs::create_dir_all(parent)?;
             }
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)?;
+        let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(&path)?;
         for subworker in &self.subworkers {
             file.write_all(&(subworker.start as u64).to_le_bytes())?;
             file.write_all(&(subworker.position() as u64).to_le_bytes())?;
@@ -330,21 +321,12 @@ impl HttpTaskStep {
         let mut new_subworkers = Vec::with_capacity(count - 1);
         let mut start = first_end + 1;
         for index in 0..count - 1 {
-            let end = if index == count - 2 {
-                old_end
-            } else {
-                start + base - 1
-            };
-            new_subworkers.push(HttpSubworker::new(
-                self.subworkers.len() + index,
-                start,
-                end,
-            ));
+            let end = if index == count - 2 { old_end } else { start + base - 1 };
+            new_subworkers.push(HttpSubworker::new(self.subworkers.len() + index, start, end));
             start += base;
         }
         let insert_at = slowest_index + 1;
-        self.subworkers
-            .splice(insert_at..insert_at, new_subworkers.clone());
+        self.subworkers.splice(insert_at..insert_at, new_subworkers.clone());
         new_subworkers
     }
 
@@ -448,14 +430,9 @@ impl HttpTaskStep {
 
         let mut headers = self.headers.clone();
         headers.retain(|key, _| {
-            !key.eq_ignore_ascii_case("user-agent")
-                && !key.to_ascii_lowercase().starts_with("sec-ch-ua")
+            !key.eq_ignore_ascii_case("user-agent") && !key.to_ascii_lowercase().starts_with("sec-ch-ua")
         });
-        let user_agent = if explicit.is_empty() {
-            String::new()
-        } else {
-            explicit
-        };
+        let user_agent = if explicit.is_empty() { String::new() } else { explicit };
         (headers, user_agent)
     }
 
@@ -484,9 +461,7 @@ pub fn is_permanent_status(status: u16) -> bool {
 
 /// Cloudflare 的 `cf-mitigated` 头同样按永久错误处理。
 pub fn is_cloudflare_mitigated(headers: &HashMap<String, String>) -> bool {
-    headers
-        .keys()
-        .any(|key| key.eq_ignore_ascii_case("cf-mitigated"))
+    headers.keys().any(|key| key.eq_ignore_ascii_case("cf-mitigated"))
 }
 
 /// 单流模式 200 正常；Range 模式必须是 206。
@@ -525,17 +500,11 @@ mod tests {
     fn initial_subworkers_match_ghost_modes() {
         let mut step = HttpTaskStep::new(0);
         step.can_use_range_requests = false;
-        assert_eq!(
-            step.build_subworkers(),
-            vec![HttpSubworker::new(0, 0, NOT_SUPPORTED)]
-        );
+        assert_eq!(step.build_subworkers(), vec![HttpSubworker::new(0, 0, NOT_SUPPORTED)]);
 
         step.can_use_range_requests = true;
         step.file_size = UNKNOWN;
-        assert_eq!(
-            step.build_subworkers(),
-            vec![HttpSubworker::new(0, 0, UNKNOWN)]
-        );
+        assert_eq!(step.build_subworkers(), vec![HttpSubworker::new(0, 0, UNKNOWN)]);
 
         step.file_size = 100;
         assert_eq!(step.build_subworkers(), vec![HttpSubworker::new(0, 0, 99)]);
@@ -582,12 +551,7 @@ mod tests {
         assert_eq!(loaded[0].position(), 40);
         assert_eq!(loaded[1].end, 199);
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(
-            fs::metadata(step.record_path())
-                .map(|m| m.len())
-                .unwrap_or(0),
-            0
-        );
+        assert_eq!(fs::metadata(step.record_path()).map(|m| m.len()).unwrap_or(0), 0);
     }
 
     #[test]
@@ -645,10 +609,7 @@ mod tests {
         step.user_agent = "QW/1.0".into();
         let headers = step.request_headers(&HttpSubworker::new(0, 0, 99));
         assert_eq!(headers.get("range").map(String::as_str), Some("bytes=0-99"));
-        assert_eq!(
-            headers.get("accept-encoding").map(String::as_str),
-            Some("identity")
-        );
+        assert_eq!(headers.get("accept-encoding").map(String::as_str), Some("identity"));
         assert!(headers.get("user-agent").is_none());
     }
 
@@ -667,8 +628,7 @@ mod tests {
         let mut step = HttpTaskStep::new(0);
         step.client_profile = "auto".into();
         step.user_agent = "QW/1.0".into();
-        step.headers
-            .insert("User-Agent".into(), "Firefox/128".into());
+        step.headers.insert("User-Agent".into(), "Firefox/128".into());
         step.headers.insert("sec-ch-ua".into(), "chromium".into());
         let (headers, user_agent) = step.client_identity();
         assert_eq!(user_agent, "QW/1.0");
@@ -679,8 +639,7 @@ mod tests {
     #[test]
     fn client_identity_keeps_source_ua_only_for_auto_or_raw() {
         let mut step = HttpTaskStep::new(0);
-        step.headers
-            .insert("User-Agent".into(), "Firefox/128".into());
+        step.headers.insert("User-Agent".into(), "Firefox/128".into());
         let (_, user_agent) = step.client_identity();
         assert_eq!(user_agent, "Firefox/128");
 

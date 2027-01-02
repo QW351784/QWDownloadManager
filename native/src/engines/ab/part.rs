@@ -253,11 +253,7 @@ impl PartSplitSupport {
     /// 上游 `howMuchCanRead(expandToBufferSize, tryToExtendSafeZone)`。
     /// `try_to_extend_safe_zone` 默认为 `expand_to_buffer_size != None`，
     /// 这里显式传入以保留上游“传了大小但明确不扩展”的分支。
-    pub fn how_much_can_read(
-        &mut self,
-        expand_to_buffer_size: Option<i64>,
-        try_to_extend_safe_zone: bool,
-    ) -> i64 {
+    pub fn how_much_can_read(&mut self, expand_to_buffer_size: Option<i64>, try_to_extend_safe_zone: bool) -> i64 {
         let default_remaining = self.remaining_safe();
         if try_to_extend_safe_zone {
             if let Some(buffer_size) = expand_to_buffer_size {

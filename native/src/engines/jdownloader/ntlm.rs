@@ -66,9 +66,7 @@ pub fn parse_ntlm_challenge(header: &str) -> Option<NtlmChallenge> {
     } else {
         rest
     };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(token)
-        .ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(token).ok()?;
     parse_ntlm_challenge_bytes(&bytes)
 }
 
@@ -123,9 +121,7 @@ pub fn type1_authorization_header(flags: u32) -> String {
 }
 
 fn utf16le(text: &str) -> Vec<u8> {
-    text.encode_utf16()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect()
+    text.encode_utf16().flat_map(|unit| unit.to_le_bytes()).collect()
 }
 
 fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
@@ -148,9 +144,7 @@ pub fn ntowfv2(password: &str, username: &str, domain: &str) -> [u8; 16] {
 }
 
 fn filetime_now() -> u64 {
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    let duration = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     (duration.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(duration.subsec_nanos() / 100)
 }
 
@@ -305,10 +299,7 @@ impl NtlmClient {
             &user,
             &workstation,
         );
-        format!(
-            "NTLM {}",
-            base64::engine::general_purpose::STANDARD.encode(message)
-        )
+        format!("NTLM {}", base64::engine::general_purpose::STANDARD.encode(message))
     }
 
     pub fn type3_message(&self, challenge: &NtlmChallenge) -> Vec<u8> {
@@ -412,38 +403,10 @@ pub fn md4(input: &[u8]) -> [u8; 16] {
             let s = S2[i % 4];
             let add = 0x5a82_7999u32;
             match i % 4 {
-                0 => {
-                    a = rotl(
-                        a.wrapping_add(g(b, c, d))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
-                1 => {
-                    d = rotl(
-                        d.wrapping_add(g(a, b, c))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
-                2 => {
-                    c = rotl(
-                        c.wrapping_add(g(d, a, b))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
-                _ => {
-                    b = rotl(
-                        b.wrapping_add(g(c, d, a))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
+                0 => a = rotl(a.wrapping_add(g(b, c, d)).wrapping_add(x[k]).wrapping_add(add), s),
+                1 => d = rotl(d.wrapping_add(g(a, b, c)).wrapping_add(x[k]).wrapping_add(add), s),
+                2 => c = rotl(c.wrapping_add(g(d, a, b)).wrapping_add(x[k]).wrapping_add(add), s),
+                _ => b = rotl(b.wrapping_add(g(c, d, a)).wrapping_add(x[k]).wrapping_add(add), s),
             }
         }
         // Round 3
@@ -453,38 +416,10 @@ pub fn md4(input: &[u8]) -> [u8; 16] {
             let s = S3[i % 4];
             let add = 0x6ed9_eba1u32;
             match i % 4 {
-                0 => {
-                    a = rotl(
-                        a.wrapping_add(h(b, c, d))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
-                1 => {
-                    d = rotl(
-                        d.wrapping_add(h(a, b, c))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
-                2 => {
-                    c = rotl(
-                        c.wrapping_add(h(d, a, b))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
-                _ => {
-                    b = rotl(
-                        b.wrapping_add(h(c, d, a))
-                            .wrapping_add(x[k])
-                            .wrapping_add(add),
-                        s,
-                    )
-                }
+                0 => a = rotl(a.wrapping_add(h(b, c, d)).wrapping_add(x[k]).wrapping_add(add), s),
+                1 => d = rotl(d.wrapping_add(h(a, b, c)).wrapping_add(x[k]).wrapping_add(add), s),
+                2 => c = rotl(c.wrapping_add(h(d, a, b)).wrapping_add(x[k]).wrapping_add(add), s),
+                _ => b = rotl(b.wrapping_add(h(c, d, a)).wrapping_add(x[k]).wrapping_add(add), s),
             }
         }
         a0 = a0.wrapping_add(a);
@@ -511,10 +446,7 @@ mod tests {
             ("a", "bde52cb31de33e46245e05fbdbd6fb24"),
             ("abc", "a448017aaf21d8525fc10ae87aa6729d"),
             ("message digest", "d9130a8164549fe818874806e1c7014b"),
-            (
-                "abcdefghijklmnopqrstuvwxyz",
-                "d79e1c308aa5bbcdeea8ed63df412da9",
-            ),
+            ("abcdefghijklmnopqrstuvwxyz", "d79e1c308aa5bbcdeea8ed63df412da9"),
             (
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
                 "043f8582f241db351ce627e153e7f0e4",
@@ -527,10 +459,7 @@ mod tests {
         for (input, expected) in vectors {
             assert_eq!(hex(&md4(input.as_bytes())), expected, "input={input}");
         }
-        assert_eq!(
-            hex(&md4(&utf16le("Password"))),
-            "a4f49c406510bdcab6824ee7c30fd852"
-        );
+        assert_eq!(hex(&md4(&utf16le("Password"))), "a4f49c406510bdcab6824ee7c30fd852");
     }
 
     #[test]
@@ -540,19 +469,12 @@ mod tests {
         let response_key = ntowfv2("Password", "User", "Domain");
         let server_challenge = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
         let target_info = [
-            0x02, 0x00, 0x0c, 0x00, 0x44, 0x00, 0x6f, 0x00, 0x6d, 0x00, 0x61, 0x00, 0x69, 0x00,
-            0x6e, 0x00, 0x01, 0x00, 0x0c, 0x00, 0x53, 0x00, 0x65, 0x00, 0x72, 0x00, 0x76, 0x00,
-            0x65, 0x00, 0x72, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x0c, 0x00, 0x44, 0x00, 0x6f, 0x00, 0x6d, 0x00, 0x61, 0x00, 0x69, 0x00, 0x6e, 0x00, 0x01, 0x00,
+            0x0c, 0x00, 0x53, 0x00, 0x65, 0x00, 0x72, 0x00, 0x76, 0x00, 0x65, 0x00, 0x72, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];
         // Blob 测试向量时间字段为 0；客户端挑战 ffffffff00112233。
         let client_challenge = [0xff, 0xff, 0xff, 0xff, 0x00, 0x11, 0x22, 0x33];
-        let response = ntlmv2_response(
-            &response_key,
-            &server_challenge,
-            &client_challenge,
-            0,
-            &target_info,
-        );
+        let response = ntlmv2_response(&response_key, &server_challenge, &client_challenge, 0, &target_info);
         let mut expected = hex_to_bytes("01010000000000000000000000000000ffffffff0011223300000000");
         expected.extend_from_slice(&target_info);
         expected.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
@@ -581,10 +503,7 @@ mod tests {
         type2.extend_from_slice(&security_buffer(target_info.len(), target_info_offset));
         type2.extend_from_slice(&target_name);
         type2.extend_from_slice(&target_info);
-        let header = format!(
-            "NTLM {}",
-            base64::engine::general_purpose::STANDARD.encode(&type2)
-        );
+        let header = format!("NTLM {}", base64::engine::general_purpose::STANDARD.encode(&type2));
         let challenge = parse_ntlm_challenge(&header).unwrap();
         assert_eq!(challenge.server_challenge, [9, 8, 7, 6, 5, 4, 3, 2]);
         assert_eq!(challenge.target_name, target_name);
@@ -616,16 +535,10 @@ mod tests {
         let domain_len = u16::from_le_bytes(message[28..30].try_into().unwrap()) as usize;
         let domain_offset = u32::from_le_bytes(message[32..36].try_into().unwrap()) as usize;
         assert_eq!(domain_len, 12);
-        assert_eq!(
-            &message[domain_offset..domain_offset + domain_len],
-            utf16le("Domain")
-        );
+        assert_eq!(&message[domain_offset..domain_offset + domain_len], utf16le("Domain"));
         let user_len = u16::from_le_bytes(message[36..38].try_into().unwrap()) as usize;
         let user_offset = u32::from_le_bytes(message[40..44].try_into().unwrap()) as usize;
-        assert_eq!(
-            &message[user_offset..user_offset + user_len],
-            utf16le("User")
-        );
+        assert_eq!(&message[user_offset..user_offset + user_len], utf16le("User"));
     }
 
     fn hex(bytes: &[u8]) -> String {

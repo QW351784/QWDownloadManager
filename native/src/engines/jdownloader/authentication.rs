@@ -305,10 +305,7 @@ pub struct AuthenticationController;
 
 impl AuthenticationController {
     pub fn list() -> Vec<AuthenticationInfo> {
-        controller_state()
-            .lock()
-            .map(|infos| infos.clone())
-            .unwrap_or_default()
+        controller_state().lock().map(|infos| infos.clone()).unwrap_or_default()
     }
 
     /// 对应 `add`：去重（按 `AuthenticationInfo.equals`）并过滤无 hostmask/无账号项。
@@ -388,16 +385,9 @@ impl AuthenticationController {
             })
             .collect();
         matched.sort_by(|left, right| {
-            let realm_len = |info: &AuthenticationInfo| {
-                info.realm
-                    .as_deref()
-                    .map_or(0, |realm| realm.chars().count())
-            };
-            let hostmask_len = |info: &AuthenticationInfo| {
-                info.hostmask
-                    .as_deref()
-                    .map_or(0, |mask| mask.chars().count())
-            };
+            let realm_len = |info: &AuthenticationInfo| info.realm.as_deref().map_or(0, |realm| realm.chars().count());
+            let hostmask_len =
+                |info: &AuthenticationInfo| info.hostmask.as_deref().map_or(0, |mask| mask.chars().count());
             realm_len(right)
                 .cmp(&realm_len(left))
                 .then_with(|| hostmask_len(right).cmp(&hostmask_len(left)))
@@ -432,12 +422,7 @@ impl AuthenticationController {
 
     /// 对应 `DirectHTTP` 认证成功后的 remember 分支：按 host/realm/username/password
     /// 建立 `AuthenticationInfo`（Type.HTTP）并写入全局表。
-    pub fn remember_http_login(
-        url: &str,
-        realm: Option<&str>,
-        username: Option<&str>,
-        password: Option<&str>,
-    ) -> bool {
+    pub fn remember_http_login(url: &str, realm: Option<&str>, username: Option<&str>, password: Option<&str>) -> bool {
         let Ok(parsed) = url::Url::parse(url) else {
             return false;
         };
@@ -458,12 +443,7 @@ impl AuthenticationController {
 mod tests {
     use super::*;
 
-    fn info(
-        hostmask: &str,
-        realm: Option<&str>,
-        username: &str,
-        password: &str,
-    ) -> AuthenticationInfo {
+    fn info(hostmask: &str, realm: Option<&str>, username: &str, password: &str) -> AuthenticationInfo {
         let mut info = AuthenticationInfo::new();
         info.set_hostmask(Some(hostmask.to_string()));
         info.set_realm(realm.map(str::to_string));
@@ -482,20 +462,13 @@ mod tests {
         let mut regex_info = info("reg[0-9]+\\.example\\.com", Some("realm"), "u", "p");
         regex_info.set_realm(Some("realm".to_string()));
         assert!(AuthenticationController::add(&regex_info));
-        let login = AuthenticationController::get_best_login(
-            "https://reg42.example.com/file",
-            Some("realm"),
-        );
+        let login = AuthenticationController::get_best_login("https://reg42.example.com/file", Some("realm"));
         assert_eq!(
             login.and_then(|login| login.get_username().map(str::to_string)),
             Some("u".to_string())
         );
         assert!(AuthenticationController::remove(&regex_info));
-        assert!(AuthenticationController::get_best_login(
-            "https://reg42.example.com/file",
-            Some("realm")
-        )
-        .is_none());
+        assert!(AuthenticationController::get_best_login("https://reg42.example.com/file", Some("realm")).is_none());
     }
 
     #[test]
@@ -506,21 +479,13 @@ mod tests {
         short_realm.set_created(100);
         let mut long_realm = info(host, Some("long-realm"), "long-realm", "p");
         long_realm.set_created(90);
-        let mut short_mask = info(
-            "sort-authentication-controller",
-            Some("long-realm"),
-            "short-mask",
-            "p",
-        );
+        let mut short_mask = info("sort-authentication-controller", Some("long-realm"), "short-mask", "p");
         short_mask.set_created(999);
         assert!(AuthenticationController::add(&short_realm));
         assert!(AuthenticationController::add(&long_realm));
         assert!(AuthenticationController::add(&short_mask));
         let logins = AuthenticationController::get_sorted_logins_list(&url, None);
-        let names: Vec<&str> = logins
-            .iter()
-            .filter_map(|login| login.get_username())
-            .collect();
+        let names: Vec<&str> = logins.iter().filter_map(|login| login.get_username()).collect();
         assert_eq!(names, vec!["long-realm", "short-mask", "short-realm"]);
         assert_eq!(logins[0].get_realm(), Some("long-realm"));
         assert!(AuthenticationController::remove_all(&[
@@ -533,42 +498,21 @@ mod tests {
         older.set_always_flag(false);
         older.set_last_validated(500);
         older.set_created(500);
-        let mut newer = info(
-            "sort-flag-authentication.test",
-            None,
-            "newer-validated",
-            "p",
-        );
+        let mut newer = info("sort-flag-authentication.test", None, "newer-validated", "p");
         newer.set_always_flag(true);
         newer.set_last_validated(1);
         newer.set_created(1);
-        let mut latest = info(
-            "sort-flag-authentication.test",
-            None,
-            "latest-validated",
-            "p",
-        );
+        let mut latest = info("sort-flag-authentication.test", None, "latest-validated", "p");
         latest.set_always_flag(false);
         latest.set_last_validated(999);
         latest.set_created(1);
         assert!(AuthenticationController::add(&older));
         assert!(AuthenticationController::add(&newer));
         assert!(AuthenticationController::add(&latest));
-        let logins = AuthenticationController::get_sorted_logins_list(
-            "https://sort-flag-authentication.test/x",
-            None,
-        );
-        let names: Vec<&str> = logins
-            .iter()
-            .filter_map(|login| login.get_username())
-            .collect();
-        assert_eq!(
-            names,
-            vec!["newer-validated", "latest-validated", "older-flag"]
-        );
-        assert!(AuthenticationController::remove_all(&[
-            older, newer, latest
-        ]));
+        let logins = AuthenticationController::get_sorted_logins_list("https://sort-flag-authentication.test/x", None);
+        let names: Vec<&str> = logins.iter().filter_map(|login| login.get_username()).collect();
+        assert_eq!(names, vec!["newer-validated", "latest-validated", "older-flag"]);
+        assert!(AuthenticationController::remove_all(&[older, newer, latest]));
     }
 
     #[test]
@@ -599,11 +543,7 @@ mod tests {
         ftp.set_type(AuthenticationType::Ftp);
         assert!(AuthenticationController::add(&http));
         assert!(AuthenticationController::add(&ftp));
-        let login = AuthenticationController::get_best_login(
-            "http://validated-auth.test/a",
-            Some("REALM-X"),
-        )
-        .unwrap();
+        let login = AuthenticationController::get_best_login("http://validated-auth.test/a", Some("REALM-X")).unwrap();
         assert_eq!(login.get_username(), Some("http-user"));
         login.validate();
         let updated = AuthenticationController::list()
@@ -611,44 +551,27 @@ mod tests {
             .find(|item| item.get_username() == Some("http-user"))
             .unwrap();
         assert!(updated.get_last_validated() > 10);
-        assert!(AuthenticationController::get_best_login(
-            "http://validated-auth.test/a",
-            Some("other-realm")
-        )
-        .is_none());
-        let ftp_login =
-            AuthenticationController::get_best_login("ftp://validated-auth.test/a", None).unwrap();
-        assert_eq!(ftp_login.get_username(), Some("ftp-user"));
         assert!(
-            AuthenticationController::get_best_login("file://validated-auth.test/a", None)
-                .is_none()
+            AuthenticationController::get_best_login("http://validated-auth.test/a", Some("other-realm")).is_none()
         );
+        let ftp_login = AuthenticationController::get_best_login("ftp://validated-auth.test/a", None).unwrap();
+        assert_eq!(ftp_login.get_username(), Some("ftp-user"));
+        assert!(AuthenticationController::get_best_login("file://validated-auth.test/a", None).is_none());
         let mut disabled = info("disabled-auth.test", None, "disabled-user", "p");
         disabled.set_enabled(false);
         assert!(AuthenticationController::add(&disabled));
-        assert!(
-            AuthenticationController::get_best_login("https://disabled-auth.test/a", None)
-                .is_none()
-        );
+        assert!(AuthenticationController::get_best_login("https://disabled-auth.test/a", None).is_none());
         assert!(AuthenticationController::remove_all(&[http, ftp, disabled]));
     }
 
     #[test]
     fn remember_http_login_adds_valid_entry_and_marks_login_validation() {
-        let mut info = info(
-            "remember-auth.test",
-            Some("remember-realm"),
-            "remember-u",
-            "remember-p",
-        );
+        let mut info = info("remember-auth.test", Some("remember-realm"), "remember-u", "remember-p");
         info.set_created(1);
         info.set_last_validated(1);
         assert!(AuthenticationController::add(&info));
-        let login = AuthenticationController::get_best_login(
-            "https://remember-auth.test/file",
-            Some("remember-realm"),
-        )
-        .unwrap();
+        let login = AuthenticationController::get_best_login("https://remember-auth.test/file", Some("remember-realm"))
+            .unwrap();
         login.validate();
         let validated = AuthenticationController::list()
             .into_iter()

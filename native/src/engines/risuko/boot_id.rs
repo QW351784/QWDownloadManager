@@ -107,10 +107,7 @@ mod tests {
         assert!(same_boot("0f6c2b8e-6a51-4c7f-9d3a-1e2f3a4b5c6d", None));
         assert!(same_boot(UNKNOWN, None));
         assert!(same_boot(UNKNOWN, Some("1794000000")));
-        assert!(same_boot(
-            UNKNOWN,
-            Some("0f6c2b8e-6a51-4c7f-9d3a-1e2f3a4b5c6d")
-        ));
+        assert!(same_boot(UNKNOWN, Some("0f6c2b8e-6a51-4c7f-9d3a-1e2f3a4b5c6d")));
     }
 
     #[test]

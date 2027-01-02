@@ -124,20 +124,10 @@ pub trait HttpDownloaderClient: Send + Sync {
         Err(AbError::Critical("probe is not supported".into()))
     }
 
-    fn connect(
-        &self,
-        credentials: &dyn HttpCredentials,
-        from: i64,
-        to: Option<i64>,
-    ) -> Result<Connection, AbError>;
+    fn connect(&self, credentials: &dyn HttpCredentials, from: i64, to: Option<i64>) -> Result<Connection, AbError>;
 }
 
 /// 按上游 `speedLimiters.fold` 的顺序包装读取源。
-pub fn apply_speed_limiters(
-    source: Box<dyn Read + Send>,
-    limiters: &[Arc<dyn SpeedLimiter>],
-) -> Box<dyn Read + Send> {
-    limiters
-        .iter()
-        .fold(source, |acc, limiter| limiter.wrap(acc))
+pub fn apply_speed_limiters(source: Box<dyn Read + Send>, limiters: &[Arc<dyn SpeedLimiter>]) -> Box<dyn Read + Send> {
+    limiters.iter().fold(source, |acc, limiter| limiter.wrap(acc))
 }

@@ -20,9 +20,7 @@ use super::super::remux_check::{RemuxCheck, RemuxCheckException};
 use super::super::sample_codec::{Codec, DisplayMatrix};
 use super::super::sample_entries::SampleEntries;
 use super::super::sample_track::{upper_median, Track};
-use super::super::timeline::{
-    leading_window, prepare as timeline_prepare, presentation_start_for_track,
-};
+use super::super::timeline::{leading_window, prepare as timeline_prepare, presentation_start_for_track};
 use super::ebml_writer::{Ebml, EbmlBuf};
 use super::TrackLostException;
 
@@ -31,8 +29,8 @@ const PCM_BLOCK_MS: i64 = 20;
 const SEEK_HEAD_SPACE: usize = 96;
 const MAX_CLUSTER_REL_MS: i64 = 30_000;
 const VIDEO_FOURCCS: [&str; 17] = [
-    "avc1", "avc3", "hev1", "hvc1", "vp08", "vp09", "av01", "dva1", "dvav", "dvh1", "dvhe", "dav1",
-    "vvc1", "vvi1", "jpeg", "mjpa", "mjpb",
+    "avc1", "avc3", "hev1", "hvc1", "vp08", "vp09", "av01", "dva1", "dvav", "dvh1", "dvhe", "dav1", "vvc1", "vvi1",
+    "jpeg", "mjpa", "mjpb",
 ];
 const DOLBY_VISION_BOXES: [&str; 3] = ["dvcC", "dvvC", "dvwC"];
 
@@ -293,12 +291,7 @@ impl MkvWriter {
     // ---- clusters ----
 
     /// Merges all tracks' samples into one stream; each track keeps decode order, interleaved by DTS.
-    fn next_entry(
-        plans: &[TrackPlan],
-        tracks: &[Track],
-        cursors: &mut [usize],
-        global_min_ms: i64,
-    ) -> Option<Entry> {
+    fn next_entry(plans: &[TrackPlan], tracks: &[Track], cursors: &mut [usize], global_min_ms: i64) -> Option<Entry> {
         loop {
             let mut best: Option<usize> = None;
             let mut best_dts_ms = i64::MAX;
@@ -349,12 +342,7 @@ impl MkvWriter {
         }
     }
 
-    fn write_clusters(
-        &mut self,
-        plans: &[TrackPlan],
-        tracks: &[Track],
-        global_min_ms: i64,
-    ) -> Result<(), MkvError> {
+    fn write_clusters(&mut self, plans: &[TrackPlan], tracks: &[Track], global_min_ms: i64) -> Result<(), MkvError> {
         let mut cursors = vec![0usize; plans.len()];
         let any_video = tracks.iter().any(|t| t.codec.is_video());
         let mut spool_in = File::open(&self.spool_file).expect("open mkv spool for reading");
@@ -568,10 +556,7 @@ impl MkvWriter {
                         format!(" ({fourcc})")
                     })
                     .unwrap_or_default();
-                let message = format!(
-                    "Matroska has no codec ID for the {} track{}",
-                    t.codec, suffix
-                );
+                let message = format!("Matroska has no codec ID for the {} track{}", t.codec, suffix);
                 let _ = fs::remove_file(&self.spool_file);
                 return Err(MkvError::TrackLost(message));
             };
@@ -620,10 +605,7 @@ impl MkvWriter {
                     continue;
                 }
                 global_min_ms = global_min_ms.min(ms_of(s.pts(i), t.timescale));
-                end_ms = end_ms.max(ms_of(
-                    s.pts(i).wrapping_add(s.duration(i).max(0)),
-                    t.timescale,
-                ));
+                end_ms = end_ms.max(ms_of(s.pts(i).wrapping_add(s.duration(i).max(0)), t.timescale));
             }
         }
         let duration_ms = end_ms.wrapping_sub(global_min_ms);
@@ -678,8 +660,7 @@ impl MkvWriter {
         }
         let seek_head = Self::build_seek_head(&entries);
         self.byte_patches.push((seek_head_pos, seek_head));
-        self.size_patches
-            .push((seg_patch, self.position - seg_content_start));
+        self.size_patches.push((seg_patch, self.position - seg_content_start));
 
         let mut out = self.out.take().expect("mkv output open");
         out.flush().expect("flush mkv output");
@@ -694,9 +675,7 @@ impl MkvWriter {
                     .expect("patch mkv size");
             }
             for (at, bytes) in &self.byte_patches {
-                handle
-                    .seek(SeekFrom::Start(*at as u64))
-                    .expect("seek mkv byte patch");
+                handle.seek(SeekFrom::Start(*at as u64)).expect("seek mkv byte patch");
                 handle.write_all(bytes).expect("patch mkv bytes");
             }
             handle.sync_data().expect("sync mkv output");
@@ -745,10 +724,7 @@ impl MkvWriter {
                 },
                 t.decoder_config_record.clone(),
             )),
-            Codec::Mpeg4Visual => Some((
-                "V_MPEG4/ISO/ASP".to_string(),
-                t.decoder_config_record.clone(),
-            )),
+            Codec::Mpeg4Visual => Some(("V_MPEG4/ISO/ASP".to_string(), t.decoder_config_record.clone())),
             Codec::Dts => Some(("A_DTS".to_string(), None)),
             _ => None,
         };
@@ -785,10 +761,7 @@ fn last_audio_config(t: &mut Track, spool_file: &Path) -> Option<(String, Option
     if index <= 1 {
         return None;
     }
-    let entry = t
-        .additional_sample_entries
-        .get((index - 2) as usize)?
-        .clone();
+    let entry = t.additional_sample_entries.get((index - 2) as usize)?.clone();
     let mapped = from_sample_entry(t, &entry, spool_file)?;
     if mapped.0 != "A_AAC" && mapped.0 != "A_FLAC" {
         return None;
@@ -802,21 +775,13 @@ fn last_audio_config(t: &mut Track, spool_file: &Path) -> Option<(String, Option
 }
 
 /// Maps an MP4 stsd sample entry to a Matroska CodecID + CodecPrivate.
-fn from_sample_entry(
-    t: &mut Track,
-    entry: &[u8],
-    spool_file: &Path,
-) -> Option<(String, Option<Vec<u8>>)> {
+fn from_sample_entry(t: &mut Track, entry: &[u8], spool_file: &Path) -> Option<(String, Option<Vec<u8>>)> {
     if entry.len() < 8 {
         return None;
     }
     let fourcc = String::from_utf8_lossy(&entry[4..8]).into_owned();
     let video = t.codec.is_video() || VIDEO_FOURCCS.contains(&fourcc.as_str());
-    let audio = if video {
-        None
-    } else {
-        SampleEntries::audio_info(entry)
-    };
+    let audio = if video { None } else { SampleEntries::audio_info(entry) };
     // Child config boxes begin after the sample-entry header: visual 78 bytes, audio 28 (v0) and
     // more for QuickTime v1/v2 entries.
     let child_start: usize = if video {
@@ -826,14 +791,12 @@ fn from_sample_entry(
     };
     let mapped: Option<(String, Option<Vec<u8>>)> = match fourcc.as_str() {
         // Dolby Vision sample entries carry the base layer's config.
-        "avc1" | "avc3" | "dva1" | "dvav" => Some((
-            "V_MPEG4/ISO/AVC".to_string(),
-            child_box(entry, child_start, "avcC"),
-        )),
-        "hev1" | "hvc1" | "dvh1" | "dvhe" => Some((
-            "V_MPEGH/ISO/HEVC".to_string(),
-            child_box(entry, child_start, "hvcC"),
-        )),
+        "avc1" | "avc3" | "dva1" | "dvav" => {
+            Some(("V_MPEG4/ISO/AVC".to_string(), child_box(entry, child_start, "avcC")))
+        }
+        "hev1" | "hvc1" | "dvh1" | "dvhe" => {
+            Some(("V_MPEGH/ISO/HEVC".to_string(), child_box(entry, child_start, "hvcC")))
+        }
         // VVC: `vvcC` is a full box; CodecPrivate is the record after version and flags.
         "vvc1" | "vvi1" => Some((
             "V_MPEGI/ISO/VVC".to_string(),
@@ -865,17 +828,13 @@ fn from_sample_entry(
         }
         "mp4a" => {
             // QuickTime puts the esds inside a `wave` atom.
-            let esds = child_box(entry, child_start, "esds")
-                .or_else(|| wave_child(entry, child_start, "esds"));
+            let esds = child_box(entry, child_start, "esds").or_else(|| wave_child(entry, child_start, "esds"));
             match esds.as_deref().and_then(esds_object_type) {
                 Some(0x40) | Some(0x66) | Some(0x67) | Some(0x68) => {
                     Some(("A_AAC".to_string(), esds.as_deref().and_then(extract_asc)))
                 }
                 // MPEG-1 / MPEG-2 LSF audio: the object type doesn't say the layer, the frames do.
-                Some(0x69) | Some(0x6B) => Some((
-                    format!("A_MPEG/L{}", mpeg_audio_layer(t, Some(spool_file))),
-                    None,
-                )),
+                Some(0x69) | Some(0x6B) => Some((format!("A_MPEG/L{}", mpeg_audio_layer(t, Some(spool_file))), None)),
                 Some(0xA5) => Some(("A_AC3".to_string(), None)),
                 Some(0xA6) => Some(("A_EAC3".to_string(), None)),
                 Some(0xA9) => Some(("A_DTS".to_string(), None)),
@@ -888,8 +847,7 @@ fn from_sample_entry(
         // Matroska wants an OpusHead, not the MP4 dOps payload.
         "Opus" => Some((
             "A_OPUS".to_string(),
-            child_box(entry, child_start, "dOps")
-                .and_then(|it| CodecBoxes::opus_head_from_dops(&it)),
+            child_box(entry, child_start, "dOps").and_then(|it| CodecBoxes::opus_head_from_dops(&it)),
         )),
         // FLAC: "fLaC" + metadata blocks; dfLa is a full box holding those blocks.
         "fLaC" => child_box(entry, child_start, "dfLa")
@@ -914,9 +872,7 @@ fn from_sample_entry(
             t.audio_bit_depth = 8;
             Some(("A_PCM/INT/LIT".to_string(), None))
         }
-        "lpcm" => {
-            audio.and_then(|a| pcm(t, a.lpcm_flags & 0x2 == 0, a.lpcm_flags & 0x1 != 0, a.bits))
-        }
+        "lpcm" => audio.and_then(|a| pcm(t, a.lpcm_flags & 0x2 == 0, a.lpcm_flags & 0x1 != 0, a.bits)),
         // QuickTime fixed-size PCM: big-endian unless `wave > enda` says little.
         "in24" | "in32" | "fl32" | "fl64" => {
             let little = wave_child(entry, child_start, "enda")
@@ -947,12 +903,7 @@ fn quick_time(entry: &[u8]) -> (String, Option<Vec<u8>>) {
 }
 
 /// The Matroska PCM codec for these properties, or None (big-endian float, signed 8-bit).
-fn pcm(
-    t: &mut Track,
-    little_endian: bool,
-    float: bool,
-    bits: i32,
-) -> Option<(String, Option<Vec<u8>>)> {
+fn pcm(t: &mut Track, little_endian: bool, float: bool, bits: i32) -> Option<(String, Option<Vec<u8>>)> {
     if bits <= 0 {
         return None;
     }
@@ -1048,13 +999,7 @@ fn esds_object_type(esds: &[u8]) -> Option<i32> {
         let len = read_len(&mut p);
         match tag {
             0x03 => p = es_descriptor_body(esds, p),
-            0x04 => {
-                return if p < esds.len() {
-                    Some(esds[p] as i32)
-                } else {
-                    None
-                }
-            }
+            0x04 => return if p < esds.len() { Some(esds[p] as i32) } else { None },
             _ => p = p.saturating_add(len),
         }
     }
@@ -1163,11 +1108,7 @@ fn frame_duration_ns(t: &Track) -> i64 {
 }
 
 fn ms_of(ticks: i64, timescale: i32) -> i64 {
-    let ts = if timescale > 0 {
-        timescale as i64
-    } else {
-        1000
-    };
+    let ts = if timescale > 0 { timescale as i64 } else { 1000 };
     ticks.wrapping_mul(1000).wrapping_add(ts / 2) / ts
 }
 
@@ -1253,8 +1194,7 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("qw-mkv-writer-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qw-mkv-writer-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1323,9 +1263,7 @@ mod tests {
         let bytes = std::fs::read(&output).unwrap();
         assert_eq!(&bytes[0..4], &[0x1A, 0x45, 0xDF, 0xA3]);
         assert_eq!(ebml_header_fields(&output), ("webm".to_string(), 2));
-        assert!(bytes
-            .windows(b"xdm-transmuxer".len())
-            .any(|w| w == b"xdm-transmuxer"));
+        assert!(bytes.windows(b"xdm-transmuxer".len()).any(|w| w == b"xdm-transmuxer"));
         assert!(bytes.windows(4).any(|w| w == [0x1C, 0x53, 0xBB, 0x6B])); // Cues
 
         let sink = Rc::new(RefCell::new(Vec::new()));
@@ -1438,10 +1376,7 @@ mod tests {
         let tracks = demuxer.tracks();
         assert_eq!(tracks[0].codec, Codec::VP9);
         assert_eq!(tracks[0].matroska_codec_id.as_deref(), Some("V_VP9"));
-        assert_eq!(
-            tracks[0].decoder_config_record.as_deref(),
-            Some(&[1, 2, 3, 4][..])
-        );
+        assert_eq!(tracks[0].decoder_config_record.as_deref(), Some(&[1, 2, 3, 4][..]));
         assert_eq!(sample_bytes(&tracks[0], &sink.borrow(), 0), vec![7, 7]);
 
         // avc1 entry with avcC + dvcC: Dolby Vision mapping bumps the EBML DocTypeVersion to 4.
@@ -1583,8 +1518,7 @@ mod tests {
     fn cancelled_finish_and_abort_remove_output_and_spool() {
         let dir = temp_dir("cancel");
         let output = dir.join("out.mkv");
-        let mut writer =
-            MkvWriter::with_options(&output, None, "matroska", Some(Box::new(|| true)));
+        let mut writer = MkvWriter::with_options(&output, None, "matroska", Some(Box::new(|| true)));
         let mut video = Track::new(Codec::VP8);
         video.matroska_codec_id = Some("V_VP8".to_string());
         video.timescale = 1000;

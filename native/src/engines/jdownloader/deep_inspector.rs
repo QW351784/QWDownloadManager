@@ -37,8 +37,7 @@ pub fn looks_like_mpeg_url(content_type: Option<&str>) -> bool {
 
 /// 对应 `LinkCrawlerDeepInspector.looksLikeDashURL`。
 pub fn looks_like_dash_url(content_type: Option<&str>) -> bool {
-    content_type
-        .is_some_and(|content_type| content_type.eq_ignore_ascii_case("application/dash+xml"))
+    content_type.is_some_and(|content_type| content_type.eq_ignore_ascii_case("application/dash+xml"))
 }
 
 /// 对应 `LinkCrawlerDeepInspector.isHtmlContent`。
@@ -46,9 +45,7 @@ pub fn is_html_content(content_type: Option<&str>) -> bool {
     content_type.is_some_and(|content_type| {
         !content_type.is_empty()
             && (content_type.to_ascii_lowercase().contains("text/html")
-                || content_type
-                    .to_ascii_lowercase()
-                    .contains("application/xhtml+xml"))
+                || content_type.to_ascii_lowercase().contains("application/xhtml+xml"))
     })
 }
 
@@ -90,9 +87,7 @@ pub fn is_other_text_content(content_type: Option<&str>) -> bool {
 
 /// 对应 `LinkCrawlerDeepInspector.isTextContent`。
 pub fn is_text_content(content_type: Option<&str>) -> bool {
-    is_other_text_content(content_type)
-        || is_plain_text_content(content_type)
-        || is_html_content(content_type)
+    is_other_text_content(content_type) || is_plain_text_content(content_type) || is_html_content(content_type)
 }
 
 /// 对应 `new Regex(urlConnection.getURL().getPath(), ".*?/([^/]+)$").getMatch(0)`：
@@ -127,12 +122,8 @@ pub fn looks_like_downloadable_content(
         let complete_content_length = connection.complete_content_length;
         let content_type = connection.content_type;
         let has_content_type = content_type.is_some_and(|value| !value.is_empty());
-        let has_content_length = connection
-            .content_length_header
-            .is_some_and(|value| !value.is_empty());
-        let allows_byte_ranges = connection
-            .accept_ranges
-            .is_some_and(|value| value.contains("bytes"));
+        let has_content_length = connection.content_length_header.is_some_and(|value| !value.is_empty());
+        let allows_byte_ranges = connection.accept_ranges.is_some_and(|value| value.contains("bytes"));
         let e_tag = connection.etag;
         let has_etag = e_tag.is_some_and(|value| !value.is_empty());
         let has_strong_etag = e_tag.is_some_and(has_strong_etag);
@@ -153,9 +144,7 @@ pub fn looks_like_downloadable_content(
                 let lower = name.to_ascii_lowercase();
                 lower.ends_with(".html") || lower.ends_with(".htm")
             });
-            if inline_flag
-                && (file_name_is_html || (has_content_type && is_html_content(content_type)))
-            {
+            if inline_flag && (file_name_is_html || (has_content_type && is_html_content(content_type))) {
                 looks_like = false;
             } else {
                 looks_like = true;
@@ -178,8 +167,7 @@ pub fn looks_like_downloadable_content(
             && content_type.is_some_and(|value| value.eq_ignore_ascii_case("binary/octet-stream"))
         {
             looks_like = true;
-        } else if has_content_type && !is_text_content(content_type) && complete_content_length > 0
-        {
+        } else if has_content_type && !is_text_content(content_type) && complete_content_length > 0 {
             looks_like = true;
         } else if !has_content_type && complete_content_length > 0 && has_strong_etag {
             looks_like = true;
@@ -221,11 +209,7 @@ fn content_matches_media_type(content_type: &str) -> bool {
     let lower = content_type.to_ascii_lowercase();
     ["application/", "audio/", "video/", "image/"]
         .iter()
-        .any(|prefix| {
-            lower
-                .strip_prefix(prefix)
-                .is_some_and(|rest| !rest.is_empty())
-        })
+        .any(|prefix| lower.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty()))
 }
 
 #[cfg(test)]
@@ -269,9 +253,7 @@ mod tests {
         assert!(!is_plain_text_content(Some("text/html")));
         // application/(?!vnd)...(json|xml)
         assert!(is_other_text_content(Some("application/json")));
-        assert!(is_other_text_content(Some(
-            "application/problem+json; charset=utf-8"
-        )));
+        assert!(is_other_text_content(Some("application/problem+json; charset=utf-8")));
         assert!(is_other_text_content(Some("application/atom+xml")));
         assert!(is_other_text_content(Some("text/xml")));
         assert!(is_other_text_content(Some("text/xml; charset=utf-8")));
@@ -332,39 +314,19 @@ mod tests {
         ));
         // disposition：inline + html（扩展名或 HTML Content-Type）-> false；其余 true。
         assert!(!looks_like_downloadable_content(
-            &info(
-                200,
-                1_000,
-                Some("text/plain"),
-                Some("inline; filename=error.html")
-            ),
+            &info(200, 1_000, Some("text/plain"), Some("inline; filename=error.html")),
             None
         ));
         assert!(!looks_like_downloadable_content(
-            &info(
-                200,
-                1_000,
-                Some("text/html"),
-                Some("inline; filename=download")
-            ),
+            &info(200, 1_000, Some("text/html"), Some("inline; filename=download")),
             None
         ));
         assert!(looks_like_downloadable_content(
-            &info(
-                200,
-                1_000,
-                Some("text/plain"),
-                Some("inline; filename=error.txt")
-            ),
+            &info(200, 1_000, Some("text/plain"), Some("inline; filename=error.txt")),
             None
         ));
         assert!(looks_like_downloadable_content(
-            &info(
-                200,
-                1_000,
-                Some("text/html"),
-                Some("attachment; filename=error.html")
-            ),
+            &info(200, 1_000, Some("text/html"), Some("attachment; filename=error.html")),
             None
         ));
         // looksLike=true 时 verifier 可覆盖结果；返回 None 则保留。

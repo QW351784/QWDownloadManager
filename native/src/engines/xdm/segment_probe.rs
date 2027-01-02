@@ -20,8 +20,7 @@ const TS_PACKET_SIZES: [i32; 3] = [188, M2TS_PACKET, 204];
 const AUDIO_FRAMES: i32 = 4;
 const MIN_ADTS_RUN: i64 = 188;
 const MP4_TOP_LEVEL_TYPES: [&str; 13] = [
-    "ftyp", "styp", "moov", "moof", "sidx", "ssix", "free", "skip", "mdat", "emsg", "prft", "uuid",
-    "meta",
+    "ftyp", "styp", "moov", "moof", "sidx", "ssix", "free", "skip", "mdat", "emsg", "prft", "uuid", "meta",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,11 +214,7 @@ fn locate_peek(p: &mut Peek) -> Option<Located> {
 /// 上游 `SegmentProbe.foreign(path)`：文件（跳过 ID3 后）是否以可原样发布的外部容器开头。
 pub fn foreign(path: &Path) -> Option<Foreign> {
     let mut p = open_peek(path)?;
-    let pos = if is_id3(&mut p, 0) {
-        id3_end(&mut p, 0)
-    } else {
-        0
-    };
+    let pos = if is_id3(&mut p, 0) { id3_end(&mut p, 0) } else { 0 };
     if p.ascii(pos, "OggS") {
         Some(Foreign::Ogg)
     } else if p.u32(pos) == 0x000001BA {
@@ -277,11 +272,7 @@ pub fn extension_of(path: &Path) -> String {
 
 /// 上游 `SegmentProbe.fromName(path)`。
 pub fn from_name(path: &str) -> Option<Container> {
-    let raw = path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(path)
-        .to_lowercase();
+    let raw = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
     let name = raw.strip_suffix(".enc").unwrap_or(&raw);
     let ext = name.rsplit('.').next()?;
     if !name.contains('.') {
@@ -289,12 +280,11 @@ pub fn from_name(path: &str) -> Option<Container> {
     }
     match ext {
         "ts" | "m2ts" | "mts" | "tsv" | "tsa" => Some(Container::Ts),
-        "mp4" | "m4s" | "m4v" | "m4a" | "fmp4" | "cmfv" | "cmfa" | "mov" | "m4f" | "mp4a"
-        | "mp4v" => Some(Container::Mp4),
-        "webm" | "mkv" | "mka" | "weba" => Some(Container::Mkv),
-        "aac" | "adts" | "ac3" | "ec3" | "eac3" | "mp3" | "mp2" | "mpga" => {
-            Some(Container::PackedAudio)
+        "mp4" | "m4s" | "m4v" | "m4a" | "fmp4" | "cmfv" | "cmfa" | "mov" | "m4f" | "mp4a" | "mp4v" => {
+            Some(Container::Mp4)
         }
+        "webm" | "mkv" | "mka" | "weba" => Some(Container::Mkv),
+        "aac" | "adts" | "ac3" | "ec3" | "eac3" | "mp3" | "mp2" | "mpga" => Some(Container::PackedAudio),
         "flv" => Some(Container::Flv),
         _ => None,
     }
@@ -356,11 +346,7 @@ fn at(p: &mut Peek, pos: i64, strict: bool) -> Option<Located> {
 }
 
 fn is_flv(p: &mut Peek, pos: i64) -> bool {
-    if p.u8(pos) != b'F' as i32
-        || p.u8(pos + 1) != b'L' as i32
-        || p.u8(pos + 2) != b'V' as i32
-        || p.u8(pos + 3) != 1
-    {
+    if p.u8(pos) != b'F' as i32 || p.u8(pos + 1) != b'L' as i32 || p.u8(pos + 2) != b'V' as i32 || p.u8(pos + 3) != 1 {
         return false;
     }
     if p.u8(pos + 4) & 0xFA != 0 {
@@ -625,12 +611,7 @@ fn mpeg_audio_frame_length(h: i32) -> i32 {
     let layer_bits = (h >> 17) & 3;
     let bitrate_index = ((h >> 12) & 0xF) as usize;
     let rate_index = ((h >> 10) & 3) as usize;
-    if version == 1
-        || layer_bits == 0
-        || bitrate_index == 0
-        || bitrate_index == 15
-        || rate_index == 3
-    {
+    if version == 1 || layer_bits == 0 || bitrate_index == 0 || bitrate_index == 15 || rate_index == 3 {
         return -1;
     }
     let mpeg1 = version == 3;
@@ -644,18 +625,10 @@ fn mpeg_audio_frame_length(h: i32) -> i32 {
             4
         };
     let kbps = match (mpeg1, layer) {
-        (true, 1) => [
-            0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448,
-        ][bitrate_index],
-        (true, 2) => [
-            0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
-        ][bitrate_index],
-        (true, _) => [
-            0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
-        ][bitrate_index],
-        (false, 1) => [
-            0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
-        ][bitrate_index],
+        (true, 1) => [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448][bitrate_index],
+        (true, 2) => [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384][bitrate_index],
+        (true, _) => [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320][bitrate_index],
+        (false, 1) => [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256][bitrate_index],
         (false, _) => [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160][bitrate_index],
     } * 1000;
     let padding = (h >> 9) & 1;
@@ -730,11 +703,7 @@ fn audio_run(p: &mut Peek, at: i64) -> bool {
 fn wrapper_end(p: &mut Peek, at: i64) -> Option<i64> {
     let end = if is_id3(p, at) {
         Some(id3_end(p, at))
-    } else if p.u8(at) == 0x89
-        && p.ascii4(at + 1)
-            .map(|value| value.starts_with("PNG"))
-            .unwrap_or(false)
-    {
+    } else if p.u8(at) == 0x89 && p.ascii4(at + 1).map(|value| value.starts_with("PNG")).unwrap_or(false) {
         png_end(p, at)
     } else if p.ascii4(at).as_deref() == Some("GIF8") {
         gif_end(p, at)
@@ -742,8 +711,7 @@ fn wrapper_end(p: &mut Peek, at: i64) -> Option<i64> {
         jpeg_end(p, at)
     } else if p.u8(at) == b'B' as i32 && p.u8(at + 1) == b'M' as i32 {
         bmp_end(p, at)
-    } else if p.ascii4(at).as_deref() == Some("RIFF") && p.ascii4(at + 8).as_deref() == Some("WEBP")
-    {
+    } else if p.ascii4(at).as_deref() == Some("RIFF") && p.ascii4(at + 8).as_deref() == Some("WEBP") {
         let len = p.u32le(at + 4) + 8;
         Some(at + len + (len & 1))
     } else {
@@ -753,8 +721,7 @@ fn wrapper_end(p: &mut Peek, at: i64) -> Option<i64> {
 }
 
 fn png_end(p: &mut Peek, at: i64) -> Option<i64> {
-    if p.u8(at + 4) != 0x0D || p.u8(at + 5) != 0x0A || p.u8(at + 6) != 0x1A || p.u8(at + 7) != 0x0A
-    {
+    if p.u8(at + 4) != 0x0D || p.u8(at + 5) != 0x0A || p.u8(at + 6) != 0x1A || p.u8(at + 7) != 0x0A {
         return None;
     }
     let mut pos = at + 8;
@@ -992,9 +959,7 @@ mod tests {
     }
 
     fn junk(n: usize, seed: u64) -> Vec<u8> {
-        let mut state = seed
-            .wrapping_mul(2862933555777941757)
-            .wrapping_add(3037000493);
+        let mut state = seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493);
         (0..n)
             .map(|_| {
                 state = state
@@ -1065,11 +1030,7 @@ mod tests {
         assert_at(Container::Ts, 0, &ts_packets(10, 204));
         assert_at(Container::PackedAudio, 0, &adts(10, 100));
         assert_at(Container::PackedAudio, 0, &ac3(10));
-        assert_at(
-            Container::PackedAudio,
-            0,
-            &[id3(40), adts(10, 100)].concat(),
-        );
+        assert_at(Container::PackedAudio, 0, &[id3(40), adts(10, 100)].concat());
         assert_at(Container::Mkv, 0, &ebml());
     }
 
@@ -1085,11 +1046,7 @@ mod tests {
             gif().len() as i64,
             &[gif(), adts(10, 100)].concat(),
         );
-        assert_at(
-            Container::Mkv,
-            gif().len() as i64,
-            &[gif(), ebml()].concat(),
-        );
+        assert_at(Container::Mkv, gif().len() as i64, &[gif(), ebml()].concat());
     }
 
     #[test]
@@ -1106,17 +1063,9 @@ mod tests {
             j.len() as i64,
             &[j.clone(), ts_packets(10, 188)].concat(),
         );
-        assert_at(
-            Container::PackedAudio,
-            j.len() as i64,
-            &[j.clone(), ac3(10)].concat(),
-        );
+        assert_at(Container::PackedAudio, j.len() as i64, &[j.clone(), ac3(10)].concat());
         let b = bmp();
-        assert_at(
-            Container::Ts,
-            b.len() as i64,
-            &[b, ts_packets(10, 192)].concat(),
-        );
+        assert_at(Container::Ts, b.len() as i64, &[b, ts_packets(10, 192)].concat());
         assert_at(
             Container::Ts,
             (gif().len() + j.len()) as i64,
@@ -1132,11 +1081,7 @@ mod tests {
             tag.len() as i64,
             &[tag.clone(), ts_packets(10, 188)].concat(),
         );
-        assert_at(
-            Container::Mkv,
-            tag.len() as i64,
-            &[tag.clone(), ebml()].concat(),
-        );
+        assert_at(Container::Mkv, tag.len() as i64, &[tag.clone(), ebml()].concat());
         assert_at(Container::PackedAudio, 0, &[tag, adts(10, 100)].concat());
     }
 
@@ -1144,26 +1089,10 @@ mod tests {
     fn junk_in_front_is_searched() {
         let j = junk(1000, 1);
         let offset = j.len() as i64;
-        assert_at(
-            Container::Ts,
-            offset,
-            &[j.clone(), ts_packets(10, 188)].concat(),
-        );
-        assert_at(
-            Container::Ts,
-            offset,
-            &[j.clone(), ts_packets(10, 192)].concat(),
-        );
-        assert_at(
-            Container::PackedAudio,
-            offset,
-            &[j.clone(), adts(10, 100)].concat(),
-        );
-        assert_at(
-            Container::PackedAudio,
-            offset,
-            &[j.clone(), ac3(10)].concat(),
-        );
+        assert_at(Container::Ts, offset, &[j.clone(), ts_packets(10, 188)].concat());
+        assert_at(Container::Ts, offset, &[j.clone(), ts_packets(10, 192)].concat());
+        assert_at(Container::PackedAudio, offset, &[j.clone(), adts(10, 100)].concat());
+        assert_at(Container::PackedAudio, offset, &[j.clone(), ac3(10)].concat());
         assert_at(Container::Mkv, offset, &[j.clone(), ebml()].concat());
         let moov = [vec![0, 0, 0, 16], b"moov".to_vec(), vec![0u8; 8]].concat();
         let free = [vec![0, 0, 0, 4], b"free".to_vec()].concat();
@@ -1197,10 +1126,7 @@ mod tests {
         assert_eq!(from_name("/tmp/temp-3.tmp.ts"), Some(Container::Ts));
         assert_eq!(from_name("/tmp/temp-3.tmp.m4s.enc"), Some(Container::Mp4));
         assert_eq!(from_name("C:\\t\\temp-3.tmp.webm"), Some(Container::Mkv));
-        assert_eq!(
-            from_name("/tmp/temp-3.tmp.aac"),
-            Some(Container::PackedAudio)
-        );
+        assert_eq!(from_name("/tmp/temp-3.tmp.aac"), Some(Container::PackedAudio));
         assert_eq!(from_name("/tmp/temp-3.tmp."), None);
     }
 }

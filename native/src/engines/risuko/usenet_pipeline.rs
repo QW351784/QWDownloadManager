@@ -107,10 +107,7 @@ fn pwrite_all(file: &std::fs::File, mut offset: u64, mut buf: &[u8]) -> std::io:
             Err(e) => return Err(e),
         };
         if n == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WriteZero,
-                "pwrite returned 0",
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "pwrite returned 0"));
         }
         buf = &buf[n..];
         offset += n as u64;
@@ -124,9 +121,8 @@ pub(crate) fn available_space(path: &Path) -> std::io::Result<u64> {
         use std::ffi::CString;
         use std::mem::MaybeUninit;
         use std::os::unix::ffi::OsStrExt;
-        let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL byte")
-        })?;
+        let cpath = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
         let mut stat = MaybeUninit::<libc::statvfs>::uninit();
         if unsafe { libc::statvfs(cpath.as_ptr(), stat.as_mut_ptr()) } != 0 {
             return Err(std::io::Error::last_os_error());
@@ -144,11 +140,7 @@ pub(crate) fn available_space(path: &Path) -> std::io::Result<u64> {
         use std::os::windows::ffi::OsStrExt;
         use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
         let call = |target: &Path| -> std::io::Result<u64> {
-            let wide: Vec<u16> = target
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
+            let wide: Vec<u16> = target.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
             let mut avail = 0u64;
             let mut total = 0u64;
             let mut free = 0u64;
@@ -240,12 +232,7 @@ impl YencAssemblyLimits {
         Ok(())
     }
 
-    fn reserve_file(
-        self,
-        budget: &mut YencAssemblyBudget,
-        size: u64,
-        listed_bytes: u64,
-    ) -> Result<(), String> {
+    fn reserve_file(self, budget: &mut YencAssemblyBudget, size: u64, listed_bytes: u64) -> Result<(), String> {
         self.validate_file_size(size)?;
         if size > listed_bytes.saturating_mul(self.max_expansion_ratio) {
             return Err(format!(
@@ -343,12 +330,10 @@ impl ResumeSidecar {
     }
 
     pub async fn save_atomic(&self, path: &Path) -> Result<(), String> {
-        let payload = serde_json::to_vec(self)
-            .map_err(|error| format!("serialize resume metadata: {error}"))?;
+        let payload = serde_json::to_vec(self).map_err(|error| format!("serialize resume metadata: {error}"))?;
         let target = path.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            write_file_atomically(&target, &payload)
-                .map_err(|error| format!("persist resume metadata: {error}"))
+            write_file_atomically(&target, &payload).map_err(|error| format!("persist resume metadata: {error}"))
         })
         .await
         .map_err(|error| format!("resume metadata persistence task failed: {error}"))?
@@ -397,13 +382,7 @@ pub trait ArticleSource: Send + Sync {
     fn fetch<'a>(
         &'a self,
         message_id: &'a str,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>>
-                + Send
-                + 'a,
-        >,
-    >;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>> + Send + 'a>>;
 
     fn concurrency(&self) -> usize {
         FETCH_CONCURRENCY
@@ -465,17 +444,11 @@ pub fn partial_path(output: &Path) -> PathBuf {
 pub fn resume_sidecar_path(output: &Path) -> PathBuf {
     output.with_extension(format!(
         "{}.resume.json",
-        output
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("part")
+        output.extension().and_then(|value| value.to_str()).unwrap_or("part")
     ))
 }
 
-pub async fn resume_sidecar_matches(
-    output: &Path,
-    segments: &[NzbSegment],
-) -> Result<bool, String> {
+pub async fn resume_sidecar_matches(output: &Path, segments: &[NzbSegment]) -> Result<bool, String> {
     let sidecar_path = resume_sidecar_path(output);
     let bytes = match tokio::fs::read(&sidecar_path).await {
         Ok(bytes) => bytes,
@@ -547,8 +520,7 @@ pub fn decode_yenc_part(input: &[u8]) -> Result<DecodedYencPart, String> {
                     });
                     if let Some(begin) = header_u64(&header, "begin")? {
                         if end_inclusive >= begin && !reserved {
-                            let expected =
-                                (end_inclusive - begin + 1).min(input.len() as u64) as usize;
+                            let expected = (end_inclusive - begin + 1).min(input.len() as u64) as usize;
                             output.reserve(expected);
                             reserved = true;
                         }
@@ -565,9 +537,7 @@ pub fn decode_yenc_part(input: &[u8]) -> Result<DecodedYencPart, String> {
             }
         }
         if !reserved {
-            let expected = decoded_cap.map_or(input.len() - pos, |cap| {
-                cap.min((input.len() - pos) as u64) as usize
-            });
+            let expected = decoded_cap.map_or(input.len() - pos, |cap| cap.min((input.len() - pos) as u64) as usize);
             output.reserve(expected);
             reserved = true;
         }
@@ -582,8 +552,8 @@ pub fn decode_yenc_part(input: &[u8]) -> Result<DecodedYencPart, String> {
     let begin_header = begin_header.ok_or_else(|| "article is not yEnc encoded".to_string())?;
     let end_header = end_header.ok_or_else(|| "yEnc article has no =yend header".to_string())?;
     let declared_total = header_u64(&begin_header, "size")?;
-    let declared_part_size = header_u64(&end_header, "size")?
-        .ok_or_else(|| "yEnc =yend header has no size".to_string())?;
+    let declared_part_size =
+        header_u64(&end_header, "size")?.ok_or_else(|| "yEnc =yend header has no size".to_string())?;
     if declared_part_size != output.len() as u64 {
         return Err(format!(
             "yEnc size mismatch: expected {declared_part_size}, got {}",
@@ -594,23 +564,19 @@ pub fn decode_yenc_part(input: &[u8]) -> Result<DecodedYencPart, String> {
         validate_crc32(&output, expected_crc, "pcrc32")?;
     }
 
-    let multipart = begin_header.contains_key("part")
-        || begin_header.contains_key("total")
-        || part_header.is_some();
+    let multipart = begin_header.contains_key("part") || begin_header.contains_key("total") || part_header.is_some();
     let (range, has_explicit_range) = match part_header {
         Some(header) => {
-            if let (Some(begin_part), Some(part_part)) = (
-                header_u64(&begin_header, "part")?,
-                header_u64(&header, "part")?,
-            ) {
+            if let (Some(begin_part), Some(part_part)) =
+                (header_u64(&begin_header, "part")?, header_u64(&header, "part")?)
+            {
                 if begin_part != part_part {
                     return Err("yEnc =ypart part number disagrees with =ybegin".into());
                 }
             }
-            let begin = header_u64(&header, "begin")?
-                .ok_or_else(|| "yEnc =ypart header has no begin".to_string())?;
-            let end_inclusive = header_u64(&header, "end")?
-                .ok_or_else(|| "yEnc =ypart header has no end".to_string())?;
+            let begin = header_u64(&header, "begin")?.ok_or_else(|| "yEnc =ypart header has no begin".to_string())?;
+            let end_inclusive =
+                header_u64(&header, "end")?.ok_or_else(|| "yEnc =ypart header has no end".to_string())?;
             if begin == 0 || end_inclusive < begin {
                 return Err("invalid yEnc =ypart range".into());
             }
@@ -697,11 +663,7 @@ fn parse_yenc_header(line: &[u8], prefix: &str) -> Result<BTreeMap<String, Strin
 fn header_u64(header: &BTreeMap<String, String>, key: &str) -> Result<Option<u64>, String> {
     header
         .get(key)
-        .map(|value| {
-            value
-                .parse::<u64>()
-                .map_err(|_| format!("invalid yEnc {key} value"))
-        })
+        .map(|value| value.parse::<u64>().map_err(|_| format!("invalid yEnc {key} value")))
         .transpose()
 }
 
@@ -753,9 +715,7 @@ fn decode_yenc_line_inplace(
 
     #[cfg(target_arch = "aarch64")]
     {
-        use std::arch::aarch64::{
-            vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vorrq_u8, vst1q_u8, vsubq_u8,
-        };
+        use std::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vorrq_u8, vst1q_u8, vsubq_u8};
         let mut pos = pos;
         let len = input.len();
         let eq_v = unsafe { vdupq_n_u8(b'=') };
@@ -776,10 +736,7 @@ fn decode_yenc_line_inplace(
                     // SAFETY: pos + 16 <= len and out_len + 16 <= output.capacity()
                     unsafe {
                         let v = vld1q_u8(in_ptr.add(pos));
-                        let m = vorrq_u8(
-                            vceqq_u8(v, eq_v),
-                            vorrq_u8(vceqq_u8(v, cr_v), vceqq_u8(v, lf_v)),
-                        );
+                        let m = vorrq_u8(vceqq_u8(v, eq_v), vorrq_u8(vceqq_u8(v, cr_v), vceqq_u8(v, lf_v)));
                         if vmaxvq_u8(m) != 0 {
                             break;
                         }
@@ -942,8 +899,8 @@ async fn validate_existing_receipts(
     let path = part_path.to_path_buf();
     let receipts = sidecar.segment_receipts.clone();
     let valid = tokio::task::spawn_blocking(move || {
-        let mut file = std::fs::File::open(&path)
-            .map_err(|error| format!("open assembled part for validation: {error}"))?;
+        let mut file =
+            std::fs::File::open(&path).map_err(|error| format!("open assembled part for validation: {error}"))?;
         let mut buffer = vec![0u8; HASH_BUFFER_BYTES];
         let mut valid = BTreeMap::new();
         for (number, receipt) in receipts {
@@ -953,9 +910,7 @@ async fn validate_existing_receipts(
             if range.end > file_len {
                 continue;
             }
-            if hash_file_range(&mut file, &mut buffer, receipt.offset, receipt.length)?
-                == receipt.sha256
-            {
+            if hash_file_range(&mut file, &mut buffer, receipt.offset, receipt.length)? == receipt.sha256 {
                 valid.insert(number, receipt);
             }
         }
@@ -969,12 +924,7 @@ async fn validate_existing_receipts(
     Ok(())
 }
 
-fn hash_file_range(
-    file: &mut std::fs::File,
-    buffer: &mut [u8],
-    offset: u64,
-    length: u64,
-) -> Result<String, String> {
+fn hash_file_range(file: &mut std::fs::File, buffer: &mut [u8], offset: u64, length: u64) -> Result<String, String> {
     use std::io::{Read as _, Seek as _};
     file.seek(std::io::SeekFrom::Start(offset))
         .map_err(|error| format!("seek assembled part for validation: {error}"))?;
@@ -1003,26 +953,20 @@ fn overlaps_occupied(
     if invalid_receipts.iter().any(|&invalid| invalid != number) {
         return true;
     }
-    let overlaps =
-        |(&start, &(end, _)): (&u64, &(u64, u32))| ranges_overlap(range, YencRange { start, end });
+    let overlaps = |(&start, &(end, _)): (&u64, &(u64, u32))| ranges_overlap(range, YencRange { start, end });
     let before = occupied
         .range(..=range.start)
         .rev()
         .find(|(_, (_, owner))| *owner != number);
-    let after = occupied
-        .range(range.start..)
-        .find(|(_, (_, owner))| *owner != number);
+    let after = occupied.range(range.start..).find(|(_, (_, owner))| *owner != number);
     before.is_some_and(overlaps) || after.is_some_and(overlaps)
 }
 
 fn receipt_range(receipt: &ResumeSegment) -> Option<YencRange> {
-    receipt
-        .offset
-        .checked_add(receipt.length)
-        .map(|end| YencRange {
-            start: receipt.offset,
-            end,
-        })
+    receipt.offset.checked_add(receipt.length).map(|end| YencRange {
+        start: receipt.offset,
+        end,
+    })
 }
 
 fn completed_receipt_bytes(receipts: &BTreeMap<u32, ResumeSegment>) -> Result<u64, String> {
@@ -1033,11 +977,7 @@ fn completed_receipt_bytes(receipts: &BTreeMap<u32, ResumeSegment>) -> Result<u6
     })
 }
 
-fn has_complete_receipt_coverage(
-    segments: &[NzbSegment],
-    sidecar: &ResumeSidecar,
-    file_len: u64,
-) -> bool {
+fn has_complete_receipt_coverage(segments: &[NzbSegment], sidecar: &ResumeSidecar, file_len: u64) -> bool {
     let Some(expected_size) = sidecar.expected_size else {
         return false;
     };
@@ -1115,12 +1055,8 @@ async fn resize_assembled_part(
             .len();
         if expected_size > current_len {
             let available = available_space(&dir).ok();
-            if available
-                .is_some_and(|available| !fits_free_space(current_len, expected_size, available))
-            {
-                return Err(format!(
-                    "not enough free space to assemble a {expected_size}-byte file"
-                ));
+            if available.is_some_and(|available| !fits_free_space(current_len, expected_size, available)) {
+                return Err(format!("not enough free space to assemble a {expected_size}-byte file"));
             }
         }
         file.set_len(expected_size)
@@ -1130,10 +1066,7 @@ async fn resize_assembled_part(
     .map_err(|error| format!("size assembled part: {error}"))?
 }
 
-fn validate_decoded_part(
-    decoded: &DecodedYencPart,
-    limits: YencAssemblyLimits,
-) -> Result<u64, String> {
+fn validate_decoded_part(decoded: &DecodedYencPart, limits: YencAssemblyLimits) -> Result<u64, String> {
     let length = decoded
         .range
         .len()
@@ -1182,10 +1115,7 @@ pub async fn assemble_file_with_report_with_limits<S: ArticleSource>(
     limits: YencAssemblyLimits,
     budget: &mut YencAssemblyBudget,
 ) -> Result<AssemblyReport, String> {
-    assemble_file_with_report_with_limits_at_offset(
-        output, segments, source, cancel, progress, 0, limits, budget,
-    )
-    .await
+    assemble_file_with_report_with_limits_at_offset(output, segments, source, cancel, progress, 0, limits, budget).await
 }
 
 pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSource>(
@@ -1203,10 +1133,7 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
     }
     let mut ordered = segments.to_vec();
     ordered.sort_by_key(|segment| segment.number);
-    if ordered
-        .windows(2)
-        .any(|pair| pair[0].number == pair[1].number)
-    {
+    if ordered.windows(2).any(|pair| pair[0].number == pair[1].number) {
         return Err("NZB file contains duplicate segment numbers".into());
     }
     let listed_bytes = total_article_bytes(&ordered)?;
@@ -1268,8 +1195,7 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
                 Ok(_) => return Err("assembled part is not a regular file".into()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return Err(
-                        "finalized Usenet output does not match its resume receipts and has no resumable part"
-                            .into(),
+                        "finalized Usenet output does not match its resume receipts and has no resumable part".into(),
                     );
                 }
                 Err(error) => return Err(format!("read assembled part metadata: {error}")),
@@ -1313,8 +1239,7 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
     let mut bytes_since_checkpoint = 0u64;
     let mut last_checkpoint = Instant::now();
     let mut completed_receipt_bytes = sidecar.completed_bytes;
-    let mut completed_article_bytes =
-        completed_article_bytes(&ordered, &sidecar.completed_segments)?;
+    let mut completed_article_bytes = completed_article_bytes(&ordered, &sidecar.completed_segments)?;
     publish_assembly_progress(progress, progress_base, completed_article_bytes);
 
     let mut unavailable_segments = Vec::new();
@@ -1398,14 +1323,10 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
                 Err(error) => return_after_checkpoint!(error.to_string()),
             };
             if ordered.len() > 1 && !decoded.has_explicit_range {
-                return_after_checkpoint!(
-                    "multipart NZB file has yEnc data without =ypart offsets".into()
-                );
+                return_after_checkpoint!("multipart NZB file has yEnc data without =ypart offsets".into());
             }
             if ordered.len() > 1 && decoded.file_size.is_none() {
-                return_after_checkpoint!(
-                    "multipart NZB file has yEnc data without a declared total size".into()
-                );
+                return_after_checkpoint!("multipart NZB file has yEnc data without a declared total size".into());
             }
             let receipt_length = match validate_decoded_part(&decoded, limits) {
                 Ok(length) => length,
@@ -1432,9 +1353,7 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
                     size
                 }
                 (None, None) => {
-                    return_after_checkpoint!(
-                        "yEnc file size is ambiguous without a declared total size".into()
-                    )
+                    return_after_checkpoint!("yEnc file size is ambiguous without a declared total size".into())
                 }
             };
             if decoded.range.end > expected_size {
@@ -1444,9 +1363,7 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
                 return_after_checkpoint!("yEnc part overlaps a completed segment".into());
             }
             if resized_expected_size != Some(expected_size) {
-                if let Err(error) =
-                    resize_assembled_part(&file, part_dir, expected_size, limits).await
-                {
+                if let Err(error) = resize_assembled_part(&file, part_dir, expected_size, limits).await {
                     return_after_checkpoint!(error);
                 }
                 resized_expected_size = Some(expected_size);
@@ -1456,8 +1373,7 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
             let data = decoded.data;
             let sha256 = match tokio::task::spawn_blocking(move || {
                 let digest = hex_encode(&Sha256::digest(&data));
-                write_all_at(&write_file, &data, offset)
-                    .map_err(|error| format!("write assembled part: {error}"))?;
+                write_all_at(&write_file, &data, offset).map_err(|error| format!("write assembled part: {error}"))?;
                 Ok::<String, String>(digest)
             })
             .await
@@ -1476,18 +1392,16 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
             sidecar
                 .segment_receipts
                 .insert(segment.number, candidate_receipt.clone());
-            completed_receipt_bytes =
-                match completed_receipt_bytes.checked_add(candidate_receipt.length) {
-                    Some(bytes) => bytes,
-                    None => return_after_checkpoint!("resume receipt byte count overflowed".into()),
-                };
+            completed_receipt_bytes = match completed_receipt_bytes.checked_add(candidate_receipt.length) {
+                Some(bytes) => bytes,
+                None => return_after_checkpoint!("resume receipt byte count overflowed".into()),
+            };
             completed_article_bytes = match completed_article_bytes.checked_add(segment.bytes) {
                 Some(bytes) => bytes,
                 None => return_after_checkpoint!("NZB article byte count overflowed".into()),
             };
             sidecar.completed_bytes = completed_receipt_bytes;
-            bytes_since_checkpoint =
-                bytes_since_checkpoint.saturating_add(candidate_receipt.length);
+            bytes_since_checkpoint = bytes_since_checkpoint.saturating_add(candidate_receipt.length);
             if bytes_since_checkpoint >= CHECKPOINT_BYTE_INTERVAL
                 || last_checkpoint.elapsed() >= CHECKPOINT_TIME_INTERVAL
             {
@@ -1522,16 +1436,9 @@ pub(crate) async fn assemble_file_with_report_with_limits_at_offset<S: ArticleSo
     ))
 }
 
-fn publish_assembly_progress(
-    progress: Option<&AtomicU64>,
-    progress_base: u64,
-    file_completed: u64,
-) {
+fn publish_assembly_progress(progress: Option<&AtomicU64>, progress_base: u64, file_completed: u64) {
     if let Some(counter) = progress {
-        counter.store(
-            progress_base.saturating_add(file_completed),
-            Ordering::Relaxed,
-        );
+        counter.store(progress_base.saturating_add(file_completed), Ordering::Relaxed);
     }
 }
 
@@ -1543,10 +1450,7 @@ fn total_article_bytes(segments: &[NzbSegment]) -> Result<u64, String> {
     })
 }
 
-fn completed_article_bytes(
-    segments: &[NzbSegment],
-    completed_segments: &BTreeSet<u32>,
-) -> Result<u64, String> {
+fn completed_article_bytes(segments: &[NzbSegment], completed_segments: &BTreeSet<u32>) -> Result<u64, String> {
     segments
         .iter()
         .filter(|segment| completed_segments.contains(&segment.number))
@@ -1637,21 +1541,15 @@ mod tests {
         fn fetch<'a>(
             &'a self,
             message_id: &'a str,
-        ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>>
-                    + Send
-                    + 'a,
-            >,
-        > {
-            let response =
-                self.responses.get(message_id).cloned().unwrap_or_else(|| {
-                    Err(ArticleFetchError::Failed("unexpected message ID".into()))
-                });
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>> + Send + 'a>>
+        {
+            let response = self
+                .responses
+                .get(message_id)
+                .cloned()
+                .unwrap_or_else(|| Err(ArticleFetchError::Failed("unexpected message ID".into())));
             Box::pin(async move {
-                response.and_then(|article| {
-                    decode_yenc_part(&article).map_err(ArticleFetchError::Failed)
-                })
+                response.and_then(|article| decode_yenc_part(&article).map_err(ArticleFetchError::Failed))
             })
         }
     }
@@ -1664,13 +1562,8 @@ mod tests {
         fn fetch<'a>(
             &'a self,
             _message_id: &'a str,
-        ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>>
-                    + Send
-                    + 'a,
-            >,
-        > {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>> + Send + 'a>>
+        {
             let part = self.part.clone();
             Box::pin(async move { Ok(part) })
         }
@@ -1686,25 +1579,19 @@ mod tests {
         fn fetch<'a>(
             &'a self,
             message_id: &'a str,
-        ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>>
-                    + Send
-                    + 'a,
-            >,
-        > {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>> + Send + 'a>>
+        {
             if message_id == "two" {
                 self.progress_before_second_fetch
                     .store(self.progress.load(Ordering::Relaxed), Ordering::Relaxed);
             }
-            let response =
-                self.responses.get(message_id).cloned().unwrap_or_else(|| {
-                    Err(ArticleFetchError::Failed("unexpected message ID".into()))
-                });
+            let response = self
+                .responses
+                .get(message_id)
+                .cloned()
+                .unwrap_or_else(|| Err(ArticleFetchError::Failed("unexpected message ID".into())));
             Box::pin(async move {
-                response.and_then(|article| {
-                    decode_yenc_part(&article).map_err(ArticleFetchError::Failed)
-                })
+                response.and_then(|article| decode_yenc_part(&article).map_err(ArticleFetchError::Failed))
             })
         }
     }
@@ -1719,13 +1606,8 @@ mod tests {
         fn fetch<'a>(
             &'a self,
             message_id: &'a str,
-        ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>>
-                    + Send
-                    + 'a,
-            >,
-        > {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DecodedYencPart, ArticleFetchError>> + Send + 'a>>
+        {
             let index = message_id.parse::<u64>().unwrap();
             let active = Arc::clone(&self.active);
             let max_active = Arc::clone(&self.max_active);
@@ -1734,12 +1616,7 @@ mod tests {
                 let current = active.fetch_add(1, Ordering::Relaxed) + 1;
                 let mut observed = max_active.load(Ordering::Relaxed);
                 while current > observed {
-                    match max_active.compare_exchange_weak(
-                        observed,
-                        current,
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    ) {
+                    match max_active.compare_exchange_weak(observed, current, Ordering::Relaxed, Ordering::Relaxed) {
                         Ok(_) => break,
                         Err(next) => observed = next,
                     }
@@ -1762,10 +1639,9 @@ mod tests {
 
     fn encode_yenc_part(payload: &[u8], begin: u64, total_size: u64) -> Vec<u8> {
         let end = begin + payload.len() as u64 - 1;
-        let mut encoded = format!(
-            "=ybegin part=1 total=3 line=128 size={total_size} name=x\r\n=ypart begin={begin} end={end}\r\n"
-        )
-        .into_bytes();
+        let mut encoded =
+            format!("=ybegin part=1 total=3 line=128 size={total_size} name=x\r\n=ypart begin={begin} end={end}\r\n")
+                .into_bytes();
         for &byte in payload {
             let value = byte.wrapping_add(42);
             if matches!(value, 0 | 10 | 13 | 61) {
@@ -1776,12 +1652,7 @@ mod tests {
             }
         }
         encoded.extend_from_slice(
-            format!(
-                "\r\n=yend size={} pcrc32={:08x}\r\n",
-                payload.len(),
-                crc32(payload)
-            )
-            .as_bytes(),
+            format!("\r\n=yend size={} pcrc32={:08x}\r\n", payload.len(), crc32(payload)).as_bytes(),
         );
         encoded
     }
@@ -1832,13 +1703,7 @@ mod tests {
         state.completed_bytes = 9;
         state.save_atomic(&path).await.unwrap();
         assert_eq!(ResumeSidecar::load(&path, "abc").await.unwrap(), state);
-        assert_eq!(
-            ResumeSidecar::load(&path, "changed")
-                .await
-                .unwrap()
-                .completed_bytes,
-            0
-        );
+        assert_eq!(ResumeSidecar::load(&path, "changed").await.unwrap().completed_bytes, 0);
     }
 
     #[tokio::test]
@@ -1880,20 +1745,14 @@ mod tests {
         assert!(!process_may_be_running(dead_pid));
         let stale = dir.path().join(format!(".risuko-atomic-{dead_pid}-a.tmp"));
         let recent = dir.path().join(format!(".risuko-atomic-{dead_pid}-b.tmp"));
-        let active = dir
-            .path()
-            .join(format!(".risuko-atomic-{}-c.tmp", std::process::id()));
+        let active = dir.path().join(format!(".risuko-atomic-{}-c.tmp", std::process::id()));
         let unrelated = dir.path().join("resume.json.backup.tmp");
         for file in [&stale, &recent, &active, &unrelated] {
             tokio::fs::write(file, b"x").await.unwrap();
         }
-        let stale_time = std::fs::FileTimes::new()
-            .set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60));
+        let stale_time = std::fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60));
         for candidate in [&stale, &active] {
-            std::fs::File::open(candidate)
-                .unwrap()
-                .set_times(stale_time)
-                .unwrap();
+            std::fs::File::open(candidate).unwrap().set_times(stale_time).unwrap();
         }
 
         ResumeSidecar::load(&path, "manifest").await.unwrap();
@@ -1921,13 +1780,10 @@ mod tests {
         let dir = tempdir();
         let output = dir.path().join("sample.bin");
         let mut source = FakeSource::default();
+        source.responses.insert("one".into(), Ok(encode_yenc_part(b"AB", 1, 6)));
         source
             .responses
-            .insert("one".into(), Ok(encode_yenc_part(b"AB", 1, 6)));
-        source.responses.insert(
-            "two".into(),
-            Err(ArticleFetchError::Unavailable("430".into())),
-        );
+            .insert("two".into(), Err(ArticleFetchError::Unavailable("430".into())));
         source
             .responses
             .insert("three".into(), Ok(encode_yenc_part(b"EF", 5, 6)));
@@ -1949,17 +1805,13 @@ mod tests {
             },
         ];
 
-        let report =
-            assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
-                .await
-                .unwrap();
+        let report = assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
+            .await
+            .unwrap();
 
         assert!(!report.complete);
         assert_eq!(report.unavailable_segments, vec![2]);
-        assert_eq!(
-            tokio::fs::read(report.part_path).await.unwrap(),
-            b"AB\0\0EF"
-        );
+        assert_eq!(tokio::fs::read(report.part_path).await.unwrap(), b"AB\0\0EF");
         assert!(!output.exists());
     }
 
@@ -2004,10 +1856,7 @@ mod tests {
         .unwrap();
 
         assert!(report.complete);
-        assert_eq!(
-            source.progress_before_second_fetch.load(Ordering::Relaxed),
-            24
-        );
+        assert_eq!(source.progress_before_second_fetch.load(Ordering::Relaxed), 24);
         assert_eq!(progress.load(Ordering::Relaxed), 43);
     }
 
@@ -2030,10 +1879,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let report =
-            assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
-                .await
-                .unwrap();
+        let report = assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
+            .await
+            .unwrap();
 
         assert!(report.complete);
         assert_eq!(tokio::fs::metadata(&output).await.unwrap().len(), 8 * 1024);
@@ -2058,9 +1906,7 @@ mod tests {
                 message_id: "two".into(),
             },
         ];
-        tokio::fs::write(partial_path(&output), b"AB\0\0")
-            .await
-            .unwrap();
+        tokio::fs::write(partial_path(&output), b"AB\0\0").await.unwrap();
         let mut sidecar = ResumeSidecar::new(manifest_sha256(&segments));
         sidecar.expected_size = Some(4);
         sidecar.completed_segments.insert(1);
@@ -2073,10 +1919,7 @@ mod tests {
             },
         );
         sidecar.completed_bytes = 2;
-        sidecar
-            .save_atomic(&resume_sidecar_path(&output))
-            .await
-            .unwrap();
+        sidecar.save_atomic(&resume_sidecar_path(&output)).await.unwrap();
 
         let progress = AtomicU64::new(7);
         let mut responses = BTreeMap::new();
@@ -2102,10 +1945,7 @@ mod tests {
         .unwrap();
 
         assert!(report.complete);
-        assert_eq!(
-            source.progress_before_second_fetch.load(Ordering::Relaxed),
-            24
-        );
+        assert_eq!(source.progress_before_second_fetch.load(Ordering::Relaxed), 24);
         assert_eq!(progress.load(Ordering::Relaxed), 43);
     }
 
@@ -2114,12 +1954,8 @@ mod tests {
         let dir = tempdir();
         let output = dir.path().join("sample.bin");
         let mut source = FakeSource::default();
-        source
-            .responses
-            .insert("one".into(), Ok(encode_yenc_part(b"AB", 1, 6)));
-        source
-            .responses
-            .insert("two".into(), Ok(encode_yenc_part(b"EF", 5, 6)));
+        source.responses.insert("one".into(), Ok(encode_yenc_part(b"AB", 1, 6)));
+        source.responses.insert("two".into(), Ok(encode_yenc_part(b"EF", 5, 6)));
         let segments = vec![
             NzbSegment {
                 number: 1,
@@ -2133,17 +1969,13 @@ mod tests {
             },
         ];
 
-        let report =
-            assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
-                .await
-                .unwrap();
+        let report = assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
+            .await
+            .unwrap();
 
         assert!(!report.complete);
         assert!(report.unavailable_segments.is_empty());
-        assert_eq!(
-            tokio::fs::read(report.part_path).await.unwrap(),
-            b"AB\0\0EF"
-        );
+        assert_eq!(tokio::fs::read(report.part_path).await.unwrap(), b"AB\0\0EF");
         assert!(!output.exists());
     }
 
@@ -2198,9 +2030,7 @@ mod tests {
             bytes: 1,
             message_id: "one".into(),
         }];
-        let limits = YencAssemblyLimits::new(1024, 1024)
-            .unwrap()
-            .with_expansion_ratio(6);
+        let limits = YencAssemblyLimits::new(1024, 1024).unwrap().with_expansion_ratio(6);
         let mut budget = YencAssemblyBudget::default();
 
         let error = assemble_file_with_report_with_limits(
@@ -2221,13 +2051,7 @@ mod tests {
             crate::engines::risuko::error_code::ErrorCode::USENET_ARCHIVE_LIMIT
         );
         assert_eq!(budget.reserved_bytes(), 0);
-        assert_eq!(
-            tokio::fs::metadata(partial_path(&output))
-                .await
-                .unwrap()
-                .len(),
-            0
-        );
+        assert_eq!(tokio::fs::metadata(partial_path(&output)).await.unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -2263,13 +2087,7 @@ mod tests {
         .unwrap_err();
 
         assert!(error.contains("per-file limit"));
-        assert_eq!(
-            tokio::fs::metadata(partial_path(&output))
-                .await
-                .unwrap()
-                .len(),
-            0
-        );
+        assert_eq!(tokio::fs::metadata(partial_path(&output)).await.unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -2305,13 +2123,7 @@ mod tests {
         .unwrap_err();
 
         assert!(error.contains("per-file limit"));
-        assert_eq!(
-            tokio::fs::metadata(partial_path(&output))
-                .await
-                .unwrap()
-                .len(),
-            0
-        );
+        assert_eq!(tokio::fs::metadata(partial_path(&output)).await.unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -2380,14 +2192,11 @@ mod tests {
             message_id: "one".into(),
         }];
         let mut source = FakeSource::default();
-        source
-            .responses
-            .insert("one".into(), Ok(encode_yenc_part(b"OK", 1, 2)));
+        source.responses.insert("one".into(), Ok(encode_yenc_part(b"OK", 1, 2)));
 
-        let initial =
-            assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
-                .await
-                .unwrap();
+        let initial = assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
+            .await
+            .unwrap();
         assert!(initial.complete);
 
         let resumed = assemble_file_with_report(
@@ -2413,32 +2222,22 @@ mod tests {
             message_id: "one".into(),
         }];
         let sidecar = ResumeSidecar::new(manifest_sha256(&segments));
-        sidecar
-            .save_atomic(&resume_sidecar_path(&output))
-            .await
-            .unwrap();
+        sidecar.save_atomic(&resume_sidecar_path(&output)).await.unwrap();
         tokio::fs::write(&output, b"OK").await.unwrap();
-        tokio::fs::write(partial_path(&output), b"\0\0")
+        tokio::fs::write(partial_path(&output), b"\0\0").await.unwrap();
+        let mut source = FakeSource::default();
+        source
+            .responses
+            .insert("one".into(), Err(ArticleFetchError::Unavailable("430".into())));
+
+        let report = assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
             .await
             .unwrap();
-        let mut source = FakeSource::default();
-        source.responses.insert(
-            "one".into(),
-            Err(ArticleFetchError::Unavailable("430".into())),
-        );
-
-        let report =
-            assemble_file_with_report(&output, &segments, &source, &CancellationToken::new(), None)
-                .await
-                .unwrap();
 
         assert!(!report.complete);
         assert_eq!(report.unavailable_segments, vec![1]);
         assert!(!output.exists());
-        assert_eq!(
-            tokio::fs::read(partial_path(&output)).await.unwrap(),
-            b"\0\0"
-        );
+        assert_eq!(tokio::fs::read(partial_path(&output)).await.unwrap(), b"\0\0");
     }
 
     #[tokio::test]

@@ -29,8 +29,7 @@ pub fn domain_info_cache_id(domain: &str) -> String {
 /// 对应 `DomainInfo.HARDCODEDFAVICONS`：域名到图标键的静态映射。
 pub fn hardcoded_domain_icon_key(domain: &str) -> Option<&'static str> {
     match domain {
-        "http" | "ftp" | "directhttp" | "f4m" | "m3u8" | "updaterequired" | "jdlog"
-        | "cloudcache" => Some("url"),
+        "http" | "ftp" | "directhttp" | "f4m" | "m3u8" | "updaterequired" | "jdlog" | "cloudcache" => Some("url"),
         "filesystem" => Some("harddisk"),
         "usenet" | "genericusenet" => Some("logo_nzb"),
         _ => None,
@@ -119,10 +118,7 @@ mod tests {
     #[test]
     fn cache_id_domain_fields_and_compare_match_upstream() {
         assert_eq!(domain_info_cache_id("Example.COM/path"), "example.com");
-        assert_eq!(
-            domain_info_cache_id("EXAMPLE.com extra/path"),
-            "example.com"
-        );
+        assert_eq!(domain_info_cache_id("EXAMPLE.com extra/path"), "example.com");
         assert_eq!(domain_info_cache_id(" example.com"), " example.com");
         assert_eq!(domain_info_cache_id("/leading/path"), "/leading/path");
         assert_eq!(domain_info_cache_id("sub.example.com"), "sub.example.com");

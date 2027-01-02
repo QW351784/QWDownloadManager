@@ -2,8 +2,8 @@
 //! Copyright (c) 2018-present Dr_rOot）。
 
 use crate::engines::motrix::types::{
-    DiskPlatform, DiskProbeResult, DiskType, FileAllocation, ProbeConfidence, TuningAlternative,
-    TuningContext, TuningReason, TuningRecommendation,
+    DiskPlatform, DiskProbeResult, DiskType, FileAllocation, ProbeConfidence, TuningAlternative, TuningContext,
+    TuningReason, TuningRecommendation,
 };
 use std::collections::BTreeMap;
 
@@ -25,11 +25,7 @@ fn legacy_fs(fs: &str) -> bool {
 fn supports_falloc(probe: &DiskProbeResult) -> bool {
     match probe.platform {
         DiskPlatform::Darwin | DiskPlatform::Unknown => false,
-        DiskPlatform::Linux => probe
-            .fs_type
-            .as_deref()
-            .map(modern_linux_fs)
-            .unwrap_or(false),
+        DiskPlatform::Linux => probe.fs_type.as_deref().map(modern_linux_fs).unwrap_or(false),
         DiskPlatform::Win32 => probe.fs_type.as_deref() == Some("ntfs"),
     }
 }
@@ -55,17 +51,10 @@ fn size_tier(bytes: Option<u64>) -> Option<&'static str> {
 }
 
 fn reason(code: &str) -> TuningReason {
-    TuningReason {
-        code: code.to_string(),
-    }
+    TuningReason { code: code.to_string() }
 }
 
-fn alt(
-    file_allocation: FileAllocation,
-    condition: &str,
-    key: &str,
-    value: f64,
-) -> TuningAlternative {
+fn alt(file_allocation: FileAllocation, condition: &str, key: &str, value: f64) -> TuningAlternative {
     let mut params = BTreeMap::new();
     params.insert(key.to_string(), value);
     TuningAlternative {
@@ -90,9 +79,7 @@ fn recommend_file_allocation(
 
     match probe.platform {
         DiskPlatform::Darwin => {
-            if probe.fs_type.as_deref().map(legacy_fs).unwrap_or(false)
-                && probe.is_internal == Some(false)
-            {
+            if probe.fs_type.as_deref().map(legacy_fs).unwrap_or(false) && probe.is_internal == Some(false) {
                 reasons.push(reason("removable_exfat_prealloc"));
                 return (FileAllocation::Prealloc, reasons, alternatives);
             }
@@ -101,12 +88,7 @@ fn recommend_file_allocation(
                 && context.map(|c| c.is_multi_file).unwrap_or(false)
             {
                 reasons.push(reason("huge_bt_prealloc_fragmentation"));
-                alternatives.push(alt(
-                    FileAllocation::None,
-                    "small_single_file",
-                    "sizeMB",
-                    256.0,
-                ));
+                alternatives.push(alt(FileAllocation::None, "small_single_file", "sizeMB", 256.0));
                 return (FileAllocation::Prealloc, reasons, alternatives);
             }
             if matches!(tier, Some("large") | Some("huge")) {
@@ -114,12 +96,7 @@ fn recommend_file_allocation(
             } else {
                 reasons.push(reason("apfs_ssd_fast_start"));
             }
-            alternatives.push(alt(
-                FileAllocation::Prealloc,
-                "huge_bt_multi_file",
-                "sizeGB",
-                20.0,
-            ));
+            alternatives.push(alt(FileAllocation::Prealloc, "huge_bt_multi_file", "sizeGB", 20.0));
             (FileAllocation::None, reasons, alternatives)
         }
         DiskPlatform::Linux => {
@@ -133,12 +110,7 @@ fn recommend_file_allocation(
             }
             if supports_falloc(probe) {
                 reasons.push(reason("linux_modern_fs_falloc"));
-                alternatives.push(alt(
-                    FileAllocation::None,
-                    "small_single_file",
-                    "sizeMB",
-                    256.0,
-                ));
+                alternatives.push(alt(FileAllocation::None, "small_single_file", "sizeMB", 256.0));
                 return (FileAllocation::Falloc, reasons, alternatives);
             }
             reasons.push(reason("falloc_unsupported_fallback"));
@@ -155,12 +127,7 @@ fn recommend_file_allocation(
             }
             if tier == Some("huge") && supports_falloc(probe) {
                 reasons.push(reason("ntfs_huge_falloc"));
-                alternatives.push(alt(
-                    FileAllocation::Prealloc,
-                    "external_drive",
-                    "sizeMB",
-                    0.0,
-                ));
+                alternatives.push(alt(FileAllocation::Prealloc, "external_drive", "sizeMB", 0.0));
                 return (FileAllocation::Falloc, reasons, alternatives);
             }
             reasons.push(reason("ntfs_prealloc_default"));
@@ -194,8 +161,7 @@ fn recommend_tuning_params(probe: &DiskProbeResult, tier: Option<&str>) -> (u64,
 pub fn recommend(probe: &DiskProbeResult, context: Option<&TuningContext>) -> TuningRecommendation {
     let total_size = context.and_then(|c| c.total_size_bytes);
     let tier = size_tier(total_size);
-    let (file_allocation, mut reasons, alternatives) =
-        recommend_file_allocation(probe, tier, context);
+    let (file_allocation, mut reasons, alternatives) = recommend_file_allocation(probe, tier, context);
     let (disk_cache, split, min_split_size) = recommend_tuning_params(probe, tier);
 
     let mut confidence = probe.confidence;
@@ -299,41 +265,24 @@ mod tests {
                 p.fs_type = Some(fs.into());
             })
         };
-        let r = recommend(
-            &linux("ext4"),
-            Some(&context(|c| c.total_size_bytes = Some(1 * GB))),
-        );
+        let r = recommend(&linux("ext4"), Some(&context(|c| c.total_size_bytes = Some(1 * GB))));
         assert_eq!(r.file_allocation, FileAllocation::Falloc);
         assert!(has_reason(&r, "linux_modern_fs_falloc"));
 
-        let r = recommend(
-            &linux("ext4"),
-            Some(&context(|c| c.total_size_bytes = Some(100 * MB))),
-        );
+        let r = recommend(&linux("ext4"), Some(&context(|c| c.total_size_bytes = Some(100 * MB))));
         assert_eq!(r.file_allocation, FileAllocation::None);
         assert!(has_reason(&r, "small_file_skip_alloc"));
 
         assert_eq!(
-            recommend(
-                &linux("xfs"),
-                Some(&context(|c| c.total_size_bytes = Some(10 * GB)))
-            )
-            .file_allocation,
+            recommend(&linux("xfs"), Some(&context(|c| c.total_size_bytes = Some(10 * GB)))).file_allocation,
             FileAllocation::Falloc
         );
         assert_eq!(
-            recommend(
-                &linux("btrfs"),
-                Some(&context(|c| c.total_size_bytes = Some(30 * GB)))
-            )
-            .file_allocation,
+            recommend(&linux("btrfs"), Some(&context(|c| c.total_size_bytes = Some(30 * GB)))).file_allocation,
             FileAllocation::Falloc
         );
 
-        let r = recommend(
-            &linux("ext3"),
-            Some(&context(|c| c.total_size_bytes = Some(1 * GB))),
-        );
+        let r = recommend(&linux("ext3"), Some(&context(|c| c.total_size_bytes = Some(1 * GB))));
         assert_eq!(r.file_allocation, FileAllocation::Prealloc);
         assert!(has_reason(&r, "legacy_fs_prealloc"));
     }
@@ -347,27 +296,15 @@ mod tests {
             })
         };
         assert_eq!(
-            recommend(
-                &win("ntfs"),
-                Some(&context(|c| c.total_size_bytes = Some(100 * MB)))
-            )
-            .file_allocation,
+            recommend(&win("ntfs"), Some(&context(|c| c.total_size_bytes = Some(100 * MB)))).file_allocation,
             FileAllocation::None
         );
         assert_eq!(
-            recommend(
-                &win("ntfs"),
-                Some(&context(|c| c.total_size_bytes = Some(1 * GB)))
-            )
-            .file_allocation,
+            recommend(&win("ntfs"), Some(&context(|c| c.total_size_bytes = Some(1 * GB)))).file_allocation,
             FileAllocation::Prealloc
         );
         assert_eq!(
-            recommend(
-                &win("ntfs"),
-                Some(&context(|c| c.total_size_bytes = Some(30 * GB)))
-            )
-            .file_allocation,
+            recommend(&win("ntfs"), Some(&context(|c| c.total_size_bytes = Some(30 * GB)))).file_allocation,
             FileAllocation::Falloc
         );
         assert_eq!(
@@ -379,38 +316,20 @@ mod tests {
     #[test]
     fn tunings_by_size_and_disk_type() {
         let ssd = probe(|_| {});
-        let r = recommend(
-            &ssd,
-            Some(&context(|c| c.total_size_bytes = Some(100 * MB))),
-        );
-        assert_eq!(
-            (r.disk_cache, r.split, r.min_split_size),
-            (32 * MB, 8, 1 * MB)
-        );
+        let r = recommend(&ssd, Some(&context(|c| c.total_size_bytes = Some(100 * MB))));
+        assert_eq!((r.disk_cache, r.split, r.min_split_size), (32 * MB, 8, 1 * MB));
         let r = recommend(&ssd, Some(&context(|c| c.total_size_bytes = Some(10 * GB))));
-        assert_eq!(
-            (r.disk_cache, r.split, r.min_split_size),
-            (64 * MB, 32, 10 * MB)
-        );
+        assert_eq!((r.disk_cache, r.split, r.min_split_size), (64 * MB, 32, 10 * MB));
         let r = recommend(&ssd, Some(&context(|c| c.total_size_bytes = Some(30 * GB))));
-        assert_eq!(
-            (r.disk_cache, r.split, r.min_split_size),
-            (64 * MB, 64, 20 * MB)
-        );
+        assert_eq!((r.disk_cache, r.split, r.min_split_size), (64 * MB, 64, 20 * MB));
 
         let hdd = probe(|p| p.disk_type = DiskType::Hdd);
         let r = recommend(&hdd, Some(&context(|_| {})));
-        assert_eq!(
-            (r.disk_cache, r.split, r.min_split_size),
-            (64 * MB, 8, 20 * MB)
-        );
+        assert_eq!((r.disk_cache, r.split, r.min_split_size), (64 * MB, 8, 20 * MB));
 
         let net = probe(|p| p.disk_type = DiskType::Network);
         let r = recommend(&net, Some(&context(|_| {})));
-        assert_eq!(
-            (r.disk_cache, r.split, r.min_split_size),
-            (16 * MB, 2, 20 * MB)
-        );
+        assert_eq!((r.disk_cache, r.split, r.min_split_size), (16 * MB, 2, 20 * MB));
     }
 
     #[test]

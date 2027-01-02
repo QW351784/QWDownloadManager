@@ -270,10 +270,8 @@ impl TaskFileStamp {
         if self.modified_nanos >= 1_000_000_000 {
             return None;
         }
-        let modified = std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(
-            self.modified_secs,
-            self.modified_nanos,
-        ))?;
+        let modified =
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(self.modified_secs, self.modified_nanos))?;
         Some(FileStamp {
             path: self.path.clone(),
             length: self.length,
@@ -555,11 +553,7 @@ impl DownloadTask {
         tag: Option<String>,
         options: Map<String, Value>,
     ) -> Self {
-        let out = options
-            .get("out")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let out = options.get("out").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
         let initial_files = if !uris.is_empty() {
             let file_uris: Vec<FileUri> = uris
@@ -600,18 +594,8 @@ impl DownloadTask {
         }
     }
 
-    pub fn new_media(
-        gid: String,
-        uri: String,
-        dir: String,
-        tag: Option<String>,
-        options: Map<String, Value>,
-    ) -> Self {
-        let out = options
-            .get("out")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+    pub fn new_media(gid: String, uri: String, dir: String, tag: Option<String>, options: Map<String, Value>) -> Self {
+        let out = options.get("out").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
         let initial_path = if !out.is_empty() {
             format!("{}/{}", dir, out)
@@ -645,17 +629,8 @@ impl DownloadTask {
         }
     }
 
-    pub fn new_torrent(
-        gid: String,
-        dir: String,
-        tag: Option<String>,
-        options: Map<String, Value>,
-    ) -> Self {
-        let out = options
-            .get("out")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+    pub fn new_torrent(gid: String, dir: String, tag: Option<String>, options: Map<String, Value>) -> Self {
+        let out = options.get("out").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
         Self {
             gid,
@@ -724,23 +699,13 @@ impl DownloadTask {
     }
 
     pub fn usenet_articles_dropped(&self) -> bool {
-        self.usenet.as_ref().is_some_and(|usenet| {
-            !usenet.files.is_empty() && usenet.files.iter().all(|file| file.segments.is_empty())
-        })
+        self.usenet
+            .as_ref()
+            .is_some_and(|usenet| !usenet.files.is_empty() && usenet.files.iter().all(|file| file.segments.is_empty()))
     }
 
-    pub fn new_ftp(
-        gid: String,
-        uri: String,
-        dir: String,
-        tag: Option<String>,
-        options: Map<String, Value>,
-    ) -> Self {
-        let out = options
-            .get("out")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+    pub fn new_ftp(gid: String, uri: String, dir: String, tag: Option<String>, options: Map<String, Value>) -> Self {
+        let out = options.get("out").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
         let display_out = out.strip_suffix(".part").unwrap_or(&out);
         let initial_path = if !display_out.is_empty() {
@@ -788,11 +753,7 @@ impl DownloadTask {
         let out = if !out_hint.is_empty() {
             out_hint
         } else {
-            options
-                .get("out")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
+            options.get("out").and_then(|v| v.as_str()).unwrap_or("").to_string()
         };
         let file_path = if !out.is_empty() {
             format!("{}/{}", dir, out)
@@ -838,19 +799,13 @@ impl DownloadTask {
             m.insert("gid".into(), Value::String(self.gid.clone()));
         }
         if mask.has(RpcKeyMask::STATUS) {
-            m.insert(
-                "status".into(),
-                Value::String(self.status.as_str().to_string()),
-            );
+            m.insert("status".into(), Value::String(self.status.as_str().to_string()));
         }
         if mask.has(RpcKeyMask::KIND) {
             m.insert("kind".into(), Value::String(self.kind.as_str().to_string()));
         }
         if mask.has(RpcKeyMask::TOTAL_LENGTH) {
-            m.insert(
-                "totalLength".into(),
-                Value::String(self.total_length.to_string()),
-            );
+            m.insert("totalLength".into(), Value::String(self.total_length.to_string()));
         }
         if mask.has(RpcKeyMask::COMPLETED_LENGTH) {
             m.insert(
@@ -859,28 +814,16 @@ impl DownloadTask {
             );
         }
         if mask.has(RpcKeyMask::DOWNLOAD_SPEED) {
-            m.insert(
-                "downloadSpeed".into(),
-                Value::String(self.download_speed.to_string()),
-            );
+            m.insert("downloadSpeed".into(), Value::String(self.download_speed.to_string()));
         }
         if mask.has(RpcKeyMask::UPLOAD_SPEED) {
-            m.insert(
-                "uploadSpeed".into(),
-                Value::String(self.upload_speed.to_string()),
-            );
+            m.insert("uploadSpeed".into(), Value::String(self.upload_speed.to_string()));
         }
         if mask.has(RpcKeyMask::UPLOAD_LENGTH) {
-            m.insert(
-                "uploadLength".into(),
-                Value::String(self.upload_length.to_string()),
-            );
+            m.insert("uploadLength".into(), Value::String(self.upload_length.to_string()));
         }
         if mask.has(RpcKeyMask::CONNECTIONS) {
-            m.insert(
-                "connections".into(),
-                Value::String(self.connections.to_string()),
-            );
+            m.insert("connections".into(), Value::String(self.connections.to_string()));
         }
         if mask.has(RpcKeyMask::DIR) {
             m.insert("dir".into(), Value::String(self.dir.clone()));
@@ -892,10 +835,7 @@ impl DownloadTask {
         }
 
         if mask.has(RpcKeyMask::FILES) {
-            m.insert(
-                "files".into(),
-                serde_json::to_value(&self.files).unwrap_or_default(),
-            );
+            m.insert("files".into(), serde_json::to_value(&self.files).unwrap_or_default());
         }
 
         if mask.has(RpcKeyMask::ERROR_CODE) {
@@ -910,10 +850,7 @@ impl DownloadTask {
         }
 
         if mask.has(RpcKeyMask::CREATED_AT) {
-            m.insert(
-                "createdAt".into(),
-                Value::String(self.created_at.to_string()),
-            );
+            m.insert("createdAt".into(), Value::String(self.created_at.to_string()));
         }
 
         if mask.has(RpcKeyMask::START_AT) {
@@ -985,19 +922,14 @@ impl DownloadTask {
                     let tiers: Vec<Value> = self
                         .bt_announce_list
                         .iter()
-                        .map(|tier| {
-                            Value::Array(tier.iter().map(|u| Value::String(u.clone())).collect())
-                        })
+                        .map(|tier| Value::Array(tier.iter().map(|u| Value::String(u.clone())).collect()))
                         .collect();
                     bt.insert("announceList".into(), Value::Array(tiers));
                 }
                 m.insert("bittorrent".into(), Value::Object(bt));
             }
             if mask.has(RpcKeyMask::NUM_SEEDERS) {
-                m.insert(
-                    "numSeeders".into(),
-                    Value::String(self.num_seeders.to_string()),
-                );
+                m.insert("numSeeders".into(), Value::String(self.num_seeders.to_string()));
             }
             if self.status == TaskStatus::Active {
                 if mask.has(RpcKeyMask::SWARM_SEEDERS) {
@@ -1012,16 +944,10 @@ impl DownloadTask {
                 }
             }
             if mask.has(RpcKeyMask::PIECE_LENGTH) && self.piece_length > 0 {
-                m.insert(
-                    "pieceLength".into(),
-                    Value::String(self.piece_length.to_string()),
-                );
+                m.insert("pieceLength".into(), Value::String(self.piece_length.to_string()));
             }
             if mask.has(RpcKeyMask::NUM_PIECES) && self.num_pieces > 0 {
-                m.insert(
-                    "numPieces".into(),
-                    Value::String(self.num_pieces.to_string()),
-                );
+                m.insert("numPieces".into(), Value::String(self.num_pieces.to_string()));
             }
         }
 
@@ -1032,17 +958,11 @@ impl DownloadTask {
                 }
             }
             if mask.has(RpcKeyMask::NUM_PEERS) {
-                m.insert(
-                    "numPeers".into(),
-                    Value::String(self.connections.to_string()),
-                );
+                m.insert("numPeers".into(), Value::String(self.connections.to_string()));
             }
             if mask.has(RpcKeyMask::ED2K_KAD) {
                 if let Some(status) = &self.ed2k_kad {
-                    m.insert(
-                        "ed2kKad".into(),
-                        serde_json::to_value(status).unwrap_or_default(),
-                    );
+                    m.insert("ed2kKad".into(), serde_json::to_value(status).unwrap_or_default());
                 }
             }
         }
@@ -1056,10 +976,7 @@ impl DownloadTask {
         if self.kind == TaskKind::Usenet {
             if mask.has(RpcKeyMask::USENET) {
                 if let Some(ref usenet) = self.usenet {
-                    m.insert(
-                        "usenet".into(),
-                        serde_json::to_value(usenet).unwrap_or_default(),
-                    );
+                    m.insert("usenet".into(), serde_json::to_value(usenet).unwrap_or_default());
                 }
             }
             if mask.has(RpcKeyMask::USENET_STAGE) {
@@ -1088,10 +1005,7 @@ impl DownloadTask {
                 .iter()
                 .map(|cp| {
                     let mut cm = Map::new();
-                    cm.insert(
-                        "completedLength".into(),
-                        Value::String(cp.completed.to_string()),
-                    );
+                    cm.insert("completedLength".into(), Value::String(cp.completed.to_string()));
                     cm.insert("totalLength".into(), Value::String(cp.total.to_string()));
                     Value::Object(cm)
                 })
@@ -1106,22 +1020,10 @@ impl DownloadTask {
                 .map(|mirror| {
                     let mut mm = Map::new();
                     mm.insert("uri".into(), Value::String(mirror.uri.clone()));
-                    mm.insert(
-                        "completedLength".into(),
-                        Value::String(mirror.completed.to_string()),
-                    );
-                    mm.insert(
-                        "downloadSpeed".into(),
-                        Value::String(mirror.speed.to_string()),
-                    );
-                    mm.insert(
-                        "connections".into(),
-                        Value::String(mirror.connections.to_string()),
-                    );
-                    mm.insert(
-                        "status".into(),
-                        Value::String(mirror.state.as_str().to_string()),
-                    );
+                    mm.insert("completedLength".into(), Value::String(mirror.completed.to_string()));
+                    mm.insert("downloadSpeed".into(), Value::String(mirror.speed.to_string()));
+                    mm.insert("connections".into(), Value::String(mirror.connections.to_string()));
+                    mm.insert("status".into(), Value::String(mirror.state.as_str().to_string()));
                     Value::Object(mm)
                 })
                 .collect();
@@ -1164,10 +1066,7 @@ fn sanitize_windows_component(s: &str) -> String {
     let mut out: String = s
         .chars()
         .map(|c| {
-            if c.is_control()
-                || is_invisible_format_char(c)
-                || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
-            {
+            if c.is_control() || is_invisible_format_char(c) || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
                 '_'
             } else {
                 c
@@ -1179,36 +1078,21 @@ fn sanitize_windows_component(s: &str) -> String {
         return "_".into();
     }
     let stem = out.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|port| {
-            let mut chars = port.chars();
-            matches!(
-                (chars.next(), chars.next()),
-                (Some('1'..='9' | '¹' | '²' | '³'), None)
-            )
-        });
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|port| {
+                let mut chars = port.chars();
+                matches!((chars.next(), chars.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
+            });
     if reserved {
         out.insert(0, '_');
     }
     out
 }
 
-pub fn is_invisible_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}'
-            | '\u{200B}'
-            | '\u{200E}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}'
-    )
-}
+pub use super::filename::is_invisible_format_char;
 
 /// 上游 `generate_gid`：16 位十六进制随机串（rand u64 同分布）。
 pub fn generate_gid() -> String {
@@ -1366,9 +1250,7 @@ mod tests {
     fn gid_is_lowercase_hex_of_fixed_width() {
         let gid = generate_gid();
         assert_eq!(gid.len(), 16);
-        assert!(gid
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(gid.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
     #[test]

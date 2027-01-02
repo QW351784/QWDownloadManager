@@ -98,11 +98,7 @@ impl KnownHosts {
                 readable: true,
             },
             Err(e) => {
-                eprintln!(
-                    "SFTP known_hosts at {} is unreadable: {}",
-                    path.display(),
-                    e
-                );
+                eprintln!("SFTP known_hosts at {} is unreadable: {}", path.display(), e);
                 Self {
                     path,
                     map: HashMap::new(),
@@ -113,8 +109,7 @@ impl KnownHosts {
     }
 
     fn write_to_disk(path: &std::path::Path, map: &HashMap<String, String>) -> Result<(), String> {
-        let s =
-            serde_json::to_string_pretty(map).map_err(|e| format!("serialize known_hosts: {e}"))?;
+        let s = serde_json::to_string_pretty(map).map_err(|e| format!("serialize known_hosts: {e}"))?;
         // A partial write must never truncate existing pinned hosts
         super::resume_meta::write_file_atomically(path, s.as_bytes())
     }
@@ -148,11 +143,7 @@ impl KnownHostsStore {
                 eprintln!(
                     "SFTP host key mismatch for {}: stored {} got {}",
                     host_key,
-                    store
-                        .map
-                        .get(host_key)
-                        .map(String::as_str)
-                        .unwrap_or_default(),
+                    store.map.get(host_key).map(String::as_str).unwrap_or_default(),
                     fp
                 );
                 false
@@ -184,8 +175,7 @@ impl KnownHostsStore {
     }
 }
 
-static KNOWN_HOSTS: LazyLock<KnownHostsStore> =
-    LazyLock::new(|| KnownHostsStore::new(KnownHosts::load()));
+static KNOWN_HOSTS: LazyLock<KnownHostsStore> = LazyLock::new(|| KnownHostsStore::new(KnownHosts::load()));
 
 pub fn init_known_hosts_dir(config_dir: &std::path::Path) {
     KNOWN_HOSTS.init_dir(config_dir, Some(legacy_known_hosts_path()));
@@ -210,10 +200,7 @@ impl TofuHandler {
 impl client::Handler for TofuHandler {
     type Error = russh::Error;
 
-    async fn check_server_key(
-        &mut self,
-        key: &russh::keys::PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
+    async fn check_server_key(&mut self, key: &russh::keys::PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         let fp = match fingerprint(&key.public_key()) {
             Ok(fp) => fp,
             Err(e) => {
@@ -248,10 +235,7 @@ mod tests {
     fn store(readable: bool, entries: &[(&str, &str)]) -> KnownHosts {
         KnownHosts {
             path: PathBuf::from("sftp_known_hosts.json"),
-            map: entries
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+            map: entries.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             readable,
         }
     }
@@ -272,10 +256,7 @@ mod tests {
         std::fs::write(&path, r#"{"host:22":"SHA256:abc"}"#).unwrap();
         let loaded = KnownHosts::load_from(path);
         assert_eq!(loaded.map.len(), 1);
-        assert_eq!(
-            loaded.map.get("host:22").map(String::as_str),
-            Some("SHA256:abc")
-        );
+        assert_eq!(loaded.map.get("host:22").map(String::as_str), Some("SHA256:abc"));
         assert!(loaded.readable);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -317,19 +298,13 @@ mod tests {
     #[test]
     fn matching_pin_is_accepted() {
         let readable = store(true, &[("known:22", "SHA256:abc")]);
-        assert_eq!(
-            decide(&readable, "known:22", "SHA256:abc"),
-            KeyDecision::Accept
-        );
+        assert_eq!(decide(&readable, "known:22", "SHA256:abc"), KeyDecision::Accept);
     }
 
     #[test]
     fn different_pin_is_a_mismatch() {
         let readable = store(true, &[("known:22", "SHA256:abc")]);
-        assert_eq!(
-            decide(&readable, "known:22", "SHA256:def"),
-            KeyDecision::Mismatch
-        );
+        assert_eq!(decide(&readable, "known:22", "SHA256:def"), KeyDecision::Mismatch);
     }
 
     #[test]
@@ -355,20 +330,15 @@ mod tests {
         assert_eq!(reloaded.map.len(), 8);
         for i in 0..8 {
             assert_eq!(
-                reloaded
-                    .map
-                    .get(&format!("host-{i}.example:22"))
-                    .map(String::as_str),
+                reloaded.map.get(&format!("host-{i}.example:22")).map(String::as_str),
                 Some(format!("SHA256:fp-{i}").as_str())
             );
         }
 
         let s1 = std::sync::Arc::clone(&store);
         let s2 = std::sync::Arc::clone(&store);
-        let h1 =
-            std::thread::spawn(move || s1.verify_or_pin("race.example:22", "SHA256:real".into()));
-        let h2 =
-            std::thread::spawn(move || s2.verify_or_pin("race.example:22", "SHA256:mitm".into()));
+        let h1 = std::thread::spawn(move || s1.verify_or_pin("race.example:22", "SHA256:real".into()));
+        let h2 = std::thread::spawn(move || s2.verify_or_pin("race.example:22", "SHA256:mitm".into()));
         let r1 = h1.join().unwrap();
         let r2 = h2.join().unwrap();
         assert_ne!(r1, r2, "exactly one concurrent fingerprint must win");
@@ -412,10 +382,7 @@ mod tests {
         std::fs::write(&existing_path, r#"{"new.example:22":"SHA256:newpin"}"#).unwrap();
         store.init_dir(&existing_dir, Some(legacy_path));
         assert!(store.verify_or_pin("new.example:22", "SHA256:newpin".into()));
-        assert_eq!(
-            store.inner.lock().unwrap().map.get("legacy.example:22"),
-            None
-        );
+        assert_eq!(store.inner.lock().unwrap().map.get("legacy.example:22"), None);
         let _ = std::fs::remove_dir_all(legacy_dir);
         let _ = std::fs::remove_dir_all(new_dir);
         let _ = std::fs::remove_dir_all(existing_dir);

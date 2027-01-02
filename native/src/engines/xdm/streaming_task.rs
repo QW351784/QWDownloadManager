@@ -21,8 +21,7 @@ use super::dash_task::{dash_file_ext, init_dash_download};
 use super::hls::HlsKeyStore;
 use super::hls_task::{file_ext_from_url, init_hls_download, post_process_chunks, HlsInitError};
 use super::host::{
-    AssemblyNote, CommitResult, DownloadHost, DownloadType, FinalInfo, InitInfo, PauseEvent,
-    ProgressInfo,
+    AssemblyNote, CommitResult, DownloadHost, DownloadType, FinalInfo, InitInfo, PauseEvent, ProgressInfo,
 };
 use super::models::ChunkStatus;
 use super::muxer::{Muxer, OutputKind, SegmentInfo};
@@ -33,11 +32,9 @@ use super::retriever::XdmHttpClient;
 use super::retry::{DownloadClock, DownloadError, RetryTimings};
 use super::segment_probe::{extension_of, foreign, locate};
 use super::speed::{CoreConfig, SpeedLimiter};
-use super::streaming_preview::{interleave_by_time, StreamingPreview};
 use super::state::{save_dash_state, save_hls_state};
-use super::streaming::{
-    DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG,
-};
+use super::streaming::{DashTaskContext, HlsTaskContext, StreamingChunk, StreamingChunkRetriever, SUBS_TAG};
+use super::streaming_preview::{interleave_by_time, StreamingPreview};
 use super::subtitle::{subtitle_file_name, to_srt};
 use super::subtitles::srt_bytes;
 
@@ -312,13 +309,9 @@ pub(crate) fn is_out_of_space(error: Option<&str>) -> bool {
         return false;
     };
     let lower = error.to_ascii_lowercase();
-    [
-        "enospc",
-        "no space left on device",
-        "not enough space on the disk",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    ["enospc", "no space left on device", "not enough space on the disk"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn chunk_temp_path_in(temp_folder: &str, chunk: &StreamingChunk) -> String {
@@ -331,9 +324,7 @@ fn chunk_temp_path_in(temp_folder: &str, chunk: &StreamingChunk) -> String {
 }
 
 fn file_size(path: &Path) -> i64 {
-    fs::metadata(path)
-        .map(|meta| meta.len() as i64)
-        .unwrap_or(0)
+    fs::metadata(path).map(|meta| meta.len() as i64).unwrap_or(0)
 }
 
 /// 流式下载任务基类（对应上游 `StreamingDownloaderTask`）。
@@ -495,10 +486,7 @@ impl StreamingDownloaderTask {
     }
 
     fn stop_flag(&self) -> Arc<AtomicBool> {
-        self.context
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stop_flag()
+        self.context.lock().unwrap_or_else(|e| e.into_inner()).stop_flag()
     }
 
     fn stopped(&self) -> bool {
@@ -536,8 +524,7 @@ impl StreamingDownloaderTask {
                     .temp_folder()
                     .to_string();
                 let _ = fs::create_dir_all(temp_folder);
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.download())).is_err()
-                {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.download())).is_err() {
                     me.client.close();
                     me.host
                         .on_download_failed(me.id(), me.setup_error(DownloadError::InternalError));
@@ -577,8 +564,7 @@ impl StreamingDownloaderTask {
                 me.await_worker();
                 me.save_context();
                 me.throttle.disable();
-                me.host
-                    .on_download_paused(me.id(), PauseEvent::PausedByUser);
+                me.host.on_download_paused(me.id(), PauseEvent::PausedByUser);
             });
     }
 
@@ -604,9 +590,7 @@ impl StreamingDownloaderTask {
         if output.exists() {
             let _ = fs::remove_file(output);
         }
-        if let StreamingTaskContext::Hls(ctx) =
-            &*self.context.lock().unwrap_or_else(|e| e.into_inner())
-        {
+        if let StreamingTaskContext::Hls(ctx) = &*self.context.lock().unwrap_or_else(|e| e.into_inner()) {
             super::hls::HlsKeyStore::delete(ctx.id, &self.config_dir);
         }
     }
@@ -631,9 +615,7 @@ impl StreamingDownloaderTask {
         let path = self
             .host
             .output_file(id, download_type, &file_ext)
-            .unwrap_or_else(|| {
-                PathBuf::from(&temp_folder).join(format!("{temp_file_name}{file_ext}"))
-            });
+            .unwrap_or_else(|| PathBuf::from(&temp_folder).join(format!("{temp_file_name}{file_ext}")));
         self.context
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -754,18 +736,8 @@ impl StreamingDownloaderTask {
                 let created = Arc::new(StreamingPreview::new(
                     chunks,
                     move |chunk| PathBuf::from(chunk_temp_path_in(&temp_folder, chunk)),
-                    move || {
-                        keys_weak
-                            .upgrade()
-                            .map(|task| task.preview_keys())
-                            .unwrap_or_default()
-                    },
-                    move || {
-                        ended_weak
-                            .upgrade()
-                            .map(|task| task.preview_ended())
-                            .unwrap_or(true)
-                    },
+                    move || keys_weak.upgrade().map(|task| task.preview_keys()).unwrap_or_default(),
+                    move || ended_weak.upgrade().map(|task| task.preview_ended()).unwrap_or(true),
                 ));
                 *slot = Some(created.clone());
                 created
@@ -783,12 +755,7 @@ impl StreamingDownloaderTask {
         let id = self.id();
         self.clock.start_run();
         self.host.on_download_activated(id);
-        if !self
-            .context
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .init()
-        {
+        if !self.context.lock().unwrap_or_else(|e| e.into_inner()).init() {
             if !self.init_download() {
                 if self.stopped() {
                     return;
@@ -802,8 +769,7 @@ impl StreamingDownloaderTask {
         let output = self.output_file();
         let folder = output.parent().unwrap_or_else(|| Path::new("."));
         if !self.host.prepare_for_writing(folder) {
-            self.host
-                .on_download_failed(id, DownloadError::OutputWriteError);
+            self.host.on_download_failed(id, DownloadError::OutputWriteError);
             self.client.close();
             return;
         }
@@ -830,8 +796,7 @@ impl StreamingDownloaderTask {
                     subtitle_url.as_deref(),
                 ) {
                     Ok(outcome) => {
-                        *self.key_cache.lock().unwrap_or_else(|e| e.into_inner()) =
-                            outcome.key_cache;
+                        *self.key_cache.lock().unwrap_or_else(|e| e.into_inner()) = outcome.key_cache;
                         hls.init.store(true, Ordering::SeqCst);
                         let init_info = InitInfo {
                             id: outcome.info.id,
@@ -957,9 +922,7 @@ impl StreamingDownloaderTask {
                     .max_retries(me.max_retries)
                     .timings(me.timings)
                     .clock(Arc::clone(&me.clock))
-                    .progress_callback(move |chunk, downloaded| {
-                        progress_me.on_chunk_progress(chunk, downloaded)
-                    })
+                    .progress_callback(move |chunk, downloaded| progress_me.on_chunk_progress(chunk, downloaded))
                     .file_name_callback(move |chunk| file_me.chunk_temp_file_name(chunk))
                     .wait_callback(move |chunk, until| wait_me.on_chunk_wait(chunk, until))
                     .completion_callback(move |chunk| {
@@ -987,10 +950,10 @@ impl StreamingDownloaderTask {
                 .filter(|chunk| chunk.tag != SUBS_TAG && chunk.status() != ChunkStatus::Finished)
                 .cloned()
                 .collect();
-            let any_progress = context.chunks().iter().any(|chunk| {
-                chunk.status() == ChunkStatus::Finished
-                    || chunk.downloaded.load(Ordering::SeqCst) > 0
-            });
+            let any_progress = context
+                .chunks()
+                .iter()
+                .any(|chunk| chunk.status() == ChunkStatus::Finished || chunk.downloaded.load(Ordering::SeqCst) > 0);
             (unfinished, any_progress)
         };
         if !unfinished.is_empty() {
@@ -1004,14 +967,10 @@ impl StreamingDownloaderTask {
             }
             let mut error = if errors.len() == 1 {
                 errors[0]
-            } else if let Some(last) = *self.last_failure.lock().unwrap_or_else(|e| e.into_inner())
-            {
+            } else if let Some(last) = *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) {
                 last
             } else {
-                errors
-                    .first()
-                    .copied()
-                    .unwrap_or(DownloadError::InternalError)
+                errors.first().copied().unwrap_or(DownloadError::InternalError)
             };
             if error == DownloadError::LinkExpired && !any_progress {
                 error = DownloadError::InvalidResponse;
@@ -1063,19 +1022,11 @@ impl StreamingDownloaderTask {
             }
         };
         if reset_retry {
-            let info = self
-                .prg_info
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let info = self.prg_info.lock().unwrap_or_else(|e| e.into_inner()).clone();
             self.host.on_download_progress(&info);
         }
         if update {
-            let info = self
-                .prg_info
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let info = self.prg_info.lock().unwrap_or_else(|e| e.into_inner()).clone();
             self.host.on_download_progress(&info);
         }
         let now = now_millis();
@@ -1141,25 +1092,14 @@ impl StreamingDownloaderTask {
 
     /// 上游 `reportFinished()`：合并前一次性上报最终分段完成状态。
     fn report_finished(&self) {
-        let chunks = self
-            .context
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .chunks()
-            .clone();
+        let chunks = self.context.lock().unwrap_or_else(|e| e.into_inner()).chunks().clone();
         self.progress_tracker.finish_streaming(&chunks);
         let info = {
             let mut info = self.prg_info.lock().unwrap_or_else(|e| e.into_inner());
             info.progress = 100;
-            info.downloaded = chunks
-                .iter()
-                .map(|chunk| chunk.downloaded.load(Ordering::SeqCst))
-                .sum();
+            info.downloaded = chunks.iter().map(|chunk| chunk.downloaded.load(Ordering::SeqCst)).sum();
             if info.total_size.is_none() {
-                let lengths: i64 = chunks
-                    .iter()
-                    .map(|chunk| chunk.length.load(Ordering::SeqCst))
-                    .sum();
+                let lengths: i64 = chunks.iter().map(|chunk| chunk.length.load(Ordering::SeqCst)).sum();
                 if lengths > 0 {
                     info.total_size = Some(lengths);
                 }
@@ -1183,11 +1123,9 @@ impl StreamingDownloaderTask {
                 let mut save = |ctx: &HlsTaskContext| {
                     let _ = save_hls_state(ctx, &config_dir);
                 };
-                post_process_chunks(hls, &mut cache, &self.config_dir, &stop, &mut save).map_err(
-                    |error| match error {
-                        super::hls_task::HlsPostProcessError::Decryption(message) => message,
-                    },
-                )
+                post_process_chunks(hls, &mut cache, &self.config_dir, &stop, &mut save).map_err(|error| match error {
+                    super::hls_task::HlsPostProcessError::Decryption(message) => message,
+                })
             }
             StreamingTaskContext::Dash(_) => Ok(()),
         }
@@ -1215,12 +1153,7 @@ impl StreamingDownloaderTask {
             self.publish_playlist_folder();
             return;
         }
-        let already_muxed = self
-            .context
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .completed()
-            && tmp_file.exists();
+        let already_muxed = self.context.lock().unwrap_or_else(|e| e.into_inner()).completed() && tmp_file.exists();
         if !already_muxed {
             if let Err(message) = self.post_process() {
                 if self.stopped() {
@@ -1236,16 +1169,14 @@ impl StreamingDownloaderTask {
             }
             if let Some(parent) = tmp_file.parent() {
                 if fs::create_dir_all(parent).is_err() {
-                    self.host
-                        .on_download_failed(id, DownloadError::OutputWriteError);
+                    self.host.on_download_failed(id, DownloadError::OutputWriteError);
                     return;
                 }
             }
             {
                 let info = self.segment_info();
                 self.muxer.set_segment_info(info);
-                self.muxer
-                    .set_keep_original_format(self.keep_original_format);
+                self.muxer.set_keep_original_format(self.keep_original_format);
             }
             let separate = self
                 .context
@@ -1268,8 +1199,7 @@ impl StreamingDownloaderTask {
                     .clone()
                     .or_else(|| self.muxer.last_error());
                 if is_out_of_space(error.as_deref()) {
-                    self.host
-                        .on_download_failed(id, DownloadError::DiskSpaceError);
+                    self.host.on_download_failed(id, DownloadError::DiskSpaceError);
                 } else {
                     self.keep_as_files(&tmp_file);
                 }
@@ -1291,12 +1221,9 @@ impl StreamingDownloaderTask {
             let context = self.context.lock().unwrap_or_else(|e| e.into_inner());
             (context.muxed_container(), context.download_type())
         };
-        let result = self.host.commit_output_file_with_container(
-            id,
-            &tmp_file,
-            download_type,
-            container.as_deref(),
-        );
+        let result = self
+            .host
+            .commit_output_file_with_container(id, &tmp_file, download_type, container.as_deref());
         match result {
             CommitResult::Failed(error) => {
                 if self.stopped() || error == DownloadError::Cancelled {
@@ -1309,10 +1236,7 @@ impl StreamingDownloaderTask {
                 self.save_context();
                 self.host.on_download_failed(id, error);
             }
-            CommitResult::Success {
-                file_name,
-                output_dir,
-            } => {
+            CommitResult::Success { file_name, output_dir } => {
                 self.save_context();
                 self.save_subtitle(&output_dir, &file_name);
                 self.cleanup();
@@ -1340,10 +1264,7 @@ impl StreamingDownloaderTask {
                 }
             }
             let ext = file_ext_from_url(&chunk.url);
-            ext.ends_with(".mp4")
-                || ext.ends_with(".m4s")
-                || ext.ends_with(".m4v")
-                || ext.ends_with(".fmp4")
+            ext.ends_with(".mp4") || ext.ends_with(".m4s") || ext.ends_with(".m4v") || ext.ends_with(".fmp4")
         })
     }
 
@@ -1459,10 +1380,7 @@ impl StreamingDownloaderTask {
         if chunks.is_empty() {
             return;
         }
-        if chunks
-            .iter()
-            .any(|chunk| chunk.status() != ChunkStatus::Finished)
-        {
+        if chunks.iter().any(|chunk| chunk.status() != ChunkStatus::Finished) {
             return;
         }
         let texts: Vec<String> = chunks
@@ -1510,9 +1428,7 @@ impl StreamingDownloaderTask {
         context
             .chunks()
             .iter()
-            .filter(|chunk| {
-                chunk.tag != SUBS_TAG && tag.map(|wanted| chunk.tag == wanted).unwrap_or(true)
-            })
+            .filter(|chunk| chunk.tag != SUBS_TAG && tag.map(|wanted| chunk.tag == wanted).unwrap_or(true))
             .map(|chunk| PlaylistSegment {
                 file: PathBuf::from(chunk_temp_path_in(temp_folder, chunk)),
                 duration: chunk.duration,
@@ -1553,8 +1469,7 @@ impl StreamingDownloaderTask {
         if self.publish_side_by_side(tmp_file, &video, &audio) {
             return;
         }
-        self.host
-            .on_download_failed(self.id(), DownloadError::MuxError);
+        self.host.on_download_failed(self.id(), DownloadError::MuxError);
     }
 
     fn publish_playlist_folder(&self) {
@@ -1566,18 +1481,9 @@ impl StreamingDownloaderTask {
             .to_string();
         let folder = PlaylistFolder::new(&temp_folder);
         let size = fs::read_dir(&folder.dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| file_size(&entry.path()))
-                    .sum::<i64>()
-            })
+            .map(|entries| entries.flatten().map(|entry| file_size(&entry.path())).sum::<i64>())
             .unwrap_or(0);
-        let download_type = self
-            .context
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .download_type();
+        let download_type = self.context.lock().unwrap_or_else(|e| e.into_inner()).download_type();
         match self
             .host
             .commit_output_folder(self.id(), &folder.dir, PLAYLIST_ENTRY, download_type)
@@ -1588,10 +1494,7 @@ impl StreamingDownloaderTask {
                 }
                 self.host.on_download_failed(self.id(), error);
             }
-            CommitResult::Success {
-                file_name,
-                output_dir,
-            } => {
+            CommitResult::Success { file_name, output_dir } => {
                 self.save_context();
                 self.save_subtitle(&output_dir, &file_name);
                 self.cleanup();
@@ -1609,22 +1512,11 @@ impl StreamingDownloaderTask {
     }
 
     /// 上游 `publishSideBySide`：无法拼播放列表时逐轨（或逐片）分别发布。
-    fn publish_side_by_side(
-        &self,
-        tmp_file: &Path,
-        video: &[PlaylistSegment],
-        audio: &[PlaylistSegment],
-    ) -> bool {
+    fn publish_side_by_side(&self, tmp_file: &Path, video: &[PlaylistSegment], audio: &[PlaylistSegment]) -> bool {
         let groups: Vec<(Vec<PathBuf>, String)> = if !audio.is_empty() {
             vec![
-                (
-                    video.iter().map(|s| s.file.clone()).collect(),
-                    String::new(),
-                ),
-                (
-                    audio.iter().map(|s| s.file.clone()).collect(),
-                    "audio".to_string(),
-                ),
+                (video.iter().map(|s| s.file.clone()).collect(), String::new()),
+                (audio.iter().map(|s| s.file.clone()).collect(), "audio".to_string()),
             ]
         } else {
             video
@@ -1653,23 +1545,12 @@ impl StreamingDownloaderTask {
         }
         let run = || -> Option<bool> {
             join_into(&groups[0].0, tmp_file).ok()?;
-            let download_type = self
-                .context
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .download_type();
+            let download_type = self.context.lock().unwrap_or_else(|e| e.into_inner()).download_type();
             let first_ext = extension_of(&groups[0].0[0]);
-            let res = self.host.commit_output_file_with_container(
-                self.id(),
-                tmp_file,
-                download_type,
-                Some(&first_ext),
-            );
-            let CommitResult::Success {
-                file_name,
-                output_dir,
-            } = res
-            else {
+            let res = self
+                .host
+                .commit_output_file_with_container(self.id(), tmp_file, download_type, Some(&first_ext));
+            let CommitResult::Success { file_name, output_dir } = res else {
                 return Some(false);
             };
             let temp_folder = self
@@ -1744,9 +1625,7 @@ fn join_into(files: &[PathBuf], output: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::xdm::hls_task::{
-        chunk_temp_file_name, make_hls_context as base_make_hls_context, HlsTaskSpec,
-    };
+    use crate::engines::xdm::hls_task::{chunk_temp_file_name, make_hls_context as base_make_hls_context, HlsTaskSpec};
     use crate::engines::xdm::models::HeaderMap;
     use crate::engines::xdm::response::{HttpResponseMeta, HttpResponseReader};
     use crate::engines::xdm::retriever::XdmClientError;
@@ -1776,10 +1655,7 @@ mod tests {
     impl FakeClient {
         fn new(routes: Vec<(&str, Vec<u8>)>) -> Arc<Self> {
             Arc::new(Self {
-                routes: routes
-                    .into_iter()
-                    .map(|(url, body)| (url.to_string(), body))
-                    .collect(),
+                routes: routes.into_iter().map(|(url, body)| (url.to_string(), body)).collect(),
                 calls: Mutex::new(Vec::new()),
             })
         }
@@ -1974,11 +1850,7 @@ mod tests {
         fn on_download_activated(&self, _id: i64) {}
 
         fn on_download_init(&self, data: &InitInfo, download_type: DownloadType) {
-            self.state
-                .lock()
-                .unwrap()
-                .inits
-                .push((data.clone(), download_type));
+            self.state.lock().unwrap().inits.push((data.clone(), download_type));
         }
 
         fn on_download_progress(&self, event: &ProgressInfo) {
@@ -2016,12 +1888,7 @@ mod tests {
             false
         }
 
-        fn commit_output_file(
-            &self,
-            _id: i64,
-            part: &Path,
-            _download_type: DownloadType,
-        ) -> CommitResult {
+        fn commit_output_file(&self, _id: i64, part: &Path, _download_type: DownloadType) -> CommitResult {
             self.commit_output_file_with_container(_id, part, _download_type, None)
         }
 
@@ -2033,9 +1900,7 @@ mod tests {
             container: Option<&str>,
         ) -> CommitResult {
             let mut state = self.state.lock().unwrap();
-            state
-                .committed_container
-                .push(container.map(str::to_string));
+            state.committed_container.push(container.map(str::to_string));
             let dir = state.final_dir.clone();
             let name = state.final_name.clone();
             let target = dir.join(&name);
@@ -2057,12 +1922,7 @@ mod tests {
             suffix: &str,
         ) -> Option<String> {
             let dot = main_file_name.rfind('.').unwrap_or(main_file_name.len());
-            let name = format!(
-                "{}.{}.{}",
-                &main_file_name[..dot],
-                suffix,
-                extension_of(file)
-            );
+            let name = format!("{}.{}.{}", &main_file_name[..dot], suffix, extension_of(file));
             fs::rename(file, Path::new(output_dir).join(&name)).ok()?;
             self.state.lock().unwrap().sidecars.push(name.clone());
             Some(name)
@@ -2095,12 +1955,7 @@ mod tests {
             }
         }
 
-        fn output_file(
-            &self,
-            _id: i64,
-            _download_type: DownloadType,
-            ext: &str,
-        ) -> Option<PathBuf> {
+        fn output_file(&self, _id: i64, _download_type: DownloadType, ext: &str) -> Option<PathBuf> {
             let state = self.state.lock().unwrap();
             if !state.use_output_file {
                 return None;
@@ -2141,10 +1996,8 @@ mod tests {
         let out_dir = root.join("out");
         fs::create_dir_all(&temp).unwrap();
         fs::create_dir_all(&out_dir).unwrap();
-        let first =
-            Arc::new(StreamingChunk::new(1, 0, "https://cdn/seg1.ts", "VIDEO").with_duration(2.0));
-        let second =
-            Arc::new(StreamingChunk::new(2, 1, "https://cdn/seg2.ts", "VIDEO").with_duration(3.0));
+        let first = Arc::new(StreamingChunk::new(1, 0, "https://cdn/seg1.ts", "VIDEO").with_duration(2.0));
+        let second = Arc::new(StreamingChunk::new(2, 1, "https://cdn/seg2.ts", "VIDEO").with_duration(3.0));
         let client = FakeClient::new(vec![
             ("https://cdn/seg1.ts", b"AAA".to_vec()),
             ("https://cdn/seg2.ts", b"BBB".to_vec()),
@@ -2181,10 +2034,7 @@ mod tests {
         assert_eq!(state.successes[0].final_file_name, "movie.mp4");
         assert_eq!(state.successes[0].file_size, 6);
         // 流式进度事件把分段总长带给宿主，供任务卡展示 done / total。
-        assert!(state
-            .progresses
-            .iter()
-            .any(|progress| progress.total_size == Some(6)));
+        assert!(state.progresses.iter().any(|progress| progress.total_size == Some(6)));
         assert_eq!(fs::read(out_dir.join("movie.mp4")).unwrap(), b"AAABBB");
         assert!(state.assemble_starts.contains(&41));
         assert!(state.assemble_progress.contains(&50));
@@ -2204,11 +2054,7 @@ mod tests {
         let video = Arc::new(StreamingChunk::new(1, 0, "https://cdn/v.ts", "VIDEO"));
         let sub = Arc::new(StreamingChunk::new(2, 0, "https://cdn/s.vtt", SUBS_TAG));
         let context = make_hls_context(42, &temp, vec![Arc::clone(&video), Arc::clone(&sub)]);
-        write_chunk(
-            &context,
-            &sub,
-            b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello",
-        );
+        write_chunk(&context, &sub, b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello");
         sub.set_status(ChunkStatus::Finished);
         let client = FakeClient::new(vec![("https://cdn/v.ts", b"VIDEO".to_vec())]);
         let host = FakeHost::new();
@@ -2310,8 +2156,7 @@ mod tests {
         let out_dir = root.join("out");
         fs::create_dir_all(&temp).unwrap();
         fs::create_dir_all(&out_dir).unwrap();
-        let chunk =
-            Arc::new(StreamingChunk::new(1, 0, "https://cdn/seg.ts", "VIDEO").with_duration(2.0));
+        let chunk = Arc::new(StreamingChunk::new(1, 0, "https://cdn/seg.ts", "VIDEO").with_duration(2.0));
         let context = make_hls_context(44, &temp, vec![Arc::clone(&chunk)]);
         let mut ts = vec![0x47, 0x1F, 0xFF, 0x10];
         ts.extend(std::iter::repeat_n(0xFFu8, 184));
@@ -2399,10 +2244,7 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(
-            host.state.lock().unwrap().paused,
-            vec![PauseEvent::PausedByUser]
-        );
+        assert_eq!(host.state.lock().unwrap().paused, vec![PauseEvent::PausedByUser]);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2467,9 +2309,7 @@ mod tests {
     #[test]
     fn streaming_progress_reports_bytes_and_slots() {
         let tracker = ProgressTracker::new(false);
-        let chunk = Arc::new(
-            StreamingChunk::new(1, 0, "https://cdn/a.ts", "VIDEO").with_byte_range(Some((0, 1000))),
-        );
+        let chunk = Arc::new(StreamingChunk::new(1, 0, "https://cdn/a.ts", "VIDEO").with_byte_range(Some((0, 1000))));
         chunk.downloaded.store(250, Ordering::SeqCst);
         chunk.set_status(ChunkStatus::Downloading);
         thread::sleep(Duration::from_millis(5));

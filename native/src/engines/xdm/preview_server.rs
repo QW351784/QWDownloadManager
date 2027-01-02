@@ -302,12 +302,7 @@ impl HttpResponse {
         }
     }
 
-    fn stream(
-        status: u16,
-        mut headers: Vec<(String, String)>,
-        body: PreviewBody,
-        length: usize,
-    ) -> Self {
+    fn stream(status: u16, mut headers: Vec<(String, String)>, body: PreviewBody, length: usize) -> Self {
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Content-Length"));
         Self {
             status,
@@ -359,20 +354,12 @@ fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
             headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
         }
     }
-    Some(HttpRequest {
-        method,
-        path,
-        headers,
-    })
+    Some(HttpRequest { method, path, headers })
 }
 
 /// 直接写向 TCP 连接：不缓冲整个回复体，已就绪的字节立即发出，未下载的部分再等待。
 fn write_response(stream: &mut TcpStream, head_only: bool, response: HttpResponse) {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\n",
-        response.status,
-        reason_phrase(response.status)
-    );
+    let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, reason_phrase(response.status));
     for (name, value) in &response.headers {
         head.push_str(name);
         head.push_str(": ");
@@ -440,10 +427,7 @@ pub struct PreviewServer {
 }
 
 impl PreviewServer {
-    pub fn new(
-        previews: Arc<Previews>,
-        source_of: Arc<dyn Fn(i64) -> PreviewStatus + Send + Sync>,
-    ) -> Self {
+    pub fn new(previews: Arc<Previews>, source_of: Arc<dyn Fn(i64) -> PreviewStatus + Send + Sync>) -> Self {
         Self {
             previews,
             source_of,
@@ -483,11 +467,7 @@ impl PreviewServer {
             return;
         };
         let Some(_permit) = PermitGuard::try_acquire(self.active.clone()) else {
-            write_response(
-                &mut stream,
-                head_only,
-                refuse(503, "Service Unavailable", Vec::new()),
-            );
+            write_response(&mut stream, head_only, refuse(503, "Service Unavailable", Vec::new()));
             return;
         };
         let Some(reply) = entry.open() else {
@@ -537,10 +517,7 @@ impl PreviewServer {
         }
         if source.as_segment().is_some() {
             if let Some(segment_name) = name.strip_prefix("seg/") {
-                let Some(segment) = source
-                    .as_segment()
-                    .and_then(|preview| preview.segment(segment_name))
-                else {
+                let Some(segment) = source.as_segment().and_then(|preview| preview.segment(segment_name)) else {
                     return refuse(404, "Not Found", Vec::new());
                 };
                 let length = std::fs::metadata(&segment.path)
@@ -579,20 +556,13 @@ impl PreviewServer {
 }
 
 /// 上游 `PreviewServer.awaitPlaylist`：没有分段的播放列表会让播放器放弃，所以等第一个分段出现。
-fn await_playlist(
-    source: Arc<dyn PreviewSource>,
-    name: &str,
-    closed: &AtomicBool,
-) -> Option<String> {
+fn await_playlist(source: Arc<dyn PreviewSource>, name: &str, closed: &AtomicBool) -> Option<String> {
     if !name.ends_with(".m3u8") {
         return None;
     }
     let deadline = Instant::now() + Duration::from_millis(FIRST_SEGMENT_WAIT_MS);
     loop {
-        if let Some(playlist) = source
-            .as_segment()
-            .and_then(|preview| preview.playlist(name))
-        {
+        if let Some(playlist) = source.as_segment().and_then(|preview| preview.playlist(name)) {
             return Some(playlist);
         }
         if closed.load(Ordering::SeqCst) || source.ended() || Instant::now() >= deadline {
@@ -629,10 +599,7 @@ fn send_stream(
         ("Cache-Control".to_string(), "no-store".to_string()),
     ];
     let status = if let Some((first, last)) = part {
-        headers.push((
-            "Content-Range".to_string(),
-            format!("bytes {first}-{last}/{size}"),
-        ));
+        headers.push(("Content-Range".to_string(), format!("bytes {first}-{last}/{size}")));
         206
     } else {
         200
@@ -641,9 +608,7 @@ fn send_stream(
     let last = part.map(|(_, last)| last).unwrap_or(size - 1);
     let end = start + last + 1;
     let length = (end - position).max(0);
-    let body = PreviewBody::new(
-        source, path, start, position, end, size, is_file, closed,
-    );
+    let body = PreviewBody::new(source, path, start, position, end, size, is_file, closed);
     HttpResponse::stream(status, headers, body, length as usize)
 }
 
@@ -760,9 +725,7 @@ pub fn open_preview_link(id: i64, file_name: &str) -> Result<(String, PathBuf), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::xdm::preview::{
-        FilePreview, SegmentFile, SegmentPreview,
-    };
+    use crate::engines::xdm::preview::{FilePreview, SegmentFile, SegmentPreview};
     use std::io::Write;
     use std::net::TcpStream;
     use std::sync::atomic::AtomicI64;
@@ -860,18 +823,14 @@ mod tests {
                     let mut read = 0usize;
                     while read < length {
                         match self.stream.read(&mut buffer[read..]) {
-                            Ok(0) => panic!(
-                                "{label}: response body truncated at {read}/{length} bytes"
-                            ),
+                            Ok(0) => panic!("{label}: response body truncated at {read}/{length} bytes"),
                             Ok(count) => read += count,
-                            Err(error)
-                                if error.kind() == io::ErrorKind::Interrupted =>
-                            {
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                                 continue;
                             }
-                            Err(error) => panic!(
-                                "{label}: response body read failed at {read}/{length} bytes: {error}"
-                            ),
+                            Err(error) => {
+                                panic!("{label}: response body read failed at {read}/{length} bytes: {error}")
+                            }
                         }
                     }
                     buffer
@@ -885,9 +844,7 @@ mod tests {
         }
 
         fn body_byte(&mut self) -> i32 {
-            let _ = self
-                .stream
-                .set_read_timeout(Some(Duration::from_millis(800)));
+            let _ = self.stream.set_read_timeout(Some(Duration::from_millis(800)));
             let mut byte = [0u8; 1];
             match self.stream.read(&mut byte) {
                 Ok(0) => -1,
@@ -948,10 +905,9 @@ mod tests {
             }))));
             let previews = Arc::new(Previews::new(dir.join("preview")));
             let status_for_source = status.clone();
-            let server = PreviewHttpServer::start_loopback(previews.clone(), move |_| {
-                status_for_source.lock().unwrap().clone()
-            })
-            .expect("start preview server");
+            let server =
+                PreviewHttpServer::start_loopback(previews.clone(), move |_| status_for_source.lock().unwrap().clone())
+                    .expect("start preview server");
             let port = server.port();
             Self {
                 dir,
@@ -972,13 +928,8 @@ mod tests {
 
         fn request(&self, path: &str, headers: &[&str], method: &str) -> Reply {
             let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let mut raw = format!(
-                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n",
-                self.port
-            );
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", self.port);
             for header in headers {
                 raw.push_str(header);
                 raw.push_str("\r\n");
@@ -995,23 +946,14 @@ mod tests {
             let text = String::from_utf8_lossy(&head).into_owned();
             let mut lines = text.trim_end_matches("\r\n").split("\r\n");
             let status_line = lines.next().unwrap();
-            let code = status_line
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .parse::<u16>()
-                .unwrap();
+            let code = status_line.split_whitespace().nth(1).unwrap().parse::<u16>().unwrap();
             let headers = lines
                 .filter_map(|line| {
                     line.split_once(':')
                         .map(|(key, value)| (key.to_ascii_lowercase(), value.trim().to_string()))
                 })
                 .collect();
-            Reply {
-                code,
-                headers,
-                stream,
-            }
+            Reply { code, headers, stream }
         }
 
         fn get(&self, path: &str) -> Reply {
@@ -1042,10 +984,7 @@ mod tests {
             ByteRange::parse(Some("bytes=10-5000"), 100),
             ByteRange::Part { first: 10, last: 99 }
         );
-        assert_eq!(
-            ByteRange::parse(Some("bytes=100-"), 100),
-            ByteRange::Unsatisfiable
-        );
+        assert_eq!(ByteRange::parse(Some("bytes=100-"), 100), ByteRange::Unsatisfiable);
         for whole in [
             None,
             Some(""),
@@ -1178,9 +1117,7 @@ mod tests {
                             continue;
                         };
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-                        let raw = format!(
-                            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
-                        );
+                        let raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
                         if stream.write_all(raw.as_bytes()).is_err() {
                             continue;
                         }
@@ -1211,29 +1148,15 @@ mod tests {
         let fixture = Fixture::new("web");
         let path = fixture.link("movie.mp4");
         assert_eq!(
-            fixture
-                .request(&path, &["Origin: https://evil.example"], "GET")
-                .code,
+            fixture.request(&path, &["Origin: https://evil.example"], "GET").code,
             403
         );
         assert_eq!(
-            fixture
-                .request(&path, &["Origin: chrome-extension://abc"], "GET")
-                .code,
+            fixture.request(&path, &["Origin: chrome-extension://abc"], "GET").code,
             403
         );
-        assert_eq!(
-            fixture
-                .request(&path, &["Content-Length: 0"], "POST")
-                .code,
-            405
-        );
-        assert_eq!(
-            fixture
-                .get(&format!("/play/{}/movie.mp4", "0".repeat(32)))
-                .code,
-            404
-        );
+        assert_eq!(fixture.request(&path, &["Content-Length: 0"], "POST").code, 405);
+        assert_eq!(fixture.get(&format!("/play/{}/movie.mp4", "0".repeat(32))).code, 404);
         assert_eq!(
             fixture.get(&format!("/play/{}/movie.mp4", fixture.id)).code,
             404,
@@ -1287,10 +1210,7 @@ mod tests {
         });
         let mut reply = fixture.get(&fixture.link("index.m3u8"));
         assert_eq!(reply.code, 200, "waits for the first segment");
-        assert_eq!(
-            reply.header("Content-Type"),
-            Some("application/vnd.apple.mpegurl")
-        );
+        assert_eq!(reply.header("Content-Type"), Some("application/vnd.apple.mpegurl"));
         assert_eq!(reply.read_body("playlist"), b"#EXTM3U\n".to_vec());
     }
 

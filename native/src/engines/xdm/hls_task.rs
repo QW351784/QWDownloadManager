@@ -15,10 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
 
-use super::hls::{
-    parse_media_segments, HlsKeyStore, HlsMediaSegment, HlsPlaylist, HlsPlaylistStore,
-    MAX_KEY_BYTES,
-};
+use super::hls::{parse_media_segments, HlsKeyStore, HlsMediaSegment, HlsPlaylist, HlsPlaylistStore, MAX_KEY_BYTES};
 use super::manifest::{fetch_with_retry, FetchFailureFlags, FetchRetryOutcome, MAX_MANIFEST_BYTES};
 use super::models::HeaderMap;
 use super::retriever::XdmHttpClient;
@@ -59,9 +56,7 @@ pub fn make_hls_context(spec: &HlsTaskSpec, config_dir: &str) -> HlsTaskContext 
     context.cookie = spec.cookie.clone();
     context.audio_url = spec.audio_url.clone();
     context.audio_only = spec.audio_only;
-    context
-        .independent
-        .store(spec.independent, Ordering::SeqCst);
+    context.independent.store(spec.independent, Ordering::SeqCst);
     context.encrypted.store(false, Ordering::SeqCst);
     context
 }
@@ -185,12 +180,7 @@ pub fn file_ext_from_url(url: &str) -> String {
     }
 }
 
-fn chunk_temp_file_name_with(
-    context: &HlsTaskContext,
-    chunk_id: i64,
-    url: &str,
-    encrypted: bool,
-) -> String {
+fn chunk_temp_file_name_with(context: &HlsTaskContext, chunk_id: i64, url: &str, encrypted: bool) -> String {
     let ext = file_ext_from_url(url);
     let suffix = if encrypted { ".enc" } else { "" };
     PathBuf::from(&context.temp_folder)
@@ -519,9 +509,19 @@ pub fn init_hls_download(
         )
     });
 
-    let video_playlist =
-        match parse_media_segments(&String::from_utf8_lossy(&video_bytes), &context.url) {
-            Ok(playlist) => playlist,
+    let video_playlist = match parse_media_segments(&String::from_utf8_lossy(&video_bytes), &context.url) {
+        Ok(playlist) => playlist,
+        Err(_) => {
+            return Err(if stop_flag.load(Ordering::SeqCst) {
+                HlsInitError::Stopped
+            } else {
+                setup_error(&flags)
+            });
+        }
+    };
+    let audio_playlist = match (&context.audio_url, &audio_bytes) {
+        (Some(url), Some(bytes)) => match parse_media_segments(&String::from_utf8_lossy(bytes), url) {
+            Ok(playlist) => Some(playlist),
             Err(_) => {
                 return Err(if stop_flag.load(Ordering::SeqCst) {
                     HlsInitError::Stopped
@@ -529,27 +529,12 @@ pub fn init_hls_download(
                     setup_error(&flags)
                 });
             }
-        };
-    let audio_playlist = match (&context.audio_url, &audio_bytes) {
-        (Some(url), Some(bytes)) => {
-            match parse_media_segments(&String::from_utf8_lossy(bytes), url) {
-                Ok(playlist) => Some(playlist),
-                Err(_) => {
-                    return Err(if stop_flag.load(Ordering::SeqCst) {
-                        HlsInitError::Stopped
-                    } else {
-                        setup_error(&flags)
-                    });
-                }
-            }
-        }
+        },
         _ => None,
     };
 
     if !context.independent.load(Ordering::SeqCst) {
-        context
-            .independent
-            .store(video_playlist.independent, Ordering::SeqCst);
+        context.independent.store(video_playlist.independent, Ordering::SeqCst);
     }
     let (key_cache, had_keys) = retrieve_keys(
         context,
@@ -567,9 +552,7 @@ pub fn init_hls_download(
     if video_playlist.encrypted || audio_playlist.as_ref().is_some_and(|p| p.encrypted) {
         context.encrypted.store(true, Ordering::SeqCst);
     }
-    if video_playlist.has_discontinuity
-        || audio_playlist.as_ref().is_some_and(|p| p.has_discontinuity)
-    {
+    if video_playlist.has_discontinuity || audio_playlist.as_ref().is_some_and(|p| p.has_discontinuity) {
         context.discontinuous.store(true, Ordering::SeqCst);
     }
 
@@ -582,12 +565,9 @@ pub fn init_hls_download(
     let video_count = video_playlist.media_segments.len() as i64;
     context.chunks.extend(video_chunks);
     if let Some(audio) = &audio_playlist {
-        context.chunks.extend(build_segment_chunks(
-            audio,
-            video_count,
-            "AUDIO",
-            &audio_sections,
-        ));
+        context
+            .chunks
+            .extend(build_segment_chunks(audio, video_count, "AUDIO", &audio_sections));
     }
     if let Some(url) = subtitle_url {
         let first_sequence = context.chunks.len() as i64;
@@ -653,8 +633,7 @@ pub fn decrypt_hls_chunk(
         .as_slice()
         .try_into()
         .map_err(|_| format!("Unable to decrypt {enc_file}"))?;
-    let plain = decrypt_aes_cbc(encrypted, key, &iv)
-        .map_err(|_| format!("Unable to decrypt {enc_file}"))?;
+    let plain = decrypt_aes_cbc(encrypted, key, &iv).map_err(|_| format!("Unable to decrypt {enc_file}"))?;
     fs::write(&dec_file, plain).map_err(|_| format!("Unable to decrypt {enc_file}"))?;
     if !stop_flag.load(Ordering::SeqCst) {
         chunk.set_encrypted(false);
@@ -687,8 +666,7 @@ pub fn post_process_chunks(
         if stop_flag.load(Ordering::SeqCst) {
             return Ok(());
         }
-        decrypt_hls_chunk(context, chunk, key_cache, stop_flag)
-            .map_err(HlsPostProcessError::Decryption)?;
+        decrypt_hls_chunk(context, chunk, key_cache, stop_flag).map_err(HlsPostProcessError::Decryption)?;
     }
     if context.chunks.iter().all(|chunk| !chunk.is_encrypted()) {
         save_context(context);
@@ -809,8 +787,7 @@ mod tests {
     }
 
     const KEY: [u8; 16] = [
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
-        0xff,
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
     ];
 
     fn encrypt(plain: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {
@@ -839,9 +816,7 @@ mod tests {
     #[test]
     fn str_to_iv_bytes_matches_java_big_integer_layout() {
         assert_eq!(str_to_iv_bytes("0x01").unwrap()[15], 1);
-        assert!(str_to_iv_bytes("0x01").unwrap()[..15]
-            .iter()
-            .all(|&b| b == 0));
+        assert!(str_to_iv_bytes("0x01").unwrap()[..15].iter().all(|&b| b == 0));
         let mut first = str_to_iv_bytes("0x00000000000000000000000000000001").unwrap();
         assert_eq!(first[15], 1);
         first = str_to_iv_bytes("0x80000000000000000000000000000001").unwrap();
@@ -853,10 +828,7 @@ mod tests {
         let mut minus_one = [0u8; 16];
         minus_one[15] = 0xff;
         assert_eq!(str_to_iv_bytes("-1").unwrap(), minus_one);
-        assert_eq!(
-            str_to_iv_bytes("zz").unwrap_err(),
-            "Invalid IV: zz".to_string()
-        );
+        assert_eq!(str_to_iv_bytes("zz").unwrap_err(), "Invalid IV: zz".to_string());
     }
 
     #[test]
@@ -865,8 +837,7 @@ mod tests {
         let context = HlsTaskContext::new(5, vec![], dir.to_string_lossy(), "5.mp4", "https://x");
         let plain = StreamingChunk::new(3, 0, "https://cdn/v/seg.m4s?token=1#t", "VIDEO");
         assert!(chunk_temp_file_name(&context, &plain).ends_with("temp-3.tmp..m4s"));
-        let enc = StreamingChunk::new(3, 0, "https://cdn/v/seg.m4s?token=1#t", "VIDEO")
-            .with_encrypted(true);
+        let enc = StreamingChunk::new(3, 0, "https://cdn/v/seg.m4s?token=1#t", "VIDEO").with_encrypted(true);
         assert!(chunk_temp_file_name(&context, &enc).ends_with("temp-3.tmp..m4s.enc"));
         let noext = StreamingChunk::new(4, 0, "https://cdn/v/segment?x=1.2", "VIDEO");
         assert!(chunk_temp_file_name(&context, &noext).ends_with("temp-4.tmp."));
@@ -940,12 +911,7 @@ mod tests {
         assert_eq!(outcome.info.video_ext, ".mp4");
         assert!(!outcome.info.is_redirect);
         assert_eq!(outcome.key_cache.get("https://cdn/key").unwrap(), &KEY);
-        assert_eq!(
-            HlsKeyStore::load(22, &config)
-                .get("https://cdn/key")
-                .unwrap(),
-            &KEY
-        );
+        assert_eq!(HlsKeyStore::load(22, &config).get("https://cdn/key").unwrap(), &KEY);
         assert!(context.has_separate_streams.load(Ordering::SeqCst));
         assert!(context.independent.load(Ordering::SeqCst));
         assert!(context.encrypted.load(Ordering::SeqCst));
@@ -984,22 +950,10 @@ mod tests {
         HlsPlaylistStore::save(23, &config, &playlists).unwrap();
         let mut context = make_hls_context(&spec, &config);
         let stop = AtomicBool::new(false);
-        let outcome = init_hls_download(
-            &mut context,
-            &client,
-            &config,
-            2,
-            fast_timings(),
-            &stop,
-            None,
-        )
-        .unwrap();
+        let outcome = init_hls_download(&mut context, &client, &config, 2, fast_timings(), &stop, None).unwrap();
         assert_eq!(outcome.info.id, 23);
         assert_eq!(context.chunks.len(), 1);
-        assert_eq!(
-            context.chunks[0].url,
-            "https://cdn.example.com/video/saved.ts"
-        );
+        assert_eq!(context.chunks[0].url, "https://cdn.example.com/video/saved.ts");
         assert!(client.requests.lock().unwrap().is_empty());
 
         // 未结束（live）的捕获文本仍尝试抓取；抓取失败时退回捕获文本。
@@ -1009,21 +963,9 @@ mod tests {
         let mut live_spec = spec.clone();
         live_spec.id = 24;
         let mut live_context = make_hls_context(&live_spec, &config);
-        let outcome = init_hls_download(
-            &mut live_context,
-            &client,
-            &config,
-            2,
-            fast_timings(),
-            &stop,
-            None,
-        )
-        .unwrap();
+        let outcome = init_hls_download(&mut live_context, &client, &config, 2, fast_timings(), &stop, None).unwrap();
         assert_eq!(outcome.info.id, 24);
-        assert_eq!(
-            live_context.chunks[0].url,
-            "https://cdn.example.com/video/live.ts"
-        );
+        assert_eq!(live_context.chunks[0].url, "https://cdn.example.com/video/live.ts");
         assert_eq!(client.requests.lock().unwrap().len(), 1);
     }
 
@@ -1036,11 +978,7 @@ mod tests {
             ..make_spec(25, &dir)
         };
         let client = FakeClient::new(vec![
-            (
-                spec.url.clone(),
-                200,
-                b"#EXTM3U\n#EXTINF:1,\nv.ts\n".to_vec(),
-            ),
+            (spec.url.clone(), 200, b"#EXTM3U\n#EXTINF:1,\nv.ts\n".to_vec()),
             ("https://cdn/subs/missing.m3u8".into(), 404, Vec::new()),
         ]);
         let mut context = make_hls_context(&spec, &config);
@@ -1065,16 +1003,11 @@ mod tests {
             ..make_spec(26, &dir)
         };
         let client = FakeClient::new(vec![
-            (
-                spec.url.clone(),
-                200,
-                b"#EXTM3U\n#EXTINF:1,\nv.ts\n".to_vec(),
-            ),
+            (spec.url.clone(), 200, b"#EXTM3U\n#EXTINF:1,\nv.ts\n".to_vec()),
             (
                 "https://cdn/subs/enc.m3u8".into(),
                 200,
-                b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn/k\"\n#EXTINF:1,\ns.vtt\n"
-                    .to_vec(),
+                b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn/k\"\n#EXTINF:1,\ns.vtt\n".to_vec(),
             ),
         ]);
         let mut context = make_hls_context(&spec, &config);
@@ -1102,16 +1035,7 @@ mod tests {
         let client = FakeClient::new(vec![(spec.url.clone(), 404, Vec::new())]);
         let mut context = make_hls_context(&spec, &config);
         assert_eq!(
-            init_hls_download(
-                &mut context,
-                &client,
-                &config,
-                2,
-                fast_timings(),
-                &stop,
-                None
-            )
-            .unwrap_err(),
+            init_hls_download(&mut context, &client, &config, 2, fast_timings(), &stop, None).unwrap_err(),
             HlsInitError::InvalidResponse
         );
         assert_eq!(client.requests.lock().unwrap().len(), 1);
@@ -1122,23 +1046,13 @@ mod tests {
             (
                 spec.url.clone(),
                 200,
-                b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn/key\"\n#EXTINF:1,\nv.ts\n"
-                    .to_vec(),
+                b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn/key\"\n#EXTINF:1,\nv.ts\n".to_vec(),
             ),
             ("https://cdn/key".into(), 200, vec![1, 2, 3]),
         ]);
         let mut context = make_hls_context(&spec, &config);
         assert_eq!(
-            init_hls_download(
-                &mut context,
-                &client,
-                &config,
-                2,
-                fast_timings(),
-                &stop,
-                None
-            )
-            .unwrap_err(),
+            init_hls_download(&mut context, &client, &config, 2, fast_timings(), &stop, None).unwrap_err(),
             HlsInitError::InvalidResponse
         );
         assert!(HlsKeyStore::load(28, &config).is_empty());
@@ -1196,8 +1110,7 @@ mod tests {
         let mut cache = BTreeMap::new();
         let stop = AtomicBool::new(false);
         let mut save_context = |_ctx: &HlsTaskContext| {};
-        let error = post_process_chunks(&context, &mut cache, &config, &stop, &mut save_context)
-            .unwrap_err();
+        let error = post_process_chunks(&context, &mut cache, &config, &stop, &mut save_context).unwrap_err();
         assert_eq!(
             error,
             HlsPostProcessError::Decryption("Key missing for https://cdn/missing".into())

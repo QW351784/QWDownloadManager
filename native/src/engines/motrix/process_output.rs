@@ -12,26 +12,19 @@ const OMITTED_LINE: &str = "[aria2 output line omitted: exceeds 32768 characters
 static LOG_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:\d{2}/\d{2} \d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?) \[(DEBUG|INFO|NOTICE|WARN|ERROR)\]").unwrap()
 });
-static EXCEPTION_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(?:Exception:|->)").unwrap());
+static EXCEPTION_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:Exception:|->)").unwrap());
 static SENSITIVE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b((?:Proxy-)?Authorization|(?:Set-)?Cookie|Referer|X-[\w-]+|[\w-]*(?:Token|Secret|Credential|Api-Key))\s*:.*").unwrap()
 });
 static ANSI: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)").unwrap());
 static CUID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bCUID#(\d{1,20})\b").unwrap());
-static ERROR_CODE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\berrorCode=(\d{1,3})\b").unwrap());
-static STATUS_CODE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bstatus=([1-5]\d{2})\b").unwrap());
-static REQUEST_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(GET|HEAD|POST|PUT|DELETE|OPTIONS|PATCH|CONNECT) \S+ (HTTP/\d(?:\.\d)?)$")
-        .unwrap()
-});
-static STATUS_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^HTTP/\d(?:\.\d)? \d{3}\b").unwrap());
-static HEADER_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*([!#$%&'*+.^_`|~\w-]+):").unwrap());
+static ERROR_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\berrorCode=(\d{1,3})\b").unwrap());
+static STATUS_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bstatus=([1-5]\d{2})\b").unwrap());
+static REQUEST_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(GET|HEAD|POST|PUT|DELETE|OPTIONS|PATCH|CONNECT) \S+ (HTTP/\d(?:\.\d)?)$").unwrap());
+static STATUS_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^HTTP/\d(?:\.\d)? \d{3}\b").unwrap());
+static HEADER_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*([!#$%&'*+.^_`|~\w-]+):").unwrap());
 static URL_IN_TEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(?:https?|ftp|sftp|wss?)://[^\s<>"`]+"#).unwrap());
 static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bBearer\s+[^\s,;]+").unwrap());
@@ -115,9 +108,7 @@ pub fn redact_log_text(value: &str, strict: bool) -> String {
             Err(_) => "[redacted-url]".into(),
         }
     });
-    BEARER
-        .replace_all(&replaced, "Bearer [redacted]")
-        .into_owned()
+    BEARER.replace_all(&replaced, "Bearer [redacted]").into_owned()
 }
 
 struct Utf8Decoder {
@@ -126,9 +117,7 @@ struct Utf8Decoder {
 
 impl Utf8Decoder {
     fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-        }
+        Self { pending: Vec::new() }
     }
 
     fn write(&mut self, chunk: &[u8]) -> String {
@@ -286,11 +275,7 @@ impl Aria2ProcessOutput {
     }
 
     fn emit_omitted_line(&mut self) {
-        let level = self
-            .context
-            .as_ref()
-            .map(|c| c.level)
-            .unwrap_or(OutputLevel::Warn);
+        let level = self.context.as_ref().map(|c| c.level).unwrap_or(OutputLevel::Warn);
         let record = Aria2OutputRecord {
             level,
             message: "aria2 output truncated".into(),
@@ -333,11 +318,7 @@ impl Aria2ProcessOutput {
             Some("ERROR") => level = OutputLevel::Error,
             Some("WARN") => level = OutputLevel::Warn,
             _ if continuation => {
-                level = self
-                    .context
-                    .as_ref()
-                    .map(|c| c.level)
-                    .unwrap_or(OutputLevel::Error);
+                level = self.context.as_ref().map(|c| c.level).unwrap_or(OutputLevel::Error);
             }
             _ => {}
         }
@@ -353,8 +334,7 @@ impl Aria2ProcessOutput {
         } else {
             None
         };
-        let aria2_error_code =
-            code.or_else(|| self.context.as_ref().and_then(|c| c.aria2_error_code));
+        let aria2_error_code = code.or_else(|| self.context.as_ref().and_then(|c| c.aria2_error_code));
         let http_status = if continuation {
             STATUS_CODE
                 .captures(&data)
@@ -398,10 +378,7 @@ impl Aria2ProcessOutput {
     }
 
     fn sanitize(&mut self, line: &str) -> String {
-        if self.redacted_header
-            && HEADER_CONTINUATION.is_match(line)
-            && !EXCEPTION_LINE.is_match(line)
-        {
+        if self.redacted_header && HEADER_CONTINUATION.is_match(line) && !EXCEPTION_LINE.is_match(line) {
             return "[redacted header continuation]".into();
         }
         if let Some(caps) = REQUEST_LINE.captures(line) {
@@ -423,9 +400,7 @@ impl Aria2ProcessOutput {
         self.http_headers = false;
         self.redacted_header = SENSITIVE_HEADER.is_match(line);
         let known = (self.redact_known_secrets)(line);
-        let text = SENSITIVE_HEADER
-            .replace_all(&known, "$1: [redacted]")
-            .into_owned();
+        let text = SENSITIVE_HEADER.replace_all(&known, "$1: [redacted]").into_owned();
         let replaced = URL_IN_TEXT.replace_all(&text, |caps: &regex::Captures| {
             let raw = &caps[0];
             match Url::parse(raw) {

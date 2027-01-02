@@ -200,23 +200,13 @@ mod tests {
 
     #[test]
     fn final_link_state_preserves_upstream_finished_and_hash_quirks() {
-        assert!(FinalLinkState::check_finished(Some(
-            FinalLinkState::Finished
-        )));
-        assert!(FinalLinkState::check_finished(Some(
-            FinalLinkState::FailedWhirlpool
-        )));
-        assert!(!FinalLinkState::check_finished(Some(
-            FinalLinkState::FinishedWhirlpool
-        )));
-        assert!(!FinalLinkState::check_finished(Some(
-            FinalLinkState::FailedSha256
-        )));
+        assert!(FinalLinkState::check_finished(Some(FinalLinkState::Finished)));
+        assert!(FinalLinkState::check_finished(Some(FinalLinkState::FailedWhirlpool)));
+        assert!(!FinalLinkState::check_finished(Some(FinalLinkState::FinishedWhirlpool)));
+        assert!(!FinalLinkState::check_finished(Some(FinalLinkState::FailedSha256)));
         assert!(!FinalLinkState::check_finished(None));
         assert!(FinalLinkState::check_failed(Some(FinalLinkState::Offline)));
-        assert!(FinalLinkState::check_failed(Some(
-            FinalLinkState::FinishedWhirlpool
-        )));
+        assert!(FinalLinkState::check_failed(Some(FinalLinkState::FinishedWhirlpool)));
         assert!(!FinalLinkState::check_failed(None));
         assert!(FinalLinkState::FailedWhirlpool.is_failed_hash());
         assert!(FinalLinkState::FailedCrc32.is_failed_hash());
@@ -233,35 +223,20 @@ mod tests {
     #[test]
     fn final_link_state_explanations_and_icons_match_upstream_english() {
         assert_eq!(FinalLinkState::Finished.get_explanation(None), "Finished");
-        assert_eq!(
-            FinalLinkState::FinishedMirror.get_explanation(None),
-            "Finished(Mirror)"
-        );
-        assert_eq!(
-            FinalLinkState::FinishedSha256.get_explanation(None),
-            "[SHA256] CRC OK"
-        );
+        assert_eq!(FinalLinkState::FinishedMirror.get_explanation(None), "Finished(Mirror)");
+        assert_eq!(FinalLinkState::FinishedSha256.get_explanation(None), "[SHA256] CRC OK");
         assert_eq!(
             FinalLinkState::FailedWhirlpool.get_explanation(None),
             "[WHIRLPOOL] CRC FAILED"
         );
-        assert_eq!(
-            FinalLinkState::Offline.get_explanation(None),
-            "File not found"
-        );
-        assert_eq!(
-            FinalLinkState::PluginDefect.get_explanation(None),
-            "Plugin outdated"
-        );
+        assert_eq!(FinalLinkState::Offline.get_explanation(None), "File not found");
+        assert_eq!(FinalLinkState::PluginDefect.get_explanation(None), "Plugin outdated");
         assert_eq!(FinalLinkState::FinishedSha256.get_icon_key(), "ok");
         assert_eq!(FinalLinkState::FinishedMirror.get_icon_key(), "true-orange");
         assert_eq!(FinalLinkState::Failed.get_icon_key(), "false");
 
         let mut link = DownloadLink::new("clip.mp4", "https://example.com/clip.mp4", "example.com");
-        assert_eq!(
-            FinalLinkState::FailedFatal.get_explanation(Some(&link)),
-            "Fatal Error"
-        );
+        assert_eq!(FinalLinkState::FailedFatal.get_explanation(Some(&link)), "Fatal Error");
         link.set_property(
             crate::engines::jdownloader::contract::PROPERTY_CUSTOM_MESSAGE,
             crate::engines::jdownloader::contract::PropertyValue::Str("disk exploded".into()),
@@ -270,9 +245,6 @@ mod tests {
             FinalLinkState::FailedFatal.get_explanation(Some(&link)),
             "disk exploded"
         );
-        assert_eq!(
-            FinalLinkState::Failed.get_explanation(Some(&link)),
-            "Download failed"
-        );
+        assert_eq!(FinalLinkState::Failed.get_explanation(Some(&link)), "Download failed");
     }
 }

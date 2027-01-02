@@ -14,22 +14,19 @@ pub mod ef2;
 pub mod executor;
 
 pub use browser::{
-    complete_page_request, decode_native_message, encode_native_message, extract_page_links,
-    extract_page_media, handle_browser_request, parse_browser_request, BrowserLink, BrowserOutcome,
-    BrowserRequest,
+    complete_page_request, decode_native_message, encode_native_message, extract_page_links, extract_page_media,
+    handle_browser_request, parse_browser_request, BrowserLink, BrowserOutcome, BrowserRequest,
 };
 pub use clipboard::{
-    clipboard_fingerprint, expand_idm_batch_pattern, expand_wildcard_pattern, extract_links,
-    ClipboardMonitor,
+    clipboard_fingerprint, expand_idm_batch_pattern, expand_wildcard_pattern, extract_links, ClipboardMonitor,
 };
 pub use config::{
-    current_idm_config, default_categories, idm_config_to_json, parse_idm_config_json,
-    read_idm_config_file, set_idm_config_store_path, update_idm_config, write_idm_config_file,
-    IdmCategory, IdmConfig,
+    current_idm_config, default_categories, idm_config_to_json, parse_idm_config_json, read_idm_config_file,
+    set_idm_config_store_path, update_idm_config, write_idm_config_file, IdmCategory, IdmConfig,
 };
 pub use ef2::{
-    decode_ef2_bytes, parse_ef2_bytes, parse_ef2_file, parse_ef2_text, sanitize_ef2_filename,
-    write_ef2_bytes, write_ef2_file, write_ef2_json, write_ef2_text, Ef2Item, Ef2Package,
+    decode_ef2_bytes, parse_ef2_bytes, parse_ef2_file, parse_ef2_text, sanitize_ef2_filename, write_ef2_bytes,
+    write_ef2_file, write_ef2_json, write_ef2_text, Ef2Item, Ef2Package,
 };
 
 use std::collections::BTreeMap;
@@ -248,16 +245,12 @@ pub fn parse_idm_command_line(args: &[String]) -> Result<IdmCliCommand, String> 
             "user" | "u" | "username" => username = next_value(&mut index)?,
             "pass" | "password" | "pw" => password = next_value(&mut index)?,
             "ua" | "useragent" => {
-                cmd.spec
-                    .headers
-                    .insert("User-Agent".into(), next_value(&mut index)?);
+                cmd.spec.headers.insert("User-Agent".into(), next_value(&mut index)?);
             }
             "header" => {
                 let value = next_value(&mut index)?;
                 if let Some((name, val)) = value.split_once(':') {
-                    cmd.spec
-                        .headers
-                        .insert(name.trim().to_string(), val.trim().to_string());
+                    cmd.spec.headers.insert(name.trim().to_string(), val.trim().to_string());
                 } else {
                     return Err("header 参数应为 Name: Value".into());
                 }
@@ -276,8 +269,7 @@ pub fn parse_idm_command_line(args: &[String]) -> Result<IdmCliCommand, String> 
         }
         // 将 Basic 凭据编码进 Authorization 头，下载执行层直接使用。
         use base64::Engine as _;
-        let token = base64::engine::general_purpose::STANDARD
-            .encode(format!("{username}:{password}").as_bytes());
+        let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}").as_bytes());
         cmd.spec
             .headers
             .insert("Authorization".into(), format!("Basic {token}"));
@@ -301,12 +293,7 @@ pub fn parse_idm_command_line_string(command: &str) -> Result<IdmCliCommand, Str
 
 /// 处理一条浏览器/原生消息（JSON 字符串），返回扩展可读的 JSON 回复。
 /// `page_fetcher` 回调用于在 `grabPage`/`media` 时抓取页面 HTML（失败返回空串）。
-pub fn handle_browser_message<F>(
-    raw: &str,
-    config: &IdmConfig,
-    default_dir: &str,
-    mut page_fetcher: F,
-) -> Value
+pub fn handle_browser_message<F>(raw: &str, config: &IdmConfig, default_dir: &str, mut page_fetcher: F) -> Value
 where
     F: FnMut(&str) -> Option<String>,
 {
@@ -392,20 +379,9 @@ mod tests {
         assert_eq!(cmd.spec.referrer, "https://example.com/page");
         assert_eq!(cmd.spec.cookies, "SID=1; lang=zh");
         assert_eq!(cmd.spec.username, "alice");
-        assert_eq!(
-            cmd.spec.headers.get("X-Test").map(String::as_str),
-            Some("42")
-        );
-        assert_eq!(
-            cmd.spec.headers.get("User-Agent").map(String::as_str),
-            Some("MyUA/1")
-        );
-        assert!(cmd
-            .spec
-            .headers
-            .get("Authorization")
-            .unwrap()
-            .starts_with("Basic "));
+        assert_eq!(cmd.spec.headers.get("X-Test").map(String::as_str), Some("42"));
+        assert_eq!(cmd.spec.headers.get("User-Agent").map(String::as_str), Some("MyUA/1"));
+        assert!(cmd.spec.headers.get("Authorization").unwrap().starts_with("Basic "));
         assert_eq!(cmd.spec.description, "hello world");
         assert_eq!(cmd.spec.category, "video");
         assert_eq!(cmd.spec.queue, "Main");
@@ -471,9 +447,6 @@ mod tests {
         assert_eq!(failed["ok"], false);
         let bad = handle_browser_message("{bad", &config, "/tmp", |_| None);
         assert_eq!(bad["ok"], false);
-        assert!(
-            parse_idm_task_options(&format!(r#"{{"idm":{{"url":"https://x.test/{BTIH}"}}}}"#))
-                .is_some()
-        );
+        assert!(parse_idm_task_options(&format!(r#"{{"idm":{{"url":"https://x.test/{BTIH}"}}}}"#)).is_some());
     }
 }

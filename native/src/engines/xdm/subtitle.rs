@@ -56,9 +56,7 @@ pub fn parse_segments(segments: &[String], timeline_start_sec: Option<f64>, hls:
         .map(|seconds| java_round(seconds * 90_000.0))
         .or_else(|| {
             if hls {
-                parsed
-                    .iter()
-                    .find_map(|segment| segment.map.map(|m| m.mpeg_ts))
+                parsed.iter().find_map(|segment| segment.map.map(|m| m.mpeg_ts))
             } else {
                 None
             }
@@ -225,10 +223,7 @@ fn parse_timestamp_map(line: &str) -> Option<TimestampMap> {
     if !trimmed.starts_with("X-TIMESTAMP-MAP") {
         return None;
     }
-    let rest = trimmed
-        .split_once('=')
-        .map(|(_, value)| value)
-        .unwrap_or("");
+    let rest = trimmed.split_once('=').map(|(_, value)| value).unwrap_or("");
     let mut mpeg_ts: Option<i64> = None;
     let mut local: Option<i64> = None;
     for part in rest.split(',') {
@@ -280,19 +275,13 @@ pub fn parse_time(value: &str) -> Option<i64> {
         frac.push('0');
     }
     let frac: String = frac.chars().take(3).collect();
-    let frac = if frac.is_empty() {
-        0
-    } else {
-        frac.parse::<i64>().ok()?
-    };
+    let frac = if frac.is_empty() { 0 } else { frac.parse::<i64>().ok()? };
     Some(((hours * 60 + minutes) * 60 + whole) * 1000 + frac)
 }
 
 fn tag_regex() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(r"</?([a-zA-Z]+)[^>]*>|<[0-9:.]+>").expect("valid WebVTT tag regex")
-    })
+    PATTERN.get_or_init(|| Regex::new(r"</?([a-zA-Z]+)[^>]*>|<[0-9:.]+>").expect("valid WebVTT tag regex"))
 }
 
 /// 保留 `<b>`、`<i>`、`<u>`，去掉 voice/class/ruby/karaoke 时间戳标签，并解码常见实体。
@@ -579,19 +568,13 @@ mod tests {
 
     #[test]
     fn no_cues_gives_empty_text() {
-        assert_eq!(
-            to_srt(&["WEBVTT\n\nNOTE nothing here\n".into()], None, true),
-            ""
-        );
+        assert_eq!(to_srt(&["WEBVTT\n\nNOTE nothing here\n".into()], None, true), "");
     }
 
     #[test]
     fn sidecar_name_follows_video_name() {
         assert_eq!(subtitle_file_name("Movie.mp4", "en"), "Movie.en.srt");
-        assert_eq!(
-            subtitle_file_name("Movie (1).mkv", "pt-BR"),
-            "Movie (1).pt-BR.srt"
-        );
+        assert_eq!(subtitle_file_name("Movie (1).mkv", "pt-BR"), "Movie (1).pt-BR.srt");
         assert_eq!(subtitle_file_name("Movie.mp4", ""), "Movie.srt");
         assert_eq!(subtitle_file_name("a.b.mp4", "../en"), "a.b.en.srt");
     }

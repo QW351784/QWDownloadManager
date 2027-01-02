@@ -19,9 +19,7 @@ use url::Url;
 
 use super::filesystem::to_safe_filename;
 use super::http::{HttpTaskStep, UNKNOWN};
-use super::task::{
-    to_task_error, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskOptions, TaskStatus,
-};
+use super::task::{to_task_error, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskOptions, TaskStatus};
 
 pub const DOWNLOADABLE_EXTENSIONS: &[&str] = &[
     ".mp4",
@@ -72,10 +70,7 @@ fn now_nanos() -> u128 {
 }
 
 fn range_total(headers: &HashMap<String, String>) -> i64 {
-    let cr = headers
-        .get("content-range")
-        .map(String::as_str)
-        .unwrap_or("");
+    let cr = headers.get("content-range").map(String::as_str).unwrap_or("");
     let Some((_, total)) = cr.rsplit_once('/') else {
         return UNKNOWN;
     };
@@ -208,11 +203,7 @@ fn url_basename(raw: &str) -> String {
         }
     };
     let clean = path.split(';').next().unwrap_or(&path);
-    clean
-        .rsplit('/')
-        .next()
-        .map(percent_decode)
-        .unwrap_or_default()
+    clean.rsplit('/').next().map(percent_decode).unwrap_or_default()
 }
 
 fn response_content_disposition_name(final_url: &str) -> Option<String> {
@@ -385,14 +376,7 @@ pub fn probe(options: &TaskOptions) -> Result<RemoteFile, TaskError> {
 
     let content_type = response_headers
         .get("content-type")
-        .map(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase()
-        })
+        .map(|value| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
         .unwrap_or_default();
     let standard_ext = if content_type.is_empty() {
         ""
@@ -407,10 +391,7 @@ pub fn probe(options: &TaskOptions) -> Result<RemoteFile, TaskError> {
     let fallback = format!("file_{}", now_nanos());
     let name = to_safe_filename(&name, &fallback, 200);
 
-    let last_modified = response_headers
-        .get("last-modified")
-        .cloned()
-        .unwrap_or_default();
+    let last_modified = response_headers.get("last-modified").cloned().unwrap_or_default();
     Ok(RemoteFile::new(
         name,
         file_size.max(0) as u64,
@@ -421,12 +402,7 @@ pub fn probe(options: &TaskOptions) -> Result<RemoteFile, TaskError> {
 }
 
 /// 对应 `features/http_pack/pack.py::buildStep`。
-pub fn build_step(
-    step_index: i32,
-    url: &str,
-    options: &TaskOptions,
-    file: Option<&RemoteFile>,
-) -> HttpTaskStep {
+pub fn build_step(step_index: i32, url: &str, options: &TaskOptions, file: Option<&RemoteFile>) -> HttpTaskStep {
     let mut step = HttpTaskStep::new(step_index);
     step.url = url.to_string();
     step.file_size = file.map(|file| file.file_size as i64).unwrap_or(0);
@@ -692,12 +668,7 @@ impl HttpParser {
 
     pub fn match_url(&self, url: &str) -> bool {
         Url::parse(url)
-            .map(|parsed| {
-                matches!(
-                    parsed.scheme().to_ascii_lowercase().as_str(),
-                    "http" | "https"
-                )
-            })
+            .map(|parsed| matches!(parsed.scheme().to_ascii_lowercase().as_str(), "http" | "https"))
             .unwrap_or(false)
     }
 
@@ -705,16 +676,11 @@ impl HttpParser {
         let Ok(parsed) = Url::parse(url) else {
             return false;
         };
-        if !matches!(
-            parsed.scheme().to_ascii_lowercase().as_str(),
-            "http" | "https"
-        ) {
+        if !matches!(parsed.scheme().to_ascii_lowercase().as_str(), "http" | "https") {
             return false;
         }
         let path = parsed.path().to_ascii_lowercase();
-        DOWNLOADABLE_EXTENSIONS
-            .iter()
-            .any(|ext| path.ends_with(ext))
+        DOWNLOADABLE_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
     }
 
     /// `parse`：已探测直接用；`ResourceTaskOptions` 且 name/size 已知则免探测；否则探测。
@@ -853,26 +819,17 @@ mod tests {
         task.relink(&new_task).unwrap();
         assert_eq!(task.task.url, "https://new.example/b.bin");
         assert_eq!(task.task.name, "original.bin");
-        assert_eq!(
-            task.task.output_folder,
-            std::path::PathBuf::from("/downloads")
-        );
+        assert_eq!(task.task.output_folder, std::path::PathBuf::from("/downloads"));
         assert_eq!(task.task.pack_id, "http");
         assert_eq!(task.step.url, "https://new.example/b.bin");
-        assert_eq!(
-            task.step.headers.get("X-New").map(String::as_str),
-            Some("2")
-        );
+        assert_eq!(task.step.headers.get("X-New").map(String::as_str), Some("2"));
         assert_eq!(task.step.client_profile, "chrome124");
         assert_eq!(task.step.subworker_count, 6);
         assert_eq!(task.step.base.status, TaskStatus::Paused);
         assert_eq!(task.step.base.progress, 42.0);
         assert_eq!(task.step.base.received_bytes, 420);
         assert_eq!(task.step.task_output_path, task.task.output_path());
-        assert_eq!(
-            task.step.base.output_path,
-            task.task.output_path().to_string_lossy()
-        );
+        assert_eq!(task.step.base.output_path, task.task.output_path().to_string_lossy());
         assert_eq!(task.task.status, TaskStatus::Paused);
         assert_eq!(task.task.steps[0].status, TaskStatus::Paused);
     }
@@ -886,16 +843,10 @@ mod tests {
             "新链接的内容与原任务不同，请重新添加任务"
         );
         let no_range = built_task("https://new.example/a.bin", 1000, false, &[]);
-        assert_eq!(
-            task.relink(&no_range).unwrap_err().message,
-            "该链接不能用于更换"
-        );
+        assert_eq!(task.relink(&no_range).unwrap_err().message, "该链接不能用于更换");
         let mut unsupported = built_task("https://new.example/a.bin", 1000, true, &[]);
         unsupported.task.pack_id = "ftp".into();
-        assert_eq!(
-            task.relink(&unsupported).unwrap_err().message,
-            "该链接不能用于更换"
-        );
+        assert_eq!(task.relink(&unsupported).unwrap_err().message, "该链接不能用于更换");
         assert_eq!(task.task.url, "https://old.example/a.bin");
     }
 }

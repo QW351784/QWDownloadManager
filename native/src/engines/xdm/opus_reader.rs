@@ -229,8 +229,7 @@ impl OpusReader {
                     incomplete = true;
                     break;
                 }
-                start_trim =
-                    ((((data[p] as i32) & 0xFF) << 8) | ((data[p + 1] as i32) & 0xFF)) & 0x1FFF;
+                start_trim = ((((data[p] as i32) & 0xFF) << 8) | ((data[p + 1] as i32) & 0xFF)) & 0x1FFF;
                 p += 2;
             }
             if flags & 0x08 != 0 {
@@ -258,16 +257,11 @@ impl OpusReader {
                 }
             }
             let samples = opus_packet_samples(data, p, au_size);
-            let anchor = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            let anchor = if i < pes_start { carry_anchor } else { pes_anchor };
             if anchor >= 0 {
                 let expected = anchor * OPUS_SAMPLE_RATE as i64 / 90000;
                 if self.next_pts_ticks == i64::MIN
-                    || (expected - self.next_pts_ticks).abs()
-                        > 2 * std::cmp::max(samples, 960) as i64
+                    || (expected - self.next_pts_ticks).abs() > 2 * std::cmp::max(samples, 960) as i64
                 {
                     self.next_pts_ticks = expected;
                 }
@@ -295,11 +289,7 @@ impl OpusReader {
         }
         if (incomplete || (i < end && end - i < 2)) && end >= i && end - i <= MAX_CARRY {
             self.pending.write(data, i, end - i);
-            self.carried_pts = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            self.carried_pts = if i < pes_start { carry_anchor } else { pes_anchor };
         }
     }
 }

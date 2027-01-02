@@ -32,14 +32,11 @@ use super::http::{match_range, HttpTaskStep};
 use super::pack::{build_step, probe, BuiltHttpTask};
 use super::runner::{RunHooks, RunOutcome};
 use super::task::{
-    MergeTaskOptions, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskOptions, TaskStatus,
-    TaskStep,
+    MergeTaskOptions, RemoteFile, ResourceTaskOptions, Task, TaskError, TaskOptions, TaskStatus, TaskStep,
 };
 
 pub const HEAD_PROBE_SIZE: usize = 64 << 10;
-pub const ISOBMFF_BOX_TYPES: &[&[u8; 4]] = &[
-    b"ftyp", b"styp", b"moof", b"moov", b"free", b"skip", b"mdat", b"pdin",
-];
+pub const ISOBMFF_BOX_TYPES: &[&[u8; 4]] = &[b"ftyp", b"styp", b"moof", b"moov", b"free", b"skip", b"mdat", b"pdin"];
 pub const FORMAT_BY_EXT: &[(&str, &str)] = &[
     (".mp4", "mp4"),
     (".m4v", "mp4"),
@@ -49,14 +46,12 @@ pub const FORMAT_BY_EXT: &[(&str, &str)] = &[
     (".m4a", "ipod"),
 ];
 pub const VIDEO_EXTENSIONS: &[&str] = &[".mp4", ".m4v", ".mov", ".webm"];
-pub const VIDEO_CONTENT_TYPES: &[&str] =
-    &["video/mp4", "video/x-m4v", "video/quicktime", "video/webm"];
+pub const VIDEO_CONTENT_TYPES: &[&str] = &["video/mp4", "video/x-m4v", "video/quicktime", "video/webm"];
 pub const FFMPEG_REPO: &str = "XiaoYouChR/Ghost-Downloader-FFmpeg";
 pub const FFMPEG_MIRROR_REPO: &str = "XiaoYouChR/Ghost-Downloader-FFmpeg";
 
 fn strip_time_suffix(stem: &str) -> String {
-    static TIME_SUFFIX_RE: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"\s*\[\d{2,}m\d{2}s-\d{2,}m\d{2}s\]$").unwrap());
+    static TIME_SUFFIX_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s*\[\d{2,}m\d{2}s-\d{2,}m\d{2}s\]$").unwrap());
     TIME_SUFFIX_RE.replace(stem, "").into_owned()
 }
 
@@ -101,9 +96,9 @@ pub fn fetch_range(
     if !client_ua.is_empty() {
         builder = builder.user_agent(client_ua);
     }
-    let client = builder.build().map_err(|error| {
-        TaskError::new("创建 HTTP 客户端失败：{detail}").with_param("detail", error)
-    })?;
+    let client = builder
+        .build()
+        .map_err(|error| TaskError::new("创建 HTTP 客户端失败：{detail}").with_param("detail", error))?;
 
     let mut request = client.get(url);
     for (key, value) in &filtered_headers {
@@ -130,18 +125,13 @@ pub fn fetch_range(
         .unwrap_or("")
         .to_string();
     if status != 206 || !match_range(&content_range, offset as i64, end as i64, None) {
-        return Err(
-            TaskError::new("服务器拒绝了范围请求，状态码：{status}").with_param("status", status)
-        );
+        return Err(TaskError::new("服务器拒绝了范围请求，状态码：{status}").with_param("status", status));
     }
     let data = response
         .bytes()
         .map_err(|error| TaskError::new("读取响应失败：{detail}").with_param("detail", error))?
         .to_vec();
-    if data.is_empty()
-        || (require_exact_length && data.len() != length as usize)
-        || data.len() > length as usize
-    {
+    if data.is_empty() || (require_exact_length && data.len() != length as usize) || data.len() > length as usize {
         return Err(TaskError::new("服务器返回的数据不完整"));
     }
     Ok(data)
@@ -235,9 +225,7 @@ impl FFmpegConfig {
         } else {
             self.install_folder.clone()
         };
-        Self {
-            install_folder: folder,
-        }
+        Self { install_folder: folder }
     }
 }
 
@@ -320,10 +308,7 @@ pub fn update_ffmpeg_config(config: FFmpegConfig) -> Result<FFmpegConfig, String
     let _guard = ffmpeg_config_lock()
         .lock()
         .map_err(|_| "FFmpeg 配置存储不可用".to_string())?;
-    let path = ffmpeg_config_path_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+    let path = ffmpeg_config_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
         write_ffmpeg_config_file(&path, &normalized).map_err(|error| error.to_string())?;
     }
@@ -345,13 +330,10 @@ pub fn build_asset_target() -> Result<&'static str, TaskError> {
     if cfg!(target_os = "linux") || cfg!(target_os = "android") {
         return Ok(if is_arm { "linux-arm64" } else { "linux-x64" });
     }
-    Err(
-        TaskError::new("当前平台暂不支持一键安装 FFmpeg: {platform}")
-            .with_param("platform", std::env::consts::OS),
-    )
+    Err(TaskError::new("当前平台暂不支持一键安装 FFmpeg: {platform}").with_param("platform", std::env::consts::OS))
 }
 
-fn find_executable(install_folder: &Path, name: &str) -> String {
+pub(super) fn find_executable(install_folder: &Path, name: &str) -> String {
     let exe_name = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -456,34 +438,20 @@ impl FFmpegRuntime {
 
     /// 对应上游 `fetchLatestVersion()`：取 Ghost-Downloader-FFmpeg 最新 release 标签。
     pub fn fetch_latest_version(&self) -> Result<String, TaskError> {
-        Ok(
-            super::m3u8_config::fetch_latest_release(FFMPEG_REPO, Some(FFMPEG_MIRROR_REPO))?
-                .version,
-        )
+        Ok(super::m3u8_config::fetch_latest_release(FFMPEG_REPO, Some(FFMPEG_MIRROR_REPO))?.version)
     }
 
     /// 对应上游 `install(version, onProgress)`：下载 release 压缩包与 `.sha256`，
     /// 校验通过后解压到安装目录（校验失败删除安装包并报固定文案）。
-    pub fn install(
-        &self,
-        version: &str,
-        on_progress: &mut dyn FnMut(f64),
-    ) -> Result<(), TaskError> {
+    pub fn install(&self, version: &str, on_progress: &mut dyn FnMut(f64)) -> Result<(), TaskError> {
         let tag = if version.trim().is_empty() {
             self.fetch_latest_version()?
         } else {
             version.trim().to_string()
         };
         self.install_release(&tag, on_progress, &mut |tag, asset, path, progress| {
-            super::m3u8_config::fetch_release_asset(
-                FFMPEG_REPO,
-                Some(FFMPEG_MIRROR_REPO),
-                tag,
-                asset,
-                path,
-                progress,
-            )
-            .map(|_| ())
+            super::m3u8_config::fetch_release_asset(FFMPEG_REPO, Some(FFMPEG_MIRROR_REPO), tag, asset, path, progress)
+                .map(|_| ())
         })
     }
 
@@ -497,8 +465,7 @@ impl FFmpegRuntime {
         let target = build_asset_target()?;
         let asset = format!("ffmpeg-{target}.{}", ffmpeg_archive_extension());
         let sha_name = format!("{asset}.sha256");
-        std::fs::create_dir_all(&self.install_folder)
-            .map_err(|error| TaskError::new(error.to_string()))?;
+        std::fs::create_dir_all(&self.install_folder).map_err(|error| TaskError::new(error.to_string()))?;
         let archive = self.install_folder.join(&asset);
         let sha_file = self.install_folder.join(&sha_name);
         fetch(tag, &asset, &archive, on_progress)?;
@@ -649,9 +616,7 @@ impl FFmpegResourceStep {
 
         if !self.header_data.is_empty() {
             if let Some(index) = self.container_index.as_ref() {
-                if let Some(seg_range) =
-                    build_segment_range(&self.header_data, index, self.start_time, self.end_time)
-                {
+                if let Some(seg_range) = build_segment_range(&self.header_data, index, self.start_time, self.end_time) {
                     self.http.http_byte_offset = seg_range.seg_start as i64;
                     self.http.file_size = (seg_range.seg_end - seg_range.seg_start) as i64;
                     self.seg_start_time = seg_range.seg_start_time;
@@ -689,9 +654,7 @@ impl FFmpegResourceStep {
             if path.exists() {
                 if let Err(error) = fs::remove_file(&path) {
                     let _ = fs::remove_file(&tmp);
-                    return Err(
-                        TaskError::new("写入文件失败（{detail}）").with_param("detail", error)
-                    );
+                    return Err(TaskError::new("写入文件失败（{detail}）").with_param("detail", error));
                 }
             }
             if let Err(error) = fs::rename(&tmp, &path) {
@@ -776,11 +739,7 @@ impl FFmpegStep {
         source: Option<&Path>,
     ) -> Option<&'a FFmpegResourceStep> {
         if let Some(source) = source {
-            if let Some(step) = resource_steps
-                .iter()
-                .copied()
-                .find(|step| step.output_path() == source)
-            {
+            if let Some(step) = resource_steps.iter().copied().find(|step| step.output_path() == source) {
                 return Some(step);
             }
         }
@@ -808,10 +767,7 @@ impl FFmpegStep {
         } else {
             Vec::new()
         };
-        (
-            vec!["-ss".to_string(), format_float(relative_ss)],
-            post_args,
-        )
+        (vec!["-ss".to_string(), format_float(relative_ss)], post_args)
     }
 
     /// 对应上游 `FFmpegStep.run()`；供 FFmpegTask 与 BilibiliMergeStep 等复用。
@@ -864,9 +820,7 @@ impl FFmpegStep {
         let ffmpeg_path = runtime.path();
         let ffprobe_path = runtime.ffprobe_path();
         if ffmpeg_path.is_empty() || ffprobe_path.is_empty() {
-            return Err(
-                TaskError::new("{name} 未安装，请在设置中安装").with_param("name", "FFmpeg")
-            );
+            return Err(TaskError::new("{name} 未安装，请在设置中安装").with_param("name", "FFmpeg"));
         }
 
         let time_range = self.time_range();
@@ -913,9 +867,9 @@ impl FFmpegStep {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|error| {
-            TaskError::new("无法启动 FFmpeg：{detail}").with_param("detail", error)
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| TaskError::new("无法启动 FFmpeg：{detail}").with_param("detail", error))?;
 
         let progress = Arc::new(Mutex::new(self.base.progress));
         let progress_reader = progress.clone();
@@ -941,8 +895,7 @@ impl FFmpegStep {
                         if let Ok(micros) = value.parse::<f64>() {
                             let current_seconds = micros.max(0.0) / 1_000_000.0;
                             if current_seconds > 0.0 {
-                                let value =
-                                    (current_seconds / total_duration * 100.0).clamp(0.0, 99.5);
+                                let value = (current_seconds / total_duration * 100.0).clamp(0.0, 99.5);
                                 if let Ok(mut slot) = progress_reader.lock() {
                                     *slot = value;
                                 }
@@ -1015,35 +968,27 @@ impl FFmpegStep {
                     };
                     let read = file.read(&mut header).unwrap_or(0);
                     let is_ebml = read >= 8 && header[..4] == [0x1A, 0x45, 0xDF, 0xA3];
-                    let is_isobmff = read >= 8
-                        && ISOBMFF_BOX_TYPES
-                            .iter()
-                            .any(|box_type| *box_type == &header[4..8]);
+                    let is_isobmff = read >= 8 && ISOBMFF_BOX_TYPES.iter().any(|box_type| *box_type == &header[4..8]);
                     if !(is_ebml || is_isobmff) {
                         let name = source
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        return Err(TaskError::new(
-                            "文件不是有效的媒体格式，可能受 DRM 保护或下载不完整：{name}",
-                        )
-                        .with_param("name", name));
+                        return Err(
+                            TaskError::new("文件不是有效的媒体格式，可能受 DRM 保护或下载不完整：{name}")
+                                .with_param("name", name),
+                        );
                     }
                 }
             }
             let lower = stderr.to_ascii_lowercase();
-            if exit_code == -13
-                || exit_code as u32 == 4_294_967_283
-                || lower.contains("permission denied")
-            {
+            if exit_code == -13 || exit_code as u32 == 4_294_967_283 || lower.contains("permission denied") {
                 if cfg!(windows) {
                     return Err(TaskError::new(
                         "无权限写入成品文件，请更换下载目录或以管理员身份运行后重试",
                     ));
                 }
-                return Err(TaskError::new(
-                    "无权限写入成品文件，请检查目录权限或更换下载目录",
-                ));
+                return Err(TaskError::new("无权限写入成品文件，请检查目录权限或更换下载目录"));
             }
             let detail = if stderr.is_empty() {
                 "unknown error".to_string()
@@ -1322,9 +1267,7 @@ impl FFmpegTask {
             if base.status == TaskStatus::Completed {
                 return;
             }
-            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
-                && base.status == TaskStatus::Failed
-            {
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running) && base.status == TaskStatus::Failed {
                 base.status = TaskStatus::Waiting;
                 base.progress = 0.0;
                 base.received_bytes = 0;
@@ -1371,8 +1314,7 @@ impl FFmpegTask {
         self.base_name = to_safe_filename(&format!("{clean_stem}{ext}"), &current_name, 200);
         if self.is_trimmed() {
             let suffix = build_time_suffix(self.start_time as f64, self.end_time as f64);
-            self.task.name =
-                to_safe_filename(&format!("{clean_stem} {suffix}{ext}"), &self.base_name, 200);
+            self.task.name = to_safe_filename(&format!("{clean_stem} {suffix}{ext}"), &self.base_name, 200);
         }
         self.sync_base();
         self.update_status();
@@ -1385,9 +1327,8 @@ impl FFmpegTask {
         if self.duration > 0 {
             end = end.min(self.duration);
         }
-        let normalize_to_full = (start == 0
-            && (end == 0 || (self.duration > 0 && end >= self.duration)))
-            || (end > 0 && end <= start);
+        let normalize_to_full =
+            (start == 0 && (end == 0 || (self.duration > 0 && end >= self.duration))) || (end > 0 && end <= start);
         if normalize_to_full {
             self.start_time = 0;
             self.end_time = 0;
@@ -1399,8 +1340,7 @@ impl FFmpegTask {
         let (stem, ext) = split_stem_ext(&self.base_name);
         if self.is_trimmed() {
             let suffix = build_time_suffix(self.start_time as f64, self.end_time as f64);
-            self.task.name =
-                to_safe_filename(&format!("{stem} {suffix}{ext}"), &self.base_name, 200);
+            self.task.name = to_safe_filename(&format!("{stem} {suffix}{ext}"), &self.base_name, 200);
         } else {
             self.task.name = self.base_name.clone();
         }
@@ -1475,24 +1415,16 @@ impl FFmpegTask {
             let mut step_size: i64 = 0;
             if !step.header_data.is_empty() {
                 if let Some(index) = step.container_index.as_ref() {
-                    if let Some(seg) = build_segment_range(
-                        &step.header_data,
-                        index,
-                        self.start_time as f64,
-                        effective_end as f64,
-                    ) {
+                    if let Some(seg) =
+                        build_segment_range(&step.header_data, index, self.start_time as f64, effective_end as f64)
+                    {
                         step_size = (seg.seg_end - seg.seg_start) as i64;
                     }
                 }
             }
-            if step_size <= 0
-                && self.duration > 0
-                && step.raw_file_size > 0
-                && effective_end > self.start_time
-            {
-                let estimate = (step.raw_file_size as f64)
-                    * ((effective_end - self.start_time) as f64)
-                    / (self.duration as f64);
+            if step_size <= 0 && self.duration > 0 && step.raw_file_size > 0 && effective_end > self.start_time {
+                let estimate =
+                    (step.raw_file_size as f64) * ((effective_end - self.start_time) as f64) / (self.duration as f64);
                 step_size = (estimate as i64).max(1);
             }
             if step_size > 0 {
@@ -1570,8 +1502,7 @@ impl FFmpegTask {
             return Err(TaskError::new("新链接的内容与原任务不同，请重新添加任务"));
         }
 
-        let (url, headers, client_profile, user_agent, subworker_count, last_modified) =
-            new_task.relink_http_fields();
+        let (url, headers, client_profile, user_agent, subworker_count, last_modified) = new_task.relink_http_fields();
         self.video_step.http.url = url.clone();
         self.video_step.http.headers = headers;
         self.video_step.http.client_profile = client_profile;
@@ -1593,10 +1524,7 @@ impl FFmpegTask {
             self.video_step.http.base.status = TaskStatus::Paused;
             self.video_step.http.base.error = None;
         }
-        if matches!(
-            self.ffmpeg_step.base.status,
-            TaskStatus::Running | TaskStatus::Failed
-        ) {
+        if matches!(self.ffmpeg_step.base.status, TaskStatus::Running | TaskStatus::Failed) {
             self.ffmpeg_step.base.status = TaskStatus::Paused;
             self.ffmpeg_step.base.error = None;
         }
@@ -1610,11 +1538,7 @@ impl FFmpegTask {
     }
 
     /// 对应通用 `Task.run` 的待执行步骤循环，带运行时注入。
-    pub fn run_with_runtime(
-        &mut self,
-        hooks: RunHooks,
-        runtime: &FFmpegRuntime,
-    ) -> Result<RunOutcome, TaskError> {
+    pub fn run_with_runtime(&mut self, hooks: RunHooks, runtime: &FFmpegRuntime) -> Result<RunOutcome, TaskError> {
         self.sync_base();
         loop {
             let pending = self.pending_steps();
@@ -1623,9 +1547,7 @@ impl FFmpegTask {
             };
             let output_path = match position {
                 0 => Some(self.video_step.output_path()),
-                1 if self.audio_step.is_some() => {
-                    self.audio_step.as_ref().map(|step| step.output_path())
-                }
+                1 if self.audio_step.is_some() => self.audio_step.as_ref().map(|step| step.output_path()),
                 _ => {
                     let path = self.ffmpeg_step.output_path();
                     if path.as_os_str().is_empty() {
@@ -1639,8 +1561,7 @@ impl FFmpegTask {
                 if let Some(parent) = output_path.parent() {
                     if !parent.as_os_str().is_empty() {
                         if let Err(error) = fs::create_dir_all(parent) {
-                            let task_error = TaskError::new("无法创建下载目录：{detail}")
-                                .with_param("detail", error);
+                            let task_error = TaskError::new("无法创建下载目录：{detail}").with_param("detail", error);
                             match position {
                                 0 => self.video_step.http.base.set_error(task_error.clone()),
                                 1 if self.audio_step.is_some() => {
@@ -1659,9 +1580,7 @@ impl FFmpegTask {
 
             let outcome = match position {
                 0 => self.video_step.run(hooks.clone()),
-                1 if self.audio_step.is_some() => {
-                    self.audio_step.as_mut().unwrap().run(hooks.clone())
-                }
+                1 if self.audio_step.is_some() => self.audio_step.as_mut().unwrap().run(hooks.clone()),
                 _ => {
                     let mut resource_steps: Vec<&FFmpegResourceStep> = vec![&self.video_step];
                     if let Some(audio_step) = &self.audio_step {
@@ -1946,10 +1865,7 @@ impl MergeParser {
         }
 
         let total_size = video_file.file_size.max(0) + audio_file.file_size.max(0);
-        let duration = video_index
-            .as_ref()
-            .map(|index| index.duration as i64)
-            .unwrap_or(0);
+        let duration = video_index.as_ref().map(|index| index.duration as i64).unwrap_or(0);
 
         let video_step = FFmpegResourceStep::new(
             1,
@@ -2016,14 +1932,8 @@ impl VideoParser {
         if !file.can_use_range_requests || file.file_size == 0 {
             return false;
         }
-        let suffixes: HashSet<String> = VIDEO_EXTENSIONS
-            .iter()
-            .map(|value| value.to_string())
-            .collect();
-        let content_types: HashSet<String> = VIDEO_CONTENT_TYPES
-            .iter()
-            .map(|value| value.to_string())
-            .collect();
+        let suffixes: HashSet<String> = VIDEO_EXTENSIONS.iter().map(|value| value.to_string()).collect();
+        let content_types: HashSet<String> = VIDEO_CONTENT_TYPES.iter().map(|value| value.to_string()).collect();
         file.match_type(&suffixes, &content_types)
     }
 
@@ -2048,14 +1958,8 @@ impl VideoParser {
         if !file.can_use_range_requests || file.file_size == 0 {
             return false;
         }
-        let suffixes: HashSet<String> = VIDEO_EXTENSIONS
-            .iter()
-            .map(|value| value.to_string())
-            .collect();
-        let content_types: HashSet<String> = VIDEO_CONTENT_TYPES
-            .iter()
-            .map(|value| value.to_string())
-            .collect();
+        let suffixes: HashSet<String> = VIDEO_EXTENSIONS.iter().map(|value| value.to_string()).collect();
+        let content_types: HashSet<String> = VIDEO_CONTENT_TYPES.iter().map(|value| value.to_string()).collect();
         file.match_type(&suffixes, &content_types)
     }
 
@@ -2081,9 +1985,7 @@ impl VideoParser {
         if duration <= 0 {
             return Err(TaskError::new("视频时长无效"));
         }
-        let raw_name = name_override
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&file.name);
+        let raw_name = name_override.filter(|value| !value.is_empty()).unwrap_or(&file.name);
         let name = to_safe_filename(raw_name, "video.mp4", 200);
         let video_ext = {
             let ext = Path::new(&name)

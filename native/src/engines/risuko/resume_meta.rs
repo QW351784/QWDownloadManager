@@ -34,10 +34,7 @@ fn differs<T: PartialEq>(saved: &Option<T>, current: &Option<T>) -> bool {
 
 impl ResumeMeta {
     pub fn is_empty(&self) -> bool {
-        self.etag.is_none()
-            && self.last_modified.is_none()
-            && self.size.is_none()
-            && self.mtime.is_none()
+        self.etag.is_none() && self.last_modified.is_none() && self.size.is_none() && self.mtime.is_none()
     }
 
     pub fn conflicts_with(&self, current: &ResumeMeta) -> bool {

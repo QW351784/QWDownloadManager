@@ -6,13 +6,9 @@ use std::sync::LazyLock;
 
 static WINDOWS_DRIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z]:\\").unwrap());
 static WINDOWS_BAD_COMPONENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)"#,
-    )
-    .unwrap()
+    Regex::new(r#"(?i)^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)"#).unwrap()
 });
-static WINDOWS_BAD_CHAR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"[. ]$|[:<>"|?*]"#).unwrap());
+static WINDOWS_BAD_CHAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[. ]$|[:<>"|?*]"#).unwrap());
 
 /// 匹配 aria2 持久化的原生路径键，但不改变应用层的路径身份。
 /// 非法路径统一返回 `Err("Invalid legacy checkpoint ...")`（对应上游 AppError）。
@@ -42,10 +38,7 @@ pub fn legacy_wire_path(value: &str, platform: &str) -> Result<String, String> {
     }
     let parts = value.get(3..).unwrap_or("").split('\\');
     for part in parts {
-        if part.is_empty()
-            || WINDOWS_BAD_CHAR.is_match(part)
-            || WINDOWS_BAD_COMPONENT.is_match(part)
-        {
+        if part.is_empty() || WINDOWS_BAD_CHAR.is_match(part) || WINDOWS_BAD_COMPONENT.is_match(part) {
             return Err("Invalid legacy checkpoint component".into());
         }
     }
@@ -59,10 +52,7 @@ fn has_control(value: &str) -> bool {
 
 fn is_absolute_windows(value: &str) -> bool {
     let bytes = value.as_bytes();
-    (bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/'))
+    (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/'))
         || value.starts_with("\\\\")
         || value.starts_with("//")
 }

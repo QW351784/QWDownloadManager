@@ -81,8 +81,7 @@ impl TsMerge {
         // 前三个主分段扫描哪些 PID 真的起了 PES；没有起过的是占位音轨，有第二路音频时丢弃。
         let mut carrying = HashSet::new();
         {
-            let mut scan =
-                PacketReader::new(primary[..primary.len().min(EMPTY_SCAN_FILES)].to_vec());
+            let mut scan = PacketReader::new(primary[..primary.len().min(EMPTY_SCAN_FILES)].to_vec());
             loop {
                 if self.stopped() {
                     return Ok(false);
@@ -120,9 +119,7 @@ impl TsMerge {
             let take_primary = match (&pu, &su) {
                 (_, None) => true,
                 (None, _) => false,
-                (Some(p), Some(s)) => {
-                    p.section < s.section || (p.section == s.section && p.ts <= s.ts)
-                }
+                (Some(p), Some(s)) => p.section < s.section || (p.section == s.section && p.ts <= s.ts),
             };
             if take_primary {
                 let unit = pu.take().expect("primary unit");
@@ -195,19 +192,9 @@ impl Program {
     }
 
     fn used_pids(&self) -> HashSet<i32> {
-        let mut used: HashSet<i32> = [
-            0,
-            1,
-            2,
-            0x11,
-            0x12,
-            0x14,
-            0x1FFF,
-            self.pmt_pid,
-            self.pcr_pid,
-        ]
-        .into_iter()
-        .collect();
+        let mut used: HashSet<i32> = [0, 1, 2, 0x11, 0x12, 0x14, 0x1FFF, self.pmt_pid, self.pcr_pid]
+            .into_iter()
+            .collect();
         for (_, pid, _) in &self.primary_streams {
             used.insert(*pid);
         }
@@ -244,21 +231,12 @@ impl Program {
         }
         self.primary_streams
             .iter()
-            .filter(|(stream_type, pid, info)| {
-                is_audio_stream(*stream_type, info) && !carrying.contains(pid)
-            })
+            .filter(|(stream_type, pid, info)| is_audio_stream(*stream_type, info) && !carrying.contains(pid))
             .map(|(_, pid, _)| *pid)
             .collect()
     }
 
-    fn set_primary(
-        &mut self,
-        number: i32,
-        pmt: i32,
-        pcr: i32,
-        info: &[u8],
-        streams: Vec<StreamInfo>,
-    ) {
+    fn set_primary(&mut self, number: i32, pmt: i32, pcr: i32, info: &[u8], streams: Vec<StreamInfo>) {
         if number == self.program_number
             && pmt == self.pmt_pid
             && pcr == self.pcr_pid
@@ -369,12 +347,7 @@ fn section(table_id: i32, body: &[u8]) -> Vec<u8> {
     let mut sec = vec![table_id as u8, (0xB0 | (length >> 8)) as u8, length as u8];
     sec.extend_from_slice(body);
     let crc = mpeg_crc32(&sec);
-    sec.extend_from_slice(&[
-        (crc >> 24) as u8,
-        (crc >> 16) as u8,
-        (crc >> 8) as u8,
-        crc as u8,
-    ]);
+    sec.extend_from_slice(&[(crc >> 24) as u8, (crc >> 16) as u8, (crc >> 8) as u8, crc as u8]);
     sec
 }
 
@@ -666,8 +639,7 @@ impl PackedUnits {
                 continue;
             }
             self.samples_into_segment += samples;
-            self.next_pts =
-                Some(self.pts + self.samples_into_segment * 90000 / first.sample_rate as i64);
+            self.next_pts = Some(self.pts + self.samples_into_segment * 90000 / first.sample_rate as i64);
             let (sec, unwrapped) = self.clock.place(unit_pts & 0x1FFFF_FFFF, self.section);
             return Some(Unit {
                 section: sec,
@@ -839,9 +811,7 @@ impl SectionClock {
             if self.last - t > (1i64 << 32) {
                 self.wrap += 1i64 << 33;
                 t += 1i64 << 33;
-            } else if playlist_section.is_none()
-                && (t < self.last - 900_000 || t > self.last + 5_400_000)
-            {
+            } else if playlist_section.is_none() && (t < self.last - 900_000 || t > self.last + 5_400_000) {
                 self.section += 1;
                 self.wrap = 0;
                 t = ts33;
@@ -928,10 +898,7 @@ impl PacketReader {
         let Ok(mut file) = File::open(&input.path) else {
             return false;
         };
-        if file
-            .seek(SeekFrom::Start(input.from.max(0) as u64))
-            .is_err()
-        {
+        if file.seek(SeekFrom::Start(input.from.max(0) as u64)).is_err() {
             return false;
         }
         self.input = Some(BufReader::with_capacity(1 << 20, file));
@@ -971,9 +938,7 @@ impl PacketReader {
 const AUDIO_TYPES: [i32; 13] = [
     0x03, 0x04, 0x0F, 0x11, 0x1C, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x8A,
 ];
-const AUDIO_REGISTRATIONS: [&str; 8] = [
-    "AC-3", "EAC3", "AC-4", "Opus", "DTS1", "DTS2", "DTS3", "mlpa",
-];
+const AUDIO_REGISTRATIONS: [&str; 8] = ["AC-3", "EAC3", "AC-4", "Opus", "DTS1", "DTS2", "DTS3", "mlpa"];
 
 /// 上游 `TsMerge.isAudio(type, info)`：按 stream_type 或私有流描述符判断音频。
 pub(crate) fn is_audio_stream(stream_type: i32, info: &[u8]) -> bool {
@@ -1134,13 +1099,7 @@ mod tests {
             0xF0,
             0,
         ];
-        full.extend_from_slice(&[
-            stream_type as u8,
-            (0xE0 | (es_pid >> 8)) as u8,
-            es_pid as u8,
-            0xF0,
-            0,
-        ]);
+        full.extend_from_slice(&[stream_type as u8, (0xE0 | (es_pid >> 8)) as u8, es_pid as u8, 0xF0, 0]);
         section(0x02, &full)
     }
 
@@ -1222,16 +1181,8 @@ mod tests {
         std::fs::write(&audio_path, build_ts(0x0F, 0x100, 90_000, 0xC0)).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let merger = TsMerge::new(stop);
-        let primary = vec![TsMergeInput::new(
-            video_path.to_string_lossy().into_owned(),
-            0,
-            Some(0),
-        )];
-        let secondary = vec![TsMergeInput::new(
-            audio_path.to_string_lossy().into_owned(),
-            0,
-            Some(0),
-        )];
+        let primary = vec![TsMergeInput::new(video_path.to_string_lossy().into_owned(), 0, Some(0))];
+        let secondary = vec![TsMergeInput::new(audio_path.to_string_lossy().into_owned(), 0, Some(0))];
         let mut out = Vec::new();
         assert!(merger.merge(&primary, &secondary, false, &mut out));
         assert_eq!(out.len() % 188, 0);
@@ -1247,8 +1198,7 @@ mod tests {
             let p = pid(pkt);
             if p == 0 || p == 0x1000 {
                 let start = payload_start(pkt).unwrap() + 1;
-                let sec_len =
-                    3 + ((((pkt[start + 1] & 0x0F) as usize) << 8) | pkt[start + 2] as usize);
+                let sec_len = 3 + ((((pkt[start + 1] & 0x0F) as usize) << 8) | pkt[start + 2] as usize);
                 let sec = &pkt[start..start + sec_len];
                 assert_eq!(
                     mpeg_crc32(&sec[..sec.len() - 4]),
@@ -1272,11 +1222,7 @@ mod tests {
         let merger = TsMerge::new(Arc::new(AtomicBool::new(true)));
         let mut out = Vec::new();
         assert!(!merger.merge(
-            &[TsMergeInput::new(
-                path.to_string_lossy().into_owned(),
-                0,
-                None
-            )],
+            &[TsMergeInput::new(path.to_string_lossy().into_owned(), 0, None)],
             &[],
             false,
             &mut out
@@ -1297,11 +1243,7 @@ mod tests {
         data.extend_from_slice(&[0u8; 4]);
         data.extend_from_slice(&pkt);
         std::fs::write(&path, data).unwrap();
-        let mut reader = PacketReader::new(vec![TsMergeInput::new(
-            path.to_string_lossy().into_owned(),
-            0,
-            None,
-        )]);
+        let mut reader = PacketReader::new(vec![TsMergeInput::new(path.to_string_lossy().into_owned(), 0, None)]);
         let first = reader.next().unwrap();
         assert_eq!(first.len(), 188);
         assert_eq!(pid(&first), 0x100);
@@ -1334,11 +1276,7 @@ mod tests {
             data.extend(adts_frame(&[i as u8; 2]));
         }
         std::fs::write(&path, &data).unwrap();
-        let mut units = PackedUnits::new(vec![TsMergeInput::new(
-            path.to_string_lossy().into_owned(),
-            0,
-            Some(0),
-        )]);
+        let mut units = PackedUnits::new(vec![TsMergeInput::new(path.to_string_lossy().into_owned(), 0, Some(0))]);
         let mut program = Program::new();
         let mut unit = units.next(&mut program, Some(90_000)).unwrap();
         assert_eq!(unit.section, 0);

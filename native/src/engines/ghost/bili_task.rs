@@ -131,11 +131,7 @@ fn page_suffix_for(files: &[BiliPage], base_name: &str, page: &BiliPage) -> Stri
     if !page.episode_title.is_empty() {
         let title = to_safe_filename(
             &page.episode_title,
-            if page.bvid.is_empty() {
-                "video"
-            } else {
-                &page.bvid
-            },
+            if page.bvid.is_empty() { "video" } else { &page.bvid },
             200,
         );
         let same = files.iter().filter(|other| other.bvid == page.bvid).count();
@@ -291,10 +287,7 @@ impl BilibiliTask {
             }
             groups.entry(key).or_default().push(position);
         }
-        order
-            .into_iter()
-            .filter_map(|key| groups.remove(&key))
-            .collect()
+        order.into_iter().filter_map(|key| groups.remove(&key)).collect()
     }
 
     /// 对应上游 `videoCounts`。
@@ -309,11 +302,7 @@ impl BilibiliTask {
 
     /// 对应上游 `toDisplayPath`。
     pub fn to_display_path(&self, file: &BiliPage) -> String {
-        let same = self
-            .files
-            .iter()
-            .filter(|other| other.bvid == file.bvid)
-            .count();
+        let same = self.files.iter().filter(|other| other.bvid == file.bvid).count();
         let is_episode = !file.episode_title.is_empty() && same == 1;
         let source = if is_episode {
             file.episode_title.as_str()
@@ -343,8 +332,7 @@ impl BilibiliTask {
             .collect();
         for (page, suffix) in self.files.iter_mut().zip(suffixes) {
             let raw = format!("{stem}{suffix}.{extension}");
-            page.relative_path =
-                to_safe_filename(&raw, &format!("P{}.{}", page.page_number, extension), 200);
+            page.relative_path = to_safe_filename(&raw, &format!("P{}.{}", page.page_number, extension), 200);
         }
     }
 
@@ -486,11 +474,7 @@ impl BilibiliTask {
         if self.has_media() {
             for language in self.subtitle_languages.clone() {
                 step_index += 1;
-                let mut step = BiliStep::new(
-                    step_index,
-                    Some(page.index),
-                    BiliStepKind::Subtitle { language },
-                );
+                let mut step = BiliStep::new(step_index, Some(page.index), BiliStepKind::Subtitle { language });
                 step.can_use_range_requests = false;
                 self.steps.push(step);
             }
@@ -514,31 +498,19 @@ impl BilibiliTask {
     pub fn update(&mut self) {
         self.steps.clear();
         let files_len = self.files.len();
-        let time_suffix =
-            if files_len == 1 && (self.files[0].start_time != 0 || self.files[0].end_time != 0) {
-                format!(
-                    " {}",
-                    build_time_suffix(
-                        self.files[0].start_time as f64,
-                        self.files[0].end_time as f64
-                    )
-                )
-            } else {
-                String::new()
-            };
+        let time_suffix = if files_len == 1 && (self.files[0].start_time != 0 || self.files[0].end_time != 0) {
+            format!(
+                " {}",
+                build_time_suffix(self.files[0].start_time as f64, self.files[0].end_time as f64)
+            )
+        } else {
+            String::new()
+        };
 
         if self.is_video_enabled {
-            self.name = to_safe_filename(
-                &format!("{}{time_suffix}.mp4", self.base_name),
-                "video.mp4",
-                200,
-            );
+            self.name = to_safe_filename(&format!("{}{time_suffix}.mp4", self.base_name), "video.mp4", 200);
         } else if self.is_audio_enabled {
-            self.name = to_safe_filename(
-                &format!("{}{time_suffix}.m4a", self.base_name),
-                "audio.m4a",
-                200,
-            );
+            self.name = to_safe_filename(&format!("{}{time_suffix}.m4a", self.base_name), "audio.m4a", 200);
         } else if !self.danmaku_format.is_empty() {
             self.name = to_safe_filename(
                 &format!("{}{time_suffix}.{}", self.base_name, self.danmaku_format),
@@ -562,8 +534,7 @@ impl BilibiliTask {
             let mut full_size = (if is_video_enabled { file.video_size } else { 0 })
                 + (if is_audio_enabled { file.audio_size } else { 0 });
             if (file.start_time != 0 || file.end_time != 0) && file.duration > 0 {
-                full_size = (full_size as f64 * (file.end_time - file.start_time) as f64
-                    / file.duration as f64) as i64;
+                full_size = (full_size as f64 * (file.end_time - file.start_time) as f64 / file.duration as f64) as i64;
             }
             file.size = full_size;
         }
@@ -573,11 +544,7 @@ impl BilibiliTask {
             .filter(|file| file.selected)
             .map(|file| file.size)
             .sum::<i64>()
-            + if self.is_cover_enabled {
-                self.cover_size
-            } else {
-                0
-            };
+            + if self.is_cover_enabled { self.cover_size } else { 0 };
 
         let mut step_index = 0usize;
         let selected_indexes: Vec<usize> = self
@@ -610,17 +577,8 @@ impl BilibiliTask {
             self.file_size += self.cover_size;
         }
         self.update_status();
-        let have: HashSet<usize> = self
-            .steps
-            .iter()
-            .filter_map(|step| step.file_index)
-            .collect();
-        let mut step_index = self
-            .steps
-            .iter()
-            .map(|step| step.step_index)
-            .max()
-            .unwrap_or(0);
+        let have: HashSet<usize> = self.steps.iter().filter_map(|step| step.file_index).collect();
+        let mut step_index = self.steps.iter().map(|step| step.step_index).max().unwrap_or(0);
         let new_files: Vec<BiliPage> = self
             .files
             .iter()
@@ -876,27 +834,23 @@ impl BilibiliTask {
                 .map(|(value, label)| serde_json::json!({"value": value, "label": label}))
                 .collect()
         };
-        let (video_tiers_json, audio_tiers_json, current_video, current_audio) =
-            match stream_page_position(self) {
-                Some(position) => {
-                    let page = &self.files[position];
-                    (
-                        pairs(super::bili_stream::video_tiers(
-                            page,
-                            &self.accept_qualities,
-                            &self.quality_labels,
-                        )),
-                        pairs(super::bili_stream::audio_tiers(page)),
-                        super::bili_stream::current_video_tier(page),
-                        super::bili_stream::current_audio_tier(page),
-                    )
-                }
-                None => (Vec::new(), Vec::new(), String::new(), String::new()),
-            };
-        let subtitle_choices = pairs(super::bili_stream::subtitle_choices(
-            &self.files,
-            "（自动生成）",
-        ));
+        let (video_tiers_json, audio_tiers_json, current_video, current_audio) = match stream_page_position(self) {
+            Some(position) => {
+                let page = &self.files[position];
+                (
+                    pairs(super::bili_stream::video_tiers(
+                        page,
+                        &self.accept_qualities,
+                        &self.quality_labels,
+                    )),
+                    pairs(super::bili_stream::audio_tiers(page)),
+                    super::bili_stream::current_video_tier(page),
+                    super::bili_stream::current_audio_tier(page),
+                )
+            }
+            None => (Vec::new(), Vec::new(), String::new(), String::new()),
+        };
+        let subtitle_choices = pairs(super::bili_stream::subtitle_choices(&self.files, "（自动生成）"));
         let (selected_count, total_count) = self.video_counts();
         serde_json::json!({
             "name": self.name,
@@ -969,10 +923,7 @@ impl BilibiliTask {
         }
         if statuses.contains(&TaskStatus::Failed) {
             self.status = TaskStatus::Failed;
-        } else if statuses
-            .iter()
-            .all(|status| *status == TaskStatus::Completed)
-        {
+        } else if statuses.iter().all(|status| *status == TaskStatus::Completed) {
             self.status = TaskStatus::Completed;
             if self.file_size <= 0 {
                 let received: i64 = self
@@ -1144,12 +1095,8 @@ mod tests {
             .collect();
         let mut task = task_with("合集.mp4", files);
         task.update();
-        let file_indexes = |task: &BilibiliTask| -> HashSet<usize> {
-            task.steps
-                .iter()
-                .filter_map(|step| step.file_index)
-                .collect()
-        };
+        let file_indexes =
+            |task: &BilibiliTask| -> HashSet<usize> { task.steps.iter().filter_map(|step| step.file_index).collect() };
         assert_eq!(file_indexes(&task), HashSet::from([0, 1]));
 
         task.set_selection(&HashSet::from([0, 1, 2]));
@@ -1190,10 +1137,7 @@ mod tests {
         assert_eq!(
             groups
                 .iter()
-                .map(|group| group
-                    .iter()
-                    .map(|pos| files[*pos].bvid.clone())
-                    .collect::<Vec<_>>())
+                .map(|group| group.iter().map(|pos| files[*pos].bvid.clone()).collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![vec!["BV1".to_string()], vec!["BV2".to_string()]]
         );
@@ -1285,15 +1229,9 @@ mod tests {
         assert_eq!(cover_path(&task), PathBuf::from("/tmp/Downloads/专武.jpg"));
 
         task.output_folder = PathBuf::from("/tmp/Downloads/Video");
-        assert_eq!(
-            cover_path(&task),
-            PathBuf::from("/tmp/Downloads/Video/专武.jpg")
-        );
+        assert_eq!(cover_path(&task), PathBuf::from("/tmp/Downloads/Video/专武.jpg"));
         task.set_name("新名字.mp4");
-        assert_eq!(
-            cover_path(&task),
-            PathBuf::from("/tmp/Downloads/Video/新名字.jpg")
-        );
+        assert_eq!(cover_path(&task), PathBuf::from("/tmp/Downloads/Video/新名字.jpg"));
     }
 
     #[test]
@@ -1394,10 +1332,7 @@ mod tests {
         task.files[0].start_time = 10;
         task.files[0].end_time = 20;
         task.update_names();
-        assert_eq!(
-            task.files[0].relative_path,
-            "各种番 - 新名 [00m10s-00m20s].mp4"
-        );
+        assert_eq!(task.files[0].relative_path, "各种番 - 新名 [00m10s-00m20s].mp4");
     }
 
     #[test]
@@ -1550,15 +1485,10 @@ mod tests {
                 json!({"id": 30280, "bandwidth": 192000, "baseUrl": "https://a30280"}),
                 json!({"id": 30216, "bandwidth": 64000, "baseUrl": "https://a30216"}),
             ],
-            subtitles: vec![
-                json!({"lan": "zh-CN", "lan_doc": "中文", "subtitle_url": "https://sub"}),
-            ],
+            subtitles: vec![json!({"lan": "zh-CN", "lan_doc": "中文", "subtitle_url": "https://sub"})],
             ..BiliPage::default()
         };
-        let mut task = task_with(
-            "合集.mp4",
-            vec![page(0, "BV1", true), page(1, "BV2", false)],
-        );
+        let mut task = task_with("合集.mp4", vec![page(0, "BV1", true), page(1, "BV2", false)]);
         task.cover_url = "https://cover".to_string();
         task.cover_size = 123;
         task.accept_qualities = vec![80, 64];
@@ -1621,17 +1551,15 @@ mod tests {
             .iter()
             .filter_map(|step| step.file_index)
             .all(|index| index == 1));
-        assert!(task
-            .steps
-            .iter()
-            .any(|step| step.kind == BiliStepKind::Cover));
+        assert!(task.steps.iter().any(|step| step.kind == BiliStepKind::Cover));
         assert!(task
             .steps
             .iter()
             .any(|step| matches!(&step.kind, BiliStepKind::Danmaku { format } if format == "xml")));
-        assert!(task.steps.iter().any(
-            |step| matches!(&step.kind, BiliStepKind::Subtitle { language } if language == "zh-CN")
-        ));
+        assert!(task
+            .steps
+            .iter()
+            .any(|step| matches!(&step.kind, BiliStepKind::Subtitle { language } if language == "zh-CN")));
 
         let exported = task.to_options_json();
         let mut fresh = options_task();

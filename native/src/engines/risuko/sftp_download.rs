@@ -23,9 +23,7 @@ use russh::keys::PrivateKey;
 use serde_json::{Map, Value};
 
 use super::ftp::{is_pasted_private_key, FtpUri};
-use super::ftp_download::{
-    claim_output, finalize_download, host_port, option_str, retry_transient,
-};
+use super::ftp_download::{claim_output, finalize_download, host_port, option_str, retry_transient};
 use super::limits::{RateLimiter, SpeedEma, Throttle};
 use super::mirror::{CancelToken, Mutex as RisukoMutex};
 use super::proxy::ProxyConnector;
@@ -103,12 +101,7 @@ fn short_read_gap(chunk: &SftpReadChunk, file_size: u64) -> Option<(u64, usize)>
     (gap_len > 0).then_some((gap_offset, gap_len))
 }
 
-fn read_sftp_range(
-    sftp: &RawSftpSession,
-    handle: &[u8],
-    offset: u64,
-    len: usize,
-) -> Result<SftpReadChunk, String> {
+fn read_sftp_range(sftp: &RawSftpSession, handle: &[u8], offset: u64, len: usize) -> Result<SftpReadChunk, String> {
     let data = match sftp.read(handle, offset, len as u32) {
         Ok(data) => data.data,
         Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => Vec::new(),
@@ -201,10 +194,7 @@ where
 
             let elapsed = last_speed_time.elapsed();
             if elapsed.as_millis() >= 500 {
-                speed.store(
-                    ema.update(interval_bytes, elapsed.as_secs_f64()),
-                    Ordering::Relaxed,
-                );
+                speed.store(ema.update(interval_bytes, elapsed.as_secs_f64()), Ordering::Relaxed);
                 interval_bytes = 0;
                 last_speed_time = Instant::now();
             }
@@ -221,9 +211,7 @@ where
 
     drop(pending);
 
-    let flush_result = local_file
-        .flush()
-        .map_err(|e| format!("Failed to flush: {e}"));
+    let flush_result = local_file.flush().map_err(|e| format!("Failed to flush: {e}"));
 
     match (transfer_result, flush_result) {
         (Ok(()), Ok(())) => Ok(bytes_downloaded),
@@ -325,10 +313,7 @@ fn run_ssh_thread(
     proxy: Option<ProxyConnector>,
     ready_tx: mpsc::SyncSender<Result<BridgeParts, String>>,
 ) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
             let _ = ready_tx.send(Err(format!("SSH connect failed: runtime init: {e}")));
@@ -347,9 +332,7 @@ fn run_ssh_thread(
         let addr = host_port(&host, port);
         let connect_result = if let Some(proxy) = proxy {
             match proxy.connect_tcp(&host, port).await {
-                Ok(stream) => {
-                    client::connect_stream(config, stream, TofuHandler::new(addr.clone())).await
-                }
+                Ok(stream) => client::connect_stream(config, stream, TofuHandler::new(addr.clone())).await,
                 Err(e) => {
                     let _ = ready_tx.send(Err(format!("SFTP proxy connect failed: {e}")));
                     return;
@@ -369,8 +352,7 @@ fn run_ssh_thread(
         match authenticate(&mut session, &user, key, password.as_deref()).await {
             Ok(true) => {}
             Ok(false) => {
-                let _ =
-                    ready_tx.send(Err("SSH authentication failed: no valid credentials".into()));
+                let _ = ready_tx.send(Err("SSH authentication failed: no valid credentials".into()));
                 return;
             }
             Err(e) => {
@@ -476,28 +458,14 @@ fn connect_sftp_session(
     let password_owned = password.map(str::to_string);
     let thread = std::thread::Builder::new()
         .name("risuko-sftp-ssh".into())
-        .spawn(move || {
-            run_ssh_thread(
-                host_owned,
-                port,
-                user_owned,
-                password_owned,
-                key,
-                proxy,
-                ready_tx,
-            )
-        })
+        .spawn(move || run_ssh_thread(host_owned, port, user_owned, password_owned, key, proxy, ready_tx))
         .map_err(|e| format!("SSH connect failed: thread spawn: {e}"))?;
 
     let parts = match ready_rx.recv_timeout(CONNECT_TIMEOUT) {
         Ok(Ok(parts)) => parts,
         Ok(Err(e)) => return Err(e),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            return Err("SSH connect failed: timed out".to_string())
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return Err("SSH connect failed: thread terminated".to_string())
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) => return Err("SSH connect failed: timed out".to_string()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => return Err("SSH connect failed: thread terminated".to_string()),
     };
     let guard = SshConnectionGuard {
         stop_tx: Some(parts.stop_tx),
@@ -528,22 +496,12 @@ pub fn run_sftp_download(
     task_limiter: Arc<RateLimiter>,
     adopted_filename: Arc<RisukoMutex<Option<String>>>,
 ) -> Result<PathBuf, String> {
-    eprintln!(
-        "Starting SFTP download: host={}, path={}",
-        parsed.host, parsed.path,
-    );
+    eprintln!("Starting SFTP download: host={}, path={}", parsed.host, parsed.path,);
 
     let dir_path = Path::new(dir);
     fs::create_dir_all(dir_path).map_err(|e| format!("Failed to create dir: {e}"))?;
 
-    let output = claim_output(
-        dir_path,
-        &parsed.path,
-        out,
-        options,
-        &cancel_token,
-        &adopted_filename,
-    )?;
+    let output = claim_output(dir_path, &parsed.path, out, options, &cancel_token, &adopted_filename)?;
 
     let saved = super::saved_login::for_download(options, parsed)?;
     let (user, password, private_key_source, key_passphrase) = match saved {
@@ -592,12 +550,7 @@ pub fn run_sftp_download(
         return Err("Download cancelled".to_string());
     }
 
-    let final_path = finalize_download(
-        &output.part_path,
-        &output.filename,
-        dir_path,
-        output.auto_rename,
-    )?;
+    let final_path = finalize_download(&output.part_path, &output.filename, dir_path, output.auto_rename)?;
     resume_meta::delete(&output.part_path);
     eprintln!("SFTP download complete: {}", final_path.display());
     Ok(final_path)
@@ -648,31 +601,22 @@ fn sftp_attempt(job: &SftpJob<'_>) -> Result<(), String> {
         None => None,
     };
 
-    let (_ssh, sftp) = connect_sftp_session(
-        &parsed.host,
-        parsed.port,
-        user,
-        password,
-        key,
-        job.proxy.clone(),
-    )
-    .map_err(|e| {
-        if e.starts_with("SSH connect failed")
-            || e.starts_with("SSH authentication failed")
-            || e.starts_with("SFTP proxy connect failed")
-        {
-            e
-        } else {
-            format!("SSH connect failed: {e}")
-        }
-    })?;
+    let (_ssh, sftp) = connect_sftp_session(&parsed.host, parsed.port, user, password, key, job.proxy.clone())
+        .map_err(|e| {
+            if e.starts_with("SSH connect failed")
+                || e.starts_with("SSH authentication failed")
+                || e.starts_with("SFTP proxy connect failed")
+            {
+                e
+            } else {
+                format!("SSH connect failed: {e}")
+            }
+        })?;
     match read_timeout {
         Some(timeout) => sftp.set_timeout(timeout.as_secs().max(1)),
         None => sftp.set_timeout(0),
     }
-    let version = sftp
-        .init()
-        .map_err(|e| format!("SFTP session init failed: {e}"))?;
+    let version = sftp.init().map_err(|e| format!("SFTP session init failed: {e}"))?;
     let mut max_read_len = BUF_SIZE;
     if version.extensions.get(LIMITS_EXT).is_some_and(|v| v == "1") {
         match sftp.limits() {
@@ -690,10 +634,7 @@ fn sftp_attempt(job: &SftpJob<'_>) -> Result<(), String> {
 
     let remote_path = &parsed.path;
     let (file_size, mtime) = match sftp.stat(remote_path) {
-        Ok(attrs) => (
-            attrs.attrs.size.unwrap_or(0),
-            attrs.attrs.mtime.map(i64::from),
-        ),
+        Ok(attrs) => (attrs.attrs.size.unwrap_or(0), attrs.attrs.mtime.map(i64::from)),
         Err(e) => {
             eprintln!("SFTP stat failed (continuing without size): {e}");
             (0, None)
@@ -719,12 +660,11 @@ fn sftp_attempt(job: &SftpJob<'_>) -> Result<(), String> {
         eprintln!("SFTP remote file changed since the partial was started; restarting from 0");
     }
 
-    let resume_offset =
-        if !stale && existing_size > 0 && file_size > 0 && existing_size <= file_size {
-            existing_size
-        } else {
-            0
-        };
+    let resume_offset = if !stale && existing_size > 0 && file_size > 0 && existing_size <= file_size {
+        existing_size
+    } else {
+        0
+    };
 
     if resume_offset > 0 {
         completed.store(resume_offset, Ordering::Relaxed);
@@ -767,8 +707,7 @@ fn sftp_attempt(job: &SftpJob<'_>) -> Result<(), String> {
 
     let bytes_downloaded = match transfer_result {
         Ok(bytes) => {
-            sftp.close(&handle)
-                .map_err(|e| format!("SFTP close failed: {e}"))?;
+            sftp.close(&handle).map_err(|e| format!("SFTP close failed: {e}"))?;
             bytes
         }
         Err(err) => {
@@ -799,20 +738,16 @@ fn load_private_key(source: &str, passphrase: Option<&str>) -> Result<PrivateKey
     let pem_content = if is_pasted_private_key(source) {
         source.to_string()
     } else {
-        let home_relative = source
-            .strip_prefix("~/")
-            .or_else(|| source.strip_prefix("~\\"));
+        let home_relative = source.strip_prefix("~/").or_else(|| source.strip_prefix("~\\"));
         let path = match (home_relative, dirs::home_dir()) {
             (Some(rest), Some(home)) => home.join(rest),
             _ => PathBuf::from(source),
         };
 
-        fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read SSH key file '{}': {e}", path.display()))?
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read SSH key file '{}': {e}", path.display()))?
     };
 
-    russh::keys::decode_secret_key(&pem_content, passphrase)
-        .map_err(|e| format!("Failed to decode SSH key: {e}"))
+    russh::keys::decode_secret_key(&pem_content, passphrase).map_err(|e| format!("Failed to decode SSH key: {e}"))
 }
 
 #[cfg(test)]

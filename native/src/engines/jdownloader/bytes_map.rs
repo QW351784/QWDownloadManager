@@ -48,10 +48,9 @@ impl fmt::Display for BytesMapError {
         match self {
             Self::NegativeLength => write!(f, "length is negative"),
             Self::InvalidLength => write!(f, "invalid length"),
-            Self::MarkBeyondFinalSize {
-                final_size,
-                mark_end,
-            } => write!(f, "invalid mark:finalSize:{final_size}|markEnd:{mark_end}"),
+            Self::MarkBeyondFinalSize { final_size, mark_end } => {
+                write!(f, "invalid mark:finalSize:{final_size}|markEnd:{mark_end}")
+            }
         }
     }
 }
@@ -123,11 +122,7 @@ impl FileBytesMap {
     pub fn view(&self) -> FileBytesMapView {
         FileBytesMapView {
             final_size: self.final_size,
-            marked_areas: self
-                .entries
-                .iter()
-                .map(|entry| [entry.begin, entry.length])
-                .collect(),
+            marked_areas: self.entries.iter().map(|entry| [entry.begin, entry.length]).collect(),
             marked: self.marked_bytes,
             size: self.get_size(),
         }
@@ -149,11 +144,7 @@ impl FileBytesMap {
 
     /// 对应 `mark(begin, length)`：返回实际新标记的字节数；与已有区间完全重叠时返回
     /// 负的 `-length`（上游 `return -markedAreaLength`）。
-    pub fn mark(
-        &mut self,
-        marked_area_begin: i64,
-        mut marked_area_length: i64,
-    ) -> Result<i64, BytesMapError> {
+    pub fn mark(&mut self, marked_area_begin: i64, mut marked_area_length: i64) -> Result<i64, BytesMapError> {
         if marked_area_length <= 0 {
             return Err(BytesMapError::InvalidLength);
         }

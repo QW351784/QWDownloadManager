@@ -84,17 +84,14 @@ pub fn save_motrix_settings(settings: &EngineSettings) -> Result<(), String> {
 
 /// 把部分更新合并进当前设置；未知键忽略，类型错误报错。
 pub fn apply_motrix_settings_patch(patch: &Value) -> Result<EngineSettings, String> {
-    let object = patch
-        .as_object()
-        .ok_or_else(|| "Motrix 设置格式错误".to_string())?;
+    let object = patch.as_object().ok_or_else(|| "Motrix 设置格式错误".to_string())?;
     let mut current = serde_json::to_value(load_motrix_settings()).map_err(|e| e.to_string())?;
     if let Some(current_object) = current.as_object_mut() {
         for (key, value) in object {
             current_object.insert(key.clone(), value.clone());
         }
     }
-    let settings: EngineSettings =
-        serde_json::from_value(current).map_err(|e| format!("Motrix 设置格式错误：{e}"))?;
+    let settings: EngineSettings = serde_json::from_value(current).map_err(|e| format!("Motrix 设置格式错误：{e}"))?;
     validate_motrix_settings(&settings)?;
     Ok(settings)
 }

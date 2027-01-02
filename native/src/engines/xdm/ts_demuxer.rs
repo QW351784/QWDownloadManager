@@ -131,8 +131,7 @@ impl SectionAssembler {
                 *collecting = false;
                 return;
             }
-            let length =
-                3 + (((buf.buffer[1] as usize & 0x0F) << 8) | (buf.buffer[2] as usize & 0xFF));
+            let length = 3 + (((buf.buffer[1] as usize & 0x0F) << 8) | (buf.buffer[2] as usize & 0xFF));
             if buf.size < length {
                 return;
             }
@@ -393,16 +392,10 @@ impl TsDemuxer {
             } else {
                 format!(
                     "{} with no frames",
-                    self.kind_by_pid
-                        .get(&pid)
-                        .map(|k| k.name())
-                        .unwrap_or("stream")
+                    self.kind_by_pid.get(&pid).map(|k| k.name()).unwrap_or("stream")
                 )
             };
-            self.add_lost(format!(
-                "{} (pid {}, stream_id 0x{:x})",
-                what, pid, stream_id
-            ));
+            self.add_lost(format!("{} (pid {}, stream_id 0x{:x})", what, pid, stream_id));
         }
     }
 
@@ -503,16 +496,12 @@ impl TsDemuxer {
             self.auto_guess();
         }
         if pid == 0 {
-            let sections = self
-                .pat_section
-                .feed(data, p, payload_end, payload_unit_start);
+            let sections = self.pat_section.feed(data, p, payload_end, payload_unit_start);
             for section in sections {
                 self.parse_pat(&section);
             }
         } else if pid == self.pmt_pid {
-            let sections = self
-                .pmt_section
-                .feed(data, p, payload_end, payload_unit_start);
+            let sections = self.pmt_section.feed(data, p, payload_end, payload_unit_start);
             for section in sections {
                 self.parse_pmt(&section);
             }
@@ -624,11 +613,7 @@ impl TsDemuxer {
                 continue;
             }
             let stream_id = pkt[p + 3] as i32;
-            if (0xC0..=0xEF).contains(&stream_id)
-                || stream_id == 0xBD
-                || stream_id == 0xFA
-                || stream_id == 0xFD
-            {
+            if (0xC0..=0xEF).contains(&stream_id) || stream_id == 0xBD || stream_id == 0xFA || stream_id == 0xFD {
                 guessed.push((pid, stream_id));
             }
         }
@@ -644,9 +629,7 @@ impl TsDemuxer {
                 None
             };
             let probe = ProbeReader::new(pid, self.probe_queue.clone());
-            let shared: SharedReader = Rc::new(RefCell::new(
-                Box::new(probe) as Box<dyn ElementaryStreamReader>
-            ));
+            let shared: SharedReader = Rc::new(RefCell::new(Box::new(probe) as Box<dyn ElementaryStreamReader>));
             self.probe_pids.insert(pid);
             self.probe_fallback.insert(pid, fallback);
             self.probe_attempts.insert(pid, 0);
@@ -688,10 +671,8 @@ impl TsDemuxer {
         let mut es_loop_pos = loop_start;
         while es_loop_pos + 5 <= section_end {
             let stream_type = s[es_loop_pos] as i32;
-            let es_pid =
-                (((s[es_loop_pos + 1] as i32 & 0x1F) << 8) | (s[es_loop_pos + 2] as i32 & 0xFF));
-            let es_info_length = (((s[es_loop_pos + 3] as usize & 0x0F) << 8)
-                | (s[es_loop_pos + 4] as usize & 0xFF));
+            let es_pid = (((s[es_loop_pos + 1] as i32 & 0x1F) << 8) | (s[es_loop_pos + 2] as i32 & 0xFF));
+            let es_info_length = (((s[es_loop_pos + 3] as usize & 0x0F) << 8) | (s[es_loop_pos + 4] as usize & 0xFF));
             let info = Self::read_es_descriptors(
                 s,
                 es_loop_pos + 5,
@@ -754,11 +735,7 @@ impl TsDemuxer {
 
     /// 把新 PMT 的每个 PID 指向一个读取器。若某 PID 的类别未变则保留其读取器；否则该流延续
     /// 第一个未被本 PMT 其它 PID 认领的同类已有读取器；只有不存在时才新建读取器（与轨道）。
-    fn apply_pmt(
-        &mut self,
-        streams: &[(i32, i32, EsDescriptors)],
-        program_registration: Option<i32>,
-    ) {
+    fn apply_pmt(&mut self, streams: &[(i32, i32, EsDescriptors)], program_registration: Option<i32>) {
         let mut old_by_pid = std::mem::take(&mut self.readers_by_pid);
         let old_kind = std::mem::take(&mut self.kind_by_pid);
         let mut new_by_pid: HashMap<i32, PesAssembler> = HashMap::new();
@@ -810,9 +787,8 @@ impl TsDemuxer {
                         self.pid_order.insert(pid, n);
                     }
                     let probe = ProbeReader::new(pid, self.probe_queue.clone());
-                    let shared: SharedReader = Rc::new(RefCell::new(
-                        Box::new(probe) as Box<dyn ElementaryStreamReader>
-                    ));
+                    let shared: SharedReader =
+                        Rc::new(RefCell::new(Box::new(probe) as Box<dyn ElementaryStreamReader>));
                     self.probe_pids.insert(pid);
                     self.probe_fallback.insert(pid, fallback);
                     self.probe_attempts.insert(pid, 0);
@@ -824,8 +800,7 @@ impl TsDemuxer {
                         self.pid_order.insert(pid, n);
                     }
                     let can_reuse = old_by_pid.get(&pid).map_or(false, |asm| {
-                        old_kind.get(&pid) == Some(&kind)
-                            && !claimed.iter().any(|c| Rc::ptr_eq(c, &asm.reader))
+                        old_kind.get(&pid) == Some(&kind) && !claimed.iter().any(|c| Rc::ptr_eq(c, &asm.reader))
                     });
                     if can_reuse {
                         let asm = old_by_pid.remove(&pid).unwrap();
@@ -886,12 +861,7 @@ impl TsDemuxer {
     /// 第一个不在 `claimed` 中的同类已有读取器；否则新建一个（与轨道）。新轨道放在 `pid`
     /// 在 PMT 声明顺序中的位置，同 ffmpeg 读 PMT 时创建流（mpegts.c pmt_cb）而 probing 只补
     /// 编解码器：在音频首个 PES 之后才识别的探测视频流，若 PMT 排在前仍排在前面。
-    fn reader_for(
-        &mut self,
-        kind: StreamReader,
-        claimed: &[SharedReader],
-        pid: i32,
-    ) -> SharedReader {
+    fn reader_for(&mut self, kind: StreamReader, claimed: &[SharedReader], pid: i32) -> SharedReader {
         if let Some((_, reader)) = self
             .readers
             .iter()
@@ -962,10 +932,7 @@ impl TsDemuxer {
             } else if NON_AV_DESCRIPTORS.contains(&tag) {
                 out.non_av = true;
             } else if tag == 0x0A && len >= 4 && out.language.is_none() {
-                let code: Vec<u8> = data[d + 2..d + 5]
-                    .iter()
-                    .map(|b| b.to_ascii_lowercase())
-                    .collect();
+                let code: Vec<u8> = data[d + 2..d + 5].iter().map(|b| b.to_ascii_lowercase()).collect();
                 if code.iter().all(|b| b.is_ascii_lowercase()) && code != b"und" {
                     out.language = Some(String::from_utf8_lossy(&code).into_owned());
                 }
@@ -988,15 +955,7 @@ impl TsDemuxer {
         }
     }
 
-    fn identify(
-        &mut self,
-        pid: i32,
-        data: &[u8],
-        offset: usize,
-        length: usize,
-        pts: i64,
-        dts: i64,
-    ) {
+    fn identify(&mut self, pid: i32, data: &[u8], offset: usize, length: usize, pts: i64, dts: i64) {
         if !self.readers_by_pid.contains_key(&pid) || !self.probe_pids.contains(&pid) {
             return;
         }
@@ -1045,11 +1004,7 @@ impl TsDemuxer {
             }
             Some(kind) => {
                 eprintln!("TS: stream pid={pid} identified as {}", kind.name());
-                let claimed: Vec<SharedReader> = self
-                    .readers_by_pid
-                    .values()
-                    .map(|a| a.reader.clone())
-                    .collect();
+                let claimed: Vec<SharedReader> = self.readers_by_pid.values().map(|a| a.reader.clone()).collect();
                 let reader = self.reader_for(kind, &claimed, pid);
                 if let Some(asm) = self.readers_by_pid.get_mut(&pid) {
                     asm.reader = reader.clone();
@@ -1250,10 +1205,7 @@ mod tests {
         // sink 里应当包含音频原始负载（ADTS 去掉头）
         let out = sink.borrow();
         let end = out.len();
-        assert!(
-            out[end - 9..end] == [1, 2, 3, 4, 5, 6, 7, 8][..]
-                || out.windows(4).any(|w| w == [1, 2, 3, 4])
-        );
+        assert!(out[end - 9..end] == [1, 2, 3, 4, 5, 6, 7, 8][..] || out.windows(4).any(|w| w == [1, 2, 3, 4]));
     }
 
     #[test]
@@ -1324,11 +1276,7 @@ mod tests {
         let mystery_pid = 0x401;
         let mut stream = Vec::new();
         stream.extend_from_slice(&psi_packet(0, &pat_section(pmt_pid), 0));
-        stream.extend_from_slice(&psi_packet(
-            pmt_pid,
-            &pmt_section(None, &[(0x12, mystery_pid)]),
-            0,
-        ));
+        stream.extend_from_slice(&psi_packet(pmt_pid, &pmt_section(None, &[(0x12, mystery_pid)]), 0));
         // 私有数据 PID，无 descriptor：ProbeReader 尝试 4 次后无 fallback，判定 unidentified。
         let payload = vec![0xAAu8; 100];
         let pes = make_pes_payload(0xBD, 0, &payload);

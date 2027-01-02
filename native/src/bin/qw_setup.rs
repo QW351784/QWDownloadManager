@@ -38,11 +38,7 @@ fn ps_quote(s: &str) -> String {
 }
 
 fn run_as_admin(exe: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let arg_list = args
-        .iter()
-        .map(|a| ps_quote(a))
-        .collect::<Vec<_>>()
-        .join(",");
+    let arg_list = args.iter().map(|a| ps_quote(a)).collect::<Vec<_>>().join(",");
     let script = format!(
         "$p = Start-Process -FilePath {} -ArgumentList @({}) -Verb RunAs -Wait; exit $p.ExitCode",
         ps_quote(&exe.to_string_lossy()),
@@ -110,10 +106,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let status = if is_elevated() {
-        Command::new(&setup)
-            .args(&args)
-            .current_dir(&tmp)
-            .status()?
+        Command::new(&setup).args(&args).current_dir(&tmp).status()?
     } else {
         run_as_admin(&setup, &args)?;
         // UAC 子进程已经结束；没有直接拿到 ExitCode，按成功处理。

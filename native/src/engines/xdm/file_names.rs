@@ -10,8 +10,8 @@ use super::mime_types::fix_extension;
 
 const INVALID_CHARS: &[char] = &['/', '\\', '"', '?', '*', '<', '>', ':', '|'];
 const RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
+    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 const MAX_FILE_NAME_LENGTH: usize = 200;
 
@@ -74,8 +74,7 @@ pub fn sanitize_file_name(name: Option<&str>) -> Option<String> {
             }
         })
         .collect();
-    let trimmed: String =
-        trim_dots_spaces(java_trim(&chars.iter().collect::<String>())).to_string();
+    let trimmed: String = trim_dots_spaces(java_trim(&chars.iter().collect::<String>())).to_string();
     if trimmed.is_empty() {
         return Some("_".to_string());
     }
@@ -86,14 +85,8 @@ pub fn sanitize_file_name(name: Option<&str>) -> Option<String> {
         result = format!("_{}{}", base, ext);
     }
     if utf16_len(&result) > MAX_FILE_NAME_LENGTH {
-        let capped_ext = if utf16_len(&ext) <= 20 {
-            ext
-        } else {
-            String::new()
-        };
-        let keep = MAX_FILE_NAME_LENGTH
-            .saturating_sub(utf16_len(&capped_ext))
-            .max(1);
+        let capped_ext = if utf16_len(&ext) <= 20 { ext } else { String::new() };
+        let keep = MAX_FILE_NAME_LENGTH.saturating_sub(utf16_len(&capped_ext)).max(1);
         let stem = take_utf16(&get_file_name_without_extension(&result), keep);
         result = format!("{}{}", trim_dots_spaces(&stem), capped_ext);
         if result.is_empty() {
@@ -250,11 +243,7 @@ pub fn get_name_from_content_disposition(header: Option<&str>) -> Option<String>
 
 /// 上游 `HeaderUtils.getFileName(url, contentDisposition, contentType)`：Content-Disposition
 /// 优先，其次 URL；无扩展名时按 Content-Type 补齐（不替换已有扩展名）。
-pub fn get_file_name_auto(
-    url: &str,
-    content_disposition: Option<&str>,
-    content_type: Option<&str>,
-) -> String {
+pub fn get_file_name_auto(url: &str, content_disposition: Option<&str>, content_type: Option<&str>) -> String {
     if let Some(name) = get_name_from_content_disposition(content_disposition) {
         if let Some(name) = sanitize_file_name(Some(&name)) {
             return fix_extension(&name, content_type, false);
@@ -369,15 +358,9 @@ mod tests {
             sanitize_file_name(Some("a/b\\c\"d?e*f<g>h:i|j\u{1}")).as_deref(),
             Some("a_b_c_d_e_f_g_h_i_j_")
         );
-        assert_eq!(
-            sanitize_file_name(Some("  setup.exe.  ")).as_deref(),
-            Some("setup.exe")
-        );
+        assert_eq!(sanitize_file_name(Some("  setup.exe.  ")).as_deref(), Some("setup.exe"));
         assert_eq!(sanitize_file_name(Some("...")).as_deref(), Some("_"));
-        assert_eq!(
-            sanitize_file_name(Some("con.txt")).as_deref(),
-            Some("_con.txt")
-        );
+        assert_eq!(sanitize_file_name(Some("con.txt")).as_deref(), Some("_con.txt"));
         assert_eq!(sanitize_file_name(None), None);
         let long = format!("{}.mp4", "a".repeat(250));
         let truncated = sanitize_file_name(Some(&long)).unwrap();
@@ -413,10 +396,7 @@ mod tests {
             get_name_from_content_disposition(Some("inline; filename=\"a b.mp4\"")).as_deref(),
             Some("a b.mp4")
         );
-        assert_eq!(
-            get_name_from_content_disposition(Some("form-data; name=\"x\"")),
-            None
-        );
+        assert_eq!(get_name_from_content_disposition(Some("form-data; name=\"x\"")), None);
         assert_eq!(
             get_file_name_auto(
                 "https://e.com/download?id=1",
@@ -426,11 +406,7 @@ mod tests {
             "movie.mp4"
         );
         assert_eq!(
-            get_file_name_auto(
-                "https://e.com/clip.mp4",
-                None,
-                Some("text/html; charset=utf-8")
-            ),
+            get_file_name_auto("https://e.com/clip.mp4", None, Some("text/html; charset=utf-8")),
             "clip.mp4.html"
         );
         assert_eq!(
@@ -442,23 +418,11 @@ mod tests {
     #[test]
     fn keeps_old_name_and_truncates_long_unicode_names_by_utf16_units() {
         assert_eq!(
-            get_file_name_keep(
-                "原文件",
-                true,
-                "https://e.com/a.mp4",
-                None,
-                Some("video/mp4")
-            ),
+            get_file_name_keep("原文件", true, "https://e.com/a.mp4", None, Some("video/mp4")),
             "原文件.mp4"
         );
         assert_eq!(
-            get_file_name_keep(
-                "原文件.exe",
-                true,
-                "https://e.com/page",
-                None,
-                Some("text/html")
-            ),
+            get_file_name_keep("原文件.exe", true, "https://e.com/page", None, Some("text/html")),
             "原文件.exe.html"
         );
         assert_eq!(
@@ -479,14 +443,8 @@ mod tests {
         assert_eq!(plain_download_ext(Some("audio/mp4"), None), "m4a");
         assert_eq!(plain_download_ext(Some("audio/aac"), None), "aac");
         assert_eq!(plain_download_ext(Some("audio/ogg"), None), "ogg");
-        assert_eq!(
-            plain_download_ext(None, Some("https://e.com/seg.m4s?x=1")),
-            "mp4"
-        );
-        assert_eq!(
-            plain_download_ext(None, Some("https://e.com/seg.m3u8")),
-            "m3u8"
-        );
+        assert_eq!(plain_download_ext(None, Some("https://e.com/seg.m4s?x=1")), "mp4");
+        assert_eq!(plain_download_ext(None, Some("https://e.com/seg.m3u8")), "m3u8");
         assert_eq!(plain_download_ext(None, None), "ts");
     }
 }

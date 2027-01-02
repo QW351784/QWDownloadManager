@@ -9,8 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 pub const MAX_MOOV_SIZE: usize = 16 << 20;
 pub const TOP_LEVEL_MP4_BOXES: &[&[u8; 4]] = &[
-    b"ftyp", b"styp", b"moov", b"moof", b"mdat", b"free", b"skip", b"wide", b"pdin", b"sidx",
-    b"uuid",
+    b"ftyp", b"styp", b"moov", b"moof", b"mdat", b"free", b"skip", b"wide", b"pdin", b"sidx", b"uuid",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,8 +204,7 @@ pub fn parse_sidx(data: &[u8], offset: usize, size: usize) -> Result<Vec<(f64, u
     for _ in 0..reference_count {
         let field1 = read_u32(data, pos).ok_or_else(|| "sidx truncated".to_string())?;
         let referenced_size = (field1 & 0x7FFF_FFFF) as u64;
-        let subsegment_duration =
-            read_u32(data, pos + 4).ok_or_else(|| "sidx truncated".to_string())?;
+        let subsegment_duration = read_u32(data, pos + 4).ok_or_else(|| "sidx truncated".to_string())?;
         if pos + 12 > offset.saturating_add(size) {
             return Err("sidx truncated".to_string());
         }
@@ -254,12 +252,7 @@ pub fn build_byte_range(
     if seg_end <= seg_start {
         seg_end = byte_pos;
     }
-    (
-        seg_start,
-        seg_end,
-        seg_start_time,
-        seg_end_time - seg_start_time,
-    )
+    (seg_start, seg_end, seg_start_time, seg_end_time - seg_start_time)
 }
 
 pub fn find_moov_range(head: &[u8], file_size: i64) -> Option<(Vec<u8>, u64, u64)> {
@@ -329,13 +322,8 @@ pub fn find_moov_range(head: &[u8], file_size: i64) -> Option<(Vec<u8>, u64, u64
             if sidx_end <= head.len() as u64 {
                 return Some((Vec::new(), 0, 0));
             }
-            if sidx_end <= MAX_MOOV_SIZE as u64 && (file_size <= 0 || sidx_end <= file_size as u64)
-            {
-                return Some((
-                    head.to_vec(),
-                    head.len() as u64,
-                    sidx_end - head.len() as u64,
-                ));
+            if sidx_end <= MAX_MOOV_SIZE as u64 && (file_size <= 0 || sidx_end <= file_size as u64) {
+                return Some((head.to_vec(), head.len() as u64, sidx_end - head.len() as u64));
             }
             return None;
         }
@@ -354,16 +342,11 @@ pub fn find_moov_range(head: &[u8], file_size: i64) -> Option<(Vec<u8>, u64, u64
             }
             return Some((Vec::new(), 0, 0));
         }
-        if moov_size as u64 > MAX_MOOV_SIZE as u64 || (file_size > 0 && moov_end > file_size as u64)
-        {
+        if moov_size as u64 > MAX_MOOV_SIZE as u64 || (file_size > 0 && moov_end > file_size as u64) {
             return None;
         }
         if mdat_end == 0 {
-            return Some((
-                head.to_vec(),
-                head.len() as u64,
-                moov_end - head.len() as u64,
-            ));
+            return Some((head.to_vec(), head.len() as u64, moov_end - head.len() as u64));
         }
         return Some((ftyp_bytes, moov_pos as u64, moov_size as u64));
     }
@@ -397,16 +380,9 @@ pub fn parse_container_index(data: &[u8]) -> Option<ContainerIndex> {
             } else {
                 abs_pos.max(data.len() as u64)
             };
-            entries.push((
-                *cue_time_ms as f64 / 1000.0,
-                abs_pos,
-                next_pos.saturating_sub(abs_pos),
-            ));
+            entries.push((*cue_time_ms as f64 / 1000.0, abs_pos, next_pos.saturating_sub(abs_pos)));
         }
-        let init_end = entries
-            .first()
-            .map(|entry| entry.1)
-            .unwrap_or(segment_data_offset);
+        let init_end = entries.first().map(|entry| entry.1).unwrap_or(segment_data_offset);
         return Some(ContainerIndex {
             format: "webm".to_string(),
             duration,
@@ -469,11 +445,7 @@ pub fn build_segment_range(
     start_time: f64,
     end_time: f64,
 ) -> Option<SegmentRange> {
-    let effective_end = if end_time > 0.0 {
-        end_time
-    } else {
-        index.duration
-    };
+    let effective_end = if end_time > 0.0 { end_time } else { index.duration };
     if start_time < 0.0 || effective_end <= start_time {
         return None;
     }
@@ -486,11 +458,7 @@ pub fn build_segment_range(
     result.ok()
 }
 
-pub fn build_mp4_segment_range(
-    header_data: &[u8],
-    start_time: f64,
-    end_time: f64,
-) -> Result<SegmentRange, String> {
+pub fn build_mp4_segment_range(header_data: &[u8], start_time: f64, end_time: f64) -> Result<SegmentRange, String> {
     let boxes = parse_mp4_boxes(header_data);
     let (moov_offset, moov_size) = boxes.get(b"moov").copied().unwrap_or((0, 0));
     let (sidx_offset, sidx_size) = boxes.get(b"sidx").copied().unwrap_or((0, 0));
@@ -511,14 +479,7 @@ pub fn build_mp4_segment_range(
         .ok_or_else(|| "truncated moov".to_string())?;
     let mut patched = patched_source.to_vec();
     let delta = init_end as i64 - seg_start as i64;
-    patch_chunk_offsets(
-        &mut patched,
-        moov_offset,
-        moov_data,
-        0,
-        moov_data.len(),
-        delta,
-    );
+    patch_chunk_offsets(&mut patched, moov_offset, moov_data, 0, moov_data.len(), delta);
     patch_moov_duration(&mut patched, moov_offset, moov_data, seg_duration);
     Ok(SegmentRange {
         patched_header: patched,
@@ -529,11 +490,7 @@ pub fn build_mp4_segment_range(
     })
 }
 
-pub fn build_webm_segment_range(
-    header_data: &[u8],
-    start_time: f64,
-    end_time: f64,
-) -> Result<SegmentRange, String> {
+pub fn build_webm_segment_range(header_data: &[u8], start_time: f64, end_time: f64) -> Result<SegmentRange, String> {
     let (segment_data_offset, _, cues) = parse_webm_header(header_data)?;
     if cues.is_empty() {
         return Err("WebM cues not found".to_string());
@@ -630,8 +587,7 @@ fn parse_stbl_box(
     let mut chunk_offsets: Vec<u64> = Vec::new();
 
     for item in parse_box_list(data, body_start, Some(body_end)) {
-        let (box_type, box_pos, sub_start, sub_end) =
-            (item.box_type, item.pos, item.body_start, item.end);
+        let (box_type, box_pos, sub_start, sub_end) = (item.box_type, item.pos, item.body_start, item.end);
         if box_type == *b"stsd" {
             stsd_box = data[box_pos..sub_end].to_vec();
         } else if box_type == *b"stts" && sub_start + 8 <= sub_end {
@@ -836,12 +792,7 @@ fn parse_stbl_box(
     })
 }
 
-fn parse_track_box(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    track_index: usize,
-) -> Option<TrackTable> {
+fn parse_track_box(data: &[u8], start: usize, end: usize, track_index: usize) -> Option<TrackTable> {
     for item in parse_box_list(data, start, Some(end)) {
         if item.box_type == *b"mdia" {
             let mut timescale = 0u64;
@@ -881,11 +832,7 @@ fn parse_track_box(
     None
 }
 
-pub fn parse_progressive_moov(
-    data: &[u8],
-    moov_offset: usize,
-    moov_size: usize,
-) -> (f64, Vec<TrackTable>) {
+pub fn parse_progressive_moov(data: &[u8], moov_offset: usize, moov_size: usize) -> (f64, Vec<TrackTable>) {
     let mut movie_duration = 0.0f64;
     let mut tracks = Vec::new();
     let mut track_index = 0usize;
@@ -941,11 +888,7 @@ pub fn find_track_sample_range(
     let mut s1_ticks: f64 = table.sample_durations.iter().sum::<u64>() as f64;
 
     for (i, dur) in table.sample_durations.iter().enumerate() {
-        let is_sync = table
-            .sync_samples
-            .as_ref()
-            .map(|set| set.contains(&i))
-            .unwrap_or(true);
+        let is_sync = table.sync_samples.as_ref().map(|set| set.contains(&i)).unwrap_or(true);
         if dts <= start_ticks {
             if !align_to_sync || is_sync {
                 s0 = i;
@@ -990,8 +933,7 @@ pub fn build_progressive_segment_range(
         .iter()
         .find(|track| &track.handler_type == b"vide")
         .unwrap_or(&index.tracks[0]);
-    let (p0, p1, seg_start_time, seg_duration) =
-        find_track_sample_range(primary, start_time, end_time, true);
+    let (p0, p1, seg_start_time, seg_duration) = find_track_sample_range(primary, start_time, end_time, true);
     let seg_end_time = seg_start_time + seg_duration;
 
     let mut track_slices: Vec<(TrackTable, usize, usize)> = Vec::new();
@@ -1011,9 +953,7 @@ pub fn build_progressive_segment_range(
             return Err("track sample range out of bounds".to_string());
         }
         seg_start = seg_start.min(track.sample_offsets[*s0]);
-        seg_end = seg_end.max(
-            track.sample_offsets[*s1 - 1] + track.sample_sizes.get(*s1 - 1).copied().unwrap_or(0),
-        );
+        seg_end = seg_end.max(track.sample_offsets[*s1 - 1] + track.sample_sizes.get(*s1 - 1).copied().unwrap_or(0));
     }
     if seg_start == u64::MAX || seg_end <= seg_start {
         return Err("empty segment range".to_string());
@@ -1022,9 +962,7 @@ pub fn build_progressive_segment_range(
     let boxes = parse_mp4_boxes(data);
     let (ftyp_offset, ftyp_size) = boxes.get(b"ftyp").copied().unwrap_or((0, 0));
     let ftyp_bytes = if ftyp_size > 0 {
-        data.get(ftyp_offset..ftyp_offset + ftyp_size)
-            .unwrap_or(&[])
-            .to_vec()
+        data.get(ftyp_offset..ftyp_offset + ftyp_size).unwrap_or(&[]).to_vec()
     } else {
         Vec::new()
     };
@@ -1033,18 +971,10 @@ pub fn build_progressive_segment_range(
         .copied()
         .ok_or_else(|| "moov box not found".to_string())?;
 
-    let dummy_moov =
-        build_patched_moov(data, moov_offset, moov_size, &track_slices, seg_duration, 0);
+    let dummy_moov = build_patched_moov(data, moov_offset, moov_size, &track_slices, seg_duration, 0);
     let new_mdat_data_start = (ftyp_bytes.len() + dummy_moov.len() + 8) as i64;
     let delta = new_mdat_data_start - seg_start as i64;
-    let patched_moov = build_patched_moov(
-        data,
-        moov_offset,
-        moov_size,
-        &track_slices,
-        seg_duration,
-        delta,
-    );
+    let patched_moov = build_patched_moov(data, moov_offset, moov_size, &track_slices, seg_duration, delta);
 
     let mdat_payload_size = seg_end - seg_start;
     let mdat_box_size = if 8 + mdat_payload_size <= u32::MAX as u64 {
@@ -1082,8 +1012,7 @@ pub fn build_patched_moov(
     for item in parse_box_list(data, moov_offset + 8, Some(moov_end)) {
         if item.box_type == *b"mvhd" {
             let raw = data[item.pos..item.end].to_vec();
-            let (patched_mvhd, ts) =
-                patch_mvhd_duration(&raw, item.body_start - item.pos, seg_duration);
+            let (patched_mvhd, ts) = patch_mvhd_duration(&raw, item.body_start - item.pos, seg_duration);
             if ts > 0 {
                 movie_timescale = ts;
             }
@@ -1167,19 +1096,9 @@ pub fn build_patched_mdia(
     for item in parse_box_list(data, start, Some(end)) {
         if item.box_type == *b"mdhd" {
             let raw = data[item.pos..item.end].to_vec();
-            children.push(patch_mdhd_duration_box(
-                &raw,
-                item.body_start - item.pos,
-                seg_duration,
-            ));
+            children.push(patch_mdhd_duration_box(&raw, item.body_start - item.pos, seg_duration));
         } else if item.box_type == *b"minf" {
-            children.push(build_patched_minf(
-                data,
-                item.body_start,
-                item.end,
-                track_slice,
-                delta,
-            ));
+            children.push(build_patched_minf(data, item.body_start, item.end, track_slice, delta));
         } else {
             children.push(data[item.pos..item.end].to_vec());
         }
@@ -1328,9 +1247,7 @@ pub fn build_patched_stbl(table: &TrackTable, s0: usize, s1: usize, delta: i64) 
     }
     children.push(build_box(b"stsz", &stsz_payload));
 
-    let use_co64 = sliced_chunks
-        .iter()
-        .any(|(_, _, offset)| *offset > 0xFFFF_FFFF);
+    let use_co64 = sliced_chunks.iter().any(|(_, _, offset)| *offset > 0xFFFF_FFFF);
     if use_co64 {
         let mut co64_payload = Vec::with_capacity(8 + sliced_chunks.len() * 8);
         co64_payload.extend_from_slice(&0u32.to_be_bytes());
@@ -1376,12 +1293,7 @@ pub fn patch_mvhd_duration(raw_box: &[u8], body_start: usize, seg_duration: f64)
     (patched, 0)
 }
 
-pub fn patch_tkhd_duration(
-    raw_box: &[u8],
-    body_start: usize,
-    seg_duration: f64,
-    movie_timescale: u64,
-) -> Vec<u8> {
+pub fn patch_tkhd_duration(raw_box: &[u8], body_start: usize, seg_duration: f64, movie_timescale: u64) -> Vec<u8> {
     let mut patched = raw_box.to_vec();
     let Some(&version) = patched.get(body_start) else {
         return patched;
@@ -1412,12 +1324,7 @@ pub fn patch_mdhd_duration_box(raw_box: &[u8], body_start: usize, seg_duration: 
     patched
 }
 
-pub fn patch_moov_duration(
-    header: &mut [u8],
-    moov_offset: usize,
-    moov_data: &[u8],
-    seg_duration: f64,
-) {
+pub fn patch_moov_duration(header: &mut [u8], moov_offset: usize, moov_data: &[u8], seg_duration: f64) {
     let mut movie_timescale = 0u64;
     let mut pos = 8usize;
     let end = moov_data.len();
@@ -1431,8 +1338,7 @@ pub fn patch_moov_duration(
         }
         if box_type == *b"mvhd" {
             let version = moov_data[pos + 8];
-            movie_timescale =
-                read_u32(moov_data, pos + if version == 0 { 20 } else { 28 }).unwrap_or(0) as u64;
+            movie_timescale = read_u32(moov_data, pos + if version == 0 { 20 } else { 28 }).unwrap_or(0) as u64;
             let new_dur = (seg_duration * movie_timescale as f64) as u64 + movie_timescale;
             if version == 0 {
                 write_u32(header, moov_offset + pos + 24, new_dur as u32);
@@ -1538,14 +1444,7 @@ fn patch_mdhd_duration(
     }
 }
 
-pub fn patch_chunk_offsets(
-    header: &mut [u8],
-    base_offset: usize,
-    data: &[u8],
-    start: usize,
-    end: usize,
-    delta: i64,
-) {
+pub fn patch_chunk_offsets(header: &mut [u8], base_offset: usize, data: &[u8], start: usize, end: usize, delta: i64) {
     let container_boxes: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
     let mut pos = start;
     while pos + 8 <= end {
@@ -1601,9 +1500,7 @@ pub fn patch_offset_entries(
 }
 
 pub fn parse_ebml_var_int(data: &[u8], pos: usize) -> Result<(u64, usize), String> {
-    let first = *data
-        .get(pos)
-        .ok_or_else(|| "unexpected end of EBML data".to_string())?;
+    let first = *data.get(pos).ok_or_else(|| "unexpected end of EBML data".to_string())?;
     if first == 0 {
         return Err("invalid EBML varint".to_string());
     }
@@ -1624,9 +1521,7 @@ pub fn parse_ebml_var_int(data: &[u8], pos: usize) -> Result<(u64, usize), Strin
 }
 
 pub fn parse_ebml_element_id(data: &[u8], pos: usize) -> Result<(u64, usize), String> {
-    let first = *data
-        .get(pos)
-        .ok_or_else(|| "unexpected end of EBML data".to_string())?;
+    let first = *data.get(pos).ok_or_else(|| "unexpected end of EBML data".to_string())?;
     if first == 0 {
         return Err("invalid EBML element ID".to_string());
     }
@@ -1725,13 +1620,8 @@ pub fn find_webm_index_range(head: &[u8], file_size: i64) -> Option<(Vec<u8>, u6
             if elem_end <= head.len() as u64 {
                 return Some((Vec::new(), 0, 0));
             }
-            if elem_end <= MAX_MOOV_SIZE as u64 && (file_size <= 0 || elem_end <= file_size as u64)
-            {
-                return Some((
-                    head.to_vec(),
-                    head.len() as u64,
-                    elem_end - head.len() as u64,
-                ));
+            if elem_end <= MAX_MOOV_SIZE as u64 && (file_size <= 0 || elem_end <= file_size as u64) {
+                return Some((head.to_vec(), head.len() as u64, elem_end - head.len() as u64));
             }
             return None;
         }
@@ -1739,13 +1629,8 @@ pub fn find_webm_index_range(head: &[u8], file_size: i64) -> Option<(Vec<u8>, u6
             return None;
         }
         if elem_end > head.len() as u64 {
-            if elem_end <= MAX_MOOV_SIZE as u64 && (file_size <= 0 || elem_end <= file_size as u64)
-            {
-                return Some((
-                    head.to_vec(),
-                    head.len() as u64,
-                    elem_end - head.len() as u64,
-                ));
+            if elem_end <= MAX_MOOV_SIZE as u64 && (file_size <= 0 || elem_end <= file_size as u64) {
+                return Some((head.to_vec(), head.len() as u64, elem_end - head.len() as u64));
             }
             return None;
         }
@@ -1845,11 +1730,7 @@ pub fn parse_webm_cues(data: &[u8]) -> Result<(u64, Vec<(u64, u64)>), String> {
     Ok((segment_data_offset, cues))
 }
 
-pub fn parse_cues_element(
-    data: &[u8],
-    start: usize,
-    end: usize,
-) -> Result<Vec<(u64, u64)>, String> {
+pub fn parse_cues_element(data: &[u8], start: usize, end: usize) -> Result<Vec<(u64, u64)>, String> {
     let mut cues = Vec::new();
     let mut pos = start;
     while pos < end {
@@ -1887,11 +1768,7 @@ pub fn parse_cue_point(data: &[u8], start: usize, end: usize) -> (i64, i64) {
         if elem_id == EBML_ID_CUE_TIME {
             cue_time = parse_ebml_uint(data, next_pos, elem_size as usize) as i64;
         } else if elem_id == EBML_ID_CUE_TRACK_POSITIONS {
-            cluster_pos = parse_cue_track_positions(
-                data,
-                next_pos,
-                next_pos.saturating_add(elem_size as usize),
-            );
+            cluster_pos = parse_cue_track_positions(data, next_pos, next_pos.saturating_add(elem_size as usize));
         }
         pos = next_pos.saturating_add(elem_size as usize);
     }

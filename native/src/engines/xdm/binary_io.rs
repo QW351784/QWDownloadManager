@@ -17,10 +17,7 @@ const FOOTER: &[u8] = b"XDM-END!";
 pub fn write_long_string<W: Write>(w: &mut W, value: &str) -> io::Result<()> {
     let bytes = value.as_bytes();
     if bytes.len() > i32::MAX as usize {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "string too long",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "string too long"));
     }
     w.write_all(&(bytes.len() as i32).to_be_bytes())?;
     w.write_all(bytes)
@@ -39,8 +36,7 @@ pub fn read_long_string<R: Read>(r: &mut R) -> io::Result<String> {
     }
     let mut bytes = vec![0u8; size as usize];
     r.read_exact(&mut bytes)?;
-    String::from_utf8(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 string"))
+    String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 string"))
 }
 
 /// 上游 `DataOutput.writeNullableLongString`。
@@ -123,12 +119,7 @@ fn commit(tmp: &Path, final_file: &Path, backup: &Path) -> io::Result<()> {
 
 /// 上游 `AtomicIO.writeTransacted`：先写 `<name>.bak1` 并追加 `XDM-END!` 尾部标记、落盘，
 /// 再把旧文件挪成 `<name>.bak2`（尽力而为）并把临时文件改名为目标文件。
-pub fn write_transacted<F>(
-    file_name: &str,
-    folder: &str,
-    owner_only: bool,
-    writer: F,
-) -> io::Result<()>
+pub fn write_transacted<F>(file_name: &str, folder: &str, owner_only: bool, writer: F) -> io::Result<()>
 where
     F: FnOnce(&mut Vec<u8>) -> io::Result<()>,
 {
@@ -143,11 +134,7 @@ where
         let mut file = if owner_only {
             create_owner_only(&tmp)?
         } else {
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&tmp)?
+            OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)?
         };
         if let Err(error) = file
             .write_all(&bytes)
@@ -215,9 +202,7 @@ where
 /// 上游 `AtomicIO.exists`。
 pub fn exists(file_name: &str, folder: &str) -> bool {
     let final_file = Path::new(folder).join(file_name);
-    final_file.is_file()
-        || backup_path(&final_file, "bak1").is_file()
-        || backup_path(&final_file, "bak2").is_file()
+    final_file.is_file() || backup_path(&final_file, "bak1").is_file() || backup_path(&final_file, "bak2").is_file()
 }
 
 #[cfg(test)]
@@ -262,10 +247,7 @@ mod tests {
         assert_eq!(bytes[1], 1);
         let mut cursor = Cursor::new(bytes);
         assert_eq!(read_nullable_long_string(&mut cursor).unwrap(), None);
-        assert_eq!(
-            read_nullable_long_string(&mut cursor).unwrap().as_deref(),
-            Some("abc")
-        );
+        assert_eq!(read_nullable_long_string(&mut cursor).unwrap().as_deref(), Some("abc"));
     }
 
     #[test]

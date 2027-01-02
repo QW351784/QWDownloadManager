@@ -128,12 +128,10 @@ impl Prefetch {
         }
         if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("create target dir: {error}"))?;
+                std::fs::create_dir_all(parent).map_err(|error| format!("create target dir: {error}"))?;
             }
         }
-        let mut source =
-            File::open(&self.path).map_err(|error| format!("open prefetch file: {error}"))?;
+        let mut source = File::open(&self.path).map_err(|error| format!("open prefetch file: {error}"))?;
         let mut destination = OpenOptions::new()
             .create(true)
             .write(true)

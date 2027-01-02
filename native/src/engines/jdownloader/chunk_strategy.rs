@@ -69,18 +69,13 @@ impl MaxJumpStrategy {
     }
 
     /// 对应 `getInitialConnection(ChunkRange)`；成功返回 true 并标记已消费初始连接。
-    pub fn get_initial_connection(
-        &mut self,
-        ctx: &MaxJumpContext<'_>,
-        chunk_range: &ChunkRange,
-    ) -> bool {
+    pub fn get_initial_connection(&mut self, ctx: &MaxJumpContext<'_>, chunk_range: &ChunkRange) -> bool {
         if self.initial_connection_used {
             return false;
         }
         if let Some(initial_range) = ctx.initial_connection_range {
             if chunk_range.from() == initial_range[0] {
-                let to_matches =
-                    chunk_range.length() >= 0 && chunk_range.to() == Some(initial_range[1]);
+                let to_matches = chunk_range.length() >= 0 && chunk_range.to() == Some(initial_range[1]);
                 if to_matches || initial_range[2] == ctx.verified_file_size {
                     self.initial_connection_used = true;
                     return true;
@@ -95,11 +90,7 @@ impl MaxJumpStrategy {
         false
     }
 
-    fn process_finished_chunks(
-        &mut self,
-        ctx: &MaxJumpContext<'_>,
-        finished_chunks: &[FinishedChunk],
-    ) -> i32 {
+    fn process_finished_chunks(&mut self, ctx: &MaxJumpContext<'_>, finished_chunks: &[FinishedChunk]) -> i32 {
         let mut max_chunks = -1;
         for chunk in finished_chunks {
             match chunk.error {
@@ -210,24 +201,18 @@ impl MaxJumpStrategy {
                         if unmarked_area.length() < 0 {
                             return Err(ChunkStrategyError::UnknownLengthInUnmarkedArea);
                         }
-                        let chunk_size = (chunk_jump_position + self.max_jump_length)
-                            .min(unmarked_area.length());
-                        let next_chunk =
-                            if Self::chunks_in_area(ctx.active_chunks, unmarked_area) > 0 {
-                                let new_chunk_size = chunk_size / 2;
-                                if new_chunk_size <= min_chunk_size {
-                                    skip_chunk = true;
-                                    continue;
-                                }
-                                let offset =
-                                    unmarked_area.from() + self.max_jump_length.min(new_chunk_size);
-                                Some(
-                                    ChunkRange::new_range(offset, unmarked_area.to())
-                                        .expect("split range valid"),
-                                )
-                            } else {
-                                Some(unmarked_area.clone())
-                            };
+                        let chunk_size = (chunk_jump_position + self.max_jump_length).min(unmarked_area.length());
+                        let next_chunk = if Self::chunks_in_area(ctx.active_chunks, unmarked_area) > 0 {
+                            let new_chunk_size = chunk_size / 2;
+                            if new_chunk_size <= min_chunk_size {
+                                skip_chunk = true;
+                                continue;
+                            }
+                            let offset = unmarked_area.from() + self.max_jump_length.min(new_chunk_size);
+                            Some(ChunkRange::new_range(offset, unmarked_area.to()).expect("split range valid"))
+                        } else {
+                            Some(unmarked_area.clone())
+                        };
                         if let Some(next_chunk) = next_chunk {
                             let reuse_initial = self.get_initial_connection(ctx, &next_chunk);
                             ret.push(NextChunk {
@@ -250,8 +235,7 @@ impl MaxJumpStrategy {
                     }
                 }
             } else if ctx.active_chunks.is_empty() {
-                let mut next_chunk = ChunkRange::new_range(unmarked_areas[0].from(), None)
-                    .expect("open range valid");
+                let mut next_chunk = ChunkRange::new_range(unmarked_areas[0].from(), None).expect("open range valid");
                 // 上游此处 new ChunkRange(from, null)，rangeRequested=true；to=null。
                 let reuse_initial = self.get_initial_connection(ctx, &next_chunk);
                 let _ = &mut next_chunk;
@@ -276,11 +260,7 @@ impl MaxJumpStrategy {
 mod tests {
     use super::*;
 
-    fn ctx<'a>(
-        map: &'a mut FileBytesMap,
-        verified: i64,
-        active: &'a [ChunkRange],
-    ) -> MaxJumpContext<'a> {
+    fn ctx<'a>(map: &'a mut FileBytesMap, verified: i64, active: &'a [ChunkRange]) -> MaxJumpContext<'a> {
         MaxJumpContext {
             map,
             verified_file_size: verified,
@@ -375,21 +355,12 @@ mod tests {
         let mut strategy = MaxJumpStrategy::new(100, 10);
         let mut context = ctx(&mut map, 1000, &active);
         let finished = vec![
-            FinishedChunk::new(
-                ChunkRange::new_range(100, Some(199)).unwrap(),
-                ChunkError::Range,
-            ),
-            FinishedChunk::new(
-                ChunkRange::new_range(200, Some(299)).unwrap(),
-                ChunkError::Abort,
-            ),
+            FinishedChunk::new(ChunkRange::new_range(100, Some(199)).unwrap(), ChunkError::Range),
+            FinishedChunk::new(ChunkRange::new_range(200, Some(299)).unwrap(), ChunkError::Abort),
         ];
         let next = strategy.get_next_chunks(&mut context, &finished).unwrap();
         assert_eq!(strategy.chunk_history.len(), 2);
-        assert_eq!(
-            strategy.errors_added,
-            vec![ChunkError::Range, ChunkError::Abort]
-        );
+        assert_eq!(strategy.errors_added, vec![ChunkError::Range, ChunkError::Abort]);
         assert_eq!(strategy.max_chunks_override, Some(1));
         // 活跃分片 1 个覆盖部分区域：按算法切分或空；至少不 panic 且记录错误。
         let _ = next;
@@ -426,10 +397,7 @@ mod tests {
             range_request_supported: true,
             state_running: false,
         };
-        assert!(strategy
-            .get_next_chunks(&mut stopped, &[])
-            .unwrap()
-            .is_empty());
+        assert!(strategy.get_next_chunks(&mut stopped, &[]).unwrap().is_empty());
         let mut full = MaxJumpContext {
             map: &mut map,
             verified_file_size: 1000,

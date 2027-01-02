@@ -5,12 +5,10 @@
 //! 必须在常规轮询合并前接力该 GID，否则旧哈希命名任务会错误完成，新 GID 会被重复认领。
 
 use crate::engines::motrix::direct_magnet_identity::{
-    build_direct_magnet_identity_patch, extract_resolved_bt_name_from_raw,
-    is_magnet_placeholder_name, needs_direct_magnet_identity_resolution,
+    build_direct_magnet_identity_patch, extract_resolved_bt_name_from_raw, is_magnet_placeholder_name,
+    needs_direct_magnet_identity_resolution,
 };
-use crate::engines::motrix::types::{
-    Aria2RawStatus, Aria2TaskStatus, DownloadTask, TaskStatus,
-};
+use crate::engines::motrix::types::{Aria2RawStatus, Aria2TaskStatus, DownloadTask, TaskStatus};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 上游 `isFollowedMagnetMetadata`。
@@ -59,15 +57,9 @@ pub fn build_rebound_magnet_task(
             )
     });
     let identity_patch = if should_adopt_identity {
-        resolved_name
-            .as_deref()
-            .and_then(|name| {
-                build_direct_magnet_identity_patch(
-                    existing,
-                    name,
-                    followed_raw.map(|raw| raw.base.dir.as_str()),
-                )
-            })
+        resolved_name.as_deref().and_then(|name| {
+            build_direct_magnet_identity_patch(existing, name, followed_raw.map(|raw| raw.base.dir.as_str()))
+        })
     } else {
         None
     };
@@ -139,10 +131,8 @@ pub fn reconcile_followed_magnet_tasks(
     now: i64,
 ) -> MagnetFollowReconcileResult {
     let mut result = MagnetFollowReconcileResult::default();
-    let raw_by_gid: BTreeMap<&str, &Aria2TaskStatus> = raw_tasks
-        .iter()
-        .map(|raw| (raw.base.gid.as_str(), raw))
-        .collect();
+    let raw_by_gid: BTreeMap<&str, &Aria2TaskStatus> =
+        raw_tasks.iter().map(|raw| (raw.base.gid.as_str(), raw)).collect();
 
     for raw in raw_tasks {
         let Some(next_gid) = get_followed_bt_gid(raw) else {
@@ -154,9 +144,7 @@ pub fn reconcile_followed_magnet_tasks(
         }
 
         result.skipped_gids.insert(raw.base.gid.clone());
-        let existing = existing_tasks
-            .iter()
-            .find(|task| task.engine_task_id == raw.base.gid);
+        let existing = existing_tasks.iter().find(|task| task.engine_task_id == raw.base.gid);
         if let Some(existing) = existing {
             let next_owner = existing_tasks
                 .iter()
@@ -166,13 +154,7 @@ pub fn reconcile_followed_magnet_tasks(
                     .get(next_gid.as_str())
                     .map(|raw| (*raw).clone())
                     .or_else(|| lookup_followed(&next_gid));
-                let rebound = build_rebound_magnet_task(
-                    existing,
-                    &raw.base.gid,
-                    &next_gid,
-                    followed_raw.as_ref(),
-                    now,
-                );
+                let rebound = build_rebound_magnet_task(existing, &raw.base.gid, &next_gid, followed_raw.as_ref(), now);
                 result.dirty = true;
                 result.rebound_tasks.push(rebound);
             }
@@ -186,8 +168,7 @@ pub fn reconcile_followed_magnet_tasks(
 mod tests {
     use super::*;
     use crate::engines::motrix::types::{
-        Aria2BtInfoName, Aria2RawBtInfo, TaskInstance, TaskInstancePhase, TaskKind, TaskType,
-        TransitionPhase,
+        Aria2BtInfoName, Aria2RawBtInfo, TaskInstance, TaskInstancePhase, TaskKind, TaskType, TransitionPhase,
     };
 
     fn raw_complete_with_follow(gid: &str, next: Option<&str>) -> Aria2TaskStatus {
@@ -234,9 +215,7 @@ mod tests {
             "old",
             Some("old")
         )));
-        assert!(!is_followed_magnet_metadata(&raw_complete_with_follow(
-            "old", None
-        )));
+        assert!(!is_followed_magnet_metadata(&raw_complete_with_follow("old", None)));
         let mut raw = raw_complete_with_follow("old", None);
         raw.base.status = "active".into();
         raw.base.followed_by = Some(vec!["new".into()]);
@@ -257,26 +236,20 @@ mod tests {
             info_hash: Some("b".repeat(40)),
             bittorrent: Some(Aria2RawBtInfo {
                 mode: "multi".into(),
-                info: Aria2BtInfoName { name: "ubuntu.iso".into() },
+                info: Aria2BtInfoName {
+                    name: "ubuntu.iso".into(),
+                },
                 ..Default::default()
             }),
             ..Default::default()
         });
         followed.file_metadata = None;
-        let rebound = build_rebound_magnet_task(
-            &existing,
-            "old",
-            "new",
-            Some(&followed),
-            500,
-        );
+        let rebound = build_rebound_magnet_task(&existing, "old", "new", Some(&followed), 500);
         assert_eq!(rebound.engine_task_id, "new");
         assert_eq!(rebound.name, "ubuntu.iso");
         assert_eq!(
             rebound.final_path,
-            std::path::Path::new("/downloads")
-                .join("ubuntu.iso")
-                .to_string_lossy()
+            std::path::Path::new("/downloads").join("ubuntu.iso").to_string_lossy()
         );
         assert_eq!(rebound.status, TaskStatus::Downloading);
         assert_eq!(rebound.finished_at, None);
@@ -291,13 +264,7 @@ mod tests {
         let existing = vec![magnet_task("task-1", "old")];
         let mut retired = BTreeSet::new();
         retired.insert("old".to_string());
-        let skipped = reconcile_followed_magnet_tasks(
-            &raw,
-            &existing,
-            &retired,
-            |_| None,
-            1,
-        );
+        let skipped = reconcile_followed_magnet_tasks(&raw, &existing, &retired, |_| None, 1);
         assert!(skipped.skipped_gids.contains("old"));
         assert!(skipped.rebound_tasks.is_empty());
         assert!(skipped.retired_gids.is_empty());

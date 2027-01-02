@@ -93,9 +93,7 @@ impl BiliConfig {
             } else {
                 default.default_danmaku
             },
-            alternative_quality: if ALTERNATIVE_QUALITY_VALUES
-                .contains(&self.alternative_quality.as_str())
-            {
+            alternative_quality: if ALTERNATIVE_QUALITY_VALUES.contains(&self.alternative_quality.as_str()) {
                 self.alternative_quality.clone()
             } else {
                 default.alternative_quality
@@ -190,10 +188,7 @@ pub fn current_bili_config() -> BiliConfig {
 
 pub fn update_bili_config(config: BiliConfig) -> Result<BiliConfig, String> {
     let normalized = config.normalized();
-    let path = bili_config_path_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+    let path = bili_config_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
         write_bili_config_file(&path, &normalized).map_err(|error| error.to_string())?;
     }
@@ -260,10 +255,7 @@ mod tests {
         };
         write_bili_config_file(&path, &config).unwrap();
         assert_eq!(read_bili_config_file(&path), config);
-        assert_eq!(
-            parse_bili_config_json(&bili_config_to_json(&config)).unwrap(),
-            config
-        );
+        assert_eq!(parse_bili_config_json(&bili_config_to_json(&config)).unwrap(), config);
         // 损坏文件回落默认值。
         std::fs::write(&path, "{broken").unwrap();
         assert_eq!(read_bili_config_file(&path), BiliConfig::default());

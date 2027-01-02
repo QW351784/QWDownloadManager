@@ -60,11 +60,9 @@ impl RateLimiter {
 
     pub fn set_limit(&self, bps: u64) {
         if self.limit_bps.swap(bps, Ordering::AcqRel) != bps {
-            let _ = self
-                .state
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
-                    Some(((s >> EPOCH_SHIFT) + 1) << EPOCH_SHIFT)
-                });
+            let _ = self.state.try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                Some(((s >> EPOCH_SHIFT) + 1) << EPOCH_SHIFT)
+            });
             if let Ok(mut epoch) = self.retuned.lock() {
                 *epoch = epoch.wrapping_add(1);
             }
@@ -86,9 +84,7 @@ impl RateLimiter {
     }
 
     fn now_us(&self) -> u64 {
-        Instant::now()
-            .saturating_duration_since(self.start)
-            .as_micros() as u64
+        Instant::now().saturating_duration_since(self.start).as_micros() as u64
     }
 
     fn reserve(&self, bytes: u64, limit: u64, epoch: u64) -> Option<u64> {
@@ -121,16 +117,12 @@ impl RateLimiter {
             let epoch = self.epoch();
             let limit = self.limit_bps.load(Ordering::Acquire);
             if limit == 0 {
-                return Charge {
-                    epoch,
-                    deadline: None,
-                };
+                return Charge { epoch, deadline: None };
             }
             if let Some(wait_us) = self.reserve(bytes, limit, epoch) {
                 return Charge {
                     epoch,
-                    deadline: (wait_us > 0)
-                        .then(|| Instant::now() + Duration::from_micros(wait_us)),
+                    deadline: (wait_us > 0).then(|| Instant::now() + Duration::from_micros(wait_us)),
                 };
             }
         }
@@ -205,10 +197,7 @@ impl Throttle {
     }
 
     pub fn unlimited() -> Self {
-        Self::new(
-            Arc::new(RateLimiter::unlimited()),
-            Arc::new(RateLimiter::unlimited()),
-        )
+        Self::new(Arc::new(RateLimiter::unlimited()), Arc::new(RateLimiter::unlimited()))
     }
 
     pub fn global(&self) -> &Arc<RateLimiter> {

@@ -161,10 +161,7 @@ impl HttpDownloadJob {
             return Err(JobError::InvalidParts("first part must start at 0".into()));
         }
         if sorted[sorted.len() - 1].1 != size - 1 {
-            return Err(JobError::InvalidParts(format!(
-                "last part must end at {}",
-                size - 1
-            )));
+            return Err(JobError::InvalidParts(format!("last part must end at {}", size - 1)));
         }
         for pair in sorted.windows(2) {
             if pair[0].1 + 1 != pair[1].0 {
@@ -179,9 +176,7 @@ impl HttpDownloadJob {
 
     /// 上游 `getRequestedPartitionCount()`。
     pub fn requested_partition_count(&self, default_thread_count: i32) -> i64 {
-        self.item
-            .preferred_connection_count
-            .unwrap_or(default_thread_count) as i64
+        self.item.preferred_connection_count.unwrap_or(default_thread_count) as i64
     }
 
     /// 上游 `createPartsIfNotCreated()`，返回值表示是否新建了分片。
@@ -210,9 +205,7 @@ impl HttpDownloadJob {
                     .collect(),
             );
         } else {
-            let to = (content_length - 1)
-                .checked_sub(0)
-                .filter(|value| *value >= 0);
+            let to = (content_length - 1).checked_sub(0).filter(|value| *value >= 0);
             self.set_parts(vec![RangedPart::new(0, to)]);
         }
         Ok(true)
@@ -220,10 +213,7 @@ impl HttpDownloadJob {
 
     /// 上游 `fetchDownloadInfoAndValidate()` 的网络入口：先 `client.test()`
     /// 探测（HEAD 0-255，失败退全量 HEAD），再走纯校验。
-    pub fn fetch_download_info(
-        &mut self,
-        client: &dyn HttpDownloaderClient,
-    ) -> Result<(), JobError> {
+    pub fn fetch_download_info(&mut self, client: &dyn HttpDownloaderClient) -> Result<(), JobError> {
         let response = client
             .probe(&self.item)
             .map_err(|error| JobError::Network(error.to_string()))?;
@@ -237,10 +227,7 @@ impl HttpDownloadJob {
     }
 
     /// 上游 `fetchDownloadInfoAndValidate`：校验续传能力、网页、长度与 ETag。
-    pub fn fetch_download_info_and_validate(
-        &mut self,
-        response: &HttpResponseInfo,
-    ) -> Result<(), JobError> {
+    pub fn fetch_download_info_and_validate(&mut self, response: &HttpResponseInfo) -> Result<(), JobError> {
         if self.supports_concurrent == Some(true) && !response.resume_support() {
             return Err(JobError::ServerResumeSupportChanged);
         }
@@ -392,11 +379,7 @@ impl HttpDownloadJob {
 
     /// 上游 `onPartStatusChanged`：完成且全部分片完成就收尾，否则继续调度；
     /// 取消只通知目标文件，不自动重排。
-    pub fn on_part_status(
-        &self,
-        slots: &[PartSlot],
-        status: &PartDownloadStatus,
-    ) -> PartStatusAction {
+    pub fn on_part_status(&self, slots: &[PartSlot], status: &PartDownloadStatus) -> PartStatusAction {
         match status {
             PartDownloadStatus::Completed => {
                 if slots.iter().all(PartSlot::is_completed) {
@@ -411,11 +394,7 @@ impl HttpDownloadJob {
     }
 
     /// 上游 `saveParts()` 的差异判断：分片没变就不重写。
-    pub fn save_parts_if_changed(
-        &mut self,
-        store: &PartListFileStorage,
-        id: i64,
-    ) -> io::Result<bool> {
+    pub fn save_parts_if_changed(&mut self, store: &PartListFileStorage, id: i64) -> io::Result<bool> {
         if self.parts == self.last_saved_parts {
             return Ok(false);
         }
@@ -487,8 +466,7 @@ mod tests {
             _credentials: &dyn super::super::connection::HttpCredentials,
             _from: i64,
             _to: Option<i64>,
-        ) -> Result<super::super::connection::Connection, super::super::connection::AbError>
-        {
+        ) -> Result<super::super::connection::Connection, super::super::connection::AbError> {
             Err(super::super::connection::AbError::Critical("unused".into()))
         }
     }
@@ -609,23 +587,14 @@ mod tests {
     fn retry_decision_resets_on_progress_and_stops_at_limit() {
         let mut job = HttpDownloadJob::new(item("file.bin", 100));
         job.set_parts(vec![RangedPart::new(0, Some(99))]);
-        assert_eq!(
-            job.retry_decision(false, false, false, 1),
-            RetryDecision::Retry
-        );
+        assert_eq!(job.retry_decision(false, false, false, 1), RetryDecision::Retry);
         assert_eq!(job.failed_download_tries, 1);
 
         job.parts[0].current = 10;
-        assert_eq!(
-            job.retry_decision(false, false, false, 1),
-            RetryDecision::Retry
-        );
+        assert_eq!(job.retry_decision(false, false, false, 1), RetryDecision::Retry);
         assert_eq!(job.failed_download_tries, 0);
 
-        assert_eq!(
-            job.retry_decision(false, false, false, 1),
-            RetryDecision::Retry
-        );
+        assert_eq!(job.retry_decision(false, false, false, 1), RetryDecision::Retry);
         assert_eq!(
             job.retry_decision(false, false, false, 1),
             RetryDecision::Pause("too many errors".into())
@@ -657,10 +626,7 @@ mod tests {
     #[test]
     fn downloaded_size_sums_parts() {
         let mut job = HttpDownloadJob::new(item("file.bin", 100));
-        job.set_parts(vec![
-            RangedPart::new(0, Some(49)),
-            RangedPart::new(50, Some(99)),
-        ]);
+        job.set_parts(vec![RangedPart::new(0, Some(49)), RangedPart::new(50, Some(99))]);
         job.parts[0].current = 20;
         job.parts[1].current = 70;
         assert_eq!(job.downloaded_size(), 40);

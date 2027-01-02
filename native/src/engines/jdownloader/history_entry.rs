@@ -12,9 +12,7 @@ use super::contract::DownloadLink;
 use super::final_link_state::FinalLinkState;
 use super::proxy::{HttpProxy, ProxyType};
 use super::skip_reason::SkipReason;
-use super::waiting_skip_reason::{
-    LinkConditionalSkipReason, WaitingCause, WaitingRequestor, WaitingSkipReason,
-};
+use super::waiting_skip_reason::{LinkConditionalSkipReason, WaitingCause, WaitingRequestor, WaitingSkipReason};
 
 /// 对应 `GeneralSettings.getMaxDownloadLinkHistoryEntries()` 的默认值（`@DefaultIntValue(10)`）。
 pub const DEFAULT_MAX_DOWNLOAD_LINK_HISTORY_ENTRIES: i32 = 10;
@@ -139,11 +137,7 @@ fn is_not_empty(value: Option<&str>) -> bool {
 
 /// 对应 `HistoryEntry.collectInfo(Account, HistoryEntry)`：
 /// 按上游分支写入 `accountIconKey` / `accountStatus`（英文文案与 `GuiTranslation` 默认值一致）。
-pub fn collect_account_info(
-    account: Option<&mut Account>,
-    history: &mut HistoryEntry,
-    now_ms: i64,
-) {
+pub fn collect_account_info(account: Option<&mut Account>, history: &mut HistoryEntry, now_ms: i64) {
     let Some(account) = account else {
         history.account_icon_key = Some("download".to_string());
         history.account_status = Some("Free".to_string());
@@ -218,11 +212,7 @@ pub fn collect_gateway_info(
         history.gateway_status = Some(proxy.to_status_string());
         if matches!(
             proxy.proxy_type,
-            ProxyType::Http
-                | ProxyType::Https
-                | ProxyType::Socks4
-                | ProxyType::Socks4a
-                | ProxyType::Socks5
+            ProxyType::Http | ProxyType::Https | ProxyType::Socks4 | ProxyType::Socks4a | ProxyType::Socks5
         ) {
             history.gateway_icon_key = Some("proxy".to_string());
         }
@@ -300,11 +290,7 @@ impl HistoryEntry {
             return Some(status.get_explanation(link));
         }
         if let Some(reason) = &self.result_conditional_skip_reason {
-            return reason.get_message_at(
-                current_time_millis(),
-                WaitingRequestor::HistoryEntry,
-                link,
-            );
+            return reason.get_message_at(current_time_millis(), WaitingRequestor::HistoryEntry, link);
         }
         None
     }
@@ -407,12 +393,7 @@ impl HistoryEntry {
             }
             HistoryResultKind::IpBlocked => {
                 self.result_conditional_skip_reason = Some(
-                    WaitingSkipReason::new(
-                        WaitingCause::IpBlocked,
-                        result.wait_time,
-                        result.message.as_deref(),
-                    )
-                    .into(),
+                    WaitingSkipReason::new(WaitingCause::IpBlocked, result.wait_time, result.message.as_deref()).into(),
                 );
             }
             HistoryResultKind::HosterUnavailable => {
@@ -532,10 +513,7 @@ mod tests {
             skip_reason: Some(SkipReason::NoAccount),
             ..Default::default()
         }));
-        assert_eq!(
-            entry.get_result_status(Some(&link)).as_deref(),
-            Some("login needed")
-        );
+        assert_eq!(entry.get_result_status(Some(&link)).as_deref(), Some("login needed"));
         assert_eq!(entry.get_result_skip_reason(), Some(SkipReason::NoAccount));
         assert_eq!(entry.get_result_icon_key(), None);
     }
@@ -563,10 +541,7 @@ mod tests {
         let skipped = DownloadLinkCandidateResult::skipped(SkipReason::DiskFull, None, None, false);
         entry.update_result_from_candidate(Some(&skipped));
         assert_eq!(entry.get_result_skip_reason(), Some(SkipReason::DiskFull));
-        assert_eq!(
-            entry.get_result_status(None).as_deref(),
-            Some("Skipped - Disk is full")
-        );
+        assert_eq!(entry.get_result_status(None).as_deref(), Some("Skipped - Disk is full"));
 
         entry.update_result_from_candidate(None);
         assert_eq!(entry.get_result_status(None).as_deref(), Some("Running"));
@@ -580,10 +555,7 @@ mod tests {
             result: Some(HistoryResultKind::Stopped),
             ..Default::default()
         }));
-        assert_eq!(
-            entry.get_result_status(None).as_deref(),
-            Some("Interrupted")
-        );
+        assert_eq!(entry.get_result_status(None).as_deref(), Some("Interrupted"));
         assert_eq!(entry.get_result_icon_key(), Some("cancel"));
 
         entry.update_result(Some(&HistoryResultUpdate {
@@ -591,24 +563,15 @@ mod tests {
             ..Default::default()
         }));
         assert_eq!(entry.get_result_status(None).as_deref(), Some("Finished"));
-        assert_eq!(
-            entry.get_result_final_status(),
-            Some(FinalLinkState::Finished)
-        );
+        assert_eq!(entry.get_result_final_status(), Some(FinalLinkState::Finished));
 
         entry.update_result(Some(&HistoryResultUpdate {
             result: Some(HistoryResultKind::FatalError),
             message: Some("fatal detail".into()),
             ..Default::default()
         }));
-        assert_eq!(
-            entry.get_result_final_status(),
-            Some(FinalLinkState::FailedFatal)
-        );
-        assert_eq!(
-            entry.get_result_status(None).as_deref(),
-            Some("fatal detail")
-        );
+        assert_eq!(entry.get_result_final_status(), Some(FinalLinkState::FailedFatal));
+        assert_eq!(entry.get_result_status(None).as_deref(), Some("fatal detail"));
         assert_eq!(entry.get_result_icon_key(), Some("false"));
 
         entry.update_result(Some(&HistoryResultUpdate {
@@ -695,13 +658,7 @@ mod tests {
 
         // 有错误文本时优先展示错误文本，不写图标。
         let mut disabled_with_status = account_with_status(Some("Premium"));
-        disabled_with_status.set_error(
-            Some(AccountError::TempDisabled),
-            300,
-            Some("try later"),
-            false,
-            100,
-        );
+        disabled_with_status.set_error(Some(AccountError::TempDisabled), 300, Some("try later"), false, 100);
         let mut entry = HistoryEntry::new_running_at(1);
         collect_account_info(Some(&mut disabled_with_status), &mut entry, 200);
         assert_eq!(entry.get_account_icon_key(), None);
@@ -742,10 +699,7 @@ mod tests {
             Some(HistoryGatewaySelector::Details("ignored".into())),
             &mut entry,
         );
-        assert_eq!(
-            entry.get_gateway_status(),
-            Some("proxy.local:8080 (Http Proxy)")
-        );
+        assert_eq!(entry.get_gateway_status(), Some("proxy.local:8080 (Http Proxy)"));
         assert_eq!(entry.get_gateway_icon_key(), Some("proxy"));
 
         let mut entry = HistoryEntry::new_running_at(1);
@@ -760,11 +714,7 @@ mod tests {
 
         let direct = HttpProxy::new(ProxyType::Direct, "gw", 0).with_local("127.0.0.1");
         let mut entry = HistoryEntry::new_running_at(1);
-        collect_gateway_info(
-            None,
-            Some(HistoryGatewaySelector::SingleDirect(&direct)),
-            &mut entry,
-        );
+        collect_gateway_info(None, Some(HistoryGatewaySelector::SingleDirect(&direct)), &mut entry);
         assert_eq!(entry.get_gateway_status(), Some("Direct 127.0.0.1"));
         assert_eq!(entry.get_gateway_icon_key(), None);
 
@@ -805,11 +755,7 @@ mod tests {
     fn wait_while_conditional_skip_status_uses_inner_message() {
         let mut entry = HistoryEntry::new_running_at(0);
         let wait = super::super::waiting_skip_reason::WaitWhileWaitingSkipReasonIsSet::new(
-            WaitingSkipReason::with_timeout_timestamp(
-                WaitingCause::HostTempUnavailable,
-                10_000,
-                Some("wait host"),
-            ),
+            WaitingSkipReason::with_timeout_timestamp(WaitingCause::HostTempUnavailable, 10_000, Some("wait host")),
             7,
         );
         entry.update_result(Some(&HistoryResultUpdate {
@@ -817,10 +763,7 @@ mod tests {
             conditional_skip: Some(wait.into()),
             ..Default::default()
         }));
-        assert_eq!(
-            entry.get_result_status_at(5_000, None).as_deref(),
-            Some("wait host")
-        );
+        assert_eq!(entry.get_result_status_at(5_000, None).as_deref(), Some("wait host"));
         assert!(entry
             .get_result_conditional_skip_reason()
             .unwrap()

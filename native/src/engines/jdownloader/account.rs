@@ -319,12 +319,7 @@ impl AccountInfo {
     /// 对应 `setValidUntil(long, Browser)`：`validuntil == -1` 表示永不过期；
     /// 有服务器时间时按 `validuntil + (本地当前时间 - 服务器时间)` 校正时钟偏差，
     /// 否则回退直接写入并返回 `false`。
-    pub fn set_valid_until_with_server_time(
-        &mut self,
-        valid_until: i64,
-        server_time: i64,
-        now_ms: i64,
-    ) -> bool {
+    pub fn set_valid_until_with_server_time(&mut self, valid_until: i64, server_time: i64, now_ms: i64) -> bool {
         if valid_until == -1 {
             self.set_valid_until(-1);
             return true;
@@ -388,9 +383,7 @@ impl AccountInfo {
     /// 对应 `setMultiHostSupportV2` 收尾写入 `multiHostSupport` 列表。
     pub fn set_multi_host_support(&mut self, values: Option<Vec<String>>) {
         match values {
-            Some(values) => {
-                self.set_property("multiHostSupport", Some(PropertyValue::StrList(values)))
-            }
+            Some(values) => self.set_property("multiHostSupport", Some(PropertyValue::StrList(values))),
             None => self.remove_property("multiHostSupport"),
         }
     }
@@ -488,10 +481,7 @@ impl AccountInfo {
                 }
                 let site_supported_names = plugin_ref.sites_supported();
                 for site_supported_name in &site_supported_names {
-                    if cleaned_domains
-                        .iter()
-                        .any(|domain| domain == site_supported_name)
-                    {
+                    if cleaned_domains.iter().any(|domain| domain == site_supported_name) {
                         safe_hit = Some(plugin_ref);
                         exact_match = true;
                         break;
@@ -536,9 +526,7 @@ impl AccountInfo {
             };
             let mhost = &mut multi_host_support_list[index];
             let Some(plugins) = mapping.get(maindomain_cleaned) else {
-                mhost.set_status(Some(
-                    MultihosterHostStatus::DeactivatedJdownloaderUnsupported,
-                ));
+                mhost.set_status(Some(MultihosterHostStatus::DeactivatedJdownloaderUnsupported));
                 continue;
             };
             let mut best: Vec<&dyn HostPlugin> = Vec::new();
@@ -611,9 +599,7 @@ impl AccountInfo {
         if mhosts.is_empty() {
             return None;
         }
-        mhosts
-            .into_iter()
-            .find(|mhost| mhost.supports_domain(Some(domain)))
+        mhosts.into_iter().find(|mhost| mhost.supports_domain(Some(domain)))
     }
 
     pub fn get_timestamp_in_server_context(timestamp: i64, server_time: i64, now_ms: i64) -> i64 {
@@ -659,10 +645,7 @@ fn anti_ddos_cookie_regex() -> &'static Regex {
 }
 
 /// 对应 `Account.getListOfCookieStorables`。
-pub fn get_list_of_cookie_storables(
-    cookies: Option<&[CookieStorable]>,
-    now_ms: i64,
-) -> Option<Vec<CookieStorable>> {
+pub fn get_list_of_cookie_storables(cookies: Option<&[CookieStorable]>, now_ms: i64) -> Option<Vec<CookieStorable>> {
     let cookies = cookies?;
     Some(
         cookies
@@ -683,11 +666,7 @@ pub fn get_list_of_cookie_storables_without_anti_ddos(
     Some(
         cookies
             .iter()
-            .filter(|cookie| {
-                !cookie.key.is_empty()
-                    && !pattern.is_match(&cookie.key)
-                    && !cookie.is_expired(now_ms)
-            })
+            .filter(|cookie| !cookie.key.is_empty() && !pattern.is_match(&cookie.key) && !cookie.is_expired(now_ms))
             .cloned()
             .collect(),
     )
@@ -785,8 +764,7 @@ impl Account {
         if self.get_property(&key).is_none() {
             return None;
         }
-        let stored_validation =
-            self.get_string_property(&format!("{OBJECT_STORAGE}.validation.{storage_id}"), None);
+        let stored_validation = self.get_string_property(&format!("{OBJECT_STORAGE}.validation.{storage_id}"), None);
         if stored_validation.as_deref() == Some(self.credential_hash().as_str()) {
             let raw = self.get_string_property(&key, None)?;
             return serde_json::from_str(&raw).ok();
@@ -800,19 +778,10 @@ impl Account {
     }
 
     /// 对应 `saveCookies(Cookies, ID)`：过滤过期与防 DDoS Cookie 后以凭据摘要校验存储。
-    pub fn save_cookies(
-        &mut self,
-        cookies: Option<&[CookieStorable]>,
-        id: &str,
-        now_ms: i64,
-    ) -> i64 {
+    pub fn save_cookies(&mut self, cookies: Option<&[CookieStorable]>, id: &str, now_ms: i64) -> i64 {
         let validation = self.credential_hash();
-        let list =
-            get_list_of_cookie_storables_without_anti_ddos(cookies, now_ms).unwrap_or_default();
-        self.set_property(
-            COOKIE_STORAGE.to_string(),
-            Some(PropertyValue::Str(validation)),
-        );
+        let list = get_list_of_cookie_storables_without_anti_ddos(cookies, now_ms).unwrap_or_default();
+        self.set_property(COOKIE_STORAGE.to_string(), Some(PropertyValue::Str(validation)));
         let storage_id = format!("{COOKIE_STORAGE}:{id}");
         if let Ok(serialized) = serde_json::to_string(&list) {
             self.set_property(storage_id, Some(PropertyValue::Str(serialized)));
@@ -1008,11 +977,7 @@ impl Account {
         let premium_valid_until = self
             .accinfo
             .as_ref()
-            .filter(|info| {
-                account_type == AccountType::Premium
-                    && !info.is_expired()
-                    && info.get_valid_until() > 0
-            })
+            .filter(|info| account_type == AccountType::Premium && !info.is_expired() && info.get_valid_until() > 0)
             .map(AccountInfo::get_valid_until);
         if let Some(valid_until) = premium_valid_until {
             self.set_valid_premium_until(valid_until);
@@ -1026,10 +991,7 @@ impl Account {
     }
 
     fn set_valid_premium_until(&mut self, valid_until: i64) {
-        self.set_property(
-            VALID_UNTIL.to_string(),
-            Some(PropertyValue::Int(valid_until)),
-        );
+        self.set_property(VALID_UNTIL.to_string(), Some(PropertyValue::Int(valid_until)));
     }
 
     pub fn get_valid_premium_until(&self) -> i64 {
@@ -1110,13 +1072,7 @@ impl Account {
             }
         }
         let timeout = if result > 0 { result } else { fail_over_time };
-        self.set_error(
-            Some(AccountError::TempDisabled),
-            timeout,
-            error_string,
-            true,
-            now_ms,
-        );
+        self.set_error(Some(AccountError::TempDisabled), timeout, error_string, true, now_ms);
     }
 
     pub fn is_temp_disabled_at(&mut self, now_ms: i64) -> bool {
@@ -1154,10 +1110,7 @@ impl Account {
             self.error = error;
             self.error_string = error_string.map(str::to_string);
             if force_account_check_on_change {
-                self.notify_update(
-                    AccountProperty::Error,
-                    self.error.map(|value| format!("{value:?}")),
-                );
+                self.notify_update(AccountProperty::Error, self.error.map(|value| format!("{value:?}")));
             }
         }
     }
@@ -1261,10 +1214,7 @@ impl Account {
     }
 
     pub fn set_last_valid_timestamp(&mut self, timestamp: i64) {
-        self.set_property(
-            LATEST_VALID_TIMESTAMP.to_string(),
-            Some(PropertyValue::Int(timestamp)),
-        );
+        self.set_property(LATEST_VALID_TIMESTAMP.to_string(), Some(PropertyValue::Int(timestamp)));
     }
 
     pub fn set_type(&mut self, account_type: Option<AccountType>) {
@@ -1458,10 +1408,7 @@ mod tests {
             AccountInfo::get_timestamp_in_server_context(50_000, 9_000, 10_000),
             51_000
         );
-        assert_eq!(
-            AccountInfo::get_timestamp_in_server_context(50_000, -1, 10_000),
-            50_000
-        );
+        assert_eq!(AccountInfo::get_timestamp_in_server_context(50_000, -1, 10_000), 50_000);
 
         info.set_traffic_refill(false);
         info.set_special_traffic(true);
@@ -1488,13 +1435,7 @@ mod tests {
         assert_eq!(account.get_max_simultan_downloads(), 4);
 
         // TEMP_DISABLED：默认 1 小时后到期。
-        account.set_error(
-            Some(AccountError::TempDisabled),
-            -1,
-            Some("quota"),
-            true,
-            1_000,
-        );
+        account.set_error(Some(AccountError::TempDisabled), -1, Some("quota"), true, 1_000);
         assert!(account.is_valid());
         assert_eq!(account.get_tmp_disabled_timeout(), 3_601_000);
         assert!(account.is_temp_disabled_at(1_001));
@@ -1523,10 +1464,7 @@ mod tests {
         account.set_temp_disabled(false, 20_004);
         assert_eq!(account.get_error(), Some(AccountError::Invalid));
         account.set_temp_disabled(true, 20_005);
-        assert!(matches!(
-            account.get_error(),
-            Some(AccountError::TempDisabled)
-        ));
+        assert!(matches!(account.get_error(), Some(AccountError::TempDisabled)));
         account.set_temp_disabled(false, 20_006);
 
         // refresh timeout：默认 30 分钟，小于 5 分钟钳制到 5 分钟，<=0 回到默认。
@@ -1579,10 +1517,7 @@ mod tests {
         let mut info = AccountInfo::new();
         info.set_valid_until(80_000);
         account.set_account_info(Some(info));
-        assert_eq!(
-            account.get_account_info().unwrap().get_status(),
-            Some("Free Account")
-        );
+        assert_eq!(account.get_account_info().unwrap().get_status(), Some("Free Account"));
         assert_eq!(account.get_valid_premium_until(), future);
         account.set_type(None);
         assert_eq!(account.get_type(), AccountType::Premium);
@@ -1598,8 +1533,7 @@ mod tests {
         assert!(account
             .get_events()
             .iter()
-            .any(|event| event.property == AccountProperty::Enabled
-                && event.value.as_deref() == Some("true")));
+            .any(|event| event.property == AccountProperty::Enabled && event.value.as_deref() == Some("true")));
         // 未变化不重复通知。
         let len = account.get_events().len();
         account.set_enabled(true, true);
@@ -1642,15 +1576,9 @@ mod tests {
         account.set_concurrent_use_possible(false);
         assert!(!account.is_concurrent_use_possible());
 
-        account.set_property(
-            IS_MULTI_HOSTER_ACCOUNT.to_string(),
-            Some(PropertyValue::Bool(true)),
-        );
+        account.set_property(IS_MULTI_HOSTER_ACCOUNT.to_string(), Some(PropertyValue::Bool(true)));
         assert!(account.is_multi_host());
-        account.set_property(
-            "is_multi_hoster_account".to_string(),
-            Some(PropertyValue::Bool(false)),
-        );
+        account.set_property("is_multi_hoster_account".to_string(), Some(PropertyValue::Bool(false)));
         assert!(!account.is_multi_host());
         account.remove_property(IS_MULTI_HOSTER_ACCOUNT);
         assert!(!account.is_multi_host());
@@ -1708,14 +1636,8 @@ mod tests {
                 ..CookieStorable::new("old", "gone")
             },
         ];
-        assert_eq!(
-            get_list_of_cookie_storables(Some(&cookies), 1_000)
-                .unwrap()
-                .len(),
-            3
-        );
-        let filtered =
-            get_list_of_cookie_storables_without_anti_ddos(Some(&cookies), 1_000).unwrap();
+        assert_eq!(get_list_of_cookie_storables(Some(&cookies), 1_000).unwrap().len(), 3);
+        let filtered = get_list_of_cookie_storables_without_anti_ddos(Some(&cookies), 1_000).unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].key, "session");
         assert!(get_list_of_cookie_storables(None, 1_000).is_none());
@@ -1778,21 +1700,12 @@ mod tests {
         // Date 缺失/非法且 failOverTime<=0：退回默认 1 小时（按相对时长处理）。
         let mut missing = Account::new("u", "p");
         missing.set_next_day_as_temp_timeout(None, None, -1, None, now);
-        assert_eq!(
-            missing.get_tmp_disabled_timeout(),
-            now + DEFAULT_NEXT_DAY_FAILOVER_MS
-        );
+        assert_eq!(missing.get_tmp_disabled_timeout(), now + DEFAULT_NEXT_DAY_FAILOVER_MS);
         assert_eq!(missing.get_error_string(), None);
 
         // 显式 failOverTime 生效；无法识别的自定义 formatter 也退回 failOverTime。
         let mut failed = Account::new("u", "p");
-        failed.set_next_day_as_temp_timeout(
-            Some("not a date"),
-            None,
-            5_000,
-            Some("retry later"),
-            now,
-        );
+        failed.set_next_day_as_temp_timeout(Some("not a date"), None, 5_000, Some("retry later"), now);
         assert_eq!(failed.get_tmp_disabled_timeout(), now + 5_000);
         assert_eq!(failed.get_error_string(), Some("retry later"));
         let mut custom = Account::new("u", "p");
@@ -1923,10 +1836,7 @@ mod tests {
             &["rapidgator.net", "rg.to"],
         )));
         registry.register(Box::new(MultiHostTestPlugin::new("mega", &["mega.nz"])));
-        registry.register(Box::new(MultiHostTestPlugin::new(
-            "mediafire",
-            &["mediafire.com"],
-        )));
+        registry.register(Box::new(MultiHostTestPlugin::new("mediafire", &["mediafire.com"])));
         registry.register(Box::new(MultiHostTestPlugin::new("dead", &["dead.com"])));
         let mut blocked = MultiHostTestPlugin::new("blocked", &["blocked.com"]);
         blocked.has_allow = true;
@@ -1979,13 +1889,7 @@ mod tests {
         );
         assert_eq!(
             info.get_multi_host_support(),
-            Some(
-                &[
-                    "mediafire".to_string(),
-                    "mega".to_string(),
-                    "rapidgator".to_string()
-                ][..]
-            )
+            Some(&["mediafire".to_string(), "mega".to_string(), "rapidgator".to_string()][..])
         );
         // 同一条目里多个域名先清洗再匹配，命中后 domains 改写为规范插件 host。
         assert_eq!(mhosts[0].get_domains(), &["rapidgator".to_string()]);
@@ -2014,10 +1918,7 @@ mod tests {
         let finder = PluginFinder::new(&registry);
         let mut info = AccountInfo::new();
         info.set_multi_host_support(Some(vec!["old.example".to_string()]));
-        assert_eq!(
-            info.set_multi_host_support_from_strings(None, Some(&[]), &finder),
-            None
-        );
+        assert_eq!(info.set_multi_host_support_from_strings(None, Some(&[]), &finder), None);
         assert_eq!(info.get_multi_host_support(), None);
 
         info.set_multi_host_support(Some(vec!["old.example".to_string()]));
@@ -2034,10 +1935,7 @@ mod tests {
             MultiHostHost::with_domain("rapidgator.net"),
         ];
         mhosts[1].set_status(Some(MultihosterHostStatus::DeactivatedMultihost));
-        assert_eq!(
-            info.set_multi_host_support_v2(None, &mut mhosts, &finder),
-            None
-        );
+        assert_eq!(info.set_multi_host_support_v2(None, &mut mhosts, &finder), None);
         assert_eq!(
             mhosts[0].get_domains(),
             &["rapidgator.net".to_string()],

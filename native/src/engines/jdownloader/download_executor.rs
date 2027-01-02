@@ -322,8 +322,7 @@ impl DirectHttp {
         download_transport: &D,
     ) -> Result<DownloadResponse, ProbeTransportError> {
         let response = download_transport.open(request)?;
-        let cookies_updated =
-            self.apply_response_cookie_updates(link, &request.url, &response.head.headers);
+        let cookies_updated = self.apply_response_cookie_updates(link, &request.url, &response.head.headers);
         if response.head.status != Some(401) {
             return Ok(response);
         }
@@ -351,9 +350,7 @@ impl DirectHttp {
                     .iter()
                     .find_map(|header| DirectHttp::parse_basic_realm(header))
             });
-        let Some((username, password)) =
-            self.resolve_credentials(link, &request.url, auth_realm.as_deref())
-        else {
+        let Some((username, password)) = self.resolve_credentials(link, &request.url, auth_realm.as_deref()) else {
             return Ok(response);
         };
         let authorization = digest_challenge
@@ -371,9 +368,7 @@ impl DirectHttp {
                     1,
                 )
             })
-            .or_else(|| {
-                basic_challenge.then(|| DirectHttp::basic_authorization(&username, &password))
-            });
+            .or_else(|| basic_challenge.then(|| DirectHttp::basic_authorization(&username, &password)));
         let Some(authorization) = authorization else {
             return Ok(response);
         };
@@ -388,10 +383,8 @@ impl DirectHttp {
             if let Some(rule) = self.get_direct_http_rule(link) {
                 let cookies = rule.apply_cookies(&request.url, false);
                 if !cookies.is_empty() {
-                    let merged = DirectHttp::merge_cookie_header(
-                        header_get(&retry.headers, "Cookie").as_deref(),
-                        &cookies,
-                    );
+                    let merged =
+                        DirectHttp::merge_cookie_header(header_get(&retry.headers, "Cookie").as_deref(), &cookies);
                     set_header(&mut retry.headers, "Cookie", merged);
                 }
             }
@@ -413,10 +406,7 @@ pub struct HandleFreeOutcome {
 }
 
 fn proxy_failure_exception(kind: super::proxy::ProxyFailureKind) -> PluginException {
-    PluginException::with_message(
-        link_status::ERROR_RETRY,
-        format!("proxy failure: {}", kind.as_str()),
-    )
+    PluginException::with_message(link_status::ERROR_RETRY, format!("proxy failure: {}", kind.as_str()))
 }
 
 fn header_has(headers: &HashMap<String, String>, name: &str) -> bool {
@@ -424,11 +414,7 @@ fn header_has(headers: &HashMap<String, String>, name: &str) -> bool {
 }
 
 fn set_header(headers: &mut HashMap<String, String>, name: &str, value: impl Into<String>) {
-    if let Some(existing) = headers
-        .keys()
-        .find(|key| key.eq_ignore_ascii_case(name))
-        .cloned()
-    {
+    if let Some(existing) = headers.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned() {
         headers.remove(&existing);
     }
     headers.insert(name.to_string(), value.into());
@@ -458,10 +444,7 @@ fn follow_url_connection(link: &mut DownloadLink, head: &DownloadResponseHead) {
 impl DirectHttp {
     fn download_request_method(link: &DownloadLink) -> RequestMethod {
         if link.get_string_property("post", None).is_some()
-            || link
-                .get_string_property(PROPERTY_REQUEST_TYPE, None)
-                .as_deref()
-                == Some("POST")
+            || link.get_string_property(PROPERTY_REQUEST_TYPE, None).as_deref() == Some("POST")
         {
             RequestMethod::Post
         } else {
@@ -472,11 +455,7 @@ impl DirectHttp {
     /// 对应 `HTTPDownloader.startDownload` 的哈希校验段：下载完成后计算文件摘要，
     /// 匹配时回写 `verifiedFileSize`（文件长度），不匹配且 HashInfo 可信时抛
     /// `ERROR_DOWNLOAD_FAILED`（上游 `system_download_doCRC2_failed(type)`）。
-    fn verify_download_hash(
-        &self,
-        link: &mut DownloadLink,
-        part_path: &Path,
-    ) -> Result<(), PluginException> {
+    fn verify_download_hash(&self, link: &mut DownloadLink, part_path: &Path) -> Result<(), PluginException> {
         if link.get_hash_info().is_none() {
             if let Some(hash_info) = super::hash::resolve_hash_info(link, part_path.parent()) {
                 link.set_hash_info(Some(hash_info));
@@ -529,14 +508,7 @@ impl DirectHttp {
         download_current_raw: i64,
         hfs_400: bool,
     ) -> DownloadFailureAction {
-        self.handle_download_failure(
-            link,
-            error,
-            stream_mod,
-            download_current_raw,
-            false,
-            hfs_400,
-        )
+        self.handle_download_failure(link, error, stream_mod, download_current_raw, false, hfs_400)
     }
 
     /// 对应 `handleFree` 的完整阻塞执行：探测（`requestFileInformation`）→
@@ -570,14 +542,7 @@ impl DirectHttp {
         output_path: &Path,
         observer: &O,
     ) -> Result<HandleFreeOutcome, PluginException> {
-        self.handle_free_impl(
-            link,
-            probe_transport,
-            download_transport,
-            output_path,
-            observer,
-            1,
-        )
+        self.handle_free_impl(link, probe_transport, download_transport, output_path, observer, 1)
     }
 
     /// 生产任务层入口：`max_connections > 1` 且探测到可 Range 续传的已知大小 GET 时，
@@ -608,11 +573,7 @@ impl DirectHttp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn handle_free_impl<
-        P: ProbeTransport,
-        D: DownloadTransport + Sync,
-        O: DownloadObserver + Sync + ?Sized,
-    >(
+    fn handle_free_impl<P: ProbeTransport, D: DownloadTransport + Sync, O: DownloadObserver + Sync + ?Sized>(
         &mut self,
         link: &mut DownloadLink,
         probe_transport: &P,
@@ -650,19 +611,13 @@ impl DirectHttp {
             let plan = self.prepare_download_plan(link, &mut options)?;
             let mut headers = plan.headers.clone();
             set_header(&mut headers, "Accept-Encoding", "identity");
-            let existing_len = fs::metadata(&part_path)
-                .map(|meta| meta.len() as i64)
-                .unwrap_or(0);
+            let existing_len = fs::metadata(&part_path).map(|meta| meta.len() as i64).unwrap_or(0);
             let want_range = plan.resume && existing_len > 0;
             let requested_offset = if want_range { existing_len } else { 0 };
             if want_range {
                 set_header(&mut headers, "Range", format!("bytes={requested_offset}-"));
             } else if header_has(&headers, "Range") {
-                if let Some(existing) = headers
-                    .keys()
-                    .find(|key| key.eq_ignore_ascii_case("Range"))
-                    .cloned()
-                {
+                if let Some(existing) = headers.keys().find(|key| key.eq_ignore_ascii_case("Range")).cloned() {
                     headers.remove(&existing);
                 }
             }
@@ -696,39 +651,35 @@ impl DirectHttp {
                         format!("bytes={requested_offset}-"),
                     );
                 }
-                let initial_response = match self.open_download_with_auth_retry(
-                    link,
-                    &initial_request,
-                    download_transport,
-                ) {
-                    Ok(response) => response,
-                    Err(error) => {
-                        if let Some(kind) = download_transport.peek_proxy_failure() {
-                            return Err(proxy_failure_exception(kind));
-                        }
-                        let exception = PluginException::with_message(
-                            link_status::ERROR_DOWNLOAD_FAILED,
-                            format!(
-                                "initial open failed: {}",
-                                error.message.unwrap_or_else(|| "unknown".to_string())
-                            ),
-                        );
-                        match self.handle_free_failure(
-                            link,
-                            exception,
-                            plan.stream_mod.as_deref(),
-                            download_current_raw,
-                            false,
-                        ) {
-                            DownloadFailureAction::InstantRetry
-                            | DownloadFailureAction::Retry(_) => {
-                                download_current_raw = link.get_download_current();
-                                continue;
+                let initial_response =
+                    match self.open_download_with_auth_retry(link, &initial_request, download_transport) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            if let Some(kind) = download_transport.peek_proxy_failure() {
+                                return Err(proxy_failure_exception(kind));
                             }
-                            DownloadFailureAction::Rethrow(error) => return Err(error),
+                            let exception = PluginException::with_message(
+                                link_status::ERROR_DOWNLOAD_FAILED,
+                                format!(
+                                    "initial open failed: {}",
+                                    error.message.unwrap_or_else(|| "unknown".to_string())
+                                ),
+                            );
+                            match self.handle_free_failure(
+                                link,
+                                exception,
+                                plan.stream_mod.as_deref(),
+                                download_current_raw,
+                                false,
+                            ) {
+                                DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                                    download_current_raw = link.get_download_current();
+                                    continue;
+                                }
+                                DownloadFailureAction::Rethrow(error) => return Err(error),
+                            }
                         }
-                    }
-                };
+                    };
                 if let Some(kind) = download_transport.peek_proxy_failure() {
                     return Err(proxy_failure_exception(kind));
                 }
@@ -824,9 +775,8 @@ impl DirectHttp {
                     }
                 }
                 let range_ok = match initial_status {
-                    Some(206) => initial_range.is_some_and(|range| {
-                        range[0] == requested_offset && (range[2] < 0 || range[2] == multi_total)
-                    }),
+                    Some(206) => initial_range
+                        .is_some_and(|range| range[0] == requested_offset && (range[2] < 0 || range[2] == multi_total)),
                     Some(200) => requested_offset == 0,
                     _ => false,
                 };
@@ -869,9 +819,7 @@ impl DirectHttp {
                 let mut multi_total = multi_total;
                 if encoding_identity {
                     let response_total = match initial_status {
-                        Some(206) => {
-                            initial_range.and_then(|range| (range[2] >= 0).then_some(range[2]))
-                        }
+                        Some(206) => initial_range.and_then(|range| (range[2] >= 0).then_some(range[2])),
                         Some(200) => Some(initial_length).filter(|length| *length >= 0),
                         _ => None,
                     };
@@ -927,10 +875,7 @@ impl DirectHttp {
                     return Err(proxy_failure_exception(kind));
                 }
                 if outcome.cancelled || observer.is_cancelled() {
-                    return Err(PluginException::with_message(
-                        link_status::ERROR_RETRY,
-                        "cancelled",
-                    ));
+                    return Err(PluginException::with_message(link_status::ERROR_RETRY, "cancelled"));
                 }
                 let current = outcome.bytes_marked.clamp(0, multi_total);
                 link.set_download_current(current);
@@ -940,15 +885,8 @@ impl DirectHttp {
                     .last_error_message
                     .clone()
                     .unwrap_or_else(|| format!("multi-chunk failed: {:?}", outcome.final_errors));
-                let exception =
-                    PluginException::with_message(link_status::ERROR_DOWNLOAD_FAILED, detail);
-                match self.handle_free_failure(
-                    link,
-                    exception,
-                    plan.stream_mod.as_deref(),
-                    current,
-                    false,
-                ) {
+                let exception = PluginException::with_message(link_status::ERROR_DOWNLOAD_FAILED, detail);
+                match self.handle_free_failure(link, exception, plan.stream_mod.as_deref(), current, false) {
                     DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
                         download_current_raw = link.get_download_current();
                         continue;
@@ -957,36 +895,34 @@ impl DirectHttp {
                 }
             }
             let has_range_header = header_has(&request.headers, "Range");
-            let response =
-                match self.open_download_with_auth_retry(link, &request, download_transport) {
-                    Ok(response) => response,
-                    Err(error) => {
-                        if let Some(kind) = download_transport.peek_proxy_failure() {
-                            return Err(proxy_failure_exception(kind));
-                        }
-                        let exception = PluginException::with_message(
-                            link_status::ERROR_DOWNLOAD_FAILED,
-                            format!(
-                                "open failed: {}",
-                                error.message.unwrap_or_else(|| "unknown".to_string())
-                            ),
-                        );
-                        match self.handle_free_failure(
-                            link,
-                            exception,
-                            plan.stream_mod.as_deref(),
-                            download_current_raw,
-                            false,
-                        ) {
-                            DownloadFailureAction::InstantRetry
-                            | DownloadFailureAction::Retry(_) => {
-                                download_current_raw = link.get_download_current();
-                                continue;
-                            }
-                            DownloadFailureAction::Rethrow(error) => return Err(error),
-                        }
+            let response = match self.open_download_with_auth_retry(link, &request, download_transport) {
+                Ok(response) => response,
+                Err(error) => {
+                    if let Some(kind) = download_transport.peek_proxy_failure() {
+                        return Err(proxy_failure_exception(kind));
                     }
-                };
+                    let exception = PluginException::with_message(
+                        link_status::ERROR_DOWNLOAD_FAILED,
+                        format!(
+                            "open failed: {}",
+                            error.message.unwrap_or_else(|| "unknown".to_string())
+                        ),
+                    );
+                    match self.handle_free_failure(
+                        link,
+                        exception,
+                        plan.stream_mod.as_deref(),
+                        download_current_raw,
+                        false,
+                    ) {
+                        DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
+                            download_current_raw = link.get_download_current();
+                            continue;
+                        }
+                        DownloadFailureAction::Rethrow(error) => return Err(error),
+                    }
+                }
+            };
             if let Some(kind) = download_transport.peek_proxy_failure() {
                 return Err(proxy_failure_exception(kind));
             }
@@ -1007,11 +943,7 @@ impl DirectHttp {
                     link,
                     response_code,
                     has_range_header,
-                    if is_200_or_206 {
-                        complete_content_length
-                    } else {
-                        -1
-                    },
+                    if is_200_or_206 { complete_content_length } else { -1 },
                 );
                 match action {
                     super::download::DownloadResponseAction::Retry(_) => {
@@ -1084,8 +1016,7 @@ impl DirectHttp {
                             download_current_raw,
                             false,
                         ) {
-                            DownloadFailureAction::InstantRetry
-                            | DownloadFailureAction::Retry(_) => {
+                            DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
                                 download_current_raw = link.get_download_current();
                                 continue;
                             }
@@ -1120,8 +1051,7 @@ impl DirectHttp {
                             download_current_raw,
                             false,
                         ) {
-                            DownloadFailureAction::InstantRetry
-                            | DownloadFailureAction::Retry(_) => {
+                            DownloadFailureAction::InstantRetry | DownloadFailureAction::Retry(_) => {
                                 download_current_raw = link.get_download_current();
                                 continue;
                             }
@@ -1178,18 +1108,14 @@ impl DirectHttp {
                     format!("cannot seek part file: {error}"),
                 ));
             }
-            let mut chunk_range = ChunkRange::from_start(offset)
-                .map_err(|_| PluginException::new(link_status::ERROR_PLUGIN_DEFECT))?;
+            let mut chunk_range =
+                ChunkRange::from_start(offset).map_err(|_| PluginException::new(link_status::ERROR_PLUGIN_DEFECT))?;
             let progress_total = match (status, response_range) {
                 (Some(206), Some(range)) if range[2] >= 0 => range[2],
                 _ if content_length >= 0 => content_length,
                 _ => link.get_verified_file_size(),
             };
-            let progress_total = if progress_total > 0 {
-                progress_total
-            } else {
-                0
-            };
+            let progress_total = if progress_total > 0 { progress_total } else { 0 };
             observer.on_progress(offset, progress_total);
             let mut buffer = vec![0u8; DOWNLOAD_BUFFER_SIZE];
             let mut stream_error: Option<String> = None;
@@ -1199,10 +1125,7 @@ impl DirectHttp {
                     let current = offset + chunk_range.loaded();
                     link.set_download_current(current);
                     link.set_download_current_raw(current);
-                    return Err(PluginException::with_message(
-                        link_status::ERROR_RETRY,
-                        "cancelled",
-                    ));
+                    return Err(PluginException::with_message(link_status::ERROR_RETRY, "cancelled"));
                 }
                 match body.read(&mut buffer) {
                     Ok(0) => break,
@@ -1241,21 +1164,18 @@ impl DirectHttp {
                 ));
             } else if status == Some(206) {
                 let range = response_range;
-                let range_len =
-                    range.and_then(|value| (value[1] >= 0).then_some(value[1] - offset + 1));
+                let range_len = range.and_then(|value| (value[1] >= 0).then_some(value[1] - offset + 1));
                 let range_total = range.map(|value| value[2]).unwrap_or(-1);
                 let body_short = (content_length >= 0 && loaded_this_attempt < content_length)
                     || range_len.is_some_and(|len| loaded_this_attempt < len)
                     || (range_total >= 0 && total_written < range_total);
                 if body_short {
                     short_incomplete = true;
-                    failure_exception =
-                        Some(PluginException::new(link_status::ERROR_DOWNLOAD_INCOMPLETE));
+                    failure_exception = Some(PluginException::new(link_status::ERROR_DOWNLOAD_INCOMPLETE));
                 }
             } else if content_length >= 0 && total_written != content_length {
                 short_incomplete = true;
-                failure_exception =
-                    Some(PluginException::new(link_status::ERROR_DOWNLOAD_INCOMPLETE));
+                failure_exception = Some(PluginException::new(link_status::ERROR_DOWNLOAD_INCOMPLETE));
             }
             if let Some(exception) = failure_exception {
                 let _ = file.flush();
@@ -1265,13 +1185,8 @@ impl DirectHttp {
                 if !short_incomplete {
                     link.set_download_current_raw(total_written);
                 }
-                match self.handle_free_failure(
-                    link,
-                    exception,
-                    plan.stream_mod.as_deref(),
-                    download_current_raw,
-                    false,
-                ) {
+                match self.handle_free_failure(link, exception, plan.stream_mod.as_deref(), download_current_raw, false)
+                {
                     DownloadFailureAction::InstantRetry => {
                         download_current_raw = link.get_download_current_raw();
                         continue;
@@ -1316,13 +1231,10 @@ impl DirectHttp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::jdownloader::authentication::{
-        AuthenticationController, AuthenticationInfo,
-    };
+    use crate::engines::jdownloader::authentication::{AuthenticationController, AuthenticationInfo};
     use crate::engines::jdownloader::contract::DownloadLink;
     use crate::engines::jdownloader::link_crawler_rule::{
-        register_link_crawler_rule, remove_link_crawler_rule, LinkCrawlerRule, RuleKind,
-        PROPERTY_LCR_ID,
+        register_link_crawler_rule, remove_link_crawler_rule, LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID,
     };
     use crate::engines::jdownloader::probe_executor::ProbeHttpResponse;
     use std::io::Cursor;
@@ -1333,11 +1245,7 @@ mod tests {
 
     fn temp_output(tag: &str) -> PathBuf {
         let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "qw-jd-download-{}-{}-{id}",
-            std::process::id(),
-            tag
-        ));
+        let dir = std::env::temp_dir().join(format!("qw-jd-download-{}-{}-{id}", std::process::id(), tag));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("result.bin")
@@ -1374,9 +1282,7 @@ mod tests {
     }
 
     impl MockDownloadTransport {
-        fn new(
-            responses: Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>,
-        ) -> Self {
+        fn new(responses: Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>) -> Self {
             Self {
                 responses: Mutex::new(responses.into_iter().rev().collect()),
                 requests: Mutex::new(Vec::new()),
@@ -1419,10 +1325,7 @@ mod tests {
             final_url: "https://dl.example.com/file.bin".to_string(),
             headers: vec![
                 ("Content-Length".to_string(), content_length.to_string()),
-                (
-                    "Content-Type".to_string(),
-                    "application/octet-stream".to_string(),
-                ),
+                ("Content-Type".to_string(), "application/octet-stream".to_string()),
                 (
                     "Content-Disposition".to_string(),
                     "attachment; filename=\"file.bin\"".to_string(),
@@ -1455,11 +1358,7 @@ mod tests {
         let output = temp_output("cancel");
         let probe = MockProbeTransport::single(probe_ok("5"));
         let download = MockDownloadTransport::new(vec![Ok((
-            head(
-                200,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "5")],
-            ),
+            head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
         let observer = FlagObserver {
@@ -1468,10 +1367,7 @@ mod tests {
         let error = plugin
             .handle_free_with_observer(&mut link, &probe, &download, &output, &observer)
             .unwrap_err();
-        assert_eq!(
-            error.link_status.error_message.as_deref(),
-            Some("cancelled")
-        );
+        assert_eq!(error.link_status.error_message.as_deref(), Some("cancelled"));
         assert!(!output.exists());
         assert!(short_part_path(&output).exists());
         let _ = fs::remove_dir_all(output.parent().unwrap());
@@ -1529,9 +1425,7 @@ mod tests {
         let output = temp_output("local-http");
         let probe = super::super::probe_executor::ReqwestProbeTransport::new().unwrap();
         let download = ReqwestDownloadTransport::new().unwrap();
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         stop.store(true, Ordering::Relaxed);
         let _ = server.join();
         assert_eq!(outcome.total_bytes, 11);
@@ -1546,17 +1440,11 @@ mod tests {
         let mut link = sample_link("https://dl.example.com/file.bin");
         let probe = MockProbeTransport::single(probe_ok("5"));
         let download = MockDownloadTransport::new(vec![Ok((
-            head(
-                200,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "5")],
-            ),
+            head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
         let output = temp_output("fresh");
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
         assert_eq!(outcome.resumed_from, 0);
         assert_eq!(outcome.attempts, 1);
@@ -1590,18 +1478,13 @@ mod tests {
             ),
             b"lo".to_vec(),
         ))]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
         assert_eq!(outcome.resumed_from, 3);
         assert_eq!(fs::read(&output).unwrap(), b"hello");
         let requests = download.requests();
         assert_eq!(requests.len(), 1);
-        assert_eq!(
-            header_get(&requests[0].headers, "Range").as_deref(),
-            Some("bytes=3-")
-        );
+        assert_eq!(header_get(&requests[0].headers, "Range").as_deref(), Some("bytes=3-"));
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 
@@ -1626,25 +1509,15 @@ mod tests {
         });
         let download = MockDownloadTransport::new(vec![
             Ok((
-                head(
-                    416,
-                    "https://cdn.example.com/new.bin",
-                    &[("Content-Length", "0")],
-                ),
+                head(416, "https://cdn.example.com/new.bin", &[("Content-Length", "0")]),
                 Vec::new(),
             )),
             Ok((
-                head(
-                    200,
-                    "https://cdn.example.com/new.bin",
-                    &[("Content-Length", "5")],
-                ),
+                head(200, "https://cdn.example.com/new.bin", &[("Content-Length", "5")]),
                 b"hello".to_vec(),
             )),
         ]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.attempts, 2);
         assert_eq!(outcome.total_bytes, 5);
         assert_eq!(fs::read(&output).unwrap(), b"hello");
@@ -1652,10 +1525,7 @@ mod tests {
         assert_eq!(link.get_download_url(), "https://cdn.example.com/new.bin");
         let requests = download.requests();
         assert_eq!(requests.len(), 2);
-        assert_eq!(
-            header_get(&requests[0].headers, "Range").as_deref(),
-            Some("bytes=5-")
-        );
+        assert_eq!(header_get(&requests[0].headers, "Range").as_deref(), Some("bytes=5-"));
         assert!(!header_has(&requests[1].headers, "Range"));
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
@@ -1668,16 +1538,10 @@ mod tests {
         fs::write(short_part_path(&output), b"hel").unwrap();
         let probe = MockProbeTransport::single(probe_ok("5"));
         let download = MockDownloadTransport::new(vec![Ok((
-            head(
-                200,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "5")],
-            ),
+            head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert!(outcome.range_ignored);
         assert_eq!(outcome.resumed_from, 0);
         assert_eq!(outcome.total_bytes, 5);
@@ -1689,21 +1553,14 @@ mod tests {
         let mut link2 = sample_link("https://dl.example.com/file.bin");
         let probe2 = MockProbeTransport::single(probe_ok("5"));
         let download2 = MockDownloadTransport::new(vec![Ok((
-            head(
-                503,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "0")],
-            ),
+            head(503, "https://dl.example.com/file.bin", &[("Content-Length", "0")]),
             Vec::new(),
         ))]);
         let output2 = temp_output("503");
         let error = plugin2
             .handle_free(&mut link2, &probe2, &download2, &output2)
             .unwrap_err();
-        assert_eq!(
-            error.link_status.status,
-            link_status::ERROR_TEMPORARILY_UNAVAILABLE
-        );
+        assert_eq!(error.link_status.status, link_status::ERROR_TEMPORARILY_UNAVAILABLE);
         let _ = fs::remove_dir_all(output2.parent().unwrap());
     }
 
@@ -1714,27 +1571,16 @@ mod tests {
         let output = temp_output("missing-length");
         let probe = MockProbeTransport::single(probe_ok("5"));
         let download = MockDownloadTransport::new(vec![
+            Ok((head(200, "https://dl.example.com/file.bin", &[]), b"hello".to_vec())),
             Ok((
-                head(200, "https://dl.example.com/file.bin", &[]),
-                b"hello".to_vec(),
-            )),
-            Ok((
-                head(
-                    200,
-                    "https://dl.example.com/file.bin",
-                    &[("Content-Length", "5")],
-                ),
+                head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
                 b"hello".to_vec(),
             )),
         ]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.attempts, 2);
         assert_eq!(outcome.total_bytes, 5);
-        assert!(
-            link.get_boolean_property(super::super::direct_http::FORCE_NOVERIFIEDFILESIZE, false)
-        );
+        assert!(link.get_boolean_property(super::super::direct_http::FORCE_NOVERIFIEDFILESIZE, false));
         assert_eq!(fs::read(&output).unwrap(), b"hello");
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
@@ -1747,11 +1593,7 @@ mod tests {
         let probe = MockProbeTransport::single(probe_ok("10"));
         let download = MockDownloadTransport::new(vec![
             Ok((
-                head(
-                    200,
-                    "https://dl.example.com/file.bin",
-                    &[("Content-Length", "10")],
-                ),
+                head(200, "https://dl.example.com/file.bin", &[("Content-Length", "10")]),
                 b"hello".to_vec(),
             )),
             Ok((
@@ -1763,9 +1605,7 @@ mod tests {
                 b"world".to_vec(),
             )),
         ]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.attempts, 2);
         assert_eq!(outcome.total_bytes, 10);
         assert_eq!(outcome.resumed_from, 5);
@@ -1774,10 +1614,7 @@ mod tests {
         let requests = download.requests();
         assert_eq!(requests.len(), 2);
         assert!(!header_has(&requests[0].headers, "Range"));
-        assert_eq!(
-            header_get(&requests[1].headers, "Range").as_deref(),
-            Some("bytes=5-")
-        );
+        assert_eq!(header_get(&requests[1].headers, "Range").as_deref(), Some("bytes=5-"));
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 
@@ -1825,15 +1662,9 @@ mod tests {
                         status: Some(206),
                         final_url: request.url.clone(),
                         headers: vec![
-                            (
-                                "Content-Range".to_string(),
-                                format!("bytes {from}-{to}/{total}"),
-                            ),
+                            ("Content-Range".to_string(), format!("bytes {from}-{to}/{total}")),
                             ("Content-Length".to_string(), body.len().to_string()),
-                            (
-                                "Last-Modified".to_string(),
-                                "Wed, 21 Oct 2015 07:28:00 GMT".to_string(),
-                            ),
+                            ("Last-Modified".to_string(), "Wed, 21 Oct 2015 07:28:00 GMT".to_string()),
                         ],
                     },
                     body: Box::new(Cursor::new(body)),
@@ -1845,10 +1676,7 @@ mod tests {
                     final_url: request.url.clone(),
                     headers: vec![
                         ("Content-Length".to_string(), total.to_string()),
-                        (
-                            "Last-Modified".to_string(),
-                            "Wed, 21 Oct 2015 07:28:00 GMT".to_string(),
-                        ),
+                        ("Last-Modified".to_string(), "Wed, 21 Oct 2015 07:28:00 GMT".to_string()),
                     ],
                 },
                 body: Box::new(Cursor::new(self.data.clone())),
@@ -1885,10 +1713,7 @@ mod tests {
             .handle_free_multi_with_observer(&mut link, &probe, &transport, &output, 2, &observer)
             .unwrap();
         let expected_mtime = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
-        assert_eq!(
-            fs::metadata(&output).unwrap().modified().unwrap(),
-            expected_mtime
-        );
+        assert_eq!(fs::metadata(&output).unwrap().modified().unwrap(), expected_mtime);
         assert_eq!(outcome.total_bytes, size as i64);
         assert_eq!(outcome.resumed_from, prefix as i64);
         assert_eq!(outcome.final_status, AvailableStatus::True);
@@ -1924,17 +1749,11 @@ mod tests {
                 b"he".to_vec(),
             )),
             Ok((
-                head(
-                    200,
-                    "https://dl.example.com/file.bin",
-                    &[("Content-Length", "5")],
-                ),
+                head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
                 b"hello".to_vec(),
             )),
         ]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.attempts, 3);
         assert_eq!(outcome.total_bytes, 5);
         assert_eq!(fs::read(&output).unwrap(), b"hello");
@@ -1942,10 +1761,7 @@ mod tests {
         assert!(link.get_boolean_property(NORESUME, false));
         let requests = download.requests();
         assert_eq!(requests.len(), 3);
-        assert_eq!(
-            header_get(&requests[0].headers, "Range").as_deref(),
-            Some("bytes=3-")
-        );
+        assert_eq!(header_get(&requests[0].headers, "Range").as_deref(), Some("bytes=3-"));
         assert!(!header_has(&requests[2].headers, "Range"));
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
@@ -1963,20 +1779,12 @@ mod tests {
         .unwrap();
         let probe = MockProbeTransport::single(probe_ok("5"));
         let download = MockDownloadTransport::new(vec![Ok((
-            head(
-                200,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "5")],
-            ),
+            head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
-        assert!(link
-            .get_hash_result()
-            .is_some_and(|result| result.matches()));
+        assert!(link.get_hash_result().is_some_and(|result| result.matches()));
         let resolved = link.get_hash_info().unwrap();
         assert_eq!(resolved.hash_type(), super::super::hash::HashType::Md5);
         assert!(resolved.is_trustworthy());
@@ -1997,16 +1805,10 @@ mod tests {
         let output = temp_output("hash-ok");
         let probe = MockProbeTransport::single(probe_ok("5"));
         let download = MockDownloadTransport::new(vec![Ok((
-            head(
-                200,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "5")],
-            ),
+            head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
         assert!(link.get_hash_result().unwrap().matches());
         assert_eq!(link.get_verified_file_size(), 5);
@@ -2023,24 +1825,16 @@ mod tests {
         let output_bad = temp_output("hash-bad");
         let probe_bad = MockProbeTransport::single(probe_ok("5"));
         let download_bad = MockDownloadTransport::new(vec![Ok((
-            head(
-                200,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "5")],
-            ),
+            head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
         let error = plugin
             .handle_free(&mut link_bad, &probe_bad, &download_bad, &output_bad)
             .unwrap_err();
         assert_eq!(error.link_status.status, link_status::ERROR_DOWNLOAD_FAILED);
-        assert!(error
-            .to_string()
-            .contains("system_download_doCRC2_failed(MD5)"));
+        assert!(error.to_string().contains("system_download_doCRC2_failed(MD5)"));
         assert!(!output_bad.exists());
-        assert!(link_bad
-            .get_hash_result()
-            .is_some_and(|result| !result.matches()));
+        assert!(link_bad.get_hash_result().is_some_and(|result| !result.matches()));
         let _ = fs::remove_dir_all(output_bad.parent().unwrap());
     }
     #[test]
@@ -2058,24 +1852,15 @@ mod tests {
         let output = temp_output("bgj-hash");
         let probe = MockProbeTransport::single(probe_ok("5"));
         let download = MockDownloadTransport::new(vec![Ok((
-            head(
-                200,
-                "https://dl.example.com/file.bin",
-                &[("Content-Length", "5")],
-            ),
+            head(200, "https://dl.example.com/file.bin", &[("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
         assert_eq!(fs::read(&output).unwrap(), b"hello");
         let hash_result = link.get_hash_result().unwrap();
         assert!(hash_result.matches());
-        assert_eq!(
-            link.get_hash_info().unwrap().hash(),
-            "5d41402abc4b2a76b9719d911017c592"
-        );
+        assert_eq!(link.get_hash_info().unwrap().hash(), "5d41402abc4b2a76b9719d911017c592");
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 
@@ -2086,18 +1871,10 @@ mod tests {
             requests: std::sync::atomic::AtomicUsize,
         }
         impl DownloadTransport for NoRangeTransport {
-            fn open(
-                &self,
-                request: &DownloadRequest,
-            ) -> Result<DownloadResponse, ProbeTransportError> {
-                self.requests
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fn open(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError> {
+                self.requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(DownloadResponse {
-                    head: head(
-                        200,
-                        &request.url,
-                        &[("Content-Length", &self.data.len().to_string())],
-                    ),
+                    head: head(200, &request.url, &[("Content-Length", &self.data.len().to_string())]),
                     body: Box::new(Cursor::new(self.data.clone())),
                 })
             }
@@ -2113,21 +1890,11 @@ mod tests {
         let mut plugin = DirectHttp::default();
         let mut link = sample_link("https://dl.example.com/file.bin");
         let outcome = plugin
-            .handle_free_multi_with_observer(
-                &mut link,
-                &probe,
-                &transport,
-                &output,
-                2,
-                &NoopDownloadObserver,
-            )
+            .handle_free_multi_with_observer(&mut link, &probe, &transport, &output, 2, &NoopDownloadObserver)
             .unwrap();
         assert_eq!(outcome.total_bytes, size as i64);
         assert_eq!(fs::read(&output).unwrap(), data);
-        assert_eq!(
-            transport.requests.load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
+        assert_eq!(transport.requests.load(std::sync::atomic::Ordering::SeqCst), 1);
         let _ = fs::remove_dir_all(output.parent().unwrap());
     }
 
@@ -2149,10 +1916,7 @@ mod tests {
             final_url: url.clone(),
             headers: vec![
                 ("Content-Length".to_string(), "5".to_string()),
-                (
-                    "Content-Type".to_string(),
-                    "application/octet-stream".to_string(),
-                ),
+                ("Content-Type".to_string(), "application/octet-stream".to_string()),
                 (
                     "Content-Disposition".to_string(),
                     "attachment; filename=\"file.bin\"".to_string(),
@@ -2162,22 +1926,13 @@ mod tests {
         });
         let download = MockDownloadTransport::new(vec![
             Ok((
-                head(
-                    401,
-                    &url,
-                    &[("WWW-Authenticate", "Basic realm=\"controller-realm\"")],
-                ),
+                head(401, &url, &[("WWW-Authenticate", "Basic realm=\"controller-realm\"")]),
                 Vec::new(),
             )),
-            Ok((
-                head(200, &url, &[("Content-Length", "5")]),
-                b"hello".to_vec(),
-            )),
+            Ok((head(200, &url, &[("Content-Length", "5")]), b"hello".to_vec())),
         ]);
         let output = temp_output("download-controller-auth");
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
         let requests = download.requests();
         assert_eq!(requests.len(), 2);
@@ -2206,10 +1961,7 @@ mod tests {
             final_url: url.to_string(),
             headers: vec![
                 ("Content-Length".to_string(), "5".to_string()),
-                (
-                    "Content-Type".to_string(),
-                    "application/octet-stream".to_string(),
-                ),
+                ("Content-Type".to_string(), "application/octet-stream".to_string()),
                 (
                     "Content-Disposition".to_string(),
                     "attachment; filename=\"file.bin\"".to_string(),
@@ -2229,15 +1981,10 @@ mod tests {
                 ),
                 Vec::new(),
             )),
-            Ok((
-                head(200, url, &[("Content-Length", "5")]),
-                b"hello".to_vec(),
-            )),
+            Ok((head(200, url, &[("Content-Length", "5")]), b"hello".to_vec())),
         ]);
         let output = temp_output("download-digest-auth");
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
         assert_eq!(fs::read(&output).unwrap(), b"hello");
         let requests = download.requests();
@@ -2287,10 +2034,7 @@ mod tests {
             final_url: url.to_string(),
             headers: vec![
                 ("Content-Length".to_string(), "5".to_string()),
-                (
-                    "Content-Type".to_string(),
-                    "application/octet-stream".to_string(),
-                ),
+                ("Content-Type".to_string(), "application/octet-stream".to_string()),
                 (
                     "Content-Disposition".to_string(),
                     "attachment; filename=\"file.bin\"".to_string(),
@@ -2311,15 +2055,10 @@ mod tests {
                 ),
                 Vec::new(),
             )),
-            Ok((
-                head(200, url, &[("Content-Length", "5")]),
-                b"hello".to_vec(),
-            )),
+            Ok((head(200, url, &[("Content-Length", "5")]), b"hello".to_vec())),
         ]);
         let output = temp_output("download-cookie-auth");
-        let outcome = plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        let outcome = plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(outcome.total_bytes, 5);
         assert_eq!(fs::read(&output).unwrap(), b"hello");
         let requests = download.requests();
@@ -2388,9 +2127,7 @@ mod tests {
             b"hello".to_vec(),
         ))]);
         let output = temp_output("original-mtime");
-        plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(fs::metadata(&output).unwrap().modified().unwrap(), expected);
         let _ = fs::remove_dir_all(output.parent().unwrap());
 
@@ -2408,9 +2145,7 @@ mod tests {
         ))]);
         let output = temp_output("current-mtime");
         let before = SystemTime::now() - Duration::from_secs(2);
-        plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         let modified = fs::metadata(&output).unwrap().modified().unwrap();
         assert!(modified >= before);
         assert!(modified > expected);
@@ -2431,9 +2166,7 @@ mod tests {
             b"hello".to_vec(),
         ))]);
         let output = temp_output("link-mtime");
-        plugin
-            .handle_free(&mut link, &probe, &download, &output)
-            .unwrap();
+        plugin.handle_free(&mut link, &probe, &download, &output).unwrap();
         assert_eq!(
             fs::metadata(&output).unwrap().modified().unwrap(),
             UNIX_EPOCH + Duration::from_secs(1_700_000_000)
@@ -2445,10 +2178,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "qw_jd_rename_retry_{}_{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
         let part = root.join("file.part");

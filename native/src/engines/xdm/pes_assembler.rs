@@ -173,13 +173,7 @@ mod tests {
         }
         fn finish(&mut self) {}
     }
-    fn make_pes(
-        stream_id: u8,
-        bounded: bool,
-        pts: Option<u64>,
-        dts: Option<u64>,
-        payload: &[u8],
-    ) -> Vec<u8> {
+    fn make_pes(stream_id: u8, bounded: bool, pts: Option<u64>, dts: Option<u64>, payload: &[u8]) -> Vec<u8> {
         let mut flags = 0u8;
         let mut ext = Vec::new();
         if pts.is_some() {

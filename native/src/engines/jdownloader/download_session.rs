@@ -243,9 +243,7 @@ impl DownloadSession {
                     session.set_stop_mark(previous.get_stop_mark());
                 }
                 session.set_captcha_mode(Some(previous.get_captcha_mode()));
-                session.set_max_concurrent_downloads_per_host(
-                    previous.get_max_concurrent_downloads_per_host(),
-                );
+                session.set_max_concurrent_downloads_per_host(previous.get_max_concurrent_downloads_per_host());
                 session.set_use_accounts_enabled(previous.is_use_accounts_enabled());
                 session.set_mirror_management_enabled(previous.is_mirror_management_enabled());
                 return Ok(session);
@@ -309,17 +307,11 @@ impl DownloadSession {
 
     /// 对应 `getCaptchaMode()` / `setCaptchaMode`：null 归一为 NORMAL。
     pub fn get_captcha_mode(&self) -> CaptchaMode {
-        *self
-            .captcha_mode
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.captcha_mode.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn set_captcha_mode(&self, captcha_mode: Option<CaptchaMode>) {
-        *self
-            .captcha_mode
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
+        *self.captcha_mode.lock().unwrap_or_else(|error| error.into_inner()) =
             captcha_mode.unwrap_or(CaptchaMode::Normal);
     }
 
@@ -347,31 +339,19 @@ impl DownloadSession {
     }
 
     pub fn is_use_accounts_enabled(&self) -> bool {
-        *self
-            .use_accounts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.use_accounts.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn set_use_accounts_enabled(&self, enabled: bool) {
-        *self
-            .use_accounts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = enabled;
+        *self.use_accounts.lock().unwrap_or_else(|error| error.into_inner()) = enabled;
     }
 
     pub fn is_mirror_management_enabled(&self) -> bool {
-        *self
-            .mirror_management
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.mirror_management.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn set_mirror_management_enabled(&self, enabled: bool) {
-        *self
-            .mirror_management
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = enabled;
+        *self.mirror_management.lock().unwrap_or_else(|error| error.into_inner()) = enabled;
     }
 
     pub fn get_max_concurrent_downloads_per_host(&self) -> i32 {
@@ -397,17 +377,11 @@ impl DownloadSession {
     }
 
     pub fn get_skip_counter(&self) -> i32 {
-        *self
-            .skip_counter
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.skip_counter.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn set_skip_counter(&self, value: i32) {
-        *self
-            .skip_counter
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = value;
+        *self.skip_counter.lock().unwrap_or_else(|error| error.into_inner()) = value;
     }
 
     /// 对应 `getSpeedLimitBeforePause()`：null 返回 -1，否则 `max(-1, value)`。
@@ -472,18 +446,12 @@ impl DownloadSession {
     /// 对应 `setForcedLinks(CopyOnWriteArrayList<DownloadLink>)`。
     pub fn set_forced_links(&self, forced_links: Vec<i64>) {
         if !self.is_candidates_refresh_required() {
-            let current = self
-                .forced_links
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let current = self.forced_links.lock().unwrap_or_else(|error| error.into_inner());
             if *current != forced_links {
                 self.refresh_candidates();
             }
         }
-        *self
-            .forced_links
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = forced_links;
+        *self.forced_links.lock().unwrap_or_else(|error| error.into_inner()) = forced_links;
     }
 
     /// 对应 `removeActivationRequest(DownloadLink link)`：null 返回 false；从两个列表移除，
@@ -502,10 +470,7 @@ impl DownloadSession {
             activation.len() != before
         };
         let removed_forced = {
-            let mut forced = self
-                .forced_links
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut forced = self.forced_links.lock().unwrap_or_else(|error| error.into_inner());
             let before = forced.len();
             forced.retain(|existing| *existing != link);
             forced.len() != before
@@ -537,10 +502,7 @@ impl DownloadSession {
             remove_matching(&mut activation)
         };
         let removed_forced = {
-            let mut forced = self
-                .forced_links
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut forced = self.forced_links.lock().unwrap_or_else(|error| error.into_inner());
             remove_matching(&mut forced)
         };
         if removed_forced || removed_activation {
@@ -652,10 +614,7 @@ impl DownloadSession {
 
     /// 对应 `removeHistory(DownloadLink)`：null 清空全部并返回 null；否则移除并返回旧值。
     pub fn remove_history(&self, link_id: Option<i64>) -> Option<DownloadLinkCandidateHistory> {
-        let mut histories = self
-            .candidate_history
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut histories = self.candidate_history.lock().unwrap_or_else(|error| error.into_inner());
         match link_id {
             None => {
                 histories.clear();
@@ -677,9 +636,7 @@ impl DownloadSession {
     ) -> AccountCache<'a> {
         let now = crate::engines::jdownloader::contract::current_time_millis();
         let mut finder = PluginFinder::new(registry);
-        let plugin_host = finder
-            .assign_host(host)
-            .unwrap_or_else(|| host.to_ascii_lowercase());
+        let plugin_host = finder.assign_host(host).unwrap_or_else(|| host.to_ascii_lowercase());
         let plugin = registry.find_exact_host(&plugin_host);
         let mut group = CachedAccountGroup::new(AccountGroupRule::Order);
         let accounts = if plugin.is_some() {
@@ -693,11 +650,7 @@ impl DownloadSession {
         if let Some(plugin) = plugin {
             for account in controller.get_multi_host_accounts(&plugin_host) {
                 if account.is_enabled() && account.is_valid() {
-                    group.push(CachedAccount::new(
-                        &plugin_host,
-                        Some(account),
-                        Some(plugin),
-                    ));
+                    group.push(CachedAccount::new(&plugin_host, Some(account), Some(plugin)));
                 }
             }
         }
@@ -763,10 +716,7 @@ impl DownloadSession {
     /// 对应 `isStopMark(Object item)`：stopMark 为 STOPMARK 枚举时返回 false；
     /// 节点相等返回 true；stopMark 为 DownloadLink 且 item 是其 FilePackage 时返回 true。
     pub fn is_stop_mark(&self, item: SessionNode) -> bool {
-        let stop_mark = *self
-            .stop_mark
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let stop_mark = *self.stop_mark.lock().unwrap_or_else(|error| error.into_inner());
         match stop_mark {
             StopMarkEntry::Marker(_) => false,
             StopMarkEntry::Link { id, .. } => match item {
@@ -789,19 +739,13 @@ impl DownloadSession {
 
     pub fn is_stop_mark_set(&self) -> bool {
         !matches!(
-            *self
-                .stop_mark
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
+            *self.stop_mark.lock().unwrap_or_else(|error| error.into_inner()),
             StopMarkEntry::Marker(StopMark::None)
         )
     }
 
     pub fn get_stop_mark(&self) -> StopMarkEntry {
-        *self
-            .stop_mark
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.stop_mark.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     /// 对应 `isStopMarkReached(DownloadLink link, boolean checkRemoved)`：
@@ -811,12 +755,7 @@ impl DownloadSession {
         self.is_stop_mark_reached_at(link, check_removed, current_time_millis())
     }
 
-    pub fn is_stop_mark_reached_at(
-        &self,
-        link: &StopMarkLinkState,
-        check_removed: bool,
-        now_ms: i64,
-    ) -> bool {
+    pub fn is_stop_mark_reached_at(&self, link: &StopMarkLinkState, check_removed: bool, now_ms: i64) -> bool {
         if !link.enabled || link.skipped || link.has_final_state {
             return true;
         }
@@ -888,10 +827,7 @@ impl DownloadSession {
         }
         if matches!(entry, StopMarkEntry::Marker(StopMark::Random)) {
             entry = {
-                let controllers = self
-                    .controllers
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
+                let controllers = self.controllers.lock().unwrap_or_else(|error| error.into_inner());
                 match controllers.first() {
                     Some(controller) => StopMarkEntry::Link {
                         id: controller.link_id,
@@ -901,10 +837,7 @@ impl DownloadSession {
                 }
             };
         }
-        *self
-            .stop_mark
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = entry;
+        *self.stop_mark.lock().unwrap_or_else(|error| error.into_inner()) = entry;
     }
 
     /// 对应 `toggleStopMark(Object entry)`：
@@ -921,14 +854,8 @@ impl DownloadSession {
         let should_clear = entry == StopMarkToggle::Marker(StopMark::None)
             || match (entry, stop_mark) {
                 (StopMarkToggle::Marker(StopMark::Random), _) => false,
-                (
-                    StopMarkToggle::Node(SessionNode::Link(id)),
-                    StopMarkEntry::Link { id: stop_id, .. },
-                ) => id == stop_id,
-                (
-                    StopMarkToggle::Node(SessionNode::Package(id)),
-                    StopMarkEntry::Package(stop_id),
-                ) => id == stop_id,
+                (StopMarkToggle::Node(SessionNode::Link(id)), StopMarkEntry::Link { id: stop_id, .. }) => id == stop_id,
+                (StopMarkToggle::Node(SessionNode::Package(id)), StopMarkEntry::Package(stop_id)) => id == stop_id,
                 _ => false,
             };
         if should_clear {
@@ -936,10 +863,7 @@ impl DownloadSession {
         } else {
             let stop_entry = match entry {
                 StopMarkToggle::Marker(marker) => StopMarkEntry::Marker(marker),
-                StopMarkToggle::Node(SessionNode::Link(id)) => StopMarkEntry::Link {
-                    id,
-                    package_id: None,
-                },
+                StopMarkToggle::Node(SessionNode::Link(id)) => StopMarkEntry::Link { id, package_id: None },
                 StopMarkToggle::Node(SessionNode::Package(id)) => StopMarkEntry::Package(id),
             };
             self.set_stop_mark(stop_entry);
@@ -961,10 +885,7 @@ impl DownloadSession {
         });
     }
 
-    pub fn get_on_file_exists_action(
-        &self,
-        file_package: &FilePackageHandle,
-    ) -> Option<IfFileExistsAction> {
+    pub fn get_on_file_exists_action(&self, file_package: &FilePackageHandle) -> Option<IfFileExistsAction> {
         self.file_exists_actions
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -995,10 +916,7 @@ impl DownloadSession {
     }
 
     pub fn get_downloads_started(&self) -> i32 {
-        *self
-            .downloads_started
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.downloads_started.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn get_controllers(&self) -> Vec<SessionController> {
@@ -1021,10 +939,7 @@ impl DownloadSession {
     /// 再加入集合。返回新分配的控制器句柄（身份 id 用 UniqueAlltimeID，锁/磁盘令牌同对象）。
     pub fn add_controller(&self, link_id: i64, package_id: Option<i64>) -> SessionController {
         {
-            let mut started = self
-                .downloads_started
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut started = self.downloads_started.lock().unwrap_or_else(|error| error.into_inner());
             *started = started.saturating_add(1);
         }
         let controller = SessionController {
@@ -1051,10 +966,7 @@ impl DownloadSession {
     /// 返回是否移除成功。
     pub fn remove_controller(&self, controller_id: i64) -> bool {
         let removed = {
-            let mut controllers = self
-                .controllers
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut controllers = self.controllers.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(index) = controllers.iter().position(|item| item.id == controller_id) {
                 controllers.remove(index)
             } else {
@@ -1081,22 +993,12 @@ impl DownloadSession {
     }
 
     pub fn get_session_state(&self) -> SessionState {
-        *self
-            .session_state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.session_state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     /// 对应 `compareAndSetSessionState(expect, update)`。
-    pub fn compare_and_set_session_state(
-        &self,
-        expect: SessionState,
-        update: SessionState,
-    ) -> bool {
-        let mut state = self
-            .session_state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+    pub fn compare_and_set_session_state(&self, expect: SessionState, update: SessionState) -> bool {
+        let mut state = self.session_state.lock().unwrap_or_else(|error| error.into_inner());
         if *state == expect {
             *state = update;
             true
@@ -1106,10 +1008,7 @@ impl DownloadSession {
     }
 
     pub fn set_session_state(&self, state: SessionState) {
-        *self
-            .session_state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = state;
+        *self.session_state.lock().unwrap_or_else(|error| error.into_inner()) = state;
     }
 
     /// 对应 `setCandidatesRefreshRequired(boolean b)`：返回旧值（getAndSet）。
@@ -1207,10 +1106,7 @@ mod tests {
         session.set_speed_limit_before_pause(12345);
         assert_eq!(session.get_speed_limit_before_pause(), 12345);
         session.set_speed_was_limited_before_pause_enabled(true);
-        assert_eq!(
-            session.is_speed_was_limited_before_pause_enabled(),
-            Some(true)
-        );
+        assert_eq!(session.is_speed_was_limited_before_pause_enabled(), Some(true));
         session.set_use_accounts_enabled(false);
         assert!(!session.is_use_accounts_enabled());
         session.set_mirror_management_enabled(false);
@@ -1218,14 +1114,9 @@ mod tests {
         session.set_skip_counter(3);
         assert_eq!(session.get_skip_counter(), 3);
 
-        assert!(session
-            .compare_and_set_session_state(SessionState::Normal, SessionState::ReconnectRequested));
-        assert!(!session
-            .compare_and_set_session_state(SessionState::Normal, SessionState::ReconnectRunning));
-        assert_eq!(
-            session.get_session_state(),
-            SessionState::ReconnectRequested
-        );
+        assert!(session.compare_and_set_session_state(SessionState::Normal, SessionState::ReconnectRequested));
+        assert!(!session.compare_and_set_session_state(SessionState::Normal, SessionState::ReconnectRunning));
+        assert_eq!(session.get_session_state(), SessionState::ReconnectRequested);
         session.set_session_state(SessionState::ReconnectRunning);
         assert_eq!(session.get_session_state(), SessionState::ReconnectRunning);
 
@@ -1317,17 +1208,11 @@ mod tests {
         assert!(!session.is_stop_mark(SessionNode::Package(10)));
         session.toggle_stop_mark(StopMarkToggle::Node(SessionNode::Link(10)));
         assert!(!session.is_stop_mark_set());
-        assert_eq!(
-            session.get_stop_mark(),
-            StopMarkEntry::Marker(StopMark::None)
-        );
+        assert_eq!(session.get_stop_mark(), StopMarkEntry::Marker(StopMark::None));
 
         // RANDOM：无控制器 -> HIDDEN；有控制器 -> 首个控制器链接；已有 stopMark 时 toggle 清除。
         session.set_stop_mark(StopMarkEntry::Marker(StopMark::Random));
-        assert_eq!(
-            session.get_stop_mark(),
-            StopMarkEntry::Marker(StopMark::Hidden)
-        );
+        assert_eq!(session.get_stop_mark(), StopMarkEntry::Marker(StopMark::Hidden));
         assert!(session.is_stop_mark_reached_internal());
         session.set_stop_mark(StopMarkEntry::none());
         let controller = session.add_controller(7, Some(70));
@@ -1342,10 +1227,7 @@ mod tests {
         assert!(session.is_stop_mark(SessionNode::Link(7)));
         assert!(session.is_stop_mark(SessionNode::Package(70)));
         session.toggle_stop_mark(StopMarkToggle::Marker(StopMark::Random));
-        assert_eq!(
-            session.get_stop_mark(),
-            StopMarkEntry::Marker(StopMark::None)
-        );
+        assert_eq!(session.get_stop_mark(), StopMarkEntry::Marker(StopMark::None));
 
         session.toggle_stop_mark_link(11, Some(110));
         assert!(session.is_stop_mark(SessionNode::Package(110)));
@@ -1376,22 +1258,13 @@ mod tests {
         let ip_history = {
             let mut h = DownloadLinkCandidateHistory::new();
             assert!(h.attach(candidate.clone()));
-            let r =
-                DownloadLinkCandidateResult::new(HistoryResultKind::IpBlocked, None, None, false);
+            let r = DownloadLinkCandidateResult::new(HistoryResultKind::IpBlocked, None, None, false);
             assert!(h.dettach(&candidate, r));
             h
         };
-        let ip_timestamp = ip_history
-            .select_results(None)
-            .last()
-            .unwrap()
-            .get_time_stamp();
+        let ip_timestamp = ip_history.select_results(None).last().unwrap().get_time_stamp();
         let ip_session = DownloadSession::new();
-        ip_session
-            .candidate_history
-            .lock()
-            .unwrap()
-            .insert(20, ip_history);
+        ip_session.candidate_history.lock().unwrap().insert(20, ip_history);
         assert!(!ip_session.is_stop_mark_reached_at(&state, false, ip_timestamp + 59_999));
         assert!(ip_session.is_stop_mark_reached_at(&state, false, ip_timestamp + 60_000));
 
@@ -1461,9 +1334,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("part.bin");
         std::fs::write(&path, b"x").unwrap();
-        session
-            .lock_file_for_controller(&controller, &path)
-            .unwrap();
+        session.lock_file_for_controller(&controller, &path).unwrap();
         assert!(DownloadSession::get_file_access_manager()
             .lock()
             .unwrap()
@@ -1526,10 +1397,7 @@ mod tests {
 
         let next = DownloadSession::new_with_previous(&previous).unwrap();
         assert!(next.get_create_time() >= previous_create);
-        assert!(Arc::ptr_eq(
-            &next.get_proxy_info_history(),
-            &previous_history
-        ));
+        assert!(Arc::ptr_eq(&next.get_proxy_info_history(), &previous_history));
         assert_eq!(next.get_captcha_mode(), CaptchaMode::SkipAll);
         assert_eq!(next.get_max_concurrent_downloads_per_host(), 4);
         assert!(!next.is_use_accounts_enabled());
@@ -1569,10 +1437,7 @@ mod tests {
             "example.com",
         );
         let plugin = session.get_plugin_for_link(&link, &registry);
-        assert!(
-            plugin.is_some(),
-            "DirectHTTP fallback should match http links"
-        );
+        assert!(plugin.is_some(), "DirectHTTP fallback should match http links");
         assert!(plugin.unwrap().is_direct_http_plugin());
         assert!(session.get_plugin("example.com", &registry).is_none());
 

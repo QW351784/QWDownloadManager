@@ -118,10 +118,7 @@ impl AbJobRunner {
         self
     }
 
-    pub fn with_progress_callback(
-        mut self,
-        progress: Arc<dyn Fn(i64, Vec<RangedPart>) + Send + Sync>,
-    ) -> Self {
+    pub fn with_progress_callback(mut self, progress: Arc<dyn Fn(i64, Vec<RangedPart>) + Send + Sync>) -> Self {
         self.progress = Some(progress);
         self
     }
@@ -140,8 +137,7 @@ impl AbJobRunner {
     /// 上游 `speedLimiter.bytesPerSecond(downloadItem.speedLimit)`：0 表示不限速。
     pub fn set_speed_limit(&mut self, bytes_per_second: i64) {
         self.job.item.speed_limit = bytes_per_second.max(0);
-        self.job_speed_limiter
-            .bytes_per_second(self.job.item.speed_limit);
+        self.job_speed_limiter.bytes_per_second(self.job.item.speed_limit);
     }
 
     pub fn control(&self) -> JobControl {
@@ -273,8 +269,7 @@ impl AbJobRunner {
                 {
                     super::download_job::RetryDecision::Retry => {
                         self.job.status = DownloadJobStatus::Retrying {
-                            time_until_retry: self.retry_delay.as_millis().min(i64::MAX as u128)
-                                as i64,
+                            time_until_retry: self.retry_delay.as_millis().min(i64::MAX as u128) as i64,
                         };
                         report.errors.clear();
                         critical_error = false;
@@ -374,10 +369,7 @@ impl AbJobRunner {
     ) -> Vec<(i64, RangedPart, Result<(), AbError>)> {
         let mut handles = Vec::new();
         for from in &plan.started {
-            let Some(slot) = slots
-                .iter()
-                .find(|slot| slot.active && slot.part_from() == *from)
-            else {
+            let Some(slot) = slots.iter().find(|slot| slot.active && slot.part_from() == *from) else {
                 continue;
             };
             let part = slot.part().clone();
@@ -391,20 +383,15 @@ impl AbJobRunner {
             limiters.push(self.job_speed_limiter.clone());
             let part_retry_delay = self.part_retry_delay;
             handles.push(thread::spawn(move || {
-                let mut downloader =
-                    HttpPartDownloader::new(credentials, part, false, min_part_size, limiters);
+                let mut downloader = HttpPartDownloader::new(credentials, part, false, min_part_size, limiters);
                 downloader.stop = stop;
                 downloader.retry_delay = part_retry_delay;
-                let result = downloader.download_with_retries(client.as_ref(), |offset| {
-                    Ok(Box::new(destination.writer(offset)))
-                });
+                let result = downloader
+                    .download_with_retries(client.as_ref(), |offset| Ok(Box::new(destination.writer(offset))));
                 (from, downloader.part, result)
             }));
         }
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok())
-            .collect()
+        handles.into_iter().filter_map(|handle| handle.join().ok()).collect()
     }
 
     pub fn cancel(&self) {
@@ -494,10 +481,7 @@ mod tests {
             }
             let data = self.body[from as usize..=end as usize].to_vec();
             let mut headers = HashMap::new();
-            headers.insert(
-                "content-range".to_string(),
-                format!("bytes {from}-{end}/{total}"),
-            );
+            headers.insert("content-range".to_string(), format!("bytes {from}-{end}/{total}"));
             Ok(Connection {
                 source: Box::new(Cursor::new(data)),
                 content_length: end - from + 1,
@@ -543,10 +527,7 @@ mod tests {
             }
             let data = self.body[from as usize..=end as usize].to_vec();
             let mut headers = HashMap::new();
-            headers.insert(
-                "content-range".to_string(),
-                format!("bytes {from}-{end}/{total}"),
-            );
+            headers.insert("content-range".to_string(), format!("bytes {from}-{end}/{total}"));
             Ok(Connection {
                 source: Box::new(SlowReader {
                     inner: Cursor::new(data),
@@ -588,10 +569,7 @@ mod tests {
             }
             let data = self.body[from as usize..=end as usize].to_vec();
             let mut headers = HashMap::new();
-            headers.insert(
-                "content-range".to_string(),
-                format!("bytes {from}-{end}/{total}"),
-            );
+            headers.insert("content-range".to_string(), format!("bytes {from}-{end}/{total}"));
             Ok(Connection {
                 source: Box::new(Cursor::new(data)),
                 content_length: end - from + 1,
@@ -630,10 +608,7 @@ mod tests {
     }
 
     fn temp_file() -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("qw-ab-runner-{unique}.bin"))
     }
 
@@ -777,12 +752,7 @@ mod tests {
         assert!(paused.paused, "{:?}", paused.errors);
         assert!(!paused.completed);
         assert_eq!(runner.job.item.status, DownloadStatus::Paused);
-        let downloaded: i64 = runner
-            .job
-            .parts
-            .iter()
-            .map(RangedPart::how_much_proceed)
-            .sum();
+        let downloaded: i64 = runner.job.parts.iter().map(RangedPart::how_much_proceed).sum();
         assert!(downloaded > 0, "pause should keep partial progress");
 
         control.resume();

@@ -116,12 +116,9 @@ fn add_media(
 }
 
 /// 等价上游 `buildVimeoFiles(body, playlistUrl)`，返回文件名到字节的映射。
-pub fn build_vimeo_files(
-    body: &str,
-    playlist_url: &str,
-) -> Result<HashMap<String, Vec<u8>>, TaskError> {
-    let playlist: Value = serde_json::from_str(body)
-        .map_err(|error| vimeo_error(format!("Vimeo playlist JSON 解析失败：{error}")))?;
+pub fn build_vimeo_files(body: &str, playlist_url: &str) -> Result<HashMap<String, Vec<u8>>, TaskError> {
+    let playlist: Value =
+        serde_json::from_str(body).map_err(|error| vimeo_error(format!("Vimeo playlist JSON 解析失败：{error}")))?;
     let raw_base = required_str(&playlist, "base_url")?;
     let base_url = join_url(playlist_url, raw_base);
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
@@ -159,10 +156,7 @@ pub fn build_vimeo_files(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        audio_bitrate = audio_stream
-            .get("bitrate")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        audio_bitrate = audio_stream.get("bitrate").and_then(Value::as_i64).unwrap_or(0);
         master.push(
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\""
                 .to_string(),
@@ -186,11 +180,7 @@ pub fn build_vimeo_files(
         let bandwidth = video_bitrate + if audio.is_none() { 0 } else { audio_bitrate };
         let width = required_i64(video, "width")?;
         let height = required_i64(video, "height")?;
-        let audio_group = if audio.is_none() {
-            ""
-        } else {
-            ",AUDIO=\"audio\""
-        };
+        let audio_group = if audio.is_none() { "" } else { ",AUDIO=\"audio\"" };
         master.push(format!(
             "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={width}x{height},CODECS=\"{codecs}\"{audio_group}"
         ));
@@ -220,9 +210,7 @@ mod tests {
         assert!(match_vimeo_playlist(
             "https://vod.example/exp=1/clip/psid=1/v2/playlist/av/primary/prot/x/playlist.json?token=1"
         ));
-        assert!(!match_vimeo_playlist(
-            "https://vod.example/v2/playlist/a/manifest.m3u8"
-        ));
+        assert!(!match_vimeo_playlist("https://vod.example/v2/playlist/a/manifest.m3u8"));
         assert!(!match_vimeo_playlist("not a url"));
     }
 
@@ -248,11 +236,7 @@ mod tests {
               ]
             }}"#
         );
-        let files = build_vimeo_files(
-            &body,
-            "https://cdn.example/exp/clip/v2/playlist/av/playlist.json",
-        )
-        .unwrap();
+        let files = build_vimeo_files(&body, "https://cdn.example/exp/clip/v2/playlist/av/playlist.json").unwrap();
         let master = String::from_utf8(files["master.m3u8"].clone()).unwrap();
         assert!(master.contains(
             "#EXT-X-STREAM-INF:BANDWIDTH=1408,RESOLUTION=640x360,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"audio\""

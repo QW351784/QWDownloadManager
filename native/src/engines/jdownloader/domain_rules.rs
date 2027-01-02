@@ -216,10 +216,7 @@ impl DomainRuleSet {
 
     /// 对应 `getMap().entrySet()`：返回 `(rule, counter)` 当前快照。
     pub fn entries(&self) -> Vec<(&CompiledDomainRule, usize)> {
-        self.rules
-            .iter()
-            .zip(self.counters.iter().copied())
-            .collect()
+        self.rules.iter().zip(self.counters.iter().copied()).collect()
     }
 
     pub fn counters(&self) -> &[usize] {
@@ -351,26 +348,18 @@ mod tests {
             Some("DirectHTTP"),
             Some("prefix clip 1.mp4")
         ));
-        assert!(!compiled.matches(
-            None,
-            Some("example.com"),
-            Some("DirectHTTP"),
-            Some("clip1.mp4")
-        ));
+        assert!(!compiled.matches(None, Some("example.com"), Some("DirectHTTP"), Some("clip1.mp4")));
         assert!(!compiled.matches(Some("user42"), None, Some("DirectHTTP"), Some("clip1.mp4")));
         assert_eq!(compiled.get_max_simultan_downloads(), 3);
         assert!(compiled.is_allow_to_exceed_the_global_limit());
 
         // 无论 Null 参数还是模式本身为 None：空串与未设置模式匹配语义。
-        let only_domain =
-            CompiledDomainRule::new(rule(true, 1, false, Some(".*"), None, Some(""), None))
-                .unwrap();
+        let only_domain = CompiledDomainRule::new(rule(true, 1, false, Some(".*"), None, Some(""), None)).unwrap();
         assert!(only_domain.matches(None, None, Some("anything"), None));
         assert!(!only_domain.matches(Some("u"), None, Some("anything"), None));
 
         // `$` 默认允许结尾换行的差异：Java matches 必须整串，空模式不匹配非空/空均按原样。
-        let exact =
-            CompiledDomainRule::new(rule(true, 1, false, Some("abc"), None, None, None)).unwrap();
+        let exact = CompiledDomainRule::new(rule(true, 1, false, Some("abc"), None, None, None)).unwrap();
         assert!(exact.matches(None, Some("abc"), None, None));
         assert!(!exact.matches(None, Some("abc\n"), None, None));
         assert!(!exact.matches(None, Some(" abc"), None, None));

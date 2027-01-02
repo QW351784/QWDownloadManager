@@ -19,9 +19,7 @@
 
 use super::ts_types::StreamReader;
 
-const H264_PROFILES: [i32; 16] = [
-    66, 77, 88, 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135,
-];
+const H264_PROFILES: [i32; 16] = [66, 77, 88, 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
 
 /// 上游 `EsProbe.identify`：从一段 PES 负载得编解码器；streamId 表明是视频（0xE0-0xEF）时
 /// 先试视频，否则先试音频。
@@ -197,20 +195,14 @@ mod tests {
         ];
         assert_eq!(video(&sps_pps, 0, sps_pps.len()), Some(StreamReader::H264));
         // HEVC VPS + SPS（类型 32、33）
-        let hevc = [
-            0x00, 0x00, 0x01, 0x40, 0x01, 0x00, 0x00, 0x00, 0x01, 0x42, 0x01,
-        ];
+        let hevc = [0x00, 0x00, 0x01, 0x40, 0x01, 0x00, 0x00, 0x00, 0x01, 0x42, 0x01];
         assert_eq!(video(&hevc, 0, hevc.len()), Some(StreamReader::H265));
         // HEVC AUD 首单元（类型 35，next2 & 0x1F == 0x10）
         let hevc_aud = [0x00, 0x00, 0x01, 0x46, 0x01, 0x10, 0x00];
-        assert_eq!(
-            video(&hevc_aud, 0, hevc_aud.len()),
-            Some(StreamReader::H265)
-        );
+        assert_eq!(video(&hevc_aud, 0, hevc_aud.len()), Some(StreamReader::H265));
         // 以 00 开头的 PES 里的 NAL 不计入（MPEG 图像/slice 保护）
         let hidden_sps = [
-            0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x00, 0x01, 0x68,
-            0xCE,
+            0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x00, 0x01, 0x68, 0xCE,
         ];
         assert_eq!(video(&hidden_sps, 0, hidden_sps.len()), None);
     }
@@ -226,9 +218,6 @@ mod tests {
         // 视频 stream id 且同时含音频特征时视频优先
         let mut both = vec![0x00, 0x00, 0x01, 0xB3];
         both.extend_from_slice(&adts);
-        assert_eq!(
-            identify(&both, 0, both.len(), 0xE0),
-            Some(StreamReader::MpegVideo)
-        );
+        assert_eq!(identify(&both, 0, both.len(), 0xE0), Some(StreamReader::MpegVideo));
     }
 }

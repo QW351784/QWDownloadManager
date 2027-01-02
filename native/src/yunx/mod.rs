@@ -25,8 +25,8 @@ use serde_json::{json, Value};
 
 use detect::DetectedInput;
 use store::{
-    AccountRecord, AccountStore, Bookmark, BookmarkStore, HistoryEntry, BOOKMARK_PRESET_CATEGORIES,
-    SOURCE_DRIVE, SOURCE_GITHUB, SOURCE_VIDEO,
+    AccountRecord, AccountStore, Bookmark, BookmarkStore, HistoryEntry, BOOKMARK_PRESET_CATEGORIES, SOURCE_DRIVE,
+    SOURCE_GITHUB, SOURCE_VIDEO,
 };
 
 static STORE_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
@@ -101,11 +101,7 @@ pub fn parse_input_json(text: &str) -> Value {
     let input = detect::detect(text);
     let mut history_saved: Option<Value> = None;
     let (downloadable, engine, message) = match &input {
-        DetectedInput::DirectUrl { .. } => (
-            true,
-            "builtin",
-            "直链可直接添加到 QW 下载",
-        ),
+        DetectedInput::DirectUrl { .. } => (true, "builtin", "直链可直接添加到 QW 下载"),
         DetectedInput::Video { site, url, .. } => {
             let entry = {
                 let mut e = HistoryEntry::new(SOURCE_VIDEO, site.key(), url, "");
@@ -197,10 +193,7 @@ pub fn naming_preview_json(platform_key: &str, title: &str, author: &str, author
 
 fn record_history(entry: HistoryEntry) -> Option<Value> {
     let file = store_file("history.json");
-    let mut entries = file
-        .as_deref()
-        .map(store::load_history_store)
-        .unwrap_or_default();
+    let mut entries = file.as_deref().map(store::load_history_store).unwrap_or_default();
     let saved = store::history_record(&mut entries, entry);
     if let Some(file) = file.as_deref() {
         if let Err(err) = store::save_history_store(file, &entries) {
@@ -218,8 +211,16 @@ pub fn history_list_json(query: &str, source_type: &str, platform: &str) -> Valu
     let list = store::history_search(
         &entries,
         query,
-        if source_type.trim().is_empty() { None } else { Some(source_type) },
-        if platform.trim().is_empty() { None } else { Some(platform) },
+        if source_type.trim().is_empty() {
+            None
+        } else {
+            Some(source_type)
+        },
+        if platform.trim().is_empty() {
+            None
+        } else {
+            Some(platform)
+        },
     );
     ok_data(json!(list))
 }

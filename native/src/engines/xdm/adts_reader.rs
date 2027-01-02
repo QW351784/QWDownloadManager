@@ -18,8 +18,7 @@ const SAMPLES_PER_FRAME: i64 = 1024;
 const MAX_FRAME: usize = 8191;
 
 pub const ADTS_SAMPLE_RATES: [i32; 16] = [
-    96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350, 0, 0,
-    0,
+    96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350, 0, 0, 0,
 ];
 pub const ADTS_CHANNELS: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 8];
 
@@ -116,9 +115,7 @@ impl AdtsReader {
     }
 
     fn frame_length(b: &[u8], i: usize) -> usize {
-        (((b[i + 3] & 0x03) as usize) << 11)
-            | ((b[i + 4] as usize) << 3)
-            | ((b[i + 5] & 0xE0) as usize >> 5)
+        (((b[i + 3] & 0x03) as usize) << 11) | ((b[i + 4] as usize) << 3) | ((b[i + 5] & 0xE0) as usize >> 5)
     }
 
     fn u16(b: &[u8], at: usize) -> usize {
@@ -195,13 +192,7 @@ impl AdtsReader {
         })
     }
 
-    fn configure(
-        track: &mut Track,
-        profile: i32,
-        freq_index: i32,
-        channel_config: i32,
-        pce: Option<&Pce>,
-    ) {
+    fn configure(track: &mut Track, profile: i32, freq_index: i32, channel_config: i32, pce: Option<&Pce>) {
         let audio_object_type = profile + 1;
         track.sample_rate = ADTS_SAMPLE_RATES[freq_index as usize];
         track.channel_count = match pce {
@@ -244,23 +235,11 @@ impl AdtsReader {
             None
         };
         if self.config_key == -1 {
-            Self::configure(
-                &mut self.track,
-                profile,
-                freq_index,
-                channel_config,
-                pce.as_ref(),
-            );
+            Self::configure(&mut self.track, profile, freq_index, channel_config, pce.as_ref());
             self.track.timescale = self.track.sample_rate;
         } else {
             let mut target = Track::new(Codec::Aac);
-            Self::configure(
-                &mut target,
-                profile,
-                freq_index,
-                channel_config,
-                pce.as_ref(),
-            );
+            Self::configure(&mut target, profile, freq_index, channel_config, pce.as_ref());
             if self.track.sample_entry_box.is_none() {
                 self.track.sample_entry_box = SampleEntries::build(&self.track);
             }
@@ -273,15 +252,7 @@ impl AdtsReader {
         pce.as_ref().map(|p| p.consumed_bytes).unwrap_or(0)
     }
 
-    fn write_blocks(
-        &mut self,
-        buf: &[u8],
-        frame: usize,
-        first: usize,
-        end: usize,
-        blocks: usize,
-        pce_bytes: usize,
-    ) {
+    fn write_blocks(&mut self, buf: &[u8], frame: usize, first: usize, end: usize, blocks: usize, pce_bytes: usize) {
         let timescale = self.track.timescale;
         for b in 0..blocks {
             let start = if b == 0 {
@@ -301,33 +272,19 @@ impl AdtsReader {
                 let len = end.saturating_sub(first + pce_bytes);
                 let file_offset = self.sink.write_sample_data(buf, first + pce_bytes, len);
                 let ts = self.clock.current();
-                self.track.samples.add(
-                    file_offset,
-                    len as i32,
-                    ts,
-                    ts,
-                    true,
-                    self.description_index,
-                );
-                self.clock.advance(
-                    (SAMPLES_PER_FRAME as i32) * (blocks - b) as i32,
-                    self.rate,
-                    timescale,
-                );
+                self.track
+                    .samples
+                    .add(file_offset, len as i32, ts, ts, true, self.description_index);
+                self.clock
+                    .advance((SAMPLES_PER_FRAME as i32) * (blocks - b) as i32, self.rate, timescale);
                 return;
             }
             let file_offset = self.sink.write_sample_data(buf, from, to - from);
             let ts = self.clock.current();
-            self.track.samples.add(
-                file_offset,
-                (to - from) as i32,
-                ts,
-                ts,
-                true,
-                self.description_index,
-            );
-            self.clock
-                .advance(SAMPLES_PER_FRAME as i32, self.rate, timescale);
+            self.track
+                .samples
+                .add(file_offset, (to - from) as i32, ts, ts, true, self.description_index);
+            self.clock.advance(SAMPLES_PER_FRAME as i32, self.rate, timescale);
         }
     }
 
@@ -414,11 +371,7 @@ impl AdtsReader {
             }
             let timescale = self.track.timescale;
             let frame_ticks = SAMPLES_PER_FRAME * timescale as i64 / self.rate as i64;
-            let anchor = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            let anchor = if i < pes_start { carry_anchor } else { pes_anchor };
             if anchor >= 0 {
                 self.clock.anchor(anchor, timescale, frame_ticks);
                 if i < pes_start {
@@ -437,14 +390,9 @@ impl AdtsReader {
             } else if raw_len > 0 {
                 let file_offset = self.sink.write_sample_data(buf, raw_start, raw_len);
                 let ts = self.clock.current();
-                self.track.samples.add(
-                    file_offset,
-                    raw_len as i32,
-                    ts,
-                    ts,
-                    true,
-                    self.description_index,
-                );
+                self.track
+                    .samples
+                    .add(file_offset, raw_len as i32, ts, ts, true, self.description_index);
                 self.clock.advance(samples, self.rate, timescale);
             }
             i += frame_length;
@@ -453,11 +401,7 @@ impl AdtsReader {
         let tail = end.saturating_sub(i);
         if (1..=MAX_FRAME).contains(&tail) {
             self.pending.write(buf, i, tail);
-            self.carried_pts = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            self.carried_pts = if i < pes_start { carry_anchor } else { pes_anchor };
         }
         self.pending_in_sync = in_sync;
     }

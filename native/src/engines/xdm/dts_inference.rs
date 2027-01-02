@@ -110,8 +110,7 @@ impl DtsInference {
         // 的 DTS 放晚一帧）：改为把那个采样往回移，最多移到它前一个采样允许的位置。
         if let Some(b) = self.before {
             if self.before_index >= 0 && dts[0] <= b {
-                let moved =
-                    (dts[0] - 1).max(self.before_floor.unwrap_or(i64::MIN).saturating_add(1));
+                let moved = (dts[0] - 1).max(self.before_floor.unwrap_or(i64::MIN).saturating_add(1));
                 if moved < b && moved <= self.samples.pts(self.before_index as usize) {
                     self.samples.set_dts(self.before_index as usize, moved);
                     self.inferred += 1;
@@ -224,14 +223,8 @@ mod tests {
         }
         // 首个 PTS 6000，之前有 3 帧，希望步长不超过 4000 -> s=min(4000, 6000/3=2000)=2000
         back_fill_leading(&samples, 3, 6000, 4000);
-        assert_eq!(
-            (samples.dts(0), samples.dts(1), samples.dts(2)),
-            (0, 2000, 4000)
-        );
-        assert_eq!(
-            (samples.pts(0), samples.pts(1), samples.pts(2)),
-            (0, 2000, 4000)
-        );
+        assert_eq!((samples.dts(0), samples.dts(1), samples.dts(2)), (0, 2000, 4000));
+        assert_eq!((samples.pts(0), samples.pts(1), samples.pts(2)), (0, 2000, 4000));
 
         // 太短的 firstDts 不移动
         let other = SampleTable::new();

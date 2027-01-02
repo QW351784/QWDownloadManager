@@ -39,10 +39,7 @@ impl Netrc {
         let mut current_entry = NetrcEntry::default();
         let mut in_default = false;
 
-        let flush = |out: &mut Netrc,
-                     host: &mut Option<String>,
-                     entry: &mut NetrcEntry,
-                     is_default: &mut bool| {
+        let flush = |out: &mut Netrc, host: &mut Option<String>, entry: &mut NetrcEntry, is_default: &mut bool| {
             let taken = std::mem::take(entry);
             if *is_default {
                 out.default = Some(taken);
@@ -55,12 +52,7 @@ impl Netrc {
         while i < tokens.len() {
             match tokens[i] {
                 "machine" => {
-                    flush(
-                        &mut out,
-                        &mut current_host,
-                        &mut current_entry,
-                        &mut in_default,
-                    );
+                    flush(&mut out, &mut current_host, &mut current_entry, &mut in_default);
                     if i + 1 < tokens.len() {
                         current_host = Some(tokens[i + 1].to_string());
                         i += 2;
@@ -69,12 +61,7 @@ impl Netrc {
                     }
                 }
                 "default" => {
-                    flush(
-                        &mut out,
-                        &mut current_host,
-                        &mut current_entry,
-                        &mut in_default,
-                    );
+                    flush(&mut out, &mut current_host, &mut current_entry, &mut in_default);
                     in_default = true;
                     i += 1;
                 }
@@ -105,12 +92,7 @@ impl Netrc {
                 }
             }
         }
-        flush(
-            &mut out,
-            &mut current_host,
-            &mut current_entry,
-            &mut in_default,
-        );
+        flush(&mut out, &mut current_host, &mut current_entry, &mut in_default);
         out
     }
 
@@ -151,11 +133,7 @@ fn strip_macdefs(input: &str) -> String {
             }
             continue;
         }
-        if trimmed
-            .split_whitespace()
-            .next()
-            .is_some_and(|tok| tok == "macdef")
-        {
+        if trimmed.split_whitespace().next().is_some_and(|tok| tok == "macdef") {
             in_macro = true;
             continue;
         }
@@ -210,18 +188,9 @@ mod tests {
               password 2\n\
             default login guest password g\n";
         let n = Netrc::parse(txt);
-        assert_eq!(
-            n.lookup("a.example.com").unwrap().login.as_deref(),
-            Some("a")
-        );
-        assert_eq!(
-            n.lookup("b.example.com").unwrap().password.as_deref(),
-            Some("2")
-        );
-        assert_eq!(
-            n.lookup("c.example.com").unwrap().login.as_deref(),
-            Some("guest")
-        );
+        assert_eq!(n.lookup("a.example.com").unwrap().login.as_deref(), Some("a"));
+        assert_eq!(n.lookup("b.example.com").unwrap().password.as_deref(), Some("2"));
+        assert_eq!(n.lookup("c.example.com").unwrap().login.as_deref(), Some("guest"));
     }
 
     #[test]

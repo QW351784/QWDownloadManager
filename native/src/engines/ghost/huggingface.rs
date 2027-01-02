@@ -65,10 +65,7 @@ pub fn validate_mirror_site(value: &str) -> bool {
         return false;
     };
     matches!(parsed.scheme(), "http" | "https")
-        && parsed
-            .host_str()
-            .map(|host| !host.is_empty())
-            .unwrap_or(false)
+        && parsed.host_str().map(|host| !host.is_empty()).unwrap_or(false)
         && parsed.query().is_none()
         && parsed.fragment().is_none()
         && !parsed.path().contains(';')
@@ -175,9 +172,7 @@ pub fn to_auth_error(status: Option<u16>, has_token: bool, repo_url: &str) -> Op
         ));
     }
     if status == Some(401) {
-        return Some(TaskError::new(
-            "HuggingFace Access Token 无效或已过期，请在设置中更新",
-        ));
+        return Some(TaskError::new("HuggingFace Access Token 无效或已过期，请在设置中更新"));
     }
     Some(
         TaskError::new(
@@ -252,9 +247,7 @@ pub fn quote(value: &str, safe_slash: bool) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.as_bytes() {
         let ch = *byte as char;
-        let safe = ch.is_ascii_alphanumeric()
-            || matches!(ch, '_' | '.' | '-' | '~')
-            || (safe_slash && *byte == b'/');
+        let safe = ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-' | '~') || (safe_slash && *byte == b'/');
         if safe {
             out.push(ch);
         } else {
@@ -280,17 +273,11 @@ pub struct ParsedHuggingFaceUrl {
 }
 
 static REPO_PATTERN: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(
-        r"^/(?:(datasets|spaces)/)?([^/]+)/([^/]+)(?:/(?:resolve|blob|tree)/([^/]+)(?:/(.+))?)?$",
-    )
-    .unwrap()
+    Regex::new(r"^/(?:(datasets|spaces)/)?([^/]+)/([^/]+)(?:/(?:resolve|blob|tree)/([^/]+)(?:/(.+))?)?$").unwrap()
 });
 
 /// 对应 `pack.py::parseHuggingFaceUrl`。
-pub fn parse_huggingface_url(
-    url: &str,
-    config: &HuggingFaceConfig,
-) -> Option<ParsedHuggingFaceUrl> {
+pub fn parse_huggingface_url(url: &str, config: &HuggingFaceConfig) -> Option<ParsedHuggingFaceUrl> {
     let parsed = Url::parse(url).ok()?;
     let host = parsed
         .host_str()
@@ -324,10 +311,7 @@ pub fn parse_huggingface_url(
         .get(4)
         .map(|m| percent_decode(m.as_str()))
         .unwrap_or_else(|| "main".to_string());
-    let file_path = captures
-        .get(5)
-        .map(|m| percent_decode(m.as_str()))
-        .unwrap_or_default();
+    let file_path = captures.get(5).map(|m| percent_decode(m.as_str())).unwrap_or_default();
     Some(ParsedHuggingFaceUrl {
         org: captures.get(2)?.as_str().to_string(),
         repo: captures.get(3)?.as_str().to_string(),
@@ -402,10 +386,7 @@ impl HuggingFaceStep {
         match self.base.run(hooks) {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
-                let status = error
-                    .params
-                    .get("status")
-                    .and_then(|value| value.parse::<u16>().ok());
+                let status = error.params.get("status").and_then(|value| value.parse::<u16>().ok());
                 let has_token = self
                     .base
                     .headers
@@ -486,12 +467,7 @@ impl HuggingFaceTask {
     }
 
     fn sync_base(&mut self) {
-        self.task.files = Some(
-            self.files
-                .iter()
-                .map(HuggingFaceFile::to_task_file)
-                .collect(),
-        );
+        self.task.files = Some(self.files.iter().map(HuggingFaceFile::to_task_file).collect());
         let output_paths: Vec<(Option<i32>, PathBuf)> = self
             .steps
             .iter()
@@ -504,11 +480,7 @@ impl HuggingFaceTask {
             step.base.task_output_path = path.clone();
             step.base.base.output_path = path.to_string_lossy().to_string();
         }
-        self.task.steps = self
-            .steps
-            .iter()
-            .map(|step| step.base.base.clone())
-            .collect();
+        self.task.steps = self.steps.iter().map(|step| step.base.base.clone()).collect();
     }
 
     pub fn update_status(&mut self) -> TaskStatus {
@@ -553,9 +525,7 @@ impl HuggingFaceTask {
             if base.status == TaskStatus::Completed {
                 continue;
             }
-            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
-                && base.status == TaskStatus::Failed
-            {
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running) && base.status == TaskStatus::Failed {
                 base.status = TaskStatus::Waiting;
                 base.progress = 0.0;
                 base.received_bytes = 0;
@@ -617,11 +587,7 @@ impl HuggingFaceTask {
     }
 
     /// 对应 `HuggingFaceTask.run`：按当前配置刷新 Token 与镜像站点，再执行待处理步骤。
-    pub fn run(
-        &mut self,
-        hooks: RunHooks,
-        config: &HuggingFaceConfig,
-    ) -> Result<RunOutcome, TaskError> {
+    pub fn run(&mut self, hooks: RunHooks, config: &HuggingFaceConfig) -> Result<RunOutcome, TaskError> {
         let pending = self.pending_steps();
         if !pending.is_empty() {
             let token = config.access_token.clone();
@@ -653,10 +619,7 @@ impl HuggingFaceTask {
             let outcome = self.steps[index].run(hooks.clone());
             match outcome {
                 Ok(RunOutcome::Completed) => {
-                    self.steps[index]
-                        .base
-                        .base
-                        .set_status(TaskStatus::Completed);
+                    self.steps[index].base.base.set_status(TaskStatus::Completed);
                     self.update_status();
                 }
                 Ok(RunOutcome::Cancelled) => {
@@ -755,9 +718,7 @@ impl HuggingFaceParser {
                 let name = sibling.get("rfilename")?.as_str()?.to_string();
                 let size = sibling.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
                 let has_lfs = sibling.get("lfs").map(json_truthy).unwrap_or(false);
-                let matches = file_path.is_empty()
-                    || name == file_path
-                    || name.starts_with(&format!("{file_path}/"));
+                let matches = file_path.is_empty() || name == file_path || name.starts_with(&format!("{file_path}/"));
                 if matches {
                     Some((name, size, has_lfs))
                 } else {
@@ -768,14 +729,7 @@ impl HuggingFaceParser {
         if selected.is_empty() {
             return Err(TaskError::new("仓库 {repo} 中没有 {path}")
                 .with_param("repo", &repo_id)
-                .with_param(
-                    "path",
-                    if file_path.is_empty() {
-                        "/"
-                    } else {
-                        &file_path
-                    },
-                ));
+                .with_param("path", if file_path.is_empty() { "/" } else { &file_path }));
         }
         let files: Vec<HuggingFaceFile> = selected
             .iter()
@@ -806,9 +760,7 @@ impl HuggingFaceParser {
                     .send()
                     .map_err(|error| to_task_error(&error))?;
                 let head_status = head.status().as_u16();
-                if let Some(auth_error) =
-                    to_auth_error(Some(head_status), !token.is_empty(), &repo_url)
-                {
+                if let Some(auth_error) = to_auth_error(Some(head_status), !token.is_empty(), &repo_url) {
                     return Err(auth_error);
                 }
             }
@@ -901,10 +853,7 @@ mod tests {
         response
     }
 
-    fn handle_request(
-        request: &tiny_http::Request,
-        state: Arc<Mutex<HubState>>,
-    ) -> Response<Cursor<Vec<u8>>> {
+    fn handle_request(request: &tiny_http::Request, state: Arc<Mutex<HubState>>) -> Response<Cursor<Vec<u8>>> {
         let method = request.method().as_str().to_ascii_uppercase();
         let full_url = request.url().to_string();
         let (path, _) = full_url.split_once('?').unwrap_or((&full_url, ""));
@@ -940,12 +889,7 @@ mod tests {
                 "id": repo_id,
             });
             drop(state);
-            return respond(
-                200,
-                "application/json",
-                vec![],
-                serde_json::to_vec(&body).unwrap(),
-            );
+            return respond(200, "application/json", vec![], serde_json::to_vec(&body).unwrap());
         }
 
         // 文件：/…/{type?}/{org}/{repo}/resolve/{commit}/{path}
@@ -1071,20 +1015,14 @@ mod tests {
     #[test]
     fn mirror_site_helpers_validate_and_correct() {
         assert_eq!(to_mirror_site("hf-mirror.com/"), "https://hf-mirror.com");
-        assert_eq!(
-            to_mirror_site(" http://127.0.0.1:8080/ "),
-            "http://127.0.0.1:8080"
-        );
+        assert_eq!(to_mirror_site(" http://127.0.0.1:8080/ "), "http://127.0.0.1:8080");
         assert_eq!(to_mirror_site("   "), "");
         assert!(validate_mirror_site("hf-mirror.com"));
         assert!(!validate_mirror_site("ftp://example.com"));
         assert!(!validate_mirror_site("https://example.com/?a=1"));
         assert!(!validate_mirror_site("https://example.com/#frag"));
         assert_eq!(correct_mirror_site("bad://"), "");
-        assert_eq!(
-            correct_mirror_site("hf-mirror.com/"),
-            "https://hf-mirror.com"
-        );
+        assert_eq!(correct_mirror_site("hf-mirror.com/"), "https://hf-mirror.com");
         let default = HuggingFaceConfig::default();
         assert!(default.is_enabled);
         assert_eq!(default.selected_site, MIRROR_SITES[0]);
@@ -1118,11 +1056,7 @@ mod tests {
         assert_eq!(model.revision, "main");
         assert_eq!(model.file_path, "");
 
-        let space = parse_huggingface_url(
-            "https://huggingface.co/spaces/org/repo/blob/v2/app.py",
-            &config,
-        )
-        .unwrap();
+        let space = parse_huggingface_url("https://huggingface.co/spaces/org/repo/blob/v2/app.py", &config).unwrap();
         assert_eq!(space.repo_type, "space");
         assert_eq!(space.revision, "v2");
         assert_eq!(space.file_path, "app.py");
@@ -1133,14 +1067,10 @@ mod tests {
             selected_site: "https://mirror.example.com".into(),
             ..config.clone()
         };
-        let mirror =
-            parse_huggingface_url("https://mirror.example.com/org/repo", &mirror_config).unwrap();
+        let mirror = parse_huggingface_url("https://mirror.example.com/org/repo", &mirror_config).unwrap();
         assert_eq!(mirror.org, "org");
         assert_eq!(
-            to_site_url(
-                "https://huggingface.co/api/models/gpt2?blobs=true",
-                "http://mirror"
-            ),
+            to_site_url("https://huggingface.co/api/models/gpt2?blobs=true", "http://mirror"),
             "http://mirror/api/models/gpt2?blobs=true"
         );
     }
@@ -1165,11 +1095,7 @@ mod tests {
         };
         assert!(parser.match_options(&options));
         let task = parser.parse(&options).unwrap();
-        let names: Vec<&str> = task
-            .files
-            .iter()
-            .map(|file| file.relative_path.as_str())
-            .collect();
+        let names: Vec<&str> = task.files.iter().map(|file| file.relative_path.as_str()).collect();
         assert_eq!(names, vec!["sub/b.bin", "sub/c.bin"]);
         assert_eq!(task.task.name, "org_repo");
         assert_eq!(task.repo_id, "org/repo");
@@ -1204,10 +1130,7 @@ mod tests {
         assert_eq!(task.task.name, "weights.bin");
         assert!(!task.is_output_folder());
         assert_eq!(task.files.len(), 1);
-        assert_eq!(
-            task.to_file_path(Some(0)),
-            PathBuf::from("/tmp/hf-single/weights.bin")
-        );
+        assert_eq!(task.to_file_path(Some(0)), PathBuf::from("/tmp/hf-single/weights.bin"));
     }
 
     #[test]
@@ -1221,9 +1144,7 @@ mod tests {
             ..TaskOptions::default()
         };
         let error = parser.parse(&options).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("请在设置中填写 HuggingFace Access Token"));
+        assert!(error.to_string().contains("请在设置中填写 HuggingFace Access Token"));
         assert!(to_auth_error(None, false, "x").is_none());
         assert!(to_auth_error(Some(404), false, "x").is_none());
         assert!(to_auth_error(Some(403), true, "x")
@@ -1234,24 +1155,15 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("无效或已过期"));
-        assert_eq!(
-            build_repo_url("space", "o/r"),
-            "https://huggingface.co/spaces/o/r"
-        );
-        assert_eq!(
-            build_repo_url("dataset", "o/r"),
-            "https://huggingface.co/datasets/o/r"
-        );
+        assert_eq!(build_repo_url("space", "o/r"), "https://huggingface.co/spaces/o/r");
+        assert_eq!(build_repo_url("dataset", "o/r"), "https://huggingface.co/datasets/o/r");
         assert_eq!(build_repo_url("model", "o/r"), "https://huggingface.co/o/r");
     }
 
     #[test]
     fn run_downloads_gated_repo_with_token() {
         let files = [("a.bin", vec![b'a'; 1000]), ("sub/b.bin", vec![b'b'; 500])];
-        let slice: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|(name, data)| (*name, data.as_slice()))
-            .collect();
+        let slice: Vec<(&str, &[u8])> = files.iter().map(|(name, data)| (*name, data.as_slice())).collect();
         let server = hub_with_files(&slice, true);
         server.state.lock().unwrap().valid_tokens.insert("t".into());
         let config = config_for(&server, "t");
@@ -1268,10 +1180,7 @@ mod tests {
         let outcome = task.run(RunHooks::default(), &config).unwrap();
         assert_eq!(outcome, RunOutcome::Completed);
         assert_eq!(task.task.status, TaskStatus::Completed);
-        assert_eq!(
-            fs::read(dir.path().join("org_repo/a.bin")).unwrap(),
-            vec![b'a'; 1000]
-        );
+        assert_eq!(fs::read(dir.path().join("org_repo/a.bin")).unwrap(), vec![b'a'; 1000]);
         assert_eq!(
             fs::read(dir.path().join("org_repo/sub/b.bin")).unwrap(),
             vec![b'b'; 500]
@@ -1283,12 +1192,7 @@ mod tests {
     #[test]
     fn run_uses_token_updated_after_parse() {
         let server = hub_with_files(&[("a.bin", &vec![b'a'; 1000])], true);
-        server
-            .state
-            .lock()
-            .unwrap()
-            .valid_tokens
-            .insert("old".into());
+        server.state.lock().unwrap().valid_tokens.insert("old".into());
         let mut config = config_for(&server, "old");
         let parser = HuggingFaceParser::new(config.clone());
         let dir = tempfile::tempdir().unwrap();
@@ -1305,25 +1209,14 @@ mod tests {
         }
         config.access_token = "new".into();
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default(), &config).unwrap(),
-            RunOutcome::Completed
-        );
-        assert_eq!(
-            fs::read(dir.path().join("a.bin")).unwrap(),
-            vec![b'a'; 1000]
-        );
+        assert_eq!(task.run(RunHooks::default(), &config).unwrap(), RunOutcome::Completed);
+        assert_eq!(fs::read(dir.path().join("a.bin")).unwrap(), vec![b'a'; 1000]);
     }
 
     #[test]
     fn run_with_expired_token_asks_to_update_token() {
         let server = hub_with_files(&[("a.bin", vec![b'a'; 1000].as_slice())], true);
-        server
-            .state
-            .lock()
-            .unwrap()
-            .valid_tokens
-            .insert("old".into());
+        server.state.lock().unwrap().valid_tokens.insert("old".into());
         let config = config_for(&server, "old");
         let parser = HuggingFaceParser::new(config.clone());
         let dir = tempfile::tempdir().unwrap();
@@ -1373,21 +1266,10 @@ mod tests {
             ..TaskOptions::default()
         };
         let mut task = parser.parse(&options).unwrap();
-        server
-            .state
-            .lock()
-            .unwrap()
-            .refs
-            .insert("main".into(), "c2".into());
+        server.state.lock().unwrap().refs.insert("main".into(), "c2".into());
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default(), &config).unwrap(),
-            RunOutcome::Completed
-        );
-        assert_eq!(
-            fs::read(dir.path().join("a.bin")).unwrap(),
-            vec![b'1'; 1000]
-        );
+        assert_eq!(task.run(RunHooks::default(), &config).unwrap(), RunOutcome::Completed);
+        assert_eq!(fs::read(dir.path().join("a.bin")).unwrap(), vec![b'1'; 1000]);
     }
 
     #[test]

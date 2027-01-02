@@ -244,23 +244,14 @@ pub fn parse(bytes: &[u8]) -> Option<Mp4InitInfo> {
                     need_bytes = end;
                     break;
                 }
-                walk(
-                    bytes,
-                    (pos + header.header_len as u64) as usize,
-                    end as usize,
-                    &mut st,
-                );
+                walk(bytes, (pos + header.header_len as u64) as usize, end as usize, &mut st);
             }
             "sidx" => {
                 if end > len {
                     need_bytes = end;
                     break;
                 }
-                st.sidx = parse_sidx(
-                    bytes,
-                    (pos + header.header_len as u64) as usize,
-                    end as usize,
-                );
+                st.sidx = parse_sidx(bytes, (pos + header.header_len as u64) as usize, end as usize);
             }
             "moof" | "mdat" => break,
             _ => {}
@@ -290,11 +281,7 @@ pub fn parse(bytes: &[u8]) -> Option<Mp4InitInfo> {
 
 /// 上游 `Mp4InitProbe.segmentRanges`：按 `sidx` 子分段边界切分字节范围；
 /// 首段覆盖头部，相邻子段合并到至少 `min_piece` 字节，尾部箱并入最后一段。
-pub fn segment_ranges(
-    info: &Mp4InitInfo,
-    total_size: u64,
-    min_piece: u64,
-) -> Option<Vec<(u64, u64)>> {
+pub fn segment_ranges(info: &Mp4InitInfo, total_size: u64, min_piece: u64) -> Option<Vec<(u64, u64)>> {
     let sidx = info.sidx.as_ref()?;
     if sidx.refs.is_empty() || sidx.first_offset == 0 || sidx.end_offset() > total_size {
         return None;

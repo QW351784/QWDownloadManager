@@ -2,9 +2,7 @@
 //! `src/shared/schemas/engine-settings.ts`（MIT License，
 //! Copyright (c) 2018-present Dr_rOot）。
 
-use crate::engines::motrix::aria2_proxy_routing::{
-    extract_aria2_proxy_credentials, strip_aria2_proxy_credentials,
-};
+use crate::engines::motrix::aria2_proxy_routing::{extract_aria2_proxy_credentials, strip_aria2_proxy_credentials};
 use crate::engines::motrix::dns_fallback::{dns_mode_to_async_dns, DnsResolutionMode};
 use crate::engines::motrix::json_rpc_protocol::MAX_TORRENT_RPC_BODY_LIMIT_BYTES;
 use regex::Regex;
@@ -14,8 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use tokio::fs;
 
-static INPUT_FILE_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\s*input-file\s*=").unwrap());
+static INPUT_FILE_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*input-file\s*=").unwrap());
 static SEED_TIME_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[\t ]*seed-time[\t ]*=.*(?:\r?\n|$)").unwrap());
 
@@ -233,14 +230,8 @@ impl Aria2ConfigBuilder {
         let startup_timing_path = join_str(&user_config_dir, "aria2-startup-ms");
         let user_conf_path = join_str(&user_config_dir, "aria2.conf");
         let persistence = options.persistence_directory.clone();
-        let default_db_path = join_str(
-            persistence.as_deref().unwrap_or(&user_config_dir),
-            "aria2.db",
-        );
-        let save_session_path = join_str(
-            persistence.as_deref().unwrap_or(&user_config_dir),
-            "aria2.session",
-        );
+        let default_db_path = join_str(persistence.as_deref().unwrap_or(&user_config_dir), "aria2.db");
+        let save_session_path = join_str(persistence.as_deref().unwrap_or(&user_config_dir), "aria2.session");
         let dht_file_path = join_str(&user_config_dir, "dht.dat");
         let dht6_file_path = join_str(&user_config_dir, "dht6.dat");
         let rpc_max_request_size_bytes = options
@@ -338,9 +329,7 @@ impl Aria2ConfigBuilder {
         token: Option<&str>,
     ) -> Result<QuarantineResult, String> {
         let database_path = self.resolve_sqlite_db_path(sqlite3_db_path);
-        let token = token
-            .map(str::to_string)
-            .unwrap_or_else(generate_quarantine_token);
+        let token = token.map(str::to_string).unwrap_or_else(generate_quarantine_token);
         let quarantine_base_path = format!("{database_path}.corrupt-{token}");
         let mut moved = Vec::new();
         for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -425,29 +414,17 @@ impl Aria2ConfigBuilder {
         }
         if has_sqlite_persistence {
             let db_path = self.resolve_sqlite_db_path(&settings.sqlite3_db_path);
-            args.push(format!(
-                "--enable-sqlite3-persistence={}",
-                settings.sqlite3_persistence
-            ));
+            args.push(format!("--enable-sqlite3-persistence={}", settings.sqlite3_persistence));
             args.push(format!("--sqlite3-db-path={db_path}"));
-            args.push(format!(
-                "--sqlite3-history-limit={}",
-                settings.sqlite3_history_limit
-            ));
+            args.push(format!("--sqlite3-history-limit={}", settings.sqlite3_history_limit));
         }
 
         // ── L3 user-tunable ──
         args.extend([
-            format!(
-                "--max-concurrent-downloads={}",
-                settings.max_concurrent_downloads
-            ),
+            format!("--max-concurrent-downloads={}", settings.max_concurrent_downloads),
             format!("--max-overall-download-limit={}", effective.download),
             format!("--max-overall-upload-limit={}", effective.upload),
-            format!(
-                "--max-connection-per-server={}",
-                settings.max_connection_per_server
-            ),
+            format!("--max-connection-per-server={}", settings.max_connection_per_server),
             format!("--split={}", settings.split),
             format!("--min-split-size={}", settings.min_split_size),
             format!("--user-agent={}", settings.user_agent),
@@ -480,10 +457,7 @@ impl Aria2ConfigBuilder {
             "--ftp-proxy-passwd=".into(),
             format!("--all-proxy-user={}", proxy_credentials.username),
             format!("--all-proxy-passwd={}", proxy_credentials.password),
-            format!(
-                "--no-proxy={}",
-                proxy.map(|p| p.no_proxy.as_str()).unwrap_or("")
-            ),
+            format!("--no-proxy={}", proxy.map(|p| p.no_proxy.as_str()).unwrap_or("")),
             "--proxy-method=get".into(),
         ]);
 
@@ -511,10 +485,7 @@ impl Aria2ConfigBuilder {
             "--bt-remove-unselected-file=true".into(),
         ]);
 
-        if args
-            .iter()
-            .any(|arg| arg.contains('\r') || arg.contains('\n'))
-        {
+        if args.iter().any(|arg| arg.contains('\r') || arg.contains('\n')) {
             return Err("aria2 option values must not contain CR or LF".into());
         }
         Ok(args)
@@ -562,13 +533,8 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 async fn write_file_atomic(path: &str, contents: &[u8], mode: u32) -> Result<(), String> {
-    let temp = format!(
-        "{path}.tmp-{}",
-        QUARANTINE_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    fs::write(&temp, contents)
-        .await
-        .map_err(|e| e.to_string())?;
+    let temp = format!("{path}.tmp-{}", QUARANTINE_COUNTER.fetch_add(1, Ordering::Relaxed));
+    fs::write(&temp, contents).await.map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -716,10 +682,7 @@ mod tests {
         let mut b = builder(&dir, Aria2ConfigBuilderOptions::default());
         let path = b.ensure_user_config().await.unwrap();
         assert_eq!(Path::new(&path), dir.join("cfg/aria2.conf"));
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "bt-detach-seed-only=true\n"
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bt-detach-seed-only=true\n");
         std::fs::write(&path, "  input-file=/old/missing.session\n").unwrap();
         b.ensure_user_config().await.unwrap();
         for sqlite in [true, false] {
@@ -736,12 +699,7 @@ mod tests {
                 )
                 .unwrap();
             assert!(args.contains(&"--input-file=".into()));
-            assert_eq!(
-                args.iter()
-                    .filter(|a| a.starts_with("--input-file="))
-                    .count(),
-                1
-            );
+            assert_eq!(args.iter().filter(|a| a.starts_with("--input-file=")).count(), 1);
         }
         let mut settings = EngineSettings::default();
         settings.sqlite3_persistence = false;
@@ -850,10 +808,7 @@ mod tests {
                 false,
             )
             .unwrap_err();
-        assert_eq!(
-            err,
-            "External aria2 RPC access requires a non-empty RPC secret"
-        );
+        assert_eq!(err, "External aria2 RPC access requires a non-empty RPC secret");
         let mut ok_secret = EngineSettings::default();
         ok_secret.rpc_secret = "s".into();
         let err = b
@@ -872,14 +827,7 @@ mod tests {
         assert_eq!(err, "Unsupported aria2 proxy credentials");
         ok_secret.user_agent = "bad\nvalue".into();
         let err = b
-            .build_args(
-                &ok_secret,
-                true,
-                None,
-                EffectiveSpeedLimit::default(),
-                "/d",
-                false,
-            )
+            .build_args(&ok_secret, true, None, EffectiveSpeedLimit::default(), "/d", false)
             .unwrap_err();
         assert_eq!(err, "aria2 option values must not contain CR or LF");
     }
@@ -888,14 +836,8 @@ mod tests {
     fn sqlite_paths_and_quarantine() {
         let dir = temp_dir("sqlite");
         let b = builder(&dir, Aria2ConfigBuilderOptions::default());
-        assert_eq!(
-            Path::new(&b.resolve_sqlite_db_path("")),
-            dir.join("cfg/aria2.db")
-        );
-        assert_eq!(
-            b.resolve_sqlite_db_path("/custom/tasks.db"),
-            "/custom/tasks.db"
-        );
+        assert_eq!(Path::new(&b.resolve_sqlite_db_path("")), dir.join("cfg/aria2.db"));
+        assert_eq!(b.resolve_sqlite_db_path("/custom/tasks.db"), "/custom/tasks.db");
         let custom = dir.join("tasks.db");
         std::fs::write(&custom, b"db").unwrap();
         std::fs::write(dir.join("tasks.db-wal"), b"wal").unwrap();
@@ -910,11 +852,7 @@ mod tests {
         assert_eq!(result.moved.len(), 2);
         assert!(!custom.exists());
         assert!(Path::new(&format!("{}.corrupt-incident-1", custom.to_string_lossy())).exists());
-        assert!(Path::new(&format!(
-            "{}.corrupt-incident-1-wal",
-            custom.to_string_lossy()
-        ))
-        .exists());
+        assert!(Path::new(&format!("{}.corrupt-incident-1-wal", custom.to_string_lossy())).exists());
     }
 
     #[tokio::test]

@@ -116,11 +116,7 @@ pub fn parse_ed2k(uri: &str) -> Result<Ed2kLinkSummary, String> {
     Ok(Ed2kLinkSummary {
         file_name: link.file_name,
         file_size: link.file_size,
-        file_hash: link
-            .file_hash_bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        file_hash: link.file_hash_bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
         sources: link
             .sources
             .into_iter()
@@ -220,9 +216,8 @@ pub fn seeding_complete(
     if seed_ratio <= 0.0 && seed_time_secs == 0 {
         return true;
     }
-    let ratio_done = seed_ratio > 0.0
-        && downloaded_bytes > 0
-        && uploaded_bytes as f64 / downloaded_bytes as f64 >= seed_ratio;
+    let ratio_done =
+        seed_ratio > 0.0 && downloaded_bytes > 0 && uploaded_bytes as f64 / downloaded_bytes as f64 >= seed_ratio;
     let time_done = seed_time_secs > 0 && seeding_elapsed.as_secs() >= seed_time_secs;
     ratio_done || time_done
 }
@@ -278,8 +273,7 @@ where
             initial_tracker_peers: opts.initial_tracker_peers.clone(),
             ..Default::default()
         };
-        let meta = bt::parse_torrent(&torrent_data)
-            .map_err(|e| format!("BT parse torrent failed: {e}"))?;
+        let meta = bt::parse_torrent(&torrent_data).map_err(|e| format!("BT parse torrent failed: {e}"))?;
         let response = session
             .add_from_meta(meta, add_opts)
             .await
@@ -317,9 +311,7 @@ where
                         session.shutdown().await;
                         return Err("Download cancelled".to_string());
                     }
-                    let elapsed = seeding_since
-                        .get_or_insert_with(tokio::time::Instant::now)
-                        .elapsed();
+                    let elapsed = seeding_since.get_or_insert_with(tokio::time::Instant::now).elapsed();
                     let stats = handle.stats();
                     if seeding_complete(
                         opts.seed_keep,
@@ -419,13 +411,8 @@ where
     F: FnMut(&BtProgress),
 {
     let listen_port = opts.listen_port.unwrap_or(0);
-    let (bytes, peers, tracker_peers) = resolve_magnet_blocking(
-        magnet_uri,
-        &opts.trackers,
-        listen_port,
-        timeout_secs,
-        cancel.clone(),
-    )?;
+    let (bytes, peers, tracker_peers) =
+        resolve_magnet_blocking(magnet_uri, &opts.trackers, listen_port, timeout_secs, cancel.clone())?;
     opts.initial_peers.extend(peers);
     opts.initial_tracker_peers.extend(tracker_peers);
     run_torrent_blocking(bytes, opts, cancel, on_progress)
@@ -467,8 +454,7 @@ pub fn run_ed2k_blocking_with_progress(
     let file_link = ed2k::parse_ed2k_link(uri)?;
     let mut target = opts.output_dir.join(&file_link.file_name);
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create eD2K output dir failed: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("create eD2K output dir failed: {e}"))?;
     }
     if opts.auto_rename && target.exists() {
         let stem = target
@@ -533,8 +519,7 @@ pub fn run_ed2k_blocking_with_progress(
         speed,
         connections,
         cancel_token,
-        opts.proxy
-            .unwrap_or_else(risuko_http::ProxyConnector::direct),
+        opts.proxy.unwrap_or_else(risuko_http::ProxyConnector::direct),
         risuko_util::limiter::Throttle::unlimited(),
         None,
     ));
@@ -583,10 +568,9 @@ mod tests {
         assert_eq!(torrent.trackers, vec!["http://tracker.example/announce"]);
         assert!(parse_torrent(b"not bencode").is_err());
 
-        let link = parse_ed2k(
-            "ed2k://|file|demo%20file.bin|1024|0123456789abcdef0123456789abcdef|sources,127.0.0.1:4661|/",
-        )
-        .unwrap();
+        let link =
+            parse_ed2k("ed2k://|file|demo%20file.bin|1024|0123456789abcdef0123456789abcdef|sources,127.0.0.1:4661|/")
+                .unwrap();
         assert_eq!(link.file_name, "demo file.bin");
         assert_eq!(link.file_size, 1024);
         assert_eq!(link.sources, vec![("127.0.0.1".to_string(), 4661)]);
@@ -634,8 +618,7 @@ mod tests {
                 .await
                 .unwrap();
             let handle = match response {
-                bt::AddTorrentResponse::Added(_, h)
-                | bt::AddTorrentResponse::AlreadyManaged(_, h) => h,
+                bt::AddTorrentResponse::Added(_, h) | bt::AddTorrentResponse::AlreadyManaged(_, h) => h,
             };
             let stats = handle.stats();
             assert_eq!(stats.total_bytes, 5);
@@ -711,8 +694,7 @@ mod tests {
 
     #[test]
     fn magnet_resolver_rejects_bad_uri_and_respects_cancel() {
-        let err =
-            resolve_magnet_blocking("not-a-magnet", &[], 0, 1, CancelToken::new()).unwrap_err();
+        let err = resolve_magnet_blocking("not-a-magnet", &[], 0, 1, CancelToken::new()).unwrap_err();
         assert!(err.contains("magnet") || err.contains("Magnet"), "{err}");
         let cancel = CancelToken::new();
         cancel.cancel();

@@ -120,9 +120,7 @@ fn filename_from_url(url: &str) -> String {
 
 fn request_headers(spec: &IdmTaskSpec, config: &IdmConfig) -> BTreeMap<String, String> {
     let mut headers = spec.headers.clone();
-    let has = |headers: &BTreeMap<String, String>, name: &str| {
-        headers.keys().any(|key| key.eq_ignore_ascii_case(name))
-    };
+    let has = |headers: &BTreeMap<String, String>, name: &str| headers.keys().any(|key| key.eq_ignore_ascii_case(name));
     if !has(&headers, "User-Agent") {
         let ua = if config.user_agent.trim().is_empty() {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) IDM/6.42"
@@ -172,10 +170,7 @@ fn apply_headers(
         if skip.iter().any(|item| name.eq_ignore_ascii_case(item)) {
             continue;
         }
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(value),
-        ) {
+        if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
             request = request.header(name, value);
         }
     }
@@ -195,11 +190,7 @@ fn describe_status(status: StatusCode) -> String {
     }
 }
 
-fn probe(
-    client: &Client,
-    spec: &IdmTaskSpec,
-    headers: &BTreeMap<String, String>,
-) -> Result<ProbeInfo, String> {
+fn probe(client: &Client, spec: &IdmTaskSpec, headers: &BTreeMap<String, String>) -> Result<ProbeInfo, String> {
     let url = spec.url.as_str();
     let mut info = ProbeInfo {
         total: 0,
@@ -434,12 +425,8 @@ fn run_single_stream(
             return Ok(written);
         }
         attempt += 1;
-        let mut request = apply_headers(
-            client.get(&spec.url),
-            headers,
-            &["Range", "Accept-Encoding"],
-        )
-        .header("Accept-Encoding", "identity");
+        let mut request = apply_headers(client.get(&spec.url), headers, &["Range", "Accept-Encoding"])
+            .header("Accept-Encoding", "identity");
         if written > 0 {
             request = request.header("Range", format!("bytes={written}-"));
             if let Some(validator) = if_range_validator(info) {
@@ -458,19 +445,13 @@ fn run_single_stream(
             }
         };
         let status = response.status();
-        if status == StatusCode::RANGE_NOT_SATISFIABLE
-            && written > 0
-            && total > 0
-            && written >= total
-        {
+        if status == StatusCode::RANGE_NOT_SATISFIABLE && written > 0 && total > 0 && written >= total {
             t.total.store(total, Ordering::Relaxed);
             t.done.store(total, Ordering::Relaxed);
             return Ok(total);
         }
         if status == StatusCode::PARTIAL_CONTENT {
-            if let Some((start, range_total)) =
-                parse_content_range(&header_text(response.headers(), "content-range"))
-            {
+            if let Some((start, range_total)) = parse_content_range(&header_text(response.headers(), "content-range")) {
                 if let Some(start) = start {
                     if start != written {
                         // 服务器返回的起点不一致，退回从头写入。
@@ -510,8 +491,7 @@ fn run_single_stream(
             .open(part_path)
             .map_err(|error| format!("无法打开临时文件：{error}"))?;
         file.set_len(written).map_err(|error| error.to_string())?;
-        file.seek(SeekFrom::Start(written))
-            .map_err(|error| error.to_string())?;
+        file.seek(SeekFrom::Start(written)).map_err(|error| error.to_string())?;
         let mut reader = response;
         let mut buffer = vec![0u8; IO_CHUNK];
         let mut retry = false;
@@ -559,13 +539,7 @@ fn run_single_stream(
     }
 }
 
-fn save_single_state(
-    spec: &IdmTaskSpec,
-    info: &ProbeInfo,
-    total: u64,
-    written: u64,
-    state_path: &Path,
-) {
+fn save_single_state(spec: &IdmTaskSpec, info: &ProbeInfo, total: u64, written: u64, state_path: &Path) {
     let state = IdmState {
         version: STATE_VERSION,
         url: spec.url.clone(),
@@ -581,11 +555,7 @@ fn save_single_state(
 /// 执行一个 IDM 兼容任务；状态与进度写回统一 `Task`。
 pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
     let config = current_idm_config();
-    let options_text = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let options_text = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let mut spec = parse_idm_task_options(&options_text).unwrap_or_default();
     spec.url = t.url.clone();
     if spec.filename.is_empty() || t.name != spec.filename {
@@ -626,11 +596,10 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
     if config.resume_support && part_path.exists() {
         if let Some(state) = load_state(&state_path, &spec.url) {
             let old_total_matches = state.total == info.total || info.total == 0;
-            let validator_matches =
-                (state.etag.is_empty() || info.etag.is_empty() || state.etag == info.etag)
-                    && (state.last_modified.is_empty()
-                        || info.last_modified.is_empty()
-                        || state.last_modified == info.last_modified);
+            let validator_matches = (state.etag.is_empty() || info.etag.is_empty() || state.etag == info.etag)
+                && (state.last_modified.is_empty()
+                    || info.last_modified.is_empty()
+                    || state.last_modified == info.last_modified);
             if old_total_matches && validator_matches {
                 resumed = Some(state);
             }
@@ -656,11 +625,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
         // 单流或小文件：恢复已写字节并继续。
         let start_written = resumed
             .as_ref()
-            .map(|state| {
-                state
-                    .single_written
-                    .min(info.total.max(state.single_written))
-            })
+            .map(|state| state.single_written.min(info.total.max(state.single_written)))
             .unwrap_or(0);
         let start_done = if info.total > 0 {
             start_written.min(info.total)
@@ -679,15 +644,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
             &control,
             start_done,
         );
-        finalize(
-            &eng,
-            &t,
-            result,
-            &part_path,
-            &final_path,
-            &state_path,
-            &control,
-        );
+        finalize(&eng, &t, result, &part_path, &final_path, &state_path, &control);
         return;
     }
 
@@ -710,12 +667,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
         segments = init_segments(info.total, t.conns.min(config.max_connections));
         initial_done = 0;
     }
-    if let Ok(file) = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(&part_path)
-    {
+    if let Ok(file) = OpenOptions::new().create(true).read(true).write(true).open(&part_path) {
         let _ = file.set_len(info.total);
     } else {
         fail(&eng, &t, "无法预分配临时文件");
@@ -743,12 +695,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
             let segments = &segments;
             let next_index = &next_index;
             scope.spawn(move || {
-                let mut file = match OpenOptions::new()
-                    .create(true)
-                    .read(true)
-                    .write(true)
-                    .open(part_path)
-                {
+                let mut file = match OpenOptions::new().create(true).read(true).write(true).open(part_path) {
                     Ok(file) => file,
                     Err(error) => {
                         *control.error.lock().unwrap() = Some(format!("无法打开临时文件：{error}"));
@@ -800,8 +747,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
                             Ok(response) => response,
                             Err(error) => {
                                 if attempt >= max_attempts {
-                                    *control.error.lock().unwrap() =
-                                        Some(format!("网络连接失败：{error}"));
+                                    *control.error.lock().unwrap() = Some(format!("网络连接失败：{error}"));
                                     return;
                                 }
                                 thread::sleep(Duration::from_millis(250 * attempt as u64));
@@ -838,8 +784,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
                                 }
                             }
                         } else if status == StatusCode::PARTIAL_CONTENT {
-                            *control.error.lock().unwrap() =
-                                Some("服务器 206 响应缺少 Content-Range".into());
+                            *control.error.lock().unwrap() = Some("服务器 206 响应缺少 Content-Range".into());
                             return;
                         }
                         let mut reader = response;
@@ -864,8 +809,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
                                 }
                                 Ok(count) => {
                                     if let Err(error) = write_at(&file, offset, &buffer[..count]) {
-                                        *control.error.lock().unwrap() =
-                                            Some(format!("写入下载文件失败：{error}"));
+                                        *control.error.lock().unwrap() = Some(format!("写入下载文件失败：{error}"));
                                         return;
                                     }
                                     offset += count as u64;
@@ -878,8 +822,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
                                 }
                                 Err(_) => {
                                     if attempt >= max_attempts {
-                                        *control.error.lock().unwrap() =
-                                            Some("读取网络数据失败".into());
+                                        *control.error.lock().unwrap() = Some("读取网络数据失败".into());
                                         return;
                                     }
                                     need_retry = true;
@@ -909,12 +852,11 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
         let mut last_at = Instant::now();
         let mut last_save = Instant::now();
         loop {
-            let finished =
-                next_index.load(Ordering::Relaxed) as usize >= segments.lock().unwrap().len() && {
-                    // 最后一个分段可能仍在写，检查所有 done 或控制标志。
-                    let table = segments.lock().unwrap();
-                    table.iter().all(|seg| seg.done)
-                };
+            let finished = next_index.load(Ordering::Relaxed) as usize >= segments.lock().unwrap().len() && {
+                // 最后一个分段可能仍在写，检查所有 done 或控制标志。
+                let table = segments.lock().unwrap();
+                table.iter().all(|seg| seg.done)
+            };
             let paused = t.pause.load(Ordering::Relaxed) || control.paused.load(Ordering::Relaxed);
             let stopped = t.stop.load(Ordering::Relaxed) || control.stopped.load(Ordering::Relaxed);
             let failed = control.error.lock().unwrap().is_some();
@@ -966,10 +908,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
         // 等待工作线程感知取消并退出（作用域结尾会 join）。
     });
 
-    if control.fallback.load(Ordering::Relaxed)
-        && !t.pause.load(Ordering::Relaxed)
-        && !t.stop.load(Ordering::Relaxed)
-    {
+    if control.fallback.load(Ordering::Relaxed) && !t.pause.load(Ordering::Relaxed) && !t.stop.load(Ordering::Relaxed) {
         // Range 被服务器忽略：清理后单流从头下载。
         t.done.store(0, Ordering::Relaxed);
         let reset = RunControl {
@@ -993,15 +932,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
             &reset,
             0,
         );
-        finalize(
-            &eng,
-            &t,
-            result,
-            &part_path,
-            &final_path,
-            &state_path,
-            &reset,
-        );
+        finalize(&eng, &t, result, &part_path, &final_path, &state_path, &reset);
         return;
     }
 
@@ -1026,15 +957,7 @@ pub fn run_idm_task(eng: Arc<Engine>, t: Arc<Task>) {
             Err("连接提前结束（文件未下载完整）".into())
         }
     };
-    finalize(
-        &eng,
-        &t,
-        result,
-        &part_path,
-        &final_path,
-        &state_path,
-        &control,
-    );
+    finalize(&eng, &t, result, &part_path, &final_path, &state_path, &control);
 }
 
 fn pause_flag(t: &Task, control: &RunControl) -> bool {
@@ -1103,14 +1026,8 @@ mod tests {
 
     #[test]
     fn parses_content_range_and_disposition() {
-        assert_eq!(
-            parse_content_range("bytes 0-0/12345"),
-            Some((Some(0), Some(12345)))
-        );
-        assert_eq!(
-            parse_content_range("bytes 100-199/500"),
-            Some((Some(100), Some(500)))
-        );
+        assert_eq!(parse_content_range("bytes 0-0/12345"), Some((Some(0), Some(12345))));
+        assert_eq!(parse_content_range("bytes 100-199/500"), Some((Some(100), Some(500))));
         assert_eq!(parse_content_range("bytes */500"), Some((None, Some(500))));
         assert!(parse_content_range("bad").is_none());
         assert_eq!(
@@ -1139,10 +1056,7 @@ mod tests {
         assert_eq!(single[0].end, 999);
     }
 
-    fn spawn_test_server(
-        payload: Vec<u8>,
-        support_range: bool,
-    ) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>) {
+    fn spawn_test_server(payload: Vec<u8>, support_range: bool) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>) {
         use std::io::Write as _;
         use std::net::{TcpListener, TcpStream};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1177,9 +1091,7 @@ mod tests {
                             let is_head = first.starts_with("HEAD ");
                             let range = text.lines().find_map(|line| {
                                 let lower = line.to_ascii_lowercase();
-                                lower
-                                    .strip_prefix("range:")
-                                    .map(|value| value.trim().to_string())
+                                lower.strip_prefix("range:").map(|value| value.trim().to_string())
                             });
                             let total = data.len();
                             let mut status = "200 OK";
@@ -1191,8 +1103,7 @@ mod tests {
                             if support_range && !is_head {
                                 if let Some(range) = range.as_deref() {
                                     if let Some(spec) = range.strip_prefix("bytes=") {
-                                        let (start_text, end_text) =
-                                            spec.split_once('-').unwrap_or((spec, ""));
+                                        let (start_text, end_text) = spec.split_once('-').unwrap_or((spec, ""));
                                         let start = start_text.trim().parse::<usize>().unwrap_or(0);
                                         if start >= total {
                                             let resp = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -1203,25 +1114,17 @@ mod tests {
                                         let end = if end_text.trim().is_empty() {
                                             total - 1
                                         } else {
-                                            end_text
-                                                .trim()
-                                                .parse::<usize>()
-                                                .unwrap_or(total - 1)
-                                                .min(total - 1)
+                                            end_text.trim().parse::<usize>().unwrap_or(total - 1).min(total - 1)
                                         };
                                         status = "206 Partial Content";
-                                        headers.push_str(&format!(
-                                            "Content-Range: bytes {start}-{end}/{total}\r\n"
-                                        ));
+                                        headers.push_str(&format!("Content-Range: bytes {start}-{end}/{total}\r\n"));
                                         body = &data[start..=end];
                                     }
                                 }
                             }
                             headers.push_str(&format!("Content-Length: {}\r\n", body.len()));
                             headers.push_str("Content-Type: application/octet-stream\r\n");
-                            headers.push_str(
-                                "Content-Disposition: attachment; filename=\"server-name.dat\"\r\n",
-                            );
+                            headers.push_str("Content-Disposition: attachment; filename=\"server-name.dat\"\r\n");
                             headers.push_str("ETag: \"test-etag\"\r\n");
                             headers.push_str("Connection: close\r\n");
                             let response = format!("HTTP/1.1 {status}\r\n{headers}\r\n");

@@ -84,19 +84,13 @@ impl EventBroadcaster {
     }
 
     pub fn send(&self, event: EngineEvent) {
-        let mut subs = self
-            .subscribers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut subs = self.subscribers.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         subs.retain(|tx| tx.send(event.clone()).is_ok());
     }
 
     pub fn subscribe(&self) -> std::sync::mpsc::Receiver<EngineEvent> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut subs = self
-            .subscribers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut subs = self.subscribers.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         subs.push(tx);
         let _ = self.capacity;
         rx
@@ -139,13 +133,7 @@ mod tests {
     #[test]
     fn notifications_follow_the_client_namespace() {
         let event = EngineEvent::DownloadStart { gid: "c".into() };
-        assert_eq!(
-            event.to_notification(false)["method"],
-            "risuko.onDownloadStart"
-        );
-        assert_eq!(
-            event.to_notification(true)["method"],
-            "aria2.onDownloadStart"
-        );
+        assert_eq!(event.to_notification(false)["method"], "risuko.onDownloadStart");
+        assert_eq!(event.to_notification(true)["method"], "aria2.onDownloadStart");
     }
 }

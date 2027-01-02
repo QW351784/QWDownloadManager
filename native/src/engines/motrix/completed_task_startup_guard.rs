@@ -15,8 +15,7 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 static GID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{16}$").unwrap());
-static GID_LINE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\s+gid=([0-9a-f]{16})\s*$").unwrap());
+static GID_LINE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s+gid=([0-9a-f]{16})\s*$").unwrap());
 
 fn argument<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let prefix = format!("--{name}=");
@@ -72,9 +71,7 @@ pub fn parse_session_run_intent(text: &str) -> Result<HashMap<String, bool>, Str
         let option = trimmed;
         if let Some(value) = option.strip_prefix("gid=") {
             if !is_gid(value) || gid.is_some() {
-                return Err(
-                    "Invalid engine session identity during completed-task recovery".into(),
-                );
+                return Err("Invalid engine session identity during completed-task recovery".into());
             }
             gid = Some(value.to_string());
         }
@@ -225,8 +222,7 @@ fn write_journal_0600(path: &Path, journal: &CompletedRecoveryJournal) -> Result
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     }
     if let Err(error) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
@@ -291,9 +287,7 @@ impl CompletedTaskStartupGuard {
         let source = if source.is_absolute() {
             source
         } else {
-            std::env::current_dir()
-                .map_err(|e| e.to_string())?
-                .join(source)
+            std::env::current_dir().map_err(|e| e.to_string())?.join(source)
         };
         let source_key = source.to_string_lossy().into_owned();
         let journal_path = PathBuf::from(format!("{session_path}.completed-recovery.json"));
@@ -302,10 +296,7 @@ impl CompletedTaskStartupGuard {
             Ok(text) => {
                 let journal = parse_journal(&text)?;
                 if journal.source != source_key {
-                    return Err(
-                        "Completed-task recovery journal belongs to a different engine session"
-                            .into(),
-                    );
+                    return Err("Completed-task recovery journal belongs to a different engine session".into());
                 }
                 previous = Some(journal);
             }
@@ -321,9 +312,7 @@ impl CompletedTaskStartupGuard {
         let intent = read_run_intent(&source, sqlite, &|gids| {
             previous.is_some()
                 || has_authorize_resume
-                || gids
-                    .iter()
-                    .any(|gid| completed.contains(gid) || held.contains(gid))
+                || gids.iter().any(|gid| completed.contains(gid) || held.contains(gid))
         })?;
         let targets: Vec<String> = intent
             .keys()
@@ -331,11 +320,7 @@ impl CompletedTaskStartupGuard {
             .cloned()
             .collect();
         let has_held_task = intent.keys().any(|gid| held.contains(gid));
-        if previous.is_none()
-            && targets.is_empty()
-            && !has_held_task
-            && (!has_authorize_resume || intent.is_empty())
-        {
+        if previous.is_none() && targets.is_empty() && !has_held_task && (!has_authorize_resume || intent.is_empty()) {
             return Ok(None);
         }
         let resume: Vec<String> = match &previous {
@@ -365,8 +350,7 @@ impl CompletedTaskStartupGuard {
         let mut new_args: Vec<String> = args
             .iter()
             .filter(|value| {
-                !value.starts_with("--pause=")
-                    && (!has_authorize_resume || !value.starts_with("--pause-metadata="))
+                !value.starts_with("--pause=") && (!has_authorize_resume || !value.starts_with("--pause-metadata="))
             })
             .cloned()
             .collect();
@@ -383,11 +367,7 @@ impl CompletedTaskStartupGuard {
         }))
     }
 
-    pub async fn reconcile(
-        &self,
-        prepared: &PreparedEngineStartup,
-        is_stopping: &StoppingFn,
-    ) -> Result<(), String> {
+    pub async fn reconcile(&self, prepared: &PreparedEngineStartup, is_stopping: &StoppingFn) -> Result<(), String> {
         let held_now = || self.deps.held_gids();
         for gid in &prepared.targets {
             if is_stopping() {
@@ -430,18 +410,10 @@ impl CompletedTaskStartupGuard {
         if self.deps.has_authorize_resume() {
             options.insert(
                 "pause-metadata".into(),
-                Value::String(
-                    prepared
-                        .pause_metadata
-                        .clone()
-                        .unwrap_or_else(|| "false".into()),
-                ),
+                Value::String(prepared.pause_metadata.clone().unwrap_or_else(|| "false".into())),
             );
         }
-        self.rpc
-            .change_global_option(options)
-            .await
-            .map_err(|e| e.message)?;
+        self.rpc.change_global_option(options).await.map_err(|e| e.message)?;
         let completed_now = self.deps.completed_gids();
         for gid in &prepared.resume {
             if is_stopping() {
@@ -506,30 +478,21 @@ mod tests {
         assert_eq!(intent.get("0123456789abcdef"), Some(&false));
         assert_eq!(intent.get("fedcba9876543210"), Some(&true));
         assert!(parse_session_run_intent("/x\n gid=bad\n").is_err());
-        assert!(
-            parse_session_run_intent("/x\n gid=0123456789abcdef\n pause=false\n")
-                .unwrap_err()
-                .contains("startup pause barrier")
-        );
-        assert!(
-            parse_session_run_intent("/x\n gid=0123456789abcdef\n gid=fedcba9876543210\n").is_err()
-        );
+        assert!(parse_session_run_intent("/x\n gid=0123456789abcdef\n pause=false\n")
+            .unwrap_err()
+            .contains("startup pause barrier"));
+        assert!(parse_session_run_intent("/x\n gid=0123456789abcdef\n gid=fedcba9876543210\n").is_err());
         assert_eq!(
-            parse_session_run_intent("/x\n gid=0123456789abcdef\n/x2\n gid=0123456789abcdef\n")
-                .unwrap_err(),
+            parse_session_run_intent("/x\n gid=0123456789abcdef\n/x2\n gid=0123456789abcdef\n").unwrap_err(),
             "Ambiguous engine session identity during completed-task recovery"
         );
         // 注释与空行被忽略
-        assert!(parse_session_run_intent("# comment\n\n")
-            .unwrap()
-            .is_empty());
+        assert!(parse_session_run_intent("# comment\n\n").unwrap().is_empty());
     }
 
     #[test]
     fn validates_strict_journal() {
-        let journal =
-            parse_journal(r#"{"version":1,"source":"/tmp/a","resume":["0123456789abcdef"]}"#)
-                .unwrap();
+        let journal = parse_journal(r#"{"version":1,"source":"/tmp/a","resume":["0123456789abcdef"]}"#).unwrap();
         assert_eq!(journal.source, "/tmp/a");
         assert!(parse_journal(r#"{"version":1,"source":"/tmp/a","resume":[],"x":1}"#).is_err());
         assert!(parse_journal(r#"{"version":2,"source":"/tmp/a","resume":[]}"#).is_err());
@@ -546,18 +509,11 @@ mod tests {
             "/a\n gid=0123456789abcdef\n pause=true\n/b\n gid=fedcba9876543210\n",
         )
         .unwrap();
-        let intent = read_run_intent(&file, false, &|gids| {
-            gids.iter().any(|g| g == "0123456789abcdef")
-        })
-        .unwrap();
+        let intent = read_run_intent(&file, false, &|gids| gids.iter().any(|g| g == "0123456789abcdef")).unwrap();
         assert_eq!(intent.len(), 2);
-        assert!(read_run_intent(&file, false, &|_| false)
-            .unwrap()
-            .is_empty());
+        assert!(read_run_intent(&file, false, &|_| false).unwrap().is_empty());
         let missing = dir.join("missing.txt");
-        assert!(read_run_intent(&missing, false, &|_| true)
-            .unwrap()
-            .is_empty());
+        assert!(read_run_intent(&missing, false, &|_| true).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

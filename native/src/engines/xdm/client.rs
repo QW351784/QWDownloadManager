@@ -64,9 +64,7 @@ impl ReqwestXdmClient {
         }
         let response = request.send().map_err(|error| {
             let message = error.to_string();
-            if message.to_ascii_lowercase().contains("certificate")
-                || message.to_ascii_lowercase().contains("tls")
-            {
+            if message.to_ascii_lowercase().contains("certificate") || message.to_ascii_lowercase().contains("tls") {
                 XdmClientError::Tls(message)
             } else {
                 XdmClientError::Network(message)
@@ -75,11 +73,7 @@ impl ReqwestXdmClient {
 
         let status_code = response.status().as_u16() as i32;
         let final_url = response.url().to_string();
-        let final_url = if final_url != url {
-            Some(final_url)
-        } else {
-            None
-        };
+        let final_url = if final_url != url { Some(final_url) } else { None };
         let mut response_headers: HashMap<String, String> = response
             .headers()
             .iter()
@@ -97,8 +91,7 @@ impl ReqwestXdmClient {
                 .and_then(|value| parse_content_range(value))
             {
                 content_length = Some(end - start + 1);
-                response_headers
-                    .insert("content-length".into(), content_length.unwrap().to_string());
+                response_headers.insert("content-length".into(), content_length.unwrap().to_string());
             }
         }
         let content_disposition = response_headers.get("content-disposition").cloned();
@@ -212,11 +205,8 @@ mod tests {
                             .unwrap(),
                         )
                         .with_header(
-                            tiny_http::Header::from_bytes(
-                                &b"Last-Modified"[..],
-                                &b"Wed, 21 Oct 2015 07:28:00 GMT"[..],
-                            )
-                            .unwrap(),
+                            tiny_http::Header::from_bytes(&b"Last-Modified"[..], &b"Wed, 21 Oct 2015 07:28:00 GMT"[..])
+                                .unwrap(),
                         );
                     let _ = request.respond(response);
                 }

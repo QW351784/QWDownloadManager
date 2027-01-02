@@ -60,12 +60,7 @@ impl UploadRule {
             }
         }
 
-        if !m.task_kinds.is_empty()
-            && !m
-                .task_kinds
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(input.task_kind))
-        {
+        if !m.task_kinds.is_empty() && !m.task_kinds.iter().any(|k| k.eq_ignore_ascii_case(input.task_kind)) {
             return false;
         }
 
@@ -93,10 +88,7 @@ impl UploadRule {
 }
 
 pub fn select_rule_sink<'a>(rules: &'a [UploadRule], input: &RuleInput<'_>) -> Option<&'a str> {
-    rules
-        .iter()
-        .find(|r| r.matches(input))
-        .map(|r| r.sink_id.as_str())
+    rules.iter().find(|r| r.matches(input)).map(|r| r.sink_id.as_str())
 }
 
 #[cfg(test)]
@@ -211,13 +203,7 @@ mod tests {
             },
         );
         let p = PathBuf::from("x");
-        for (size, expected) in [
-            (5u64, false),
-            (10, true),
-            (15, true),
-            (20, true),
-            (21, false),
-        ] {
+        for (size, expected) in [(5u64, false), (10, true), (15, true), (20, true), (21, false)] {
             let inp = RuleInput {
                 file_path: &p,
                 size,

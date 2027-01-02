@@ -5,15 +5,11 @@
 //! Copyright (c) 2018-present Dr_rOot。保留上游版权与模块对应关系。
 
 use crate::engines::motrix::aria2_adapter::connect_motrix_adapter;
-use crate::engines::motrix::settings_store::{
-    load_motrix_settings, motrix_settings_store_path,
-};
+use crate::engines::motrix::settings_store::{load_motrix_settings, motrix_settings_store_path};
 use crate::engines::motrix::task_tracker::TaskTrackerRepository;
 use crate::engines::motrix::task_tracker_service::TaskTrackerService;
 use crate::engines::motrix::tracker_manager::{EnginePush, SyncAndCurateResult, TrackerManager};
-use crate::engines::motrix::tracker_selector::{
-    validate_tracker_settings, TrackerSettings, TrackerState,
-};
+use crate::engines::motrix::tracker_selector::{validate_tracker_settings, TrackerSettings, TrackerState};
 use crate::engines::motrix::tracker_store::TrackerStore;
 use crate::Engine;
 use serde_json::Value;
@@ -79,10 +75,7 @@ fn now_ms() -> f64 {
 }
 
 /// 把部分更新合并进当前 TrackerSettings；未知键保留为忽略，类型错误报错。
-pub fn merge_tracker_settings_patch(
-    current: &TrackerSettings,
-    patch: &Value,
-) -> Result<TrackerSettings, String> {
+pub fn merge_tracker_settings_patch(current: &TrackerSettings, patch: &Value) -> Result<TrackerSettings, String> {
     let object = patch
         .as_object()
         .ok_or_else(|| "Motrix tracker 设置格式错误".to_string())?;
@@ -251,10 +244,7 @@ fn spawn_host_thread(host: Arc<TrackerHost>) {
     let _ = std::thread::Builder::new()
         .name("qw-motrix-tracker".into())
         .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
                 return;
             };
             runtime.block_on(async move {
@@ -268,24 +258,15 @@ fn spawn_host_thread(host: Arc<TrackerHost>) {
                     }
                     if host.ready.load(Ordering::SeqCst) {
                         if host.apply_settings.swap(false, Ordering::SeqCst) {
-                            let _ = host
-                                .manager
-                                .apply_selection_change(Some(&host.push))
-                                .await;
+                            let _ = host.manager.apply_selection_change(Some(&host.push)).await;
                         }
-                        if host.push_on_ready.swap(false, Ordering::SeqCst)
-                            || host.manager.state().pending_engine_apply
+                        if host.push_on_ready.swap(false, Ordering::SeqCst) || host.manager.state().pending_engine_apply
                         {
                             let _ = host.manager.push_cached_state(&host.push).await;
                         }
                         if host.recover_requested.swap(false, Ordering::SeqCst) {
                             let settings = load_motrix_settings();
-                            if let Ok(adapter) = connect_motrix_adapter(
-                                settings.rpc_port,
-                                &settings.rpc_secret,
-                            )
-                            .await
-                            {
+                            if let Ok(adapter) = connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await {
                                 let service = TaskTrackerService::new(
                                     host.engine.clone(),
                                     adapter.clone(),
@@ -297,15 +278,11 @@ fn spawn_host_thread(host: Arc<TrackerHost>) {
                         }
                         let now = now_ms();
                         let settings = host.manager.settings();
-                        let retry_at = host
-                            .failure_retry_at
-                            .lock()
-                            .map(|guard| *guard)
-                            .unwrap_or(0.0);
+                        let retry_at = host.failure_retry_at.lock().map(|guard| *guard).unwrap_or(0.0);
                         let earliest = host.started_at + STARTUP_SYNC_DELAY_MS;
                         let due = host.manager.next_sync_due_at(now).map(|at| at.max(earliest));
-                        let scheduled = settings.auto_sync
-                            && due.map(|at| now >= at && now >= retry_at).unwrap_or(false);
+                        let scheduled =
+                            settings.auto_sync && due.map(|at| now >= at && now >= retry_at).unwrap_or(false);
                         if scheduled {
                             perform_sync(&host, "scheduled", true).await;
                         }
@@ -395,16 +372,8 @@ pub fn tracker_status_json() -> Value {
         });
     };
     let state = host.manager.get_curated_list();
-    let last_result = host
-        .last_sync_result
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone());
-    let last_error = host
-        .last_sync_error
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone());
+    let last_result = host.last_sync_result.lock().ok().and_then(|guard| guard.clone());
+    let last_error = host.last_sync_error.lock().ok().and_then(|guard| guard.clone());
     serde_json::json!({
         "success": true,
         "managerReady": true,
@@ -419,9 +388,7 @@ pub fn tracker_status_json() -> Value {
 /// 单次 async 同步入口（供定向测试与 CLI 调用）。
 pub async fn sync_now_blocking() -> Result<SyncAndCurateResult, String> {
     let host = current_host().ok_or_else(|| "Motrix tracker manager 未初始化".to_string())?;
-    host.manager
-        .sync_and_curate("manual", None, Some(&host.push))
-        .await
+    host.manager.sync_and_curate("manual", None, Some(&host.push)).await
 }
 
 #[cfg(test)]
@@ -457,10 +424,7 @@ mod tests {
             std::process::id(),
             now_ms() as u64
         ));
-        set_motrix_tracker_store_paths(
-            dir.join("tracker_settings.json"),
-            dir.join("tracker_state.json"),
-        );
+        set_motrix_tracker_store_paths(dir.join("tracker_settings.json"), dir.join("tracker_state.json"));
         let mut settings = TrackerSettings::default();
         settings.auto_sync = false;
         settings.max_tracker_count = 77;

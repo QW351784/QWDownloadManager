@@ -75,10 +75,7 @@ impl DtsReader {
 
     /// FSIZE + 1：帧起始后 46 位处的 14 位值。
     fn core_frame_size(b: &[u8], i: usize) -> i32 {
-        ((((b[i + 5] as i32 & 0x03) << 12)
-            | ((b[i + 6] as i32 & 0xFF) << 4)
-            | ((b[i + 7] as i32 & 0xF0) >> 4))
-            + 1)
+        ((((b[i + 5] as i32 & 0x03) << 12) | ((b[i + 6] as i32 & 0xFF) << 4) | ((b[i + 7] as i32 & 0xF0) >> 4)) + 1)
     }
 
     /// 扩展子流大小（nuExtSSFSIZE + 1），来自同步字后的头部。
@@ -98,9 +95,7 @@ impl DtsReader {
         if self.unit.size == 0 {
             return;
         }
-        let at = self
-            .sink
-            .write_sample_data(&self.unit.buffer, 0, self.unit.size);
+        let at = self.sink.write_sample_data(&self.unit.buffer, 0, self.unit.size);
         self.track.samples.add(
             at,
             self.unit.size as i32,
@@ -221,25 +216,14 @@ impl DtsReader {
                 in_sync = false;
                 continue;
             }
-            let base_channels = if amode < CHANNELS.len() {
-                CHANNELS[amode]
-            } else {
-                2
-            };
+            let base_channels = if amode < CHANNELS.len() { CHANNELS[amode] } else { 2 };
             self.update_config(sample_rate, base_channels + lfe);
 
             let timescale = self.track.timescale;
-            let anchor = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            let anchor = if i < pes_start { carry_anchor } else { pes_anchor };
             if anchor >= 0 {
-                self.clock.anchor(
-                    anchor,
-                    timescale,
-                    samples as i64 * timescale as i64 / self.rate as i64,
-                );
+                self.clock
+                    .anchor(anchor, timescale, samples as i64 * timescale as i64 / self.rate as i64);
                 if i < pes_start {
                     carry_anchor = -1;
                 } else {
@@ -256,11 +240,7 @@ impl DtsReader {
         let tail = end.saturating_sub(i);
         if (1..=MAX_FRAME).contains(&tail) {
             self.pending.write(buf, i, tail);
-            self.carried_pts = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            self.carried_pts = if i < pes_start { carry_anchor } else { pes_anchor };
         }
         self.pending_in_sync = in_sync;
     }

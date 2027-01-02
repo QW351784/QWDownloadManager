@@ -26,10 +26,7 @@ pub fn prepare(tracks: &mut [Track], discontinuous: bool) -> bool {
         .filter(|(_, track)| track.samples.size() > 1)
         .map(|(index, _)| index)
         .collect();
-    let jumped = usable
-        .iter()
-        .copied()
-        .find(|&index| backward_jump(&tracks[index]) >= 0);
+    let jumped = usable.iter().copied().find(|&index| backward_jump(&tracks[index]) >= 0);
     if !discontinuous && jumped.is_none() {
         return false;
     }
@@ -188,27 +185,20 @@ pub fn align_sections(tracks: &[Track]) -> bool {
             shift = f64::NEG_INFINITY;
             for (i, track) in usable.iter().enumerate() {
                 let from = starts[i][k];
-                let next_start = starts[i]
-                    .get(k + 1)
-                    .copied()
-                    .unwrap_or(track.samples.size());
+                let next_start = starts[i].get(k + 1).copied().unwrap_or(track.samples.size());
                 let section_start = section_first_presented(&track.samples, from, next_start);
                 let track_end = section_end(track, starts[i][k - 1], from);
                 shift = shift.max(track_end - section_start as f64 / track.timescale as f64);
                 // 解码时间也必须向前：重排延迟更深的 section 会更早开始解码。
-                let after_last_dts = (track.samples.dts(from - 1) + 1 - track.samples.dts(from))
-                    as f64
-                    / track.timescale as f64;
+                let after_last_dts =
+                    (track.samples.dts(from - 1) + 1 - track.samples.dts(from)) as f64 / track.timescale as f64;
                 shift = shift.max(after_last_dts);
             }
         }
         let mut end = previous_end;
         for (i, track) in usable.iter().enumerate() {
             let from = starts[i][k];
-            let to = starts[i]
-                .get(k + 1)
-                .copied()
-                .unwrap_or(track.samples.size());
+            let to = starts[i].get(k + 1).copied().unwrap_or(track.samples.size());
             let ticks = (shift * track.timescale as f64 + 0.5).floor() as i64;
             track.samples.shift(from, to, ticks);
             end = end.max(section_end(track, from, to));

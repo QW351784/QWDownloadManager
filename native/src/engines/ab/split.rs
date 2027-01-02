@@ -3,11 +3,7 @@
 //! 按“最小分片大小”先算需要多少片，再与最大连接数取小；余数从第一片开始
 //! 每片多分 1 字节，保证所有区间连续且覆盖 `0..size-1`。
 
-pub fn split_to_range(
-    size: i64,
-    min_part_size: i64,
-    max_part_count: i64,
-) -> Result<Vec<(i64, i64)>, String> {
+pub fn split_to_range(size: i64, min_part_size: i64, max_part_count: i64) -> Result<Vec<(i64, i64)>, String> {
     if size < 1 {
         return Err(format!("size must be >=1 passed :{size}"));
     }
@@ -48,18 +44,12 @@ mod tests {
 
     #[test]
     fn remainder_goes_to_the_first_parts() {
-        assert_eq!(
-            split_to_range(10, 1, 3).unwrap(),
-            vec![(0, 3), (4, 6), (7, 9)]
-        );
+        assert_eq!(split_to_range(10, 1, 3).unwrap(), vec![(0, 3), (4, 6), (7, 9)]);
     }
 
     #[test]
     fn part_count_is_limited_by_size_and_min_part_size() {
-        assert_eq!(
-            split_to_range(9, 4, 8).unwrap(),
-            vec![(0, 2), (3, 5), (6, 8)]
-        );
+        assert_eq!(split_to_range(9, 4, 8).unwrap(), vec![(0, 2), (3, 5), (6, 8)]);
         assert_eq!(split_to_range(5, 100, 8).unwrap(), vec![(0, 4)]);
     }
 

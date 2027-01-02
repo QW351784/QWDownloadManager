@@ -313,17 +313,11 @@ impl HttpTaskContext {
     }
 
     pub fn final_url(&self) -> Option<String> {
-        self.final_url
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.final_url.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn validator(&self) -> Option<String> {
-        self.validator
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.validator.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// 上游 `rangeHeaders(bounded)`：带 `If-Range` 的 Range 请求头。
@@ -381,14 +375,10 @@ impl HttpTaskContext {
 
     /// 按绝对偏移写入；`PartAllocation` 填盘期间先等待。
     pub fn write_at(&self, offset: i64, data: &[u8]) -> io::Result<()> {
-        self.allocation.wait_writes_allowed(|| {
-            self.stop_flag.load(Ordering::SeqCst) || self.completed.load(Ordering::SeqCst)
-        })?;
+        self.allocation
+            .wait_writes_allowed(|| self.stop_flag.load(Ordering::SeqCst) || self.completed.load(Ordering::SeqCst))?;
         let Some(file) = self.output()? else {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "part file output is closed",
-            ));
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "part file output is closed"));
         };
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
         file.seek(SeekFrom::Start(offset.max(0) as u64))?;
@@ -398,10 +388,7 @@ impl HttpTaskContext {
     /// 不等待 `PartAllocation` 的写入：填盘线程自己走这条路径（上游取 `Guarded.inner`）。
     pub fn write_at_raw(&self, offset: i64, data: &[u8]) -> io::Result<()> {
         let Some(file) = self.output()? else {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "part file output is closed",
-            ));
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "part file output is closed"));
         };
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
         file.seek(SeekFrom::Start(offset.max(0) as u64))?;
@@ -409,11 +396,7 @@ impl HttpTaskContext {
     }
 
     pub fn flush_output(&self) -> io::Result<()> {
-        let file = self
-            .output
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let file = self.output.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(file) = file {
             file.lock().unwrap_or_else(|e| e.into_inner()).flush()?;
         }
@@ -427,11 +410,7 @@ impl HttpTaskContext {
     }
 
     /// 上游 `piecesMakeUpFile`，由已持有分片表的调用方使用。
-    pub fn pieces_make_up_file_with(
-        &self,
-        chunks: &HashMap<i64, Arc<Chunk>>,
-        actual_file_length: i64,
-    ) -> bool {
+    pub fn pieces_make_up_file_with(&self, chunks: &HashMap<i64, Arc<Chunk>>, actual_file_length: i64) -> bool {
         let Some(size) = self.total_size() else {
             return true;
         };
@@ -484,10 +463,7 @@ mod tests {
         *ctx.validator.lock().unwrap() = Some("Wed, 21 Oct 2015 07:28:00 GMT".into());
         let headers = ctx.range_headers(10, Some(19));
         assert_eq!(headers.get("Range").unwrap(), "bytes=10-19");
-        assert_eq!(
-            headers.get("If-Range").unwrap(),
-            "Wed, 21 Oct 2015 07:28:00 GMT"
-        );
+        assert_eq!(headers.get("If-Range").unwrap(), "Wed, 21 Oct 2015 07:28:00 GMT");
         assert_eq!(headers.get("X-Test").unwrap(), "1");
     }
 
@@ -505,12 +481,7 @@ mod tests {
         drop(chunks);
         assert!(ctx.pieces_make_up_file(10));
         assert!(!ctx.pieces_make_up_file(9));
-        ctx.chunks
-            .lock()
-            .get(&2)
-            .unwrap()
-            .downloaded
-            .store(4, Ordering::SeqCst);
+        ctx.chunks.lock().get(&2).unwrap().downloaded.store(4, Ordering::SeqCst);
         assert!(!ctx.pieces_make_up_file(10));
     }
 }

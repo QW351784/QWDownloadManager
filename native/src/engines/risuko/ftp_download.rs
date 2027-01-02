@@ -67,10 +67,7 @@ fn copy_ftp_stream_to_file<R: Read, W: Write>(
         interval_bytes += n as u64;
         let elapsed = last_speed_time.elapsed();
         if elapsed.as_millis() >= 500 {
-            speed.store(
-                ema.update(interval_bytes, elapsed.as_secs_f64()),
-                Ordering::Relaxed,
-            );
+            speed.store(ema.update(interval_bytes, elapsed.as_secs_f64()), Ordering::Relaxed);
             interval_bytes = 0;
             last_speed_time = Instant::now();
         }
@@ -110,11 +107,7 @@ pub fn run_ftp_ftps_download(
 ) -> Result<PathBuf, String> {
     eprintln!(
         "Starting FTP{} download: host={}, path={}",
-        if parsed.protocol == FtpProtocol::Ftps {
-            "S"
-        } else {
-            ""
-        },
+        if parsed.protocol == FtpProtocol::Ftps { "S" } else { "" },
         parsed.host,
         parsed.path,
     );
@@ -122,14 +115,7 @@ pub fn run_ftp_ftps_download(
     let dir_path = Path::new(dir);
     fs::create_dir_all(dir_path).map_err(|e| format!("Failed to create dir: {e}"))?;
 
-    let output = claim_output(
-        dir_path,
-        &parsed.path,
-        out,
-        options,
-        &cancel_token,
-        &adopted_filename,
-    )?;
+    let output = claim_output(dir_path, &parsed.path, out, options, &cancel_token, &adopted_filename)?;
 
     let (user, password) = match super::saved_login::for_download(options, parsed)? {
         Some(login) => (login.user, login.password.unwrap_or_default()),
@@ -179,12 +165,7 @@ pub fn run_ftp_ftps_download(
         return Err("Download cancelled".to_string());
     }
 
-    let final_path = finalize_download(
-        &output.part_path,
-        &output.filename,
-        dir_path,
-        output.auto_rename,
-    )?;
+    let final_path = finalize_download(&output.part_path, &output.filename, dir_path, output.auto_rename)?;
     resume_meta::delete(&output.part_path);
     eprintln!("FTP download complete: {}", final_path.display());
     Ok(final_path)
@@ -247,11 +228,10 @@ fn ftp_attempt(job: &FtpJob<'_>) -> Result<(), String> {
                         .connect()
                         .map_err(|e| format!("FTPS proxy connect failed: {e}"))?
                 }
-                None => TcpStream::connect(&addr)
-                    .map_err(|e| format!("FTPS explicit connect failed: {e}"))?,
+                None => TcpStream::connect(&addr).map_err(|e| format!("FTPS explicit connect failed: {e}"))?,
             };
-            let plain = FtpClient::connect_with_stream(control)
-                .map_err(|e| format!("FTPS explicit connect failed: {e}"))?;
+            let plain =
+                FtpClient::connect_with_stream(control).map_err(|e| format!("FTPS explicit connect failed: {e}"))?;
             plain
                 .into_secure(&parsed.host, !verify_cert)
                 .map_err(|e| format!("FTPS AUTH TLS failed: {e}"))?
@@ -270,11 +250,8 @@ fn ftp_attempt(job: &FtpJob<'_>) -> Result<(), String> {
         let mut ftp = if let Some(proxy) = control_proxy.clone() {
             let bridge = proxy_bridge(proxy, parsed.host.clone(), parsed.port)
                 .map_err(|e| format!("FTP proxy bridge failed: {e}"))?;
-            let control = bridge
-                .connect()
-                .map_err(|e| format!("FTP connect failed: {e}"))?;
-            FtpClient::connect_with_stream(control)
-                .map_err(|e| format!("FTP connect failed: {e}"))?
+            let control = bridge.connect().map_err(|e| format!("FTP connect failed: {e}"))?;
+            FtpClient::connect_with_stream(control).map_err(|e| format!("FTP connect failed: {e}"))?
         } else {
             FtpClient::connect(&addr).map_err(|e| format!("FTP connect failed: {e}"))?
         };
@@ -348,36 +325,29 @@ fn ftp_transfer(
         existing_size
     };
 
-    let effective_size = if remote_size > 0 {
-        remote_size
-    } else {
-        file_size
-    };
+    let effective_size = if remote_size > 0 { remote_size } else { file_size };
     if existing_size > 0 && effective_size > 0 && existing_size == effective_size {
         completed.store(existing_size, Ordering::Relaxed);
         eprintln!("FTP .part already complete ({existing_size} bytes), skipping transfer");
         let _ = ftp.quit();
     } else {
-        let mut resume_offset =
-            if existing_size > 0 && (effective_size == 0 || existing_size < effective_size) {
-                match ftp.resume_transfer(existing_size) {
-                    Ok(()) => existing_size,
-                    Err(e) => {
-                        eprintln!("FTP resume not supported: {e}");
-                        0
-                    }
+        let mut resume_offset = if existing_size > 0 && (effective_size == 0 || existing_size < effective_size) {
+            match ftp.resume_transfer(existing_size) {
+                Ok(()) => existing_size,
+                Err(e) => {
+                    eprintln!("FTP resume not supported: {e}");
+                    0
                 }
-            } else {
-                0
-            };
+            }
+        } else {
+            0
+        };
 
         let mut restart_from_zero = false;
         let mut data_stream = match ftp.retr_as_stream(remote_path) {
             Ok(stream) => Some(stream),
             Err(e) if resume_offset > 0 && non_transient_refusal(&e) => {
-                eprintln!(
-                    "FTP server refused resuming at byte {resume_offset}, restarting from 0: {e}"
-                );
+                eprintln!("FTP server refused resuming at byte {resume_offset}, restarting from 0: {e}");
                 restart_from_zero = true;
                 None
             }
@@ -478,14 +448,7 @@ pub(crate) fn claim_output(
         .get("auto-file-renaming")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-    let (claim, renamed) = claim_or_rename(
-        dir_path,
-        &filename,
-        &part_path,
-        options,
-        auto_rename,
-        cancel_token,
-    )?;
+    let (claim, renamed) = claim_or_rename(dir_path, &filename, &part_path, options, auto_rename, cancel_token)?;
     if let Some(renamed) = renamed {
         *adopted_filename.lock() = Some(renamed.filename.clone());
         filename = renamed.filename;
@@ -508,11 +471,7 @@ pub(crate) fn output_filename(path: &str, out: &str) -> String {
     super::filename::safe_filename(&raw, "download")
 }
 
-fn proxy_for_target(
-    proxy: Option<ProxyConnector>,
-    host: &str,
-    port: u16,
-) -> Option<ProxyConnector> {
+fn proxy_for_target(proxy: Option<ProxyConnector>, host: &str, port: u16) -> Option<ProxyConnector> {
     proxy.filter(|connector| {
         !connector
             .no_proxy()
@@ -525,8 +484,7 @@ fn passive_proxy_builder(
     host: String,
 ) -> impl Fn(SocketAddr) -> Result<TcpStream, FtpError> + Send + Sync + 'static {
     move |remote| {
-        let bridge = proxy_bridge(proxy.clone(), host.clone(), remote.port())
-            .map_err(FtpError::ConnectionError)?;
+        let bridge = proxy_bridge(proxy.clone(), host.clone(), remote.port()).map_err(FtpError::ConnectionError)?;
         bridge.connect().map_err(FtpError::ConnectionError)
     }
 }
@@ -541,12 +499,7 @@ impl ProxyBridge {
     fn wait_ready(self) -> io::Result<()> {
         self.ready
             .recv_timeout(PROXY_BRIDGE_ACCEPT_TIMEOUT)
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "FTP proxy bridge did not become ready",
-                )
-            })?
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "FTP proxy bridge did not become ready"))?
     }
 
     fn connect(self) -> io::Result<TcpStream> {
@@ -574,11 +527,7 @@ fn bridge_copy_bidirectional(mut local: TcpStream, mut tunnel: super::proxy::Blo
     let _ = upstream_to_local.join();
 }
 
-pub(super) fn proxy_bridge(
-    proxy: ProxyConnector,
-    host: String,
-    port: u16,
-) -> io::Result<ProxyBridge> {
+pub(super) fn proxy_bridge(proxy: ProxyConnector, host: String, port: u16) -> io::Result<ProxyBridge> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = listener.local_addr()?;
     let token = *uuid::Uuid::new_v4().as_bytes();
@@ -805,8 +754,7 @@ mod tests {
         let second = claim_output(&dir, "/pub/file.bin", "", &none, &cancel, &adopted).unwrap();
         assert_eq!(second.filename, "file.1.bin");
         drop(first);
-        let named =
-            claim_output(&dir, "/pub/file.bin", "kept.iso", &none, &cancel, &adopted).unwrap();
+        let named = claim_output(&dir, "/pub/file.bin", "kept.iso", &none, &cancel, &adopted).unwrap();
         assert_eq!(named.part_path, dir.join("kept.iso.part"));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -849,30 +797,19 @@ mod tests {
     #[test]
     fn only_non_transient_refusals_restart_a_resumed_retr() {
         use crate::engines::risuko::ftp_client::Response;
-        let reply = |code: u16, line: &str| {
-            FtpError::UnexpectedResponse(Response::new(code, line.as_bytes().to_vec()))
-        };
-        assert!(non_transient_refusal(&reply(
-            502,
-            "502 REST not implemented\r\n"
-        )));
-        assert!(non_transient_refusal(&reply(
-            554,
-            "554 Invalid REST parameter\r\n"
-        )));
-        assert!(non_transient_refusal(&reply(
-            550,
-            "550 Restart not allowed\r\n"
-        )));
+        let reply = |code: u16, line: &str| FtpError::UnexpectedResponse(Response::new(code, line.as_bytes().to_vec()));
+        assert!(non_transient_refusal(&reply(502, "502 REST not implemented\r\n")));
+        assert!(non_transient_refusal(&reply(554, "554 Invalid REST parameter\r\n")));
+        assert!(non_transient_refusal(&reply(550, "550 Restart not allowed\r\n")));
         assert!(non_transient_refusal(&reply(200, "200 REST ignored\r\n")));
         assert!(!non_transient_refusal(&reply(
             425,
             "425 Can't open data connection\r\n"
         )));
         assert!(!non_transient_refusal(&reply(421, "421 Timeout\r\n")));
-        assert!(!non_transient_refusal(&FtpError::ConnectionError(
-            io::Error::from(io::ErrorKind::ConnectionReset)
-        )));
+        assert!(!non_transient_refusal(&FtpError::ConnectionError(io::Error::from(
+            io::ErrorKind::ConnectionReset
+        ))));
         assert!(!non_transient_refusal(&FtpError::BadResponse));
     }
 
@@ -942,20 +879,9 @@ mod tests {
         let completed = AtomicU64::new(0);
         let speed = AtomicU64::new(0);
         let cancel = CancelToken::new();
-        let throttle = Throttle::new(
-            Arc::new(RateLimiter::unlimited()),
-            Arc::new(RateLimiter::unlimited()),
-        );
-        let err = copy_ftp_stream_to_file(
-            &mut reader,
-            &mut file,
-            0,
-            &completed,
-            &speed,
-            &cancel,
-            &throttle,
-        )
-        .unwrap_err();
+        let throttle = Throttle::new(Arc::new(RateLimiter::unlimited()), Arc::new(RateLimiter::unlimited()));
+        let err =
+            copy_ftp_stream_to_file(&mut reader, &mut file, 0, &completed, &speed, &cancel, &throttle).unwrap_err();
         drop(file);
         assert!(err.starts_with("FTP read error:"), "{err}");
         assert_eq!(completed.load(Ordering::Relaxed), 18);
@@ -999,10 +925,7 @@ mod tests {
                     let port = l.local_addr().unwrap().port();
                     data_listener = Some(l);
                     stream
-                        .write_all(
-                            format!("229 Entering Extended Passive Mode (|||{port}|)\r\n")
-                                .as_bytes(),
-                        )
+                        .write_all(format!("229 Entering Extended Passive Mode (|||{port}|)\r\n").as_bytes())
                         .unwrap();
                 } else if upper.starts_with("PASV") {
                     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1102,10 +1025,7 @@ mod tests {
                     let port = l.local_addr().unwrap().port();
                     data_listener = Some(l);
                     stream
-                        .write_all(
-                            format!("229 Entering Extended Passive Mode (|||{port}|)\r\n")
-                                .as_bytes(),
-                        )
+                        .write_all(format!("229 Entering Extended Passive Mode (|||{port}|)\r\n").as_bytes())
                         .unwrap();
                 } else if upper.starts_with("PASV") {
                     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1173,10 +1093,7 @@ mod tests {
         let uri = format!("ftp://127.0.0.1:{}/pub/file.bin", ftp_addr.port());
         let parsed = crate::engines::risuko::ftp::parse_ftp_uri(&uri).unwrap();
         let mut options = Map::new();
-        options.insert(
-            "all-proxy".to_string(),
-            Value::String(format!("http://{proxy_addr}")),
-        );
+        options.insert("all-proxy".to_string(), Value::String(format!("http://{proxy_addr}")));
         let out = run_ftp_ftps_download(
             &parsed,
             dir.to_str().unwrap(),
@@ -1204,10 +1121,7 @@ mod tests {
         let uri = "ftps://127.0.0.1:990/pub/file.bin";
         let parsed = crate::engines::risuko::ftp::parse_ftp_uri(uri).unwrap();
         let mut options = Map::new();
-        options.insert(
-            "all-proxy".to_string(),
-            Value::String("http://127.0.0.1:9".to_string()),
-        );
+        options.insert("all-proxy".to_string(), Value::String("http://127.0.0.1:9".to_string()));
         let err = run_ftp_ftps_download(
             &parsed,
             dir.to_str().unwrap(),
@@ -1223,20 +1137,15 @@ mod tests {
             Arc::new(RisukoMutex::new(None)),
         )
         .unwrap_err();
-        assert!(
-            err.contains("FTPS implicit proxying is unsupported"),
-            "{err}"
-        );
+        assert!(err.contains("FTPS implicit proxying is unsupported"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn proxy_for_target_respects_no_proxy_list() {
-        let proxy = crate::engines::risuko::proxy::Proxy::all_with_bypass(
-            "http://127.0.0.1:8080",
-            "localhost,127.0.0.1",
-        )
-        .unwrap();
+        let proxy =
+            crate::engines::risuko::proxy::Proxy::all_with_bypass("http://127.0.0.1:8080", "localhost,127.0.0.1")
+                .unwrap();
         let connector = crate::engines::risuko::proxy::ProxyConnector::from_proxy(proxy);
         assert!(proxy_for_target(Some(connector.clone()), "127.0.0.1", 21).is_none());
         assert!(proxy_for_target(Some(connector), "example.org", 21).is_some());
@@ -1355,20 +1264,9 @@ mod tests {
         };
         let completed = AtomicU64::new(0);
         let speed = AtomicU64::new(0);
-        let throttle = Throttle::new(
-            Arc::new(RateLimiter::unlimited()),
-            Arc::new(RateLimiter::unlimited()),
-        );
-        let err = copy_ftp_stream_to_file(
-            &mut reader,
-            &mut file,
-            0,
-            &completed,
-            &speed,
-            &cancel,
-            &throttle,
-        )
-        .unwrap_err();
+        let throttle = Throttle::new(Arc::new(RateLimiter::unlimited()), Arc::new(RateLimiter::unlimited()));
+        let err =
+            copy_ftp_stream_to_file(&mut reader, &mut file, 0, &completed, &speed, &cancel, &throttle).unwrap_err();
         drop(file);
         assert_eq!(err, "FTP read error: interrupted");
         assert_eq!(completed.load(Ordering::Relaxed), 21);

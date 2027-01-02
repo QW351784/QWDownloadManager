@@ -22,9 +22,7 @@ impl Category {
             return false;
         };
         let lowered = extension.to_lowercase();
-        self.accepted_file_types
-            .iter()
-            .any(|accepted| accepted == &lowered)
+        self.accepted_file_types.iter().any(|accepted| accepted == &lowered)
     }
 }
 
@@ -47,9 +45,7 @@ pub fn default_categories(base_dir: &Path) -> Vec<Category> {
             "Compressed",
             &base,
             "Compressed",
-            &[
-                "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "dmg", "tgz",
-            ],
+            &["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "dmg", "tgz"],
         ),
         category(
             1,
@@ -57,8 +53,7 @@ pub fn default_categories(base_dir: &Path) -> Vec<Category> {
             &base,
             "Programs",
             &[
-                "apk", "exe", "msi", "msix", "bat", "sh", "jar", "app", "deb", "rpm",
-                "appimage", "dmg", "pkg", "bin",
+                "apk", "exe", "msi", "msix", "bat", "sh", "jar", "app", "deb", "rpm", "appimage", "dmg", "pkg", "bin",
             ],
         ),
         category(
@@ -75,9 +70,7 @@ pub fn default_categories(base_dir: &Path) -> Vec<Category> {
             "Music",
             &base,
             "Music",
-            &[
-                "mp3", "wav", "aac", "flac", "ogg", "aiff", "wma", "m4a",
-            ],
+            &["mp3", "wav", "aac", "flac", "ogg", "aiff", "wma", "m4a"],
         ),
         category(
             4,
@@ -85,8 +78,7 @@ pub fn default_categories(base_dir: &Path) -> Vec<Category> {
             &base,
             "Pictures",
             &[
-                "jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "svg", "webp", "heic",
-                "ico", "raw", "psd",
+                "jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "svg", "webp", "heic", "ico", "raw", "psd",
             ],
         ),
         category(
@@ -95,8 +87,7 @@ pub fn default_categories(base_dir: &Path) -> Vec<Category> {
             &base,
             "Documents",
             &[
-                "doc", "docx", "pdf", "txt", "rtf", "odt", "xls", "xlsx", "ppt", "pptx", "csv",
-                "epub", "pages",
+                "doc", "docx", "pdf", "txt", "rtf", "odt", "xls", "xlsx", "ppt", "pptx", "csv", "epub", "pages",
             ],
         ),
     ]
@@ -131,10 +122,7 @@ mod tests {
         }
         // 上游列表顺序：dmg 先命中 Compressed。
         assert_eq!(category_of_file_name(base, "disk.dmg").unwrap().id, 0);
-        assert_eq!(
-            category_of_file_name(base, "movie.MKV").unwrap().name,
-            "Videos"
-        );
+        assert_eq!(category_of_file_name(base, "movie.MKV").unwrap().name, "Videos");
         assert!(category_of_file_name(base, "no-extension").is_none());
     }
 }

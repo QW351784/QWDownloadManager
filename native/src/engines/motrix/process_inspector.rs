@@ -16,27 +16,16 @@ pub struct InspectedProcess {
 
 static LSOF_PID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^p(\d+)$").unwrap());
 static SS_PID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"pid=(\d+)").unwrap());
-static FIRST_COMMAND: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^"([^"]+)"|^(\S+)"#).unwrap());
+static FIRST_COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"([^"]+)"|^(\S+)"#).unwrap());
 
 pub fn parse_lsof_pid(output: &str) -> Option<u32> {
     let captures = LSOF_PID.captures(output)?;
-    captures
-        .get(1)?
-        .as_str()
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 0)
+    captures.get(1)?.as_str().parse::<u32>().ok().filter(|pid| *pid > 0)
 }
 
 pub fn parse_ss_pid(output: &str) -> Option<u32> {
     let captures = SS_PID.captures(output)?;
-    captures
-        .get(1)?
-        .as_str()
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 0)
+    captures.get(1)?.as_str().parse::<u32>().ok().filter(|pid| *pid > 0)
 }
 
 pub fn parse_netstat_pid(output: &str, port: u16) -> Option<u32> {
@@ -64,10 +53,7 @@ pub fn parse_netstat_pid(output: &str, port: u16) -> Option<u32> {
 }
 
 fn exec_for_output(file: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(file)
-        .args(args)
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = Command::new(file).args(args).output().map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
@@ -216,12 +202,7 @@ impl Aria2ProcessInspector {
             .map(|path| path.to_string_lossy().into_owned());
         let command_line = std::fs::read(format!("/proc/{pid}/cmdline"))
             .ok()
-            .map(|bytes| {
-                String::from_utf8_lossy(&bytes)
-                    .replace('\0', " ")
-                    .trim()
-                    .to_string()
-            })
+            .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " ").trim().to_string())
             .filter(|s| !s.is_empty());
         let name = executable_path
             .as_deref()
@@ -279,10 +260,7 @@ impl Aria2ProcessInspector {
                     .get("ExecutablePath")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string()),
-                command_line: value
-                    .get("CommandLine")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
+                command_line: value.get("CommandLine").and_then(|v| v.as_str()).map(|s| s.to_string()),
             };
         }
         InspectedProcess {

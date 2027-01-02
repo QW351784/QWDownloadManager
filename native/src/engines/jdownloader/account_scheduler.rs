@@ -45,10 +45,7 @@ impl DelayedSaveScheduler {
 
     /// 对应 `new DelayedRunnable(5000, 30000)` 且 `getID()` 为 `"AccountController"`。
     pub fn account_controller_default() -> Self {
-        Self::new(
-            ACCOUNT_DELAYED_SAVE_DELAY_MS,
-            ACCOUNT_DELAYED_SAVE_MAX_DELAY_MS,
-        )
+        Self::new(ACCOUNT_DELAYED_SAVE_DELAY_MS, ACCOUNT_DELAYED_SAVE_MAX_DELAY_MS)
     }
 
     pub fn id(&self) -> &'static str {
@@ -135,12 +132,7 @@ impl AccountPersistenceTracker {
     /// 对应 `onAccountControllerEvent` 开头的 `delayedSaver.resetAndStart()`：
     /// 每观察到新事件调用一次；到点则执行上游 `save()`（`save_accounts` 并写回
     /// `listVersion=now_ms`、`accounts`）。返回值表示本次是否真的落盘。
-    pub fn tick(
-        &mut self,
-        controller: &AccountController,
-        settings: &mut AccountSettings,
-        now_ms: i64,
-    ) -> bool {
+    pub fn tick(&mut self, controller: &AccountController, settings: &mut AccountSettings, now_ms: i64) -> bool {
         let event_count = controller.get_events().len();
         if event_count != self.observed_events {
             self.observed_events = event_count;
@@ -209,11 +201,7 @@ impl AccountAutoRefreshSchedule {
 impl AccountController {
     /// 对应 `AccountController.save()`：`save_accounts()` 后写入
     /// `config.setListVersion(System.currentTimeMillis())` 与 `config.setAccounts(ret)`。
-    pub fn save_into_settings(
-        &self,
-        settings: &mut AccountSettings,
-        now_ms: i64,
-    ) -> HashMap<String, Vec<AccountData>> {
+    pub fn save_into_settings(&self, settings: &mut AccountSettings, now_ms: i64) -> HashMap<String, Vec<AccountData>> {
         let accounts = self.save_accounts();
         settings.set_list_version(now_ms);
         settings.set_accounts(accounts.clone());
@@ -305,8 +293,7 @@ mod tests {
         account.set_hoster(Some("example.com"));
         let id = controller.add_account(account, true);
         let mut settings = AccountSettings::with_initialized_list_id(1);
-        let mut tracker =
-            AccountPersistenceTracker::with_saver(DelayedSaveScheduler::new(5_000, 30_000));
+        let mut tracker = AccountPersistenceTracker::with_saver(DelayedSaveScheduler::new(5_000, 30_000));
 
         // 首次 tick 观察到 Added 事件 -> resetAndStart，未到 5 秒不落盘。
         assert!(!tracker.tick(&controller, &mut settings, 1_000));
@@ -317,10 +304,7 @@ mod tests {
         assert!(tracker.tick(&controller, &mut settings, 6_000));
         assert_eq!(settings.get_list_version(), 6_000);
         assert_eq!(settings.get_accounts().get("example.com").unwrap().len(), 1);
-        assert_eq!(
-            settings.get_accounts()["example.com"][0].get_id(),
-            id as i64
-        );
+        assert_eq!(settings.get_accounts()["example.com"][0].get_id(), id as i64);
         assert!(!tracker.saver().is_pending());
         assert!(!tracker.tick(&controller, &mut settings, 7_000));
 

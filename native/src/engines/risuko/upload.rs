@@ -17,34 +17,20 @@ pub fn resolve_category(name: &str) -> Option<String> {
         return None;
     }
     let ext = name[dot..].to_ascii_lowercase();
-    static MUSIC: &[&str] = &[
-        ".aac", ".ape", ".flac", ".m4a", ".mp3", ".ogg", ".wav", ".wma",
-    ];
+    static MUSIC: &[&str] = &[".aac", ".ape", ".flac", ".m4a", ".mp3", ".ogg", ".wav", ".wma"];
     static VIDEO: &[&str] = &[
-        ".avi", ".flv", ".m3u8", ".m4v", ".mkv", ".mov", ".mp4", ".mpg", ".rmvb", ".ts", ".vob",
-        ".wmv",
+        ".avi", ".flv", ".m3u8", ".m4v", ".mkv", ".mov", ".mp4", ".mpg", ".rmvb", ".ts", ".vob", ".wmv",
     ];
     static IMAGE: &[&str] = &[
-        ".ai", ".bmp", ".eps", ".fig", ".gif", ".heic", ".icn", ".ico", ".jpeg", ".jpg", ".png",
-        ".psd", ".raw", ".sketch", ".svg", ".tif", ".webp", ".xd",
+        ".ai", ".bmp", ".eps", ".fig", ".gif", ".heic", ".icn", ".ico", ".jpeg", ".jpg", ".png", ".psd", ".raw",
+        ".sketch", ".svg", ".tif", ".webp", ".xd",
     ];
     static DOCUMENT: &[&str] = &[
-        ".azw3", ".csv", ".doc", ".docx", ".epub", ".key", ".mobi", ".numbers", ".pages", ".pdf",
-        ".ppt", ".pptx", ".txt", ".xls", ".xlsx",
+        ".azw3", ".csv", ".doc", ".docx", ".epub", ".key", ".mobi", ".numbers", ".pages", ".pdf", ".ppt", ".pptx",
+        ".txt", ".xls", ".xlsx",
     ];
-    static COMPRESSED: &[&str] = &[
-        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso",
-    ];
-    static PROGRAM: &[&str] = &[
-        ".exe",
-        ".msi",
-        ".dmg",
-        ".pkg",
-        ".deb",
-        ".rpm",
-        ".appimage",
-        ".apk",
-    ];
+    static COMPRESSED: &[&str] = &[".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso"];
+    static PROGRAM: &[&str] = &[".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".appimage", ".apk"];
     for &(cat, table) in &[
         ("music", MUSIC),
         ("video", VIDEO),

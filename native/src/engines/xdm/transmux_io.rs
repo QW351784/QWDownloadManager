@@ -120,8 +120,7 @@ impl ParsableByteArray {
     }
 
     pub fn read_bytes_into(&mut self, dest: &mut [u8], offset: usize, length: usize) {
-        dest[offset..offset + length]
-            .copy_from_slice(&self.data[self.position..self.position + length]);
+        dest[offset..offset + length].copy_from_slice(&self.data[self.position..self.position + length]);
         self.position += length;
     }
 
@@ -230,8 +229,7 @@ impl ParsableBitArray {
             result = (result << 24) | (self.read_bits(24) as u64 & 0xFF_FFFF);
             remaining -= 24;
         }
-        result =
-            (result << remaining) | (self.read_bits(remaining) as u64 & ((1u64 << remaining) - 1));
+        result = (result << remaining) | (self.read_bits(remaining) as u64 & ((1u64 << remaining) - 1));
         result
     }
 

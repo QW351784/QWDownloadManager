@@ -12,8 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::candidate_result::DownloadLinkCandidateResult;
 use super::history_entry::HistoryResultKind;
 use super::waiting_skip_reason::{
-    ValidatableConditionalSkipReason, WaitWhileWaitingSkipReasonIsSet, WaitingCause,
-    WaitingSkipReason,
+    ValidatableConditionalSkipReason, WaitWhileWaitingSkipReasonIsSet, WaitingCause, WaitingSkipReason,
 };
 
 static NEXT_CONTAINER_ID: AtomicU64 = AtomicU64::new(1);
@@ -127,10 +126,7 @@ impl ProxyWaitingSkipReasonContainer {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ProxyHistoryGroup {
     proxy_selector: String,
-    hosts: Vec<(
-        String,
-        Vec<(Option<String>, Vec<ProxyWaitingSkipReasonContainer>)>,
-    )>,
+    hosts: Vec<(String, Vec<(Option<String>, Vec<ProxyWaitingSkipReasonContainer>)>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,11 +156,7 @@ impl ProxyInfoHistory {
             // 调用方均先保证 proxy 非空；null 时与上游 NPE 一样视为编程错误。
             panic!("candidate.getProxySelector() == null");
         };
-        let proxy_index = match self
-            .history
-            .iter()
-            .position(|group| group.proxy_selector == proxy)
-        {
+        let proxy_index = match self.history.iter().position(|group| group.proxy_selector == proxy) {
             Some(index) => index,
             None => {
                 self.history.push(ProxyHistoryGroup {
@@ -175,10 +167,7 @@ impl ProxyInfoHistory {
             }
         };
         let hosts = &mut self.history[proxy_index].hosts;
-        let host_index = match hosts
-            .iter()
-            .position(|(host, _)| host == &candidate.plugin_host)
-        {
+        let host_index = match hosts.iter().position(|(host, _)| host == &candidate.plugin_host) {
             Some(index) => index,
             None => {
                 hosts.push((candidate.plugin_host.clone(), Vec::new()));
@@ -199,17 +188,9 @@ impl ProxyInfoHistory {
         &mut accounts[account_index].1
     }
 
-    fn add_to_cause_mapping(
-        &mut self,
-        container: &ProxyWaitingSkipReasonContainer,
-        proxy_selector: &str,
-    ) {
+    fn add_to_cause_mapping(&mut self, container: &ProxyWaitingSkipReasonContainer, proxy_selector: &str) {
         let cause = container.skip_reason.get_cause();
-        let cause_index = match self
-            .cause_mapping
-            .iter()
-            .position(|group| group.cause == cause)
-        {
+        let cause_index = match self.cause_mapping.iter().position(|group| group.cause == cause) {
             Some(index) => index,
             None => {
                 self.cause_mapping.push(CauseGroup {
@@ -220,10 +201,7 @@ impl ProxyInfoHistory {
             }
         };
         let proxies = &mut self.cause_mapping[cause_index].proxies;
-        let proxy_index = match proxies
-            .iter()
-            .position(|(proxy, _)| proxy == proxy_selector)
-        {
+        let proxy_index = match proxies.iter().position(|(proxy, _)| proxy == proxy_selector) {
             Some(index) => index,
             None => {
                 proxies.push((proxy_selector.to_string(), Vec::new()));
@@ -235,19 +213,11 @@ impl ProxyInfoHistory {
 
     /// 对应 `remove(WaitingSkipReasonContainer waitingSkipReason, AbstractProxySelectorImpl proxyInfo)`：
     /// 先 invalidate，再从 causeMapping 移除；列表/代理/ cause 为空时逐级删除。
-    fn remove_from_cause_mapping(
-        &mut self,
-        container: &ProxyWaitingSkipReasonContainer,
-        proxy_selector: &str,
-    ) {
+    fn remove_from_cause_mapping(&mut self, container: &ProxyWaitingSkipReasonContainer, proxy_selector: &str) {
         let mut invalidated = container.clone();
         invalidated.invalidate();
         let cause = container.skip_reason.get_cause();
-        let Some(cause_index) = self
-            .cause_mapping
-            .iter()
-            .position(|group| group.cause == cause)
-        else {
+        let Some(cause_index) = self.cause_mapping.iter().position(|group| group.cause == cause) else {
             return;
         };
         let Some(proxy_index) = self.cause_mapping[cause_index]
@@ -284,13 +254,7 @@ impl ProxyInfoHistory {
         self.cause_mapping
             .iter()
             .find(|group| group.cause == cause)
-            .map(|group| {
-                group
-                    .proxies
-                    .iter()
-                    .map(|(proxy, _)| proxy.clone())
-                    .collect()
-            })
+            .map(|group| group.proxies.iter().map(|(proxy, _)| proxy.clone()).collect())
     }
 
     /// 对应 `list(CAUSE cause, AbstractProxySelectorImpl proxyInfo)`：
@@ -301,10 +265,7 @@ impl ProxyInfoHistory {
         cause: WaitingCause,
         proxy_selector: Option<&str>,
     ) -> Option<Vec<ProxyWaitingSkipReasonContainer>> {
-        let group = self
-            .cause_mapping
-            .iter()
-            .find(|group| group.cause == cause)?;
+        let group = self.cause_mapping.iter().find(|group| group.cause == cause)?;
         match proxy_selector {
             None => Some(
                 group
@@ -369,10 +330,7 @@ impl ProxyInfoHistory {
     /// 对应 `getBlockingHistory(DownloadLinkCandidate candidate)`：proxySelector 为 null 返回 None；
     /// 清理后列表非空时以首个等待原因生成 `PROXY_UNAVAILABLE` 候选结果，其剩余时间等于该等待
     /// 原因剩余时间（上游匿名子类覆写 `getRemainingTime()`，本模型用 finishTime+waitTime 等价表达）。
-    pub fn get_blocking_history(
-        &mut self,
-        candidate: &ProxyHistoryCandidate,
-    ) -> Option<DownloadLinkCandidateResult> {
+    pub fn get_blocking_history(&mut self, candidate: &ProxyHistoryCandidate) -> Option<DownloadLinkCandidateResult> {
         self.get_blocking_history_at(candidate, super::contract::current_time_millis())
     }
 
@@ -385,12 +343,7 @@ impl ProxyInfoHistory {
         let list = self.cleanup_for_candidate(candidate, now_ms);
         let first = list.first()?;
         let remaining = first.skip_reason.get_time_out_left_at(now_ms);
-        let mut result = DownloadLinkCandidateResult::new(
-            HistoryResultKind::ProxyUnavailable,
-            None,
-            None,
-            false,
-        );
+        let mut result = DownloadLinkCandidateResult::new(HistoryResultKind::ProxyUnavailable, None, None, false);
         result.set_finish_time(now_ms);
         result.set_wait_time(remaining);
         Some(result)
@@ -419,19 +372,14 @@ impl ProxyInfoHistory {
         let cached = first.wait_while.clone();
         let reuse = cached.as_ref().is_some_and(|ret| {
             ret.is_valid()
-                && !ret.is_condition_reached_for_candidate(
-                    candidate.link_id,
-                    candidate.current_wait_while_id,
-                    now_ms,
-                )
+                && !ret.is_condition_reached_for_candidate(candidate.link_id, candidate.current_wait_while_id, now_ms)
         });
         if let Some(ret) = cached {
             if reuse {
                 return Some(ret);
             }
         }
-        let ret =
-            WaitWhileWaitingSkipReasonIsSet::new(first.skip_reason.clone(), candidate.link_id);
+        let ret = WaitWhileWaitingSkipReasonIsSet::new(first.skip_reason.clone(), candidate.link_id);
         first.wait_while = Some(ret.clone());
         Some(ret)
     }
@@ -478,11 +426,7 @@ impl ProxyInfoHistory {
         candidate: &ProxyHistoryCandidate,
         waiting_skip_reason: WaitingSkipReason,
     ) -> Result<bool, String> {
-        self.put_into_history_at(
-            candidate,
-            waiting_skip_reason,
-            super::contract::current_time_millis(),
-        )
+        self.put_into_history_at(candidate, waiting_skip_reason, super::contract::current_time_millis())
     }
 
     pub fn put_into_history_at(
@@ -496,10 +440,7 @@ impl ProxyInfoHistory {
         };
         let cause = waiting_skip_reason.get_cause();
         if cause != WaitingCause::HostTempUnavailable && cause != WaitingCause::IpBlocked {
-            return Err(format!(
-                "putIntoHistory cannot be used with {}",
-                cause.as_str()
-            ));
+            return Err(format!("putIntoHistory cannot be used with {}", cause.as_str()));
         }
         let _ = self.cleanup_for_candidate(candidate, now_ms);
         let new_timestamp = waiting_skip_reason.get_time_out_time_stamp();
@@ -561,29 +502,17 @@ mod tests {
         // 非 proxy null / 非法 cause 的 IllegalArgumentException 文本。
         let null_proxy = candidate(None, None);
         assert_eq!(
-            history.put_into_history_at(
-                &null_proxy,
-                reason(WaitingCause::HostTempUnavailable, 5_000, "x"),
-                now
-            ),
+            history.put_into_history_at(&null_proxy, reason(WaitingCause::HostTempUnavailable, 5_000, "x"), now),
             Err("candidate.getProxy() == null".to_string())
         );
         assert_eq!(
-            history.put_into_history_at(
-                &cand,
-                reason(WaitingCause::FileTempUnavailable, 5_000, "x"),
-                now
-            ),
+            history.put_into_history_at(&cand, reason(WaitingCause::FileTempUnavailable, 5_000, "x"), now),
             Err("putIntoHistory cannot be used with FILE_TEMP_UNAVAILABLE".to_string())
         );
 
         // 首次插入。
         assert_eq!(
-            history.put_into_history_at(
-                &cand,
-                reason(WaitingCause::HostTempUnavailable, 5_000, "later"),
-                now
-            ),
+            history.put_into_history_at(&cand, reason(WaitingCause::HostTempUnavailable, 5_000, "later"), now),
             Ok(true)
         );
         // 新截止时间更晚：保留旧值并返回 false。
@@ -606,11 +535,7 @@ mod tests {
         assert_eq!(
             history.put_into_history_at(
                 &cand,
-                reason(
-                    WaitingCause::HostTempUnavailable,
-                    5_000,
-                    "earlier-replacement"
-                ),
+                reason(WaitingCause::HostTempUnavailable, 5_000, "earlier-replacement"),
                 now
             ),
             Ok(true)
@@ -620,11 +545,7 @@ mod tests {
             Ok(true)
         );
         assert_eq!(
-            history.put_into_history_at(
-                &cand,
-                reason(WaitingCause::HostTempUnavailable, 4_000, "host-mid"),
-                now
-            ),
+            history.put_into_history_at(&cand, reason(WaitingCause::HostTempUnavailable, 4_000, "host-mid"), now),
             Ok(true)
         );
         let host_list = history.list_by_host("plugin.example").unwrap();
@@ -637,9 +558,7 @@ mod tests {
         assert_eq!(history.list_by_host("other.example").unwrap().len(), 0);
 
         // causeMapping list 查询：cause 不存在 None；proxy 为 None 合并全部；具体 proxy 存在/不存在。
-        assert!(history
-            .list_proxies_by_cause(WaitingCause::RetryIn)
-            .is_none());
+        assert!(history.list_proxies_by_cause(WaitingCause::RetryIn).is_none());
         assert_eq!(
             history.list_proxies_by_cause(WaitingCause::HostTempUnavailable),
             Some(vec!["proxy-a".to_string()])
@@ -680,11 +599,7 @@ mod tests {
             )
             .unwrap();
         history
-            .put_into_history_at(
-                &cand_a,
-                reason(WaitingCause::IpBlocked, 12_000, "alive-2s"),
-                now,
-            )
+            .put_into_history_at(&cand_a, reason(WaitingCause::IpBlocked, 12_000, "alive-2s"), now)
             .unwrap();
         history
             .put_into_history_at(
@@ -711,16 +626,12 @@ mod tests {
         // 只共享插件 host 与账号但换了代理 -> 不阻塞；共享代理/host 但换账号 -> 不阻塞。
         assert!(history.get_blocking_history_at(&cand_b, now).is_some()); // b has own
         let cand_missing_proxy = candidate(Some("proxy-c"), Some("account-1"));
-        assert!(history
-            .get_blocking_history_at(&cand_missing_proxy, now)
-            .is_none());
+        assert!(history.get_blocking_history_at(&cand_missing_proxy, now).is_none());
         let cand_account2_other_proxy = candidate(Some("proxy-b"), Some("account-2"));
         assert!(history
             .get_blocking_history_at(&cand_account2_other_proxy, now)
             .is_none());
-        assert!(history
-            .get_blocking_history_at(&candidate(None, None), now)
-            .is_none());
+        assert!(history.get_blocking_history_at(&candidate(None, None), now).is_none());
 
         // 过期清理：b 的条目在 now+1000 到期后从 history 与 causeMapping 移除。
         let later = now + 1_000;
@@ -735,10 +646,7 @@ mod tests {
         history.validate_at(now + 20_000);
         assert_eq!(history.list_by_host("plugin.example").unwrap().len(), 0);
         assert_eq!(history.list_proxies_by_cause(WaitingCause::IpBlocked), None);
-        assert_eq!(
-            history.list_proxies_by_cause(WaitingCause::HostTempUnavailable),
-            None
-        );
+        assert_eq!(history.list_proxies_by_cause(WaitingCause::HostTempUnavailable), None);
         assert!(history.history.is_empty());
         assert!(history.cause_mapping.is_empty());
     }
@@ -766,11 +674,7 @@ mod tests {
         assert_eq!(first.get_time_out_left_at(now), 4_000);
         assert_eq!(
             first
-                .get_message_at(
-                    now,
-                    crate::engines::jdownloader::WaitingRequestor::HistoryEntry,
-                    true
-                )
+                .get_message_at(now, crate::engines::jdownloader::WaitingRequestor::HistoryEntry, true)
                 .as_deref(),
             Some("host wait")
         );
@@ -785,9 +689,7 @@ mod tests {
 
         // candidate 未把 link 当前 conditionalSkipReason 指回首个 WaitWhile：
         // 上游 isConditionReached() 为 true -> 重新创建（新身份）并覆盖缓存。
-        let second = history
-            .get_conditional_skip_reason_at(&cand, now + 100)
-            .unwrap();
+        let second = history.get_conditional_skip_reason_at(&cand, now + 100).unwrap();
         assert_ne!(first.get_identity(), second.get_identity());
         assert_eq!(
             history.list_by_host("plugin.example").unwrap()[0]
@@ -798,18 +700,12 @@ mod tests {
         );
 
         // 模拟调用方把 link.conditionalSkipReason 设为第二个 WaitWhile：缓存命中可复用。
-        let linked = cand
-            .clone()
-            .with_current_wait_while_id(Some(second.get_identity()));
-        let third = history
-            .get_conditional_skip_reason_at(&linked, now + 200)
-            .unwrap();
+        let linked = cand.clone().with_current_wait_while_id(Some(second.get_identity()));
+        let third = history.get_conditional_skip_reason_at(&linked, now + 200).unwrap();
         assert_eq!(third.get_identity(), second.get_identity());
 
         // 内部原因到期：cleanup 移除条目并返回 None。
-        assert!(history
-            .get_conditional_skip_reason_at(&linked, 5_000)
-            .is_none());
+        assert!(history.get_conditional_skip_reason_at(&linked, 5_000).is_none());
         assert_eq!(history.list_by_host("plugin.example").unwrap().len(), 0);
     }
 }

@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const WINDOWS_RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
+    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// 替换 Windows 非法文件名字符，并处理保留名、结尾点和空格。
@@ -108,9 +108,7 @@ pub fn delete_path(path: &Path) {
 /// 删除空目录或 0 字节占位文件。
 pub fn delete_placeholder(path: &Path) {
     if path.is_dir() {
-        let empty = fs::read_dir(path)
-            .map(|mut it| it.next().is_none())
-            .unwrap_or(false);
+        let empty = fs::read_dir(path).map(|mut it| it.next().is_none()).unwrap_or(false);
         if empty {
             let _ = fs::remove_dir(path);
         }
@@ -138,14 +136,8 @@ mod tests {
 
     #[test]
     fn splits_compound_and_normal_extensions() {
-        assert_eq!(
-            split_stem_ext("movie.tar.gz"),
-            ("movie".into(), ".tar.gz".into())
-        );
-        assert_eq!(
-            split_stem_ext("archive.001.gz"),
-            ("archive".into(), ".001.gz".into())
-        );
+        assert_eq!(split_stem_ext("movie.tar.gz"), ("movie".into(), ".tar.gz".into()));
+        assert_eq!(split_stem_ext("archive.001.gz"), ("archive".into(), ".001.gz".into()));
         assert_eq!(split_stem_ext("plain"), ("plain".into(), "".into()));
     }
 }

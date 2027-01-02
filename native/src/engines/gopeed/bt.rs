@@ -57,10 +57,7 @@ fn default_seed_time() -> i64 {
 }
 
 fn default_subscribe_urls() -> Vec<String> {
-    DEFAULT_TRACKER_SUBSCRIBE_URLS
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
+    DEFAULT_TRACKER_SUBSCRIBE_URLS.iter().map(|s| s.to_string()).collect()
 }
 
 /// 上游 `internal/protocol/bt/config.go` 的 `config`。
@@ -143,8 +140,7 @@ impl BtConfig {
 
 /// 上游 `NormalizeConfig(raw json.RawMessage)`。
 pub fn normalize_config(raw: &[u8]) -> Result<BtConfig, String> {
-    let mut config: BtConfig =
-        serde_json::from_slice(raw).map_err(|e| format!("invalid BT configuration: {e}"))?;
+    let mut config: BtConfig = serde_json::from_slice(raw).map_err(|e| format!("invalid BT configuration: {e}"))?;
     if config.listen_port < 0
         || config.listen_port > 65535
         || !config.seed_ratio.is_finite()
@@ -304,8 +300,7 @@ impl PieceMap {
             self.set_completed(current, next);
         }
         self.piece_count -= 1;
-        self.data
-            .truncate(packed_piece_byte_count(self.piece_count));
+        self.data.truncate(packed_piece_byte_count(self.piece_count));
         self.clear_unused_bits();
         Ok(())
     }
@@ -488,9 +483,7 @@ impl<'a> BencodeParser<'a> {
                     .ok_or_else(|| "invalid bencode bytes".to_string())?;
                 let len_text = std::str::from_utf8(&self.input[self.pos..colon])
                     .map_err(|_| "invalid bencode bytes length".to_string())?;
-                let len = len_text
-                    .parse::<usize>()
-                    .map_err(|_| "invalid bencode bytes length")?;
+                let len = len_text.parse::<usize>().map_err(|_| "invalid bencode bytes length")?;
                 let data_start = colon + 1;
                 let data_end = data_start
                     .checked_add(len)
@@ -619,20 +612,17 @@ fn dict_text(dict: &BTreeMap<Vec<u8>, Bencode>, key: &str) -> Option<String> {
         .map(|b| String::from_utf8_lossy(b).into_owned())
 }
 
-fn parse_info_dict(
-    info: &BTreeMap<Vec<u8>, Bencode>,
-    info_span: &[u8],
-) -> Result<TorrentMeta, String> {
+fn parse_info_dict(info: &BTreeMap<Vec<u8>, Bencode>, info_span: &[u8]) -> Result<TorrentMeta, String> {
     let info_hash: [u8; 20] = Sha1::digest(info_span).into();
     let name = dict_text(info, "name.utf-8")
         .or_else(|| dict_text(info, "name"))
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "torrent info missing name".to_string())?;
-    let piece_length =
-        info.get(b"piece length".as_slice())
-            .and_then(Bencode::as_int)
-            .filter(|v| *v > 0)
-            .ok_or_else(|| "torrent info missing piece length".to_string())? as u64;
+    let piece_length = info
+        .get(b"piece length".as_slice())
+        .and_then(Bencode::as_int)
+        .filter(|v| *v > 0)
+        .ok_or_else(|| "torrent info missing piece length".to_string())? as u64;
     let pieces_raw = info
         .get(b"pieces".as_slice())
         .and_then(Bencode::as_bytes)
@@ -664,8 +654,7 @@ fn parse_info_dict(
                 .get(b"length".as_slice())
                 .and_then(Bencode::as_int)
                 .filter(|v| *v >= 0)
-                .ok_or_else(|| "torrent file missing length".to_string())?
-                as u64;
+                .ok_or_else(|| "torrent file missing length".to_string())? as u64;
             let path_list = dict
                 .get(b"path.utf-8".as_slice())
                 .or_else(|| dict.get(b"path".as_slice()))
@@ -674,9 +663,10 @@ fn parse_info_dict(
                 .ok_or_else(|| "torrent file missing path".to_string())?;
             let mut path = Vec::with_capacity(path_list.len());
             for part in path_list {
-                path.push(safe_component(part.as_bytes().ok_or_else(|| {
-                    "torrent path component must be bytes".to_string()
-                })?)?);
+                path.push(safe_component(
+                    part.as_bytes()
+                        .ok_or_else(|| "torrent path component must be bytes".to_string())?,
+                )?);
             }
             files.push(TorrentFile { path, length });
         }
@@ -724,10 +714,7 @@ fn parse_info_dict(
 pub fn parse_torrent(input: &[u8]) -> Result<TorrentMeta, String> {
     let mut parser = BencodeParser::new(input);
     let entries = parser.parse_top_dict_entries()?;
-    let root: BTreeMap<Vec<u8>, Bencode> = entries
-        .iter()
-        .map(|(k, v, _)| (k.clone(), v.clone()))
-        .collect();
+    let root: BTreeMap<Vec<u8>, Bencode> = entries.iter().map(|(k, v, _)| (k.clone(), v.clone())).collect();
     let (_, info_value, info_span) = entries
         .iter()
         .find(|(k, _, _)| k.as_slice() == b"info")
@@ -740,10 +727,7 @@ pub fn parse_torrent(input: &[u8]) -> Result<TorrentMeta, String> {
     if let Some(announce) = root.get(b"announce".as_slice()).and_then(Bencode::as_bytes) {
         trackers.push(String::from_utf8_lossy(announce).into_owned());
     }
-    if let Some(groups) = root
-        .get(b"announce-list".as_slice())
-        .and_then(Bencode::as_list)
-    {
+    if let Some(groups) = root.get(b"announce-list".as_slice()).and_then(Bencode::as_list) {
         for group in groups {
             if let Some(items) = group.as_list() {
                 for item in items {
@@ -936,16 +920,9 @@ mod tests {
         assert!(meta.single_file);
         assert_eq!(
             meta.trackers,
-            vec![
-                "http://tracker.example/announce",
-                "udp://tracker.example:8000"
-            ]
+            vec!["http://tracker.example/announce", "udp://tracker.example:8000"]
         );
-        let info_start = raw
-            .windows(b"4:infod".len())
-            .position(|w| w == b"4:infod")
-            .unwrap()
-            + 6;
+        let info_start = raw.windows(b"4:infod".len()).position(|w| w == b"4:infod").unwrap() + 6;
         let info_end = raw.len() - 1;
         let digest: [u8; 20] = Sha1::digest(&raw[info_start..info_end]).into();
         assert_eq!(meta.info_hash, digest);
@@ -972,20 +949,16 @@ mod tests {
         assert_eq!(meta.selected_size(&[0, 1, 99]), 5);
         assert_eq!(normalize_select_files(2, &[-1, 1, 1, 3]), vec![1, 1]);
 
-        let bad = b"d4:infod5:filesld6:lengthi1e4:pathl2:..eee4:name1:x12:piece lengthi1e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
-        assert!(parse_torrent(bad)
-            .unwrap_err()
-            .contains("invalid torrent file path"));
+        let bad =
+            b"d4:infod5:filesld6:lengthi1e4:pathl2:..eee4:name1:x12:piece lengthi1e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
+        assert!(parse_torrent(bad).unwrap_err().contains("invalid torrent file path"));
     }
 
     #[test]
     fn decodes_bencode_scalars_and_container() {
         let value = decode_bencode(b"d3:foo3:bar4:listl3:onei5eee").unwrap();
         let dict = value.as_dict().unwrap();
-        assert_eq!(
-            dict.get(b"foo".as_slice()).unwrap().as_bytes(),
-            Some(&b"bar"[..])
-        );
+        assert_eq!(dict.get(b"foo".as_slice()).unwrap().as_bytes(), Some(&b"bar"[..]));
         let list = dict.get(b"list".as_slice()).unwrap().as_list().unwrap();
         assert_eq!(list[0].as_bytes(), Some(&b"one"[..]));
         assert_eq!(list[1].as_int(), Some(5));
@@ -1024,10 +997,7 @@ mod tests {
             b"\xef\xbb\xbf https://tracker.example/a \r\ninvalid\nudp://tracker.example:80\nhttps://tracker.example/a\n",
         )
         .unwrap();
-        assert_eq!(
-            parsed,
-            vec!["https://tracker.example/a", "udp://tracker.example:80"]
-        );
+        assert_eq!(parsed, vec!["https://tracker.example/a", "udp://tracker.example:80"]);
         assert_eq!(
             parse_trackers(b"garbage\n").unwrap_err(),
             "subscription contains no valid trackers"
@@ -1054,15 +1024,9 @@ mod tests {
         });
         let mut config = normalize_config(raw.to_string().as_bytes()).unwrap();
         assert_eq!(config.listen_port, 6881);
-        assert_eq!(
-            config.tracker_subscribe_urls,
-            vec!["https://a.example/list"]
-        );
+        assert_eq!(config.tracker_subscribe_urls, vec!["https://a.example/list"]);
         assert_eq!(config.custom_trackers, vec!["udp://t.example:80"]);
-        assert!(!config
-            .state
-            .tracker_sources
-            .contains_key("https://stale.example/x"));
+        assert!(!config.state.tracker_sources.contains_key("https://stale.example/x"));
         assert_eq!(
             config.effective_trackers(),
             vec!["udp://t.example:80", "https://t.example/a"]
@@ -1125,7 +1089,8 @@ mod tests {
         assert_eq!(gopeed.total_length, reference.info.total_length());
         assert_eq!(gopeed.trackers, vec!["http://tracker.example/announce"]);
 
-        let uri = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=hello&tr=http%3A%2F%2Ftracker.example%2Fa";
+        let uri =
+            "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=hello&tr=http%3A%2F%2Ftracker.example%2Fa";
         let magnet = parse_magnet(uri).unwrap();
         let reference = risuko_bt::Magnet::parse(uri).unwrap();
         assert_eq!(magnet.info_hash_hex(), reference.info_hash().to_hex());

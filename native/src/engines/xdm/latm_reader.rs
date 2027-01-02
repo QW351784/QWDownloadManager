@@ -169,8 +169,7 @@ impl LatmReader {
             } else {
                 loop {
                     let escape = b.read_bit();
-                    self.other_data_len_bits =
-                        (self.other_data_len_bits << 8) + b.read_bits(8) as i64;
+                    self.other_data_len_bits = (self.other_data_len_bits << 8) + b.read_bits(8) as i64;
                     if !escape {
                         break;
                     }
@@ -245,11 +244,7 @@ impl LatmReader {
 
     fn audio_object_type(b: &mut ParsableBitArray) -> Option<i32> {
         let t = b.read_bits(5) as i32;
-        Some(if t == 31 {
-            32 + b.read_bits(6) as i32
-        } else {
-            t
-        })
+        Some(if t == 31 { 32 + b.read_bits(6) as i32 } else { t })
     }
 
     fn sampling_frequency(b: &mut ParsableBitArray) -> Option<i32> {
@@ -360,23 +355,18 @@ impl LatmReader {
             }
 
             let mut bits = ParsableBitArray::from_bytes(&buf[i + 3..next]);
-            let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.audio_mux_element(&mut bits)
-            })) {
-                Ok(v) => v,
-                Err(_) => {
-                    self.log_unsupported("malformed AudioMuxElement");
-                    None
-                }
-            };
+            let payload =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.audio_mux_element(&mut bits))) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        self.log_unsupported("malformed AudioMuxElement");
+                        None
+                    }
+                };
             if let Some(payload) = payload {
                 if self.rate > 0 {
                     let timescale = self.track.timescale;
-                    let anchor = if i < pes_start {
-                        carry_anchor
-                    } else {
-                        pes_anchor
-                    };
+                    let anchor = if i < pes_start { carry_anchor } else { pes_anchor };
                     if anchor >= 0 {
                         self.clock.anchor(
                             anchor,
@@ -391,16 +381,10 @@ impl LatmReader {
                     }
                     let at = self.sink.write_sample_data(&payload, 0, payload.len());
                     let ts = self.clock.current();
-                    self.track.samples.add(
-                        at,
-                        payload.len() as i32,
-                        ts,
-                        ts,
-                        true,
-                        self.description_index,
-                    );
-                    self.clock
-                        .advance(self.samples_per_frame, self.rate, timescale);
+                    self.track
+                        .samples
+                        .add(at, payload.len() as i32, ts, ts, true, self.description_index);
+                    self.clock.advance(self.samples_per_frame, self.rate, timescale);
                 }
             }
             i = next;
@@ -408,11 +392,7 @@ impl LatmReader {
         let tail = end.saturating_sub(i);
         if (1..=MAX_FRAME).contains(&tail) {
             self.pending.write(buf, i, tail);
-            self.carried_pts = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            self.carried_pts = if i < pes_start { carry_anchor } else { pes_anchor };
         }
     }
 }
@@ -535,10 +515,7 @@ mod tests {
         assert_eq!(track.sample_rate, 48_000);
         assert_eq!(track.channel_count, 2);
         assert_eq!(track.timescale, 48_000);
-        assert_eq!(
-            track.audio_specific_config.as_deref(),
-            Some(&[0x11, 0x90][..])
-        );
+        assert_eq!(track.audio_specific_config.as_deref(), Some(&[0x11, 0x90][..]));
         assert_eq!(track.samples.size(), 2);
         assert_eq!(track.samples.pts(0), 48_000);
         assert_eq!(track.samples.pts(1), 49_024);
@@ -587,9 +564,6 @@ mod tests {
         assert_eq!(track.additional_sample_entries.len(), 1);
         // 轨道自身保持首个配置
         assert_eq!(track.sample_rate, 48_000);
-        assert_eq!(
-            track.audio_specific_config.as_deref(),
-            Some(&[0x11, 0x90][..])
-        );
+        assert_eq!(track.audio_specific_config.as_deref(), Some(&[0x11, 0x90][..]));
     }
 }

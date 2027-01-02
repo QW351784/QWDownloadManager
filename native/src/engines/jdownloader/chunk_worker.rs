@@ -12,30 +12,21 @@ use std::sync::Mutex;
 
 use super::bytes_map::FileBytesMap;
 use super::chunk::{
-    check_opened_chunk_response, check_reused_connection_range, ChunkError, ChunkRange,
-    ChunkValidationOutcome,
+    check_opened_chunk_response, check_reused_connection_range, ChunkError, ChunkRange, ChunkValidationOutcome,
 };
 use super::connection_validation::{chunk_validation_outcome, validate_connection};
-use super::download_executor::{
-    DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport,
-};
+use super::download_executor::{DownloadRequest, DownloadResponse, DownloadResponseHead, DownloadTransport};
 use super::probe_executor::ProbeTransportError;
 
 const CHUNK_BUFFER_SIZE: usize = 64 * 1024;
 
 /// 允许在线程池中共享的下载传输层；任何 `DownloadTransport + Sync` 自动实现。
 pub trait ParallelDownloadTransport: Sync {
-    fn open_chunk(
-        &self,
-        request: &DownloadRequest,
-    ) -> Result<DownloadResponse, ProbeTransportError>;
+    fn open_chunk(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError>;
 }
 
 impl<T: DownloadTransport + Sync> ParallelDownloadTransport for T {
-    fn open_chunk(
-        &self,
-        request: &DownloadRequest,
-    ) -> Result<DownloadResponse, ProbeTransportError> {
+    fn open_chunk(&self, request: &DownloadRequest) -> Result<DownloadResponse, ProbeTransportError> {
         self.open(request)
     }
 }
@@ -87,27 +78,16 @@ fn header_has(headers: &HashMap<String, String>, name: &str) -> bool {
 }
 
 fn set_header(headers: &mut HashMap<String, String>, name: &str, value: impl Into<String>) {
-    if let Some(existing) = headers
-        .keys()
-        .find(|key| key.eq_ignore_ascii_case(name))
-        .cloned()
-    {
+    if let Some(existing) = headers.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned() {
         headers.remove(&existing);
     }
     headers.insert(name.to_string(), value.into());
 }
 
-pub fn chunk_request_with_range(
-    base: &DownloadRequest,
-    chunk_range: &ChunkRange,
-) -> DownloadRequest {
+pub fn chunk_request_with_range(base: &DownloadRequest, chunk_range: &ChunkRange) -> DownloadRequest {
     let mut headers = base.headers.clone();
     set_header(&mut headers, "Accept-Encoding", "identity");
-    if let Some(existing) = headers
-        .keys()
-        .find(|key| key.eq_ignore_ascii_case("Range"))
-        .cloned()
-    {
+    if let Some(existing) = headers.keys().find(|key| key.eq_ignore_ascii_case("Range")).cloned() {
         headers.remove(&existing);
     }
     if chunk_range.is_range_requested() {
@@ -123,11 +103,7 @@ pub fn chunk_request_with_range(
     }
 }
 
-fn response_total(
-    head: &DownloadResponseHead,
-    status: Option<u16>,
-    range: Option<[i64; 3]>,
-) -> Option<i64> {
+fn response_total(head: &DownloadResponseHead, status: Option<u16>, range: Option<[i64; 3]>) -> Option<i64> {
     match (status, range) {
         (Some(206), Some(range)) if range[2] >= 0 => Some(range[2]),
         _ => {
@@ -151,10 +127,7 @@ fn write_all_at(file: &File, mut offset: u64, mut data: &[u8]) -> io::Result<()>
     while !data.is_empty() {
         let written = file.write_at(data, offset)?;
         if written == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "failed to write whole buffer",
-            ));
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"));
         }
         offset += written as u64;
         data = &data[written..];
@@ -168,10 +141,7 @@ fn write_all_at(file: &File, mut offset: u64, mut data: &[u8]) -> io::Result<()>
     while !data.is_empty() {
         let written = file.seek_write(data, offset)?;
         if written == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "failed to write whole buffer",
-            ));
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"));
         }
         offset += written as u64;
         data = &data[written..];
@@ -208,10 +178,7 @@ pub fn run_http_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + 
 /// `preopened` 对应 `HTTPChunk.reuseConnection` 分支：直接复用已打开的响应流并做 Range 校验；
 /// 新开连接时用 `initial_head` 执行 `HTTPDownloader.validateConnection` 内容一致性校验。
 #[allow(clippy::too_many_arguments)]
-pub fn run_http_chunk_with_connection<
-    T: ParallelDownloadTransport + ?Sized,
-    O: ChunkObserver + ?Sized,
->(
+pub fn run_http_chunk_with_connection<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + ?Sized>(
     transport: &T,
     base_request: &DownloadRequest,
     chunk_range: &mut ChunkRange,
@@ -228,8 +195,7 @@ pub fn run_http_chunk_with_connection<
     let request = chunk_request_with_range(base_request, chunk_range);
     let (head, mut body, response_warning) = if let Some(response) = preopened {
         let DownloadResponse { head, body } = response;
-        let check =
-            check_reused_connection_range(chunk_range, verified_file_size, head.content_range());
+        let check = check_reused_connection_range(chunk_range, verified_file_size, head.content_range());
         if !check.accepted || check.error != ChunkError::None {
             return ChunkRunOutcome::rejected(check.error, None);
         }
@@ -277,12 +243,7 @@ pub fn run_http_chunk_with_connection<
     let status = head.status;
     let range = head.content_range();
     let complete_content_length = response_total(&head, status, range).unwrap_or(-1);
-    let file = match OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(part_path)
-    {
+    let file = match OpenOptions::new().create(true).read(true).write(true).open(part_path) {
         Ok(file) => file,
         Err(error) => {
             let chunk_error = if is_disk_full(&error) {
@@ -403,9 +364,7 @@ mod tests {
     }
 
     impl MockParallelTransport {
-        fn new(
-            responses: Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>,
-        ) -> Self {
+        fn new(responses: Vec<Result<(DownloadResponseHead, Vec<u8>), ProbeTransportError>>) -> Self {
             Self {
                 responses: Mutex::new(responses.into_iter().rev().collect()),
                 requests: Mutex::new(Vec::new()),
@@ -471,10 +430,7 @@ mod tests {
     fn chunk_request_replaces_range_and_forces_identity_encoding() {
         let mut range = ChunkRange::new_range(5, Some(9)).unwrap();
         let request = chunk_request_with_range(&base_request(), &range);
-        assert_eq!(
-            request.headers.get("Range").map(String::as_str),
-            Some("bytes=5-9")
-        );
+        assert_eq!(request.headers.get("Range").map(String::as_str), Some("bytes=5-9"));
         assert_eq!(
             request.headers.get("Accept-Encoding").map(String::as_str),
             Some("identity")
@@ -483,19 +439,13 @@ mod tests {
 
         range = ChunkRange::from_start(12).unwrap();
         let request = chunk_request_with_range(&base_request(), &range);
-        assert_eq!(
-            request.headers.get("Range").map(String::as_str),
-            Some("bytes=12-")
-        );
+        assert_eq!(request.headers.get("Range").map(String::as_str), Some("bytes=12-"));
     }
 
     #[test]
     fn downloads_range_to_offset_and_marks_map() {
         let transport = MockParallelTransport::new(vec![Ok((
-            head(
-                206,
-                &[("Content-Range", "bytes 5-9/20"), ("Content-Length", "5")],
-            ),
+            head(206, &[("Content-Range", "bytes 5-9/20"), ("Content-Length", "5")]),
             b"hello".to_vec(),
         ))]);
         let map = Mutex::new(FileBytesMap::new());
@@ -523,10 +473,7 @@ mod tests {
         assert_eq!(&bytes[..5], &[0u8; 5]);
         assert_eq!(map.lock().unwrap().mark(5, 5).unwrap(), -5);
         let request = &transport.requests()[0];
-        assert_eq!(
-            request.headers.get("Range").map(String::as_str),
-            Some("bytes=5-9")
-        );
+        assert_eq!(request.headers.get("Range").map(String::as_str), Some("bytes=5-9"));
         assert_eq!(
             request.headers.get("Accept-Encoding").map(String::as_str),
             Some("identity")
@@ -559,10 +506,8 @@ mod tests {
 
     #[test]
     fn empty_response_reports_no_bytes_read() {
-        let transport = MockParallelTransport::new(vec![Ok((
-            head(206, &[("Content-Range", "bytes 0-4/5")]),
-            Vec::new(),
-        ))]);
+        let transport =
+            MockParallelTransport::new(vec![Ok((head(206, &[("Content-Range", "bytes 0-4/5")]), Vec::new()))]);
         let path = temp_path("empty");
         let mut range = ChunkRange::new_range(0, Some(4)).unwrap();
         let outcome = run_http_chunk(
@@ -650,15 +595,7 @@ mod tests {
         let transport = MockParallelTransport::new(Vec::new());
         let path = temp_path("cancel");
         let mut range = ChunkRange::from_start(0).unwrap();
-        let outcome = run_http_chunk(
-            &transport,
-            &base_request(),
-            &mut range,
-            -1,
-            None,
-            &path,
-            &observer,
-        );
+        let outcome = run_http_chunk(&transport, &base_request(), &mut range, -1, None, &path, &observer);
         assert_eq!(outcome.error, ChunkError::Abort);
         assert!(transport.requests().is_empty());
         assert_eq!(observer.1.load(Ordering::SeqCst), 0);
@@ -732,10 +669,7 @@ mod tests {
 
     #[test]
     fn chunk_validation_skips_content_checks_for_iis_server() {
-        let initial = head(
-            200,
-            &[("Content-Type", "application/pdf"), ("Content-Length", "5")],
-        );
+        let initial = head(200, &[("Content-Type", "application/pdf"), ("Content-Length", "5")]);
         let transport = MockParallelTransport::new(vec![Ok((
             head(
                 206,

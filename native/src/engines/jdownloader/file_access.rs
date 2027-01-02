@@ -110,10 +110,7 @@ impl FileAccessManager {
         };
         let mut locks = self.lock_map();
         let key = file.to_path_buf();
-        if locks
-            .get(&key)
-            .is_some_and(|current| current.same_object(lock_holder))
-        {
+        if locks.get(&key).is_some_and(|current| current.same_object(lock_holder)) {
             locks.remove(&key);
             true
         } else {
@@ -123,11 +120,7 @@ impl FileAccessManager {
 
     /// 对应 `lock(File, Object)`：null 入参抛 IllegalArgumentException；同持有者重入返回，
     /// 其他持有者抛 `FileIsLockedException(currentHolder)`。
-    pub fn lock(
-        &self,
-        file: Option<&Path>,
-        new_lock_holder: Option<&FileLockHolder>,
-    ) -> Result<(), FileLockError> {
+    pub fn lock(&self, file: Option<&Path>, new_lock_holder: Option<&FileLockHolder>) -> Result<(), FileLockError> {
         let Some(file) = file else {
             return Err(FileLockError::NullFile);
         };
@@ -161,9 +154,7 @@ impl FileAccessManager {
         let Some(lock_holder) = lock_holder else {
             return false;
         };
-        self.lock_map()
-            .values()
-            .any(|current| current.same_object(lock_holder))
+        self.lock_map().values().any(|current| current.same_object(lock_holder))
     }
 
     /// 对应 `unlockAllHeldby(Object)`。
@@ -171,8 +162,7 @@ impl FileAccessManager {
         let Some(lock_holder) = lock_holder else {
             return;
         };
-        self.lock_map()
-            .retain(|_, current| !current.same_object(lock_holder));
+        self.lock_map().retain(|_, current| !current.same_object(lock_holder));
     }
 
     /// 对应 `getLockHolder(File)`。
@@ -201,14 +191,8 @@ mod tests {
         let other = FileLockHolder::new();
         let file = Path::new("/downloads/a.bin");
 
-        assert_eq!(
-            manager.lock(None, Some(&holder)),
-            Err(FileLockError::NullFile)
-        );
-        assert_eq!(
-            manager.lock(Some(file), None),
-            Err(FileLockError::NullHolder)
-        );
+        assert_eq!(manager.lock(None, Some(&holder)), Err(FileLockError::NullFile));
+        assert_eq!(manager.lock(Some(file), None), Err(FileLockError::NullHolder));
 
         assert!(manager.lock(Some(file), Some(&holder)).is_ok());
         assert!(manager.is_locked(Some(file)));
@@ -217,10 +201,7 @@ mod tests {
         assert!(!manager.is_locked_by(Some(file), None));
         assert!(manager.holds_locks(Some(&holder)));
         assert!(!manager.holds_locks(Some(&other)));
-        assert!(manager
-            .get_lock_holder(Some(file))
-            .unwrap()
-            .same_object(&holder));
+        assert!(manager.get_lock_holder(Some(file)).unwrap().same_object(&holder));
 
         // 同对象重入成功；克隆仍是同一身份。
         let holder_clone = holder.clone();

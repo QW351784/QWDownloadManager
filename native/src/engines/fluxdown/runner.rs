@@ -52,9 +52,7 @@ impl EventSink for QwFluxSink {
                 }
             }
             EngineEvent::TaskMetaProbed {
-                file_name,
-                total_bytes,
-                ..
+                file_name, total_bytes, ..
             } => {
                 let t = &self.task;
                 if total_bytes > 0 {

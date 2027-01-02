@@ -193,9 +193,7 @@ fn read_frame<R: Read>(reader: &mut R) -> Result<(u8, Vec<u8>), SftpError> {
         .map_err(|e| SftpError::Io(format!("read length: {e}")))?;
     let packet_len = u32::from_be_bytes(len_buf) as usize;
     if packet_len == 0 || packet_len > MAX_INCOMING_PACKET {
-        return Err(SftpError::Io(format!(
-            "invalid SFTP packet length {packet_len}"
-        )));
+        return Err(SftpError::Io(format!("invalid SFTP packet length {packet_len}")));
     }
     let mut payload = vec![0u8; packet_len];
     reader
@@ -345,9 +343,7 @@ impl RawSftpSession {
             match reply.recv_timeout(Duration::from_secs(secs)) {
                 Ok(result) => result,
                 Err(RecvTimeoutError::Timeout) => Err(SftpError::Timeout),
-                Err(RecvTimeoutError::Disconnected) => {
-                    Err(SftpError::UnexpectedBehavior("session closed".into()))
-                }
+                Err(RecvTimeoutError::Disconnected) => Err(SftpError::UnexpectedBehavior("session closed".into())),
             }
         } else {
             reply
@@ -357,12 +353,7 @@ impl RawSftpSession {
     }
 
     fn request(&self, id: u32, packet: Vec<u8>) -> Result<(u8, Vec<u8>), SftpError> {
-        if let Some(max) = self
-            .limits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .packet_len
-        {
+        if let Some(max) = self.limits.lock().unwrap_or_else(|e| e.into_inner()).packet_len {
             if packet.len() as u64 > max {
                 return Err(SftpError::Limited(format!(
                     "packet length {} exceeds server limit {}",
@@ -372,14 +363,7 @@ impl RawSftpSession {
             }
         }
         let (tx, rx) = mpsc::channel();
-        self.send_command(
-            Command::Request {
-                id,
-                packet,
-                reply: tx,
-            },
-            &rx,
-        )
+        self.send_command(Command::Request { id, packet, reply: tx }, &rx)
     }
 
     pub fn init(&self) -> Result<Version, SftpError> {
@@ -470,12 +454,7 @@ impl RawSftpSession {
     }
 
     pub fn read(&self, handle: &[u8], offset: u64, len: u32) -> Result<DataReply, SftpError> {
-        if let Some(max) = self
-            .limits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .read_len
-        {
+        if let Some(max) = self.limits.lock().unwrap_or_else(|e| e.into_inner()).read_len {
             if u64::from(len) > max {
                 return Err(SftpError::Limited(format!(
                     "read length {len} exceeds server limit {max}"
@@ -502,12 +481,7 @@ impl RawSftpSession {
     }
 
     pub fn write(&self, handle: &[u8], offset: u64, data: &[u8]) -> Result<(), SftpError> {
-        if let Some(max) = self
-            .limits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .write_len
-        {
+        if let Some(max) = self.limits.lock().unwrap_or_else(|e| e.into_inner()).write_len {
             if data.len() as u64 > max {
                 return Err(SftpError::Limited(format!(
                     "write length {} exceeds server limit {max}",
@@ -686,9 +660,7 @@ impl<'a> Cursor<'a> {
 
     fn read_u64(&mut self) -> Result<u64, SftpError> {
         let b = self.take(8)?;
-        Ok(u64::from_be_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        ]))
+        Ok(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
     }
 
     fn read_bytes(&mut self) -> Result<&'a [u8], SftpError> {
@@ -894,10 +866,7 @@ mod tests {
         assert_eq!(limits.max_read_len, 32_000);
         assert_eq!(limits.max_write_len, 16_000);
         session.set_limits(limits.into());
-        let handle = session
-            .open("/x", OpenFlags::WRITE | OpenFlags::CREATE)
-            .unwrap()
-            .handle;
+        let handle = session.open("/x", OpenFlags::WRITE | OpenFlags::CREATE).unwrap().handle;
         session.write(&handle, 0, b"xyz").unwrap();
         assert_eq!(session.read(&handle, 0, 10).unwrap().data, b"abc");
         session.close(&handle).unwrap();

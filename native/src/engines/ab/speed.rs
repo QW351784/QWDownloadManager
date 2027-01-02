@@ -70,10 +70,7 @@ impl AbSpeedLimiter {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ThrottleState> {
-        self.core
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.core.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn now_nanos(&self) -> i64 {
@@ -132,8 +129,7 @@ fn byte_count_or_wait_nanos(state: &mut ThrottleState, now: i64, byte_count: i64
         return byte_count;
     }
     let idle_in_nanos = state.allocated_until_nanos.saturating_sub(now).max(0);
-    let immediate_bytes =
-        state.max_byte_count - nanos_to_bytes(idle_in_nanos, state.bytes_per_second);
+    let immediate_bytes = state.max_byte_count - nanos_to_bytes(idle_in_nanos, state.bytes_per_second);
 
     if immediate_bytes >= byte_count {
         state.allocated_until_nanos = now
@@ -143,8 +139,7 @@ fn byte_count_or_wait_nanos(state: &mut ThrottleState, now: i64, byte_count: i64
     }
 
     if immediate_bytes >= state.wait_byte_count {
-        state.allocated_until_nanos =
-            now.saturating_add(bytes_to_nanos(state.max_byte_count, state.bytes_per_second));
+        state.allocated_until_nanos = now.saturating_add(bytes_to_nanos(state.max_byte_count, state.bytes_per_second));
         return immediate_bytes;
     }
 
@@ -155,8 +150,7 @@ fn byte_count_or_wait_nanos(state: &mut ThrottleState, now: i64, byte_count: i64
     ));
 
     if min_wait_nanos == 0 {
-        state.allocated_until_nanos =
-            now.saturating_add(bytes_to_nanos(state.max_byte_count, state.bytes_per_second));
+        state.allocated_until_nanos = now.saturating_add(bytes_to_nanos(state.max_byte_count, state.bytes_per_second));
         return min_byte_count;
     }
 

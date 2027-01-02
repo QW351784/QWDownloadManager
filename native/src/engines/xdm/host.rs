@@ -54,10 +54,7 @@ pub enum PauseEvent {
 /// 上游 `CommitResult`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommitResult {
-    Success {
-        file_name: String,
-        output_dir: String,
-    },
+    Success { file_name: String, output_dir: String },
     Failed(DownloadError),
 }
 
@@ -162,8 +159,7 @@ pub trait DownloadHost: Send + Sync {
     fn fills_gaps(&self, folder: &Path) -> bool;
 
     /// 上游 `commitOutputFile(id, part, downloadType)`：把分片文件发布成最终名字。
-    fn commit_output_file(&self, id: i64, part: &Path, download_type: DownloadType)
-        -> CommitResult;
+    fn commit_output_file(&self, id: i64, part: &Path, download_type: DownloadType) -> CommitResult;
 
     /// 上游 `commitOutputFile(id, part, downloadType, container)`：容器可能由合并器改选（如 mkv）。
     fn commit_output_file_with_container(
@@ -200,12 +196,7 @@ pub trait DownloadHost: Send + Sync {
     }
 
     /// 上游 `outputFile(id, downloadType, ext)`：流式成品写到目标目录内的部分文件；`ext` 带点。
-    fn output_file(
-        &self,
-        _id: i64,
-        _download_type: DownloadType,
-        _ext: &str,
-    ) -> Option<std::path::PathBuf> {
+    fn output_file(&self, _id: i64, _download_type: DownloadType, _ext: &str) -> Option<std::path::PathBuf> {
         None
     }
 
@@ -237,10 +228,7 @@ pub fn set_file_mtime_millis(path: &Path, millis: i64) -> bool {
         return false;
     }
     let millis_u = millis as u64;
-    let ft = filetime::FileTime::from_unix_time(
-        (millis_u / 1000) as i64,
-        ((millis_u % 1000) * 1_000_000) as u32,
-    );
+    let ft = filetime::FileTime::from_unix_time((millis_u / 1000) as i64, ((millis_u % 1000) * 1_000_000) as u32);
     filetime::set_file_mtime(path, ft).is_ok()
 }
 
@@ -264,9 +252,7 @@ pub fn fills_gaps_for(folder: &Path) -> bool {
             let Some(point) = parts.next() else { continue };
             let Some(fstype) = parts.next() else { continue };
             let point = point.replace("\\040", " ");
-            if canonical.starts_with(&point)
-                && best.as_ref().map_or(true, |(len, _)| point.len() > *len)
-            {
+            if canonical.starts_with(&point) && best.as_ref().map_or(true, |(len, _)| point.len() > *len) {
                 best = Some((point.len(), fstype.to_string()));
             }
         }
@@ -279,34 +265,17 @@ pub fn fills_gaps_for(folder: &Path) -> bool {
     {
         use windows::core::PCWSTR;
         use windows::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
-        let wide: Vec<u16> = folder
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let wide: Vec<u16> = folder.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let mut root = [0u16; 260];
         if unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut root) }.is_err() {
             return false;
         }
         let mut fs_name = [0u16; 64];
-        if unsafe {
-            GetVolumeInformationW(
-                PCWSTR(root.as_ptr()),
-                None,
-                None,
-                None,
-                None,
-                Some(&mut fs_name),
-            )
-        }
-        .is_err()
+        if unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, None, Some(&mut fs_name)) }.is_err()
         {
             return false;
         }
-        let len = fs_name
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(fs_name.len());
+        let len = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
         is_fills_gaps_fs(&String::from_utf16_lossy(&fs_name[..len]))
     }
     #[cfg(not(any(target_os = "linux", windows)))]

@@ -5,8 +5,8 @@
 //! Copyright (c) 2018-present Dr_rOot。保留上游版权与模块对应关系。
 
 use crate::engines::motrix::tracker_selector::{
-    TrackerHealth, TrackerSample, TrackerState, TrackerSyncRun, TRACKER_HEALTH_MAX_AGE_MS,
-    TRACKER_HISTORY_MAX_AGE_MS, TRACKER_MAX_CANDIDATES, TRACKER_MAX_SOURCE_URLS,
+    TrackerHealth, TrackerSample, TrackerState, TrackerSyncRun, TRACKER_HEALTH_MAX_AGE_MS, TRACKER_HISTORY_MAX_AGE_MS,
+    TRACKER_MAX_CANDIDATES, TRACKER_MAX_SOURCE_URLS,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -178,9 +178,7 @@ impl TrackerStore {
                 }
                 Err(_) => (TrackerState::default(), Some("invalid.bak".to_string())),
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (TrackerState::default(), None)
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (TrackerState::default(), None),
             Err(_) => (TrackerState::default(), Some("invalid.bak".to_string())),
         };
         if let Ok(mut guard) = self.backup_suffix.lock() {
@@ -198,8 +196,7 @@ impl TrackerStore {
         if let Some(object) = value.as_object_mut() {
             object.insert("version".into(), serde_json::json!(2));
         }
-        let snapshot =
-            serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
+        let snapshot = serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
         if let Some(parent) = self.file_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -211,23 +208,15 @@ impl TrackerStore {
             .map_err(|_| "tracker store lock poisoned".to_string())?
             .clone();
         if let Some(suffix) = suffix {
-            let backup = PathBuf::from(format!(
-                "{}.{}",
-                self.file_path.to_string_lossy(),
-                suffix
-            ));
+            let backup = PathBuf::from(format!("{}.{}", self.file_path.to_string_lossy(), suffix));
             match copy_exclusive(&self.file_path, &backup) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     if suffix == "invalid.bak" {
                         let uuid = uuid::Uuid::new_v4();
-                        let unique = PathBuf::from(format!(
-                            "{}.{}.invalid.bak",
-                            self.file_path.to_string_lossy(),
-                            uuid
-                        ));
-                        copy_exclusive(&self.file_path, &unique)
-                            .map_err(|error| error.to_string())?;
+                        let unique =
+                            PathBuf::from(format!("{}.{}.invalid.bak", self.file_path.to_string_lossy(), uuid));
+                        copy_exclusive(&self.file_path, &unique).map_err(|error| error.to_string())?;
                     }
                 }
                 Err(error) => return Err(error.to_string()),
@@ -265,11 +254,7 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("tracker-state");
-    let temp = parent.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
+    let temp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), uuid::Uuid::new_v4()));
     {
         let mut file = OpenOptions::new()
             .write(true)
@@ -295,8 +280,7 @@ pub fn merge_health(
     for item in fresh {
         let prev = result.get(&item.url);
         let now = item.last_probe_at.unwrap_or(fallback_now);
-        let compatible = prev.and_then(|record| record.route_key.as_deref())
-            == item.route_key.as_deref();
+        let compatible = prev.and_then(|record| record.route_key.as_deref()) == item.route_key.as_deref();
         let mut samples: Vec<TrackerSample> = if compatible {
             prev.and_then(|record| record.samples.clone()).unwrap_or_default()
         } else {
@@ -381,19 +365,17 @@ pub fn merge_source_snapshots(
             continue;
         };
         let key = source_key(kind, &source.id);
-        let old = result
-            .get(&key)
-            .filter(|snapshot| snapshot.url == source.url)
-            .cloned();
+        let old = result.get(&key).filter(|snapshot| snapshot.url == source.url).cloned();
         let urls = status.urls.clone().unwrap_or_default();
         let mut other_urls: HashSet<String> = HashSet::new();
         for (id, snapshot) in &result {
             if id == &key || snapshot.kind != kind {
                 continue;
             }
-            if eligible_sources.iter().any(|candidate| {
-                candidate.enabled && candidate.id == snapshot.id && candidate.url == snapshot.url
-            }) {
+            if eligible_sources
+                .iter()
+                .any(|candidate| candidate.enabled && candidate.id == snapshot.id && candidate.url == snapshot.url)
+            {
                 other_urls.extend(snapshot.urls.iter().cloned());
             }
         }
@@ -411,12 +393,7 @@ pub fn merge_source_snapshots(
         } else if status.ok {
             Some("limit".to_string())
         } else {
-            Some(
-                status
-                    .failure
-                    .clone()
-                    .unwrap_or_else(|| "network".to_string()),
-            )
+            Some(status.failure.clone().unwrap_or_else(|| "network".to_string()))
         };
         let changed = ok
             && match &old {
@@ -471,9 +448,7 @@ pub fn merge_source_snapshots(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::motrix::tracker_selector::{
-        SourceFetchStatus, TrackerSource, TrackerSourceSnapshot,
-    };
+    use crate::engines::motrix::tracker_selector::{SourceFetchStatus, TrackerSource, TrackerSourceSnapshot};
 
     fn health(url: &str, status: &str, at: f64) -> TrackerHealth {
         TrackerHealth {
@@ -582,7 +557,10 @@ mod tests {
             ..record.clone()
         };
         let merged = merge_health(&merged, &[unknown], 4_000.0);
-        assert_eq!(merged["udp://x.example:6969/announce"].samples.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            merged["udp://x.example:6969/announce"].samples.as_ref().unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -595,9 +573,7 @@ mod tests {
         }
         let stale_url = "udp://stale.example:6969/announce";
         health_map.insert(stale_url.into(), health(stale_url, "healthy", 0.0));
-        let referenced: HashSet<String> = ["udp://t0.example:6969/announce".to_string()]
-            .into_iter()
-            .collect();
+        let referenced: HashSet<String> = ["udp://t0.example:6969/announce".to_string()].into_iter().collect();
         let pruned = prune_tracker_health(&health_map, &referenced, base + 10.0);
         assert!(pruned.contains_key("udp://t0.example:6969/announce"));
         assert!(pruned.contains_key("udp://t4.example:6969/announce"));
@@ -681,14 +657,7 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let merged = merge_source_snapshots(
-            &merged,
-            &[source.clone()],
-            &statuses,
-            "tracker",
-            30_000.0,
-            &[source],
-        );
+        let merged = merge_source_snapshots(&merged, &[source.clone()], &statuses, "tracker", 30_000.0, &[source]);
         let snap = &merged["tracker:s"];
         assert_eq!(snap.urls.len(), 2);
         assert_eq!(snap.failures, 1);

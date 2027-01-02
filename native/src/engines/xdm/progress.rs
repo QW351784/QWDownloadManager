@@ -105,8 +105,7 @@ impl ConnectionSlots {
                 Some(free) => {
                     let carried = self.slots[free].total();
                     if self.slots[free].status != ChunkStatus::Finished {
-                        self.left_unfinished
-                            .insert(self.slots[free].id, self.slots[free].bytes);
+                        self.left_unfinished.insert(self.slots[free].id, self.slots[free].bytes);
                     }
                     let slot = &mut self.slots[free];
                     slot.carried = carried;
@@ -279,10 +278,7 @@ impl ProgressTracker {
         let mut state = self.lock();
         let ticks = now_millis();
         let ticks_elapsed = ticks - state.ticks_at_download_start_or_resume;
-        let stream_bytes: i64 = chunks
-            .iter()
-            .map(|chunk| chunk.downloaded.load(Ordering::SeqCst))
-            .sum();
+        let stream_bytes: i64 = chunks.iter().map(|chunk| chunk.downloaded.load(Ordering::SeqCst)).sum();
         let (estimated, exact) = stream_size(chunks, total_size);
         let percent = if exact && estimated > 0 {
             ((stream_bytes as f32 * 100.0 / estimated as f32).min(100.0)) as i32
@@ -301,11 +297,7 @@ impl ProgressTracker {
         let prg = total_size.map(|size| (base + downloaded_bytes) as f32 * 100.0 / size as f32);
         // 流式任务没有单一 Content-Length：把 `stream_size` 按全部分段长度求出的总长
         // 留给宿主读取；未完全已知时为按已取得长度估算的总长，0 表示尚无可估算依据。
-        let tracked_total = if estimated > 0 {
-            Some(estimated)
-        } else {
-            total_size
-        };
+        let tracked_total = if estimated > 0 { Some(estimated) } else { total_size };
         Self::tick(
             &mut state,
             ticks,
@@ -392,9 +384,8 @@ impl ProgressTracker {
         state.total_downloaded_bytes += downloaded_bytes;
         state.downloaded_bytes_since_start_or_resume += downloaded_bytes;
         if ticks - state.last_progress_updated_at > 500 && ticks_elapsed > 0 {
-            let instant_speed =
-                ((state.total_downloaded_bytes - state.last_downloaded_bytes) as f32 * 1000.0)
-                    / (ticks - state.last_progress_updated_at) as f32;
+            let instant_speed = ((state.total_downloaded_bytes - state.last_downloaded_bytes) as f32 * 1000.0)
+                / (ticks - state.last_progress_updated_at) as f32;
             if state.speed_history.len() > 5 {
                 let first = state.speed_history.remove(0);
                 state.speed_sum -= first;
@@ -402,8 +393,7 @@ impl ProgressTracker {
             state.speed_history.push(instant_speed);
             state.speed_sum += instant_speed;
             let bounded = state.speed_sum / state.speed_history.len() as f32;
-            let avg_speed = (state.downloaded_bytes_since_start_or_resume as f32 * 1000.0)
-                / ticks_elapsed as f32;
+            let avg_speed = (state.downloaded_bytes_since_start_or_resume as f32 * 1000.0) / ticks_elapsed as f32;
             state.last_progress_updated_at = ticks;
             state.last_downloaded_bytes = state.total_downloaded_bytes;
             state.download_speed = bounded;
@@ -418,8 +408,7 @@ impl ProgressTracker {
                 None => {
                     if percent > 0.0 {
                         // 没有字节数可依：按已完成部分的速度推算剩余。
-                        state.eta =
-                            (ticks_elapsed * (100 - percent as i64)) / (percent as i64 * 1000);
+                        state.eta = (ticks_elapsed * (100 - percent as i64)) / (percent as i64 * 1000);
                     }
                 }
             }
@@ -427,12 +416,7 @@ impl ProgressTracker {
     }
 
     /// 上游 `update(downloadedBytes, totalSize, chunks)`：单文件下载，返回是否该报进度。
-    pub fn update(
-        &self,
-        downloaded_bytes: i64,
-        total_size: Option<i64>,
-        chunks: &HashMap<i64, Arc<Chunk>>,
-    ) -> bool {
+    pub fn update(&self, downloaded_bytes: i64, total_size: Option<i64>, chunks: &HashMap<i64, Arc<Chunk>>) -> bool {
         let mut state = self.lock();
         let base = state.total_downloaded_bytes;
         let prg = total_size.map(|size| (base + downloaded_bytes) as f32 * 100.0 / size as f32);
@@ -457,12 +441,7 @@ impl ProgressTracker {
     }
 
     /// 上游 `update(downloadedBytes, totalSize, progress)`：只算速度、ETA 与百分比。
-    pub fn update_progress(
-        &self,
-        downloaded_bytes: i64,
-        total_size: Option<i64>,
-        progress: f32,
-    ) -> bool {
+    pub fn update_progress(&self, downloaded_bytes: i64, total_size: Option<i64>, progress: f32) -> bool {
         let mut state = self.lock();
         let ticks = now_millis();
         let ticks_elapsed = ticks - state.ticks_at_download_start_or_resume;
@@ -485,10 +464,7 @@ impl ProgressTracker {
     }
 
     /// 上游 `updateChunkProgressDataSingleFile`。
-    fn update_chunk_progress_data_single_file(
-        state: &mut TrackerState,
-        chunks: &HashMap<i64, Arc<Chunk>>,
-    ) {
+    fn update_chunk_progress_data_single_file(state: &mut TrackerState, chunks: &HashMap<i64, Arc<Chunk>>) {
         loop {
             let stale = state
                 .sorted_segments
@@ -508,14 +484,11 @@ impl ProgressTracker {
             let length = chunk.length();
             let downloaded = chunk.downloaded();
             let status = chunk.status();
-            let entry = state
-                .sorted_segments
-                .entry(start)
-                .or_insert_with(|| SegmentProgress {
-                    id,
-                    start,
-                    ..SegmentProgress::default()
-                });
+            let entry = state.sorted_segments.entry(start).or_insert_with(|| SegmentProgress {
+                id,
+                start,
+                ..SegmentProgress::default()
+            });
             entry.id = id;
             entry.length = length;
             entry.downloaded = downloaded;

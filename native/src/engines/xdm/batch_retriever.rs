@@ -18,8 +18,7 @@ use super::models::{ChunkStatus, HeaderMap};
 use super::response::{HttpResponseMeta, HttpResponseReader};
 use super::retriever::{XdmClientError, XdmHttpClient};
 use super::retry::{
-    classify, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision, RetryTimings,
-    Trouble,
+    classify, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision, RetryTimings, Trouble,
 };
 
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
@@ -117,11 +116,7 @@ impl BatchFileRetriever {
     }
 
     fn download(&self) {
-        let mut retry = PartRetry::new(
-            self.clock.clone(),
-            self.max_retries,
-            RetryTimings::default(),
-        );
+        let mut retry = PartRetry::new(self.clock.clone(), self.max_retries, RetryTimings::default());
         while !self.stop_flag.load(Ordering::SeqCst) {
             // 只有既记录在状态里、又确实在磁盘上的字节才算：状态每几秒才存一次，文件持续写入，
             // 崩溃后两者可能有一方领先。
@@ -131,9 +126,7 @@ impl BatchFileRetriever {
                 .max(0);
             let recorded = self.file.downloaded.load(Ordering::SeqCst);
             if recorded != on_disk {
-                self.file
-                    .downloaded
-                    .store(recorded.min(on_disk), Ordering::SeqCst);
+                self.file.downloaded.store(recorded.min(on_disk), Ordering::SeqCst);
             }
             let downloaded_before = self.file.downloaded.load(Ordering::SeqCst);
             let decision = self.attempt(&mut retry, downloaded_before);
@@ -141,13 +134,12 @@ impl BatchFileRetriever {
                 AttemptOutcome::Done => return,
                 AttemptOutcome::Retry(RetryDecision::GiveUp(error)) => {
                     // 只有在文件已经下过数据时拒接才算链接过期；否则链接从未成功过。
-                    let error = if error == DownloadError::LinkExpired
-                        && self.file.downloaded.load(Ordering::SeqCst) == 0
-                    {
-                        DownloadError::InvalidResponse
-                    } else {
-                        error
-                    };
+                    let error =
+                        if error == DownloadError::LinkExpired && self.file.downloaded.load(Ordering::SeqCst) == 0 {
+                            DownloadError::InvalidResponse
+                        } else {
+                            error
+                        };
                     self.fail(error);
                     return;
                 }
@@ -166,23 +158,22 @@ impl BatchFileRetriever {
         } else {
             None
         };
-        let response = match self.http_client.get_response_range(
-            &self.url,
-            self.headers.as_ref(),
-            self.cookie.as_deref(),
-            range,
-        ) {
-            Ok(response) => response,
-            Err(XdmClientError::Tls(_)) => {
-                if !self.stop_flag.load(Ordering::SeqCst) {
-                    self.fail(DownloadError::TlsError);
+        let response =
+            match self
+                .http_client
+                .get_response_range(&self.url, self.headers.as_ref(), self.cookie.as_deref(), range)
+            {
+                Ok(response) => response,
+                Err(XdmClientError::Tls(_)) => {
+                    if !self.stop_flag.load(Ordering::SeqCst) {
+                        self.fail(DownloadError::TlsError);
+                    }
+                    return AttemptOutcome::Done;
                 }
-                return AttemptOutcome::Done;
-            }
-            Err(XdmClientError::Network(_)) => {
-                return self.network_failure(retry, downloaded_before);
-            }
-        };
+                Err(XdmClientError::Network(_)) => {
+                    return self.network_failure(retry, downloaded_before);
+                }
+            };
         if self.stop_flag.load(Ordering::SeqCst) {
             return AttemptOutcome::Done;
         }
@@ -264,9 +255,7 @@ impl BatchFileRetriever {
                 return Ok(false);
             }
         };
-        if file.set_len(offset as u64).is_err()
-            || file.seek(SeekFrom::Start(offset as u64)).is_err()
-        {
+        if file.set_len(offset as u64).is_err() || file.seek(SeekFrom::Start(offset as u64)).is_err() {
             self.fail(DownloadError::OutputWriteError);
             return Ok(false);
         }
@@ -301,10 +290,7 @@ impl BatchFileRetriever {
 
 /// 检查分片路径的父目录是否存在（上游 `StorageFile` 构造时不建目录，写时失败）。
 pub fn part_parent_exists(part_file: &Path) -> bool {
-    part_file
-        .parent()
-        .map(|parent| parent.exists())
-        .unwrap_or(false)
+    part_file.parent().map(|parent| parent.exists()).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -356,20 +342,14 @@ mod tests {
             range: Option<(i64, Option<i64>)>,
         ) -> Result<HttpResponseReader, XdmClientError> {
             self.requests.lock().unwrap().push(range);
-            let reply = self
-                .replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("no more fake replies");
+            let reply = self.replies.lock().unwrap().pop_front().expect("no more fake replies");
             match reply {
                 Ok(reply) => {
                     let mut headers: HashMap<String, String> = reply.headers.into_iter().collect();
                     let status_code = reply.status;
-                    let content_length = reply.content_length.or_else(|| {
-                        (status_code == 200 || status_code == 206)
-                            .then_some(reply.body.len() as i64)
-                    });
+                    let content_length = reply
+                        .content_length
+                        .or_else(|| (status_code == 200 || status_code == 206).then_some(reply.body.len() as i64));
                     if let Some(length) = content_length {
                         headers
                             .entry("content-length".into())
@@ -418,18 +398,12 @@ mod tests {
         }
 
         fn on_complete(&self, file: &Arc<BatchFile>) -> Option<DownloadError> {
-            self.events
-                .lock()
-                .unwrap()
-                .push(format!("complete:{}", file.index));
+            self.events.lock().unwrap().push(format!("complete:{}", file.index));
             *self.complete_error.lock().unwrap()
         }
 
         fn on_done(&self, file: &Arc<BatchFile>) {
-            self.events
-                .lock()
-                .unwrap()
-                .push(format!("done:{}", file.index));
+            self.events.lock().unwrap().push(format!("done:{}", file.index));
         }
     }
 
@@ -461,12 +435,7 @@ mod tests {
         replies: Vec<Result<FakeReply, XdmClientError>>,
         initial_part: Option<&[u8]>,
         stop: bool,
-    ) -> (
-        Arc<BatchFile>,
-        Arc<FakeClient>,
-        Arc<RecordingListener>,
-        Arc<AtomicBool>,
-    ) {
+    ) -> (Arc<BatchFile>, Arc<FakeClient>, Arc<RecordingListener>, Arc<AtomicBool>) {
         let part = dir.join(".0.xdm-part");
         let file = Arc::new(BatchFile::new(0));
         if let Some(data) = initial_part {
@@ -496,8 +465,7 @@ mod tests {
     #[test]
     fn resumes_from_part_file_with_range_and_finishes() {
         let dir = temp_dir("resume");
-        let (file, client, listener, _) =
-            run_retriever(&dir, vec![fake_reply(206, b"cdef")], Some(b"ab"), false);
+        let (file, client, listener, _) = run_retriever(&dir, vec![fake_reply(206, b"cdef")], Some(b"ab"), false);
         assert_eq!(fs::read(dir.join(".0.xdm-part")).unwrap(), b"abcdef");
         assert_eq!(file.status(), ChunkStatus::Finished);
         assert_eq!(file.downloaded.load(Ordering::SeqCst), 6);
@@ -515,8 +483,7 @@ mod tests {
     #[test]
     fn server_ignoring_range_restarts_from_zero() {
         let dir = temp_dir("ignore-range");
-        let (file, client, _, _) =
-            run_retriever(&dir, vec![fake_reply(200, b"abcdef")], Some(b"ab"), false);
+        let (file, client, _, _) = run_retriever(&dir, vec![fake_reply(200, b"abcdef")], Some(b"ab"), false);
         assert_eq!(*client.requests.lock().unwrap(), vec![Some((2, None))]);
         assert_eq!(fs::read(dir.join(".0.xdm-part")).unwrap(), b"abcdef");
         assert_eq!(file.status(), ChunkStatus::Finished);
@@ -548,12 +515,8 @@ mod tests {
     #[test]
     fn tls_failure_and_stop_semantics() {
         let dir = temp_dir("tls");
-        let (file, _, listener, _) = run_retriever(
-            &dir,
-            vec![Err(XdmClientError::Tls("bad cert".into()))],
-            None,
-            false,
-        );
+        let (file, _, listener, _) =
+            run_retriever(&dir, vec![Err(XdmClientError::Tls("bad cert".into()))], None, false);
         assert_eq!(file.status(), ChunkStatus::Failed);
         assert_eq!(file.error(), Some(DownloadError::TlsError));
         assert_eq!(listener.events.lock().unwrap().last().unwrap(), "done:0");
@@ -561,8 +524,7 @@ mod tests {
 
         // 已在下载中但 stopFlag 置位：保持可续传（还原 Ready），不触发失败。
         let dir = temp_dir("stop");
-        let (file, _, listener, _) =
-            run_retriever(&dir, vec![fake_reply(200, b"abcdef")], None, true);
+        let (file, _, listener, _) = run_retriever(&dir, vec![fake_reply(200, b"abcdef")], None, true);
         assert_eq!(file.status(), ChunkStatus::Ready);
         assert_eq!(file.error(), None);
         let events = listener.events.lock().unwrap().clone();

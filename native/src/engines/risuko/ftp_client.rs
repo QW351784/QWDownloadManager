@@ -178,8 +178,7 @@ fn server_name_for(domain: &str) -> FtpResult<ServerName<'static>> {
 
 fn wrap_tls(tcp: TcpStream, domain: &str, config: Arc<ClientConfig>) -> FtpResult<InnerStream> {
     let server_name = server_name_for(domain)?;
-    let conn = ClientConnection::new(config, server_name)
-        .map_err(|e| FtpError::SecureError(e.to_string()))?;
+    let conn = ClientConnection::new(config, server_name).map_err(|e| FtpError::SecureError(e.to_string()))?;
     Ok(InnerStream::Tls(Box::new(StreamOwned::new(conn, tcp))))
 }
 
@@ -220,10 +219,7 @@ impl Write for DataStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self.stream.as_mut() {
             Some(s) => s.write(buf),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "data stream closed",
-            )),
+            None => Err(io::Error::new(io::ErrorKind::NotConnected, "data stream closed")),
         }
     }
 
@@ -235,11 +231,7 @@ impl Write for DataStream {
     }
 }
 
-fn tcp_connect(
-    addr: &str,
-    connect_timeout: Duration,
-    io_timeout: Duration,
-) -> io::Result<TcpStream> {
+fn tcp_connect(addr: &str, connect_timeout: Duration, io_timeout: Duration) -> io::Result<TcpStream> {
     let mut last_err = None;
     let addrs = addr.to_socket_addrs()?;
     for sock in addrs {
@@ -253,12 +245,7 @@ fn tcp_connect(
             Err(e) => last_err = Some(e),
         }
     }
-    Err(last_err.unwrap_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::AddrNotAvailable,
-            "FTP address did not resolve",
-        )
-    }))
+    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "FTP address did not resolve")))
 }
 
 /// Ghost FTP `socks_host`/`socks_port`/`socks_version` 阻塞版桥接。
@@ -336,9 +323,7 @@ fn split_host_port(addr: &str) -> io::Result<(String, u16)> {
         .rsplit_once(':')
         .ok_or_else(|| socks_error("SOCKS target address missing port"))?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let port: u16 = port
-        .parse()
-        .map_err(|_| socks_error("SOCKS target port invalid"))?;
+    let port: u16 = port.parse().map_err(|_| socks_error("SOCKS target port invalid"))?;
     Ok((host.to_string(), port))
 }
 
@@ -538,18 +523,8 @@ impl FtpClient {
         Ok(client)
     }
 
-    pub(crate) fn connect_secure_implicit(
-        addr: &str,
-        domain: &str,
-        insecure: bool,
-    ) -> FtpResult<Self> {
-        Self::connect_secure_implicit_with_timeouts(
-            addr,
-            domain,
-            insecure,
-            CONNECT_TIMEOUT,
-            IO_TIMEOUT,
-        )
+    pub(crate) fn connect_secure_implicit(addr: &str, domain: &str, insecure: bool) -> FtpResult<Self> {
+        Self::connect_secure_implicit_with_timeouts(addr, domain, insecure, CONNECT_TIMEOUT, IO_TIMEOUT)
     }
 
     pub(crate) fn connect_secure_implicit_with_timeouts(
@@ -560,13 +535,7 @@ impl FtpClient {
         io_timeout: Duration,
     ) -> FtpResult<Self> {
         let tcp = tcp_connect(addr, connect_timeout, io_timeout)?;
-        Self::connect_secure_implicit_with_stream_timeouts(
-            tcp,
-            domain,
-            insecure,
-            connect_timeout,
-            io_timeout,
-        )
+        Self::connect_secure_implicit_with_stream_timeouts(tcp, domain, insecure, connect_timeout, io_timeout)
     }
 
     pub(crate) fn connect_secure_implicit_with_stream_timeouts(
@@ -747,11 +716,7 @@ impl FtpClient {
         self.open_data_line_with_timeout(line, self.io_timeout)
     }
 
-    fn open_data_line_with_timeout(
-        &mut self,
-        line: &[u8],
-        data_timeout: Duration,
-    ) -> FtpResult<DataStream> {
+    fn open_data_line_with_timeout(&mut self, line: &[u8], data_timeout: Duration) -> FtpResult<DataStream> {
         if self.data_open {
             return Err(FtpError::DataConnectionAlreadyOpen);
         }
@@ -760,12 +725,9 @@ impl FtpClient {
         let tcp = match &self.passive_builder {
             Some(builder) => builder(target)?,
             None => match &self.socks {
-                Some(proxy) => tcp_connect_via_socks(
-                    &target.to_string(),
-                    proxy,
-                    self.connect_timeout,
-                    self.io_timeout,
-                )?,
+                Some(proxy) => {
+                    tcp_connect_via_socks(&target.to_string(), proxy, self.connect_timeout, self.io_timeout)?
+                }
                 None => tcp_connect(&target.to_string(), self.connect_timeout, self.io_timeout)?,
             },
         };
@@ -891,11 +853,7 @@ fn parse_code(line: &[u8]) -> Option<u16> {
     std::str::from_utf8(&line[..3]).ok()?.parse::<u16>().ok()
 }
 
-fn parse_pasv_addr(
-    line: &str,
-    peer_ip: Option<IpAddr>,
-    nat_workaround: bool,
-) -> FtpResult<SocketAddr> {
+fn parse_pasv_addr(line: &str, peer_ip: Option<IpAddr>, nat_workaround: bool) -> FtpResult<SocketAddr> {
     let open = line
         .find('(')
         .ok_or(FtpError::InvalidAddress("PASV reply has no '('".into()))?;
@@ -984,18 +942,10 @@ fn parse_mdtm_timestamp(text: &str) -> FtpResult<i64> {
     let hour = num(8, 10)?;
     let minute = num(10, 12)?;
     let second = num(12, 14)?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
         return Err(FtpError::BadResponse);
     }
-    Ok(days_from_civil(year, month as u32, day as u32) * 86_400
-        + hour * 3600
-        + minute * 60
-        + second)
+    Ok(days_from_civil(year, month as u32, day as u32) * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
@@ -1036,8 +986,7 @@ mod tests {
     fn parses_reply_codes_and_pasv_and_epsv() {
         assert_eq!(parse_code(b"220 hi\r\n"), Some(220));
         assert_eq!(parse_code(b"nope"), None);
-        let addr =
-            parse_pasv_addr("227 Entering Passive Mode (127,0,0,1,4,1)", None, false).unwrap();
+        let addr = parse_pasv_addr("227 Entering Passive Mode (127,0,0,1,4,1)", None, false).unwrap();
         assert_eq!(addr, "127.0.0.1:1025".parse().unwrap());
         let nat = parse_pasv_addr(
             "227 Entering Passive Mode (10,0,0,1,4,1)",
@@ -1056,17 +1005,11 @@ mod tests {
     #[test]
     fn parses_mdtm_and_rejects_bad_inputs() {
         assert_eq!(parse_mdtm_timestamp("213 19700101000000").unwrap(), 0);
-        assert_eq!(
-            parse_mdtm_timestamp("213 20240102030405").unwrap(),
-            1_704_164_645
-        );
+        assert_eq!(parse_mdtm_timestamp("213 20240102030405").unwrap(), 1_704_164_645);
         assert!(parse_mdtm_timestamp("213 20241301000000").is_err());
         assert!(parse_mdtm_timestamp("213 garbage").is_err());
         assert!(check_clean_arg("ok").is_ok());
-        assert!(matches!(
-            check_clean_arg("a\r\nb"),
-            Err(FtpError::InvalidAddress(_))
-        ));
+        assert!(matches!(check_clean_arg("a\r\nb"), Err(FtpError::InvalidAddress(_))));
     }
 
     #[test]

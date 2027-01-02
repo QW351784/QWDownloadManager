@@ -222,8 +222,7 @@ impl Mp4Demuxer {
                 if e >= 8 && e - 8 + 8 <= data.len() {
                     let w_off = e - 8;
                     width = ((data[w_off] as i32 & 0xFF) << 8) | (data[w_off + 1] as i32 & 0xFF);
-                    height =
-                        ((data[w_off + 4] as i32 & 0xFF) << 8) | (data[w_off + 5] as i32 & 0xFF);
+                    height = ((data[w_off + 4] as i32 & 0xFF) << 8) | (data[w_off + 5] as i32 & 0xFF);
                     // The display matrix: the nine values just before width and height.
                     if w_off >= 36 && w_off - 36 >= s {
                         let mut m = [0i32; 9];
@@ -279,10 +278,7 @@ impl Mp4Demuxer {
         }
         // Only audio and video are muxed; subtitle/timed-metadata/hint tracks are skipped.
         if handler != "vide" && handler != "soun" {
-            eprintln!(
-                "MP4: skipping non-A/V track {} (handler '{}')",
-                track_id, handler
-            );
+            eprintln!("MP4: skipping non-A/V track {} (handler '{}')", track_id, handler);
             return;
         }
         let is_video = handler == "vide";
@@ -306,11 +302,7 @@ impl Mp4Demuxer {
                 idx
             }
             None => {
-                let mut track = Track::new(if is_video {
-                    Codec::OtherVideo
-                } else {
-                    Codec::OtherAudio
-                });
+                let mut track = Track::new(if is_video { Codec::OtherVideo } else { Codec::OtherAudio });
                 track.composition_may_precede_decode = true;
                 track.timescale = input_timescale;
                 track.width = width;
@@ -352,8 +344,7 @@ impl Mp4Demuxer {
             st.default_sample_duration = trex.map(|t| t[0]).unwrap_or(0);
             st.default_sample_size = trex.map(|t| t[1]).unwrap_or(0);
             st.default_sample_flags = trex.map(|t| t[2]).unwrap_or(0);
-            st.default_description_index =
-                trex.map(|t| t[3] as i32).filter(|&it| it > 0).unwrap_or(1);
+            st.default_description_index = trex.map(|t| t[3] as i32).filter(|&it| it > 0).unwrap_or(1);
             st.edit_shift = edit_shift(elst.as_deref(), input_timescale, self.movie_timescale);
         }
         self.current.insert(track_id, state_idx);
@@ -384,10 +375,7 @@ impl Mp4Demuxer {
             .filter(|(idx, st)| st.track.codec.is_video() == is_video && !claimed.contains(idx))
             .map(|(idx, _)| idx)
             .collect();
-        if let Some(&idx) = free
-            .iter()
-            .find(|&&i| self.states[i].input_track_id == track_id)
-        {
+        if let Some(&idx) = free.iter().find(|&&i| self.states[i].input_track_id == track_id) {
             return Some(idx);
         }
         if free.len() == 1 {
@@ -409,8 +397,7 @@ impl Mp4Demuxer {
         });
         let mut previous_data_end = -1i64;
         for (s, e) in trafs {
-            previous_data_end =
-                self.parse_traf(data, s, e, moof_file_start, previous_data_end, raf);
+            previous_data_end = self.parse_traf(data, s, e, moof_file_start, previous_data_end, raf);
         }
     }
 
@@ -442,8 +429,7 @@ impl Mp4Demuxer {
                 track_id = p.read_int();
                 default_base_is_moof = flags & 0x020000 != 0;
                 if flags & 0x000001 != 0 {
-                    base_data_offset =
-                        ((p.read_unsigned_int() << 32) | p.read_unsigned_int()) as i64;
+                    base_data_offset = ((p.read_unsigned_int() << 32) | p.read_unsigned_int()) as i64;
                 }
                 if flags & 0x000002 != 0 {
                     description_index = p.read_int();
@@ -551,13 +537,7 @@ impl Mp4Demuxer {
 }
 
 /// End of a skipped traf's data: the sizes are summed without reading samples.
-fn skip_traf_data(
-    data: &[u8],
-    truns: &[(usize, usize)],
-    base: i64,
-    tfhd_size: i64,
-    trex_size: i64,
-) -> i64 {
+fn skip_traf_data(data: &[u8], truns: &[(usize, usize)], base: i64, tfhd_size: i64, trex_size: i64) -> i64 {
     let mut pos = base;
     for &(start, _) in truns {
         let flags = read_u24(data, start + 1);
@@ -624,8 +604,7 @@ fn parse_trun(
     }
     let mut dts = start_dts;
     let mut buf = vec![0u8; 64 * 1024];
-    raf.seek(SeekFrom::Start(file_pos.max(0) as u64))
-        .expect("seek trun");
+    raf.seek(SeekFrom::Start(file_pos.max(0) as u64)).expect("seek trun");
     for i in 0..sample_count {
         let dur = if flags & 0x000100 != 0 {
             p.read_unsigned_int() as i64
@@ -645,11 +624,7 @@ fn parse_trun(
             def_flags
         };
         // Read signed in both versions, as ffmpeg and Media3 do.
-        let cto = if flags & 0x000800 != 0 {
-            p.read_int() as i64
-        } else {
-            0
-        };
+        let cto = if flags & 0x000800 != 0 { p.read_int() as i64 } else { 0 };
         let sz = size as i32;
         if file_pos + sz as i64 > file_length {
             *cut_samples += sample_count - i;
@@ -803,16 +778,8 @@ fn extract_progressive_samples(
     let mut sample_idx = 0usize;
     for (chunk_idx, &chunk_offset) in chunk_offsets.iter().enumerate() {
         let run = stsc_run_for_chunk(chunk_idx as i32 + 1, &first_chunk);
-        let spc = if run >= 0 {
-            samples_per_chunk[run as usize]
-        } else {
-            0
-        };
-        let entry = state.output_index(if run >= 0 {
-            chunk_entry[run as usize]
-        } else {
-            1
-        });
+        let spc = if run >= 0 { samples_per_chunk[run as usize] } else { 0 };
+        let entry = state.output_index(if run >= 0 { chunk_entry[run as usize] } else { 1 });
         let mut off = chunk_offset + file_shift;
         for _ in 0..spc {
             if sample_idx >= sample_count {
@@ -840,11 +807,7 @@ fn extract_progressive_samples(
     let mut sttsi = 0usize;
     let mut stts_rem = if stts_count > 0 { stts_sample_n[0] } else { 0 };
     let mut cttsi = 0usize;
-    let mut ctts_rem = ctts_sample_n
-        .as_ref()
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(0);
+    let mut ctts_rem = ctts_sample_n.as_ref().and_then(|v| v.first()).copied().unwrap_or(0);
     let mut buf = vec![0u8; 64 * 1024];
     for i in 0..with_data {
         while stts_rem == 0 && sttsi + 1 < stts_count {
@@ -859,17 +822,10 @@ fn extract_progressive_samples(
                 ctts_rem = counts[cttsi];
             }
             // Signed in both versions (see parse_trun).
-            cto = ctts_offset
-                .as_ref()
-                .and_then(|v| v.get(cttsi))
-                .copied()
-                .unwrap_or(0) as i64;
+            cto = ctts_offset.as_ref().and_then(|v| v.get(cttsi)).copied().unwrap_or(0) as i64;
             ctts_rem -= 1;
         }
-        let is_key = sync_set
-            .as_ref()
-            .map(|s| s.contains(&(i as i32 + 1)))
-            .unwrap_or(true);
+        let is_key = sync_set.as_ref().map(|s| s.contains(&(i as i32 + 1))).unwrap_or(true);
         // A cut download: the track ends at the first sample whose data isn't all in the file.
         if sample_file_offsets[i] + sizes[i] as i64 > file_length {
             *cut_samples += (with_data - i) as i32;
@@ -910,12 +866,7 @@ fn stsc_run_for_chunk(chunk1_based: i32, first_chunk: &[i32]) -> i32 {
 // ---- io helpers ----
 
 /// Reads `size` bytes from the current raf position and stages them into the output mdat.
-fn copy_sample(
-    raf: &mut File,
-    size: usize,
-    scratch: &mut Vec<u8>,
-    sink: &mut dyn SampleSink,
-) -> i64 {
+fn copy_sample(raf: &mut File, size: usize, scratch: &mut Vec<u8>, sink: &mut dyn SampleSink) -> i64 {
     if size <= scratch.len() {
         raf.read_exact(&mut scratch[..size]).expect("read sample");
         sink.write_sample_data(scratch, 0, size)
@@ -927,8 +878,7 @@ fn copy_sample(
 }
 
 fn read_box(raf: &mut File, offset: i64, length: usize) -> Vec<u8> {
-    raf.seek(SeekFrom::Start(offset.max(0) as u64))
-        .expect("seek box");
+    raf.seek(SeekFrom::Start(offset.max(0) as u64)).expect("seek box");
     let mut b = vec![0u8; length];
     raf.read_exact(&mut b).expect("read box");
     b
@@ -937,10 +887,7 @@ fn read_box(raf: &mut File, offset: i64, length: usize) -> Vec<u8> {
 fn read_u32_file(raf: &mut File) -> i64 {
     let mut b = [0u8; 4];
     raf.read_exact(&mut b).expect("read u32");
-    ((b[0] as i64 & 0xFF) << 24)
-        | ((b[1] as i64 & 0xFF) << 16)
-        | ((b[2] as i64 & 0xFF) << 8)
-        | (b[3] as i64 & 0xFF)
+    ((b[0] as i64 & 0xFF) << 24) | ((b[1] as i64 & 0xFF) << 16) | ((b[2] as i64 & 0xFF) << 8) | (b[3] as i64 & 0xFF)
 }
 
 fn read_u64_file(raf: &mut File) -> i64 {
@@ -967,9 +914,7 @@ fn read_u32(data: &[u8], off: usize) -> i64 {
 }
 
 fn read_u24(data: &[u8], off: usize) -> i32 {
-    ((data[off] as i32 & 0xFF) << 16)
-        | ((data[off + 1] as i32 & 0xFF) << 8)
-        | (data[off + 2] as i32 & 0xFF)
+    ((data[off] as i32 & 0xFF) << 16) | ((data[off + 1] as i32 & 0xFF) << 8) | (data[off + 2] as i32 & 0xFF)
 }
 
 fn parse_elst(data: &[u8], start: usize) -> Vec<[i64; 2]> {
@@ -1082,16 +1027,13 @@ mod tests {
     impl SampleSink for CaptureSink {
         fn write_sample_data(&mut self, data: &[u8], offset: usize, length: usize) -> i64 {
             let at = self.0.borrow().len() as i64;
-            self.0
-                .borrow_mut()
-                .extend_from_slice(&data[offset..offset + length]);
+            self.0.borrow_mut().extend_from_slice(&data[offset..offset + length]);
             at
         }
     }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("qw-mp4-demuxer-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qw-mp4-demuxer-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1111,8 +1053,7 @@ mod tests {
             for i in 0..3 {
                 let data = vec![i as u8 + 1; 10];
                 let at = writer.write_sample_data(&data, 0, data.len());
-                t.samples
-                    .add(at, 10, i as i64 * 1024, i as i64 * 1024, true, 1);
+                t.samples.add(at, 10, i as i64 * 1024, i as i64 * 1024, true, 1);
             }
             assert!(writer.finish(&[t]));
         }
@@ -1211,9 +1152,7 @@ mod tests {
                             b.boxed("stsd", |b| {
                                 b.full_box_header(0, 0);
                                 b.u32(1);
-                                b.bytes(&[
-                                    0, 0, 0, 16, b'a', b'v', b'c', b'1', 0, 0, 0, 0, 0, 0, 0, 0,
-                                ]);
+                                b.bytes(&[0, 0, 0, 16, b'a', b'v', b'c', b'1', 0, 0, 0, 0, 0, 0, 0, 0]);
                             });
                         });
                     });

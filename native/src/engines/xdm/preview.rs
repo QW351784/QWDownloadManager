@@ -96,10 +96,7 @@ mod tests {
     #[test]
     fn ready_from_start_stops_at_the_first_gap() {
         assert_eq!(ready_from_start(vec![]), 0);
-        assert_eq!(
-            ready_from_start(vec![chunk(0, 40), chunk(100, 100)]),
-            40
-        );
+        assert_eq!(ready_from_start(vec![chunk(0, 40), chunk(100, 100)]), 40);
         assert_eq!(
             ready_from_start(vec![chunk(100, 50), chunk(0, 100), chunk(200, 100)]),
             150

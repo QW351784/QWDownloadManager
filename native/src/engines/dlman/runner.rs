@@ -38,8 +38,7 @@ fn cores() -> &'static AsyncMutex<HashMap<PathBuf, DlmanCore>> {
 /// 避免不同资料库/测试实例共用状态。
 fn data_dir_for(eng: &Engine, t: &Task) -> PathBuf {
     if let Ok(conn) = eng.db.lock() {
-        if let Ok(path) = conn.query_row("PRAGMA database_list", [], |row| row.get::<_, String>(2))
-        {
+        if let Ok(path) = conn.query_row("PRAGMA database_list", [], |row| row.get::<_, String>(2)) {
             if !path.is_empty() {
                 let p = PathBuf::from(path);
                 if let Some(parent) = p.parent() {
@@ -76,10 +75,7 @@ fn status_from_upstream(status: DownloadStatus) -> u8 {
 fn is_terminal(status: DownloadStatus) -> bool {
     matches!(
         status,
-        DownloadStatus::Completed
-            | DownloadStatus::Failed
-            | DownloadStatus::Cancelled
-            | DownloadStatus::Deleted
+        DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled | DownloadStatus::Deleted
     )
 }
 
@@ -103,10 +99,7 @@ async fn find_existing(core: &DlmanCore, t: &Task, destination: &PathBuf) -> Opt
         })
         .collect();
     candidates.sort_by_key(|d| d.status != DownloadStatus::Paused);
-    if let Some(pos) = candidates
-        .iter()
-        .position(|d| d.filename == t.name.as_str())
-    {
+    if let Some(pos) = candidates.iter().position(|d| d.filename == t.name.as_str()) {
         return candidates.into_iter().nth(pos);
     }
     candidates.into_iter().next()
@@ -134,22 +127,13 @@ async fn run_inner(eng: Arc<Engine>, t: Arc<Task>) -> Result<u8, String> {
         core.get_download(existing.id).await.unwrap_or(existing)
     } else {
         let mut created = core
-            .add_download(
-                &t.url,
-                destination.clone(),
-                Uuid::nil(),
-                None,
-                cookies,
-                false,
-            )
+            .add_download(&t.url, destination.clone(), Uuid::nil(), None, cookies, false)
             .await
             .map_err(|e| format!("DLMan add_download failed: {e}"))?;
         // 与上游桌面端 add_download 命令一致：先按用户/任务文件名净化并做重名唯一化，
         // 再写入 SQLite，最后启动，避免自动启动抢在改名之前。
         if let Some(clean) = dlman_core::filename::sanitize_filename(&t.name) {
-            let unique = core
-                .unique_filename(&destination, &clean, Some(created.id))
-                .await;
+            let unique = core.unique_filename(&destination, &clean, Some(created.id)).await;
             if unique != created.filename {
                 created.filename = unique;
                 core.download_manager
@@ -265,9 +249,7 @@ async fn run_inner(eng: Arc<Engine>, t: Arc<Task>) -> Result<u8, String> {
                 return Ok(3);
             }
             if snapshot.status == DownloadStatus::Failed {
-                return Err(snapshot
-                    .error
-                    .unwrap_or_else(|| "DLMan download failed".to_string()));
+                return Err(snapshot.error.unwrap_or_else(|| "DLMan download failed".to_string()));
             }
             return Ok(5);
         }

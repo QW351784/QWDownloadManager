@@ -28,9 +28,7 @@ impl MultihosterHostStatus {
             Self::DeactivatedJdownloader => "DEACTIVATED_JDOWNLOADER",
             Self::DeactivatedJdownloaderUnsupported => "DEACTIVATED_JDOWNLOADER_UNSUPPORTED",
             Self::DeactivatedMultihost => "DEACTIVATED_MULTIHOST",
-            Self::DeactivatedMultihostNotForThisAccountType => {
-                "DEACTIVATED_MULTIHOST_NOT_FOR_THIS_ACCOUNT_TYPE"
-            }
+            Self::DeactivatedMultihostNotForThisAccountType => "DEACTIVATED_MULTIHOST_NOT_FOR_THIS_ACCOUNT_TYPE",
             Self::DeactivatedMultihostLimitReached => "DEACTIVATED_MULTIHOST_LIMIT_REACHED",
         }
     }
@@ -357,16 +355,10 @@ mod tests {
         let mut host = MultiHostHost::new();
         assert_eq!(host.get_status_at(100), MultihosterHostStatus::Working);
         host.set_status(Some(MultihosterHostStatus::WorkingUnstable));
-        assert_eq!(
-            host.get_status_at(100),
-            MultihosterHostStatus::WorkingUnstable
-        );
+        assert_eq!(host.get_status_at(100), MultihosterHostStatus::WorkingUnstable);
         let now = current_time_millis();
         host.set_unavailable_time(999_999_999);
-        assert_eq!(
-            host.get_status_at(now),
-            MultihosterHostStatus::DeactivatedJdownloader
-        );
+        assert_eq!(host.get_status_at(now), MultihosterHostStatus::DeactivatedJdownloader);
         let until = host.get_unavailable_until_timestamp();
         assert!(until >= now && until <= current_time_millis() + MAX_UNAVAILABLE_TIME_MS);
         assert_eq!(
@@ -399,9 +391,7 @@ mod tests {
             "FixtureHost | Status: WORKING_UNSTABLE | LinksAvailable: 2/5 | Traffic: 1.5 KB/1 MB | Chunks: 4 | Resume: false"
         );
         let mut domain_only = MultiHostHost::with_domain("only.example");
-        domain_only.set_status(Some(
-            MultihosterHostStatus::DeactivatedMultihostLimitReached,
-        ));
+        domain_only.set_status(Some(MultihosterHostStatus::DeactivatedMultihostLimitReached));
         assert!(domain_only
             .to_upstream_string()
             .starts_with("only.example | Status: DEACTIVATED_MULTIHOST_LIMIT_REACHED |"));

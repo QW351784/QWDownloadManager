@@ -45,9 +45,7 @@ fn write(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("拿不到当前程序路径：{e}"))?;
     let value = format!("\"{}\"", exe.display());
     let out = std::process::Command::new("reg")
-        .args([
-            "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &value, "/f",
-        ])
+        .args(["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &value, "/f"])
         .output()
         .map_err(|e| format!("写注册表失败：{e}"))?;
     if out.status.success() {

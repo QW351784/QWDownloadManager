@@ -37,10 +37,7 @@ pub enum DownloadJobStatus {
 impl DownloadJobStatus {
     pub fn order(&self) -> i32 {
         match self {
-            Self::Downloading
-            | Self::Retrying { .. }
-            | Self::Resuming
-            | Self::PreparingFile { .. } => 0,
+            Self::Downloading | Self::Retrying { .. } | Self::Resuming | Self::PreparingFile { .. } => 0,
             Self::Canceled { .. } | Self::Idle => 2,
             Self::Finished => 3,
         }
@@ -48,10 +45,9 @@ impl DownloadJobStatus {
 
     pub fn as_download_status(&self) -> DownloadStatus {
         match self {
-            Self::Downloading
-            | Self::Retrying { .. }
-            | Self::Resuming
-            | Self::PreparingFile { .. } => DownloadStatus::Downloading,
+            Self::Downloading | Self::Retrying { .. } | Self::Resuming | Self::PreparingFile { .. } => {
+                DownloadStatus::Downloading
+            }
             Self::Canceled { normal: true, .. } => DownloadStatus::Paused,
             Self::Canceled { normal: false, .. } => DownloadStatus::Error,
             Self::Idle => DownloadStatus::Added,
@@ -172,12 +168,7 @@ impl HttpCredentials for HttpDownloadItem {
 
 impl HttpDownloadItem {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        link: impl Into<String>,
-        id: i64,
-        folder: impl Into<String>,
-        name: impl Into<String>,
-    ) -> Self {
+    pub fn new(link: impl Into<String>, id: i64, folder: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             link: link.into(),
             headers: None,
@@ -289,10 +280,7 @@ mod tests {
             DownloadStatus::Downloading
         );
         assert_eq!(
-            DownloadJobStatus::Retrying {
-                time_until_retry: 3000
-            }
-            .as_download_status(),
+            DownloadJobStatus::Retrying { time_until_retry: 3000 }.as_download_status(),
             DownloadStatus::Downloading
         );
         assert_eq!(

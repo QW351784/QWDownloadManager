@@ -144,11 +144,8 @@ pub fn parse_disposition_header(header: Option<&str>) -> Option<DispositionHeade
                 if !encoded.is_empty() {
                     if charset.eq_ignore_ascii_case("utf-8") || charset.is_empty() {
                         filename_extended = Some(percent_decode_lossy(encoded));
-                    } else if let Some(encoding) =
-                        encoding_rs::Encoding::for_label(charset.as_bytes())
-                    {
-                        let bytes: Vec<u8> =
-                            percent_encoding::percent_decode_str(encoded).collect();
+                    } else if let Some(encoding) = encoding_rs::Encoding::for_label(charset.as_bytes()) {
+                        let bytes: Vec<u8> = percent_encoding::percent_decode_str(encoded).collect();
                         let (decoded, _, _) = encoding.decode(&bytes);
                         filename_extended = Some(decoded.into_owned());
                     }
@@ -260,8 +257,7 @@ impl ResponseHeaders {
                 }
             }
             let parsed_range = parse_request_range(self.request_range_header.as_deref());
-            let complete_request = self.request_range_header.is_none()
-                || (parsed_range[0] == 0 && parsed_range[1] < 0);
+            let complete_request = self.request_range_header.is_none() || (parsed_range[0] == 0 && parsed_range[1] < 0);
             if complete_request && self.content_length >= 0 && self.is_ok {
                 return self.content_length;
             }
@@ -305,10 +301,8 @@ mod tests {
     #[test]
     fn connection_hash_strength_semantics_match_upstream() {
         let normal_sha512 = HashInfo::new(&"a".repeat(128), HashType::Sha512, true, false).unwrap();
-        let connection_md5 =
-            HashInfo::new_connection("XUFAKrxLKna5cZ2REBfFkg==", HashType::Md5).unwrap();
-        let connection_sha512 =
-            HashInfo::new_connection(&"b".repeat(128), HashType::Sha512).unwrap();
+        let connection_md5 = HashInfo::new_connection("XUFAKrxLKna5cZ2REBfFkg==", HashType::Md5).unwrap();
+        let connection_sha512 = HashInfo::new_connection(&"b".repeat(128), HashType::Sha512).unwrap();
         assert!(connection_md5.is_connection_hash());
         assert!(!normal_sha512.is_connection_hash());
         // ConnectionHashInfo 对普通 HashInfo 恒强。
@@ -322,8 +316,7 @@ mod tests {
         assert!(connection_md5.is_trustworthy());
         assert!(!connection_md5.is_forced());
         // equals/hash 只看 type+hash，与是否为 ConnectionHashInfo 无关。
-        let normal_md5 =
-            HashInfo::new("XUFAKrxLKna5cZ2REBfFkg==", HashType::Md5, true, false).unwrap();
+        let normal_md5 = HashInfo::new("XUFAKrxLKna5cZ2REBfFkg==", HashType::Md5, true, false).unwrap();
         assert_eq!(normal_md5, connection_md5);
     }
 
@@ -408,10 +401,7 @@ mod tests {
         headers.x_goog_hash = vec!["md5=XUFAKrxLKna5cZ2REBfFkg==".to_string()];
         headers.request_range_header = Some("bytes=0-".to_string());
         headers.content_encoding = Some("gzip".to_string());
-        assert_eq!(
-            headers.hash_info_from_headers().unwrap().hash_type(),
-            HashType::Md5
-        );
+        assert_eq!(headers.hash_info_from_headers().unwrap().hash_type(), HashType::Md5);
     }
 
     #[test]
@@ -509,15 +499,9 @@ mod tests {
 
     #[test]
     fn content_range_and_disposition_header_parsing() {
-        assert_eq!(
-            parse_content_range(Some("bytes 0-99/1000")),
-            Some([0, 99, 1000])
-        );
+        assert_eq!(parse_content_range(Some("bytes 0-99/1000")), Some([0, 99, 1000]));
         assert_eq!(parse_content_range(Some("BYTES 5-9/*")), Some([5, 9, -1]));
-        assert_eq!(
-            parse_content_range(Some("bytes */500")),
-            Some([-1, -1, 500])
-        );
+        assert_eq!(parse_content_range(Some("bytes */500")), Some([-1, -1, 500]));
         assert_eq!(parse_content_range(Some("items 0-1/2")), None);
         assert_eq!(parse_content_range(None), None);
 
@@ -536,8 +520,7 @@ mod tests {
         let parsed = parse_disposition_header(Some("attachment")).unwrap();
         assert_eq!(parsed.filename, None);
         // ISO-8859-1 编码的 filename* 也能解析。
-        let parsed =
-            parse_disposition_header(Some("attachment; filename*=ISO-8859-1''caf%E9.txt")).unwrap();
+        let parsed = parse_disposition_header(Some("attachment; filename*=ISO-8859-1''caf%E9.txt")).unwrap();
         assert_eq!(parsed.filename.as_deref(), Some("café.txt"));
     }
 }

@@ -101,9 +101,7 @@ fn has_control_or_invalid_path_escape(reference: &str) -> bool {
     let bytes = reference.as_bytes();
     let mut i = 0;
     while i < path_end {
-        if bytes[i] == b'%'
-            && (i + 2 >= path_end || !is_hex_digit(bytes[i + 1]) || !is_hex_digit(bytes[i + 2]))
-        {
+        if bytes[i] == b'%' && (i + 2 >= path_end || !is_hex_digit(bytes[i + 1]) || !is_hex_digit(bytes[i + 2])) {
             return true;
         }
         i += 1;
@@ -117,9 +115,7 @@ fn escape_invalid_percents(reference: &str) -> String {
     let mut out = String::with_capacity(reference.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%'
-            && (i + 2 >= bytes.len() || !is_hex_digit(bytes[i + 1]) || !is_hex_digit(bytes[i + 2]))
-        {
+        if bytes[i] == b'%' && (i + 2 >= bytes.len() || !is_hex_digit(bytes[i + 1]) || !is_hex_digit(bytes[i + 2])) {
             out.push_str("%25");
         } else {
             out.push(bytes[i] as char);
@@ -174,10 +170,7 @@ fn fetch_playlist_bytes(
         })?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "Playlist fetch failed with status {}",
-            resp.status()
-        ));
+        return Err(format!("Playlist fetch failed with status {}", resp.status()));
     }
 
     use std::io::Read;
@@ -207,25 +200,23 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 }
 
 fn parse_playlist_bytes(bytes: &[u8], base_url: &str) -> Result<ParsedPlaylist, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|e| format!("Failed to parse M3U8 playlist: invalid UTF-8: {e}"))?;
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("Failed to parse M3U8 playlist: invalid UTF-8: {e}"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     if !lines.iter().any(|l| !l.is_empty() && *l == "#EXTM3U") {
         return Err("Failed to parse M3U8 playlist: missing #EXTM3U header".to_string());
     }
 
-    let is_master = lines.iter().any(|l| {
-        l.starts_with("#EXT-X-STREAM-INF:") || l.starts_with("#EXT-X-I-FRAME-STREAM-INF:")
-    });
+    let is_master = lines
+        .iter()
+        .any(|l| l.starts_with("#EXT-X-STREAM-INF:") || l.starts_with("#EXT-X-I-FRAME-STREAM-INF:"));
 
     if is_master {
         let mut audio_groups: Vec<String> = Vec::new();
         for line in &lines {
             if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA:") {
                 let attrs = parse_attr_list(rest);
-                let is_audio =
-                    attr_value(&attrs, "TYPE").is_some_and(|v| v.eq_ignore_ascii_case("AUDIO"));
+                let is_audio = attr_value(&attrs, "TYPE").is_some_and(|v| v.eq_ignore_ascii_case("AUDIO"));
                 if is_audio && attr_value(&attrs, "URI").is_some_and(|u| !u.is_empty()) {
                     if let Some(group) = attr_value(&attrs, "GROUP-ID") {
                         audio_groups.push(group.to_string());
@@ -418,9 +409,7 @@ fn parse_key_attrs(input: &str, base_url: &str) -> Result<Option<EncryptionInfo>
     }
     if method.eq_ignore_ascii_case("AES-128") {
         if !format.eq_ignore_ascii_case("identity") {
-            return Err(format!(
-                "Unsupported HLS encryption AES-128 with KEYFORMAT {format}"
-            ));
+            return Err(format!("Unsupported HLS encryption AES-128 with KEYFORMAT {format}"));
         }
         let Some(key_uri) = attr_value(&attrs, "URI").filter(|u| !u.is_empty()) else {
             return Err("Unsupported HLS encryption: AES-128 key has no URI".to_string());
@@ -429,15 +418,12 @@ fn parse_key_attrs(input: &str, base_url: &str) -> Result<Option<EncryptionInfo>
             Some(iv_str) => match parse_hex_iv(iv_str) {
                 Some(bytes) => Some(bytes),
                 None => {
-                    return Err(
-                        "Unsupported HLS encryption: AES-128 key has an invalid IV".to_string()
-                    );
+                    return Err("Unsupported HLS encryption: AES-128 key has an invalid IV".to_string());
                 }
             },
             None => None,
         };
-        let resolved_uri =
-            resolve_segment_url(base_url, key_uri).unwrap_or_else(|_| key_uri.to_string());
+        let resolved_uri = resolve_segment_url(base_url, key_uri).unwrap_or_else(|_| key_uri.to_string());
         return Ok(Some(EncryptionInfo {
             method: "AES-128".to_string(),
             key_uri: resolved_uri,
@@ -445,9 +431,7 @@ fn parse_key_attrs(input: &str, base_url: &str) -> Result<Option<EncryptionInfo>
         }));
     }
     if method.eq_ignore_ascii_case("SAMPLE-AES") {
-        return Err(format!(
-            "Unsupported HLS encryption SAMPLE-AES with KEYFORMAT {format}"
-        ));
+        return Err(format!("Unsupported HLS encryption SAMPLE-AES with KEYFORMAT {format}"));
     }
     Err(format!("Unsupported HLS encryption {method}"))
 }
@@ -474,9 +458,7 @@ mod tests {
         std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
                 let _ = stream.read(&mut [0u8; 4096]);
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
-                );
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&vec![b'x'; len]);
             }
@@ -514,15 +496,10 @@ mod tests {
 
     #[test]
     fn playlist_requests_carry_the_credentials_of_their_own_origin() {
-        let (master_port, master_head) =
-            serve_and_record("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n");
-        let (media_port, media_head) =
-            serve_and_record("#EXTM3U\n#EXTINF:1,\nseg.ts\n#EXT-X-ENDLIST\n");
+        let (master_port, master_head) = serve_and_record("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n");
+        let (media_port, media_head) = serve_and_record("#EXTM3U\n#EXTINF:1,\nseg.ts\n#EXT-X-ENDLIST\n");
         let mut options = serde_json::Map::new();
-        options.insert(
-            "header".into(),
-            serde_json::json!(["Authorization: Bearer t"]),
-        );
+        options.insert("header".into(), serde_json::json!(["Authorization: Bearer t"]));
         options.insert("cookie".into(), "sid=abc".into());
         options.insert(
             crate::engines::risuko::http::COOKIE_HOST_OPTION.into(),
@@ -541,10 +518,7 @@ mod tests {
 
         let master_head = master_head.lock().unwrap().clone();
         let media_head = media_head.lock().unwrap().clone();
-        assert!(
-            master_head.contains("authorization: bearer t"),
-            "{master_head}"
-        );
+        assert!(master_head.contains("authorization: bearer t"), "{master_head}");
         assert!(master_head.contains("cookie: sid=abc"), "{master_head}");
         assert!(!media_head.contains("authorization:"), "{media_head}");
         assert!(media_head.contains("cookie: sid=abc"), "{media_head}");
@@ -594,10 +568,7 @@ mod tests {
     }
 
     fn test_resolve_segment_url_absolute() {
-        let result = resolve_segment_url(
-            "https://cdn.example.com/hls/master.m3u8",
-            "https://other.com/seg0.ts",
-        );
+        let result = resolve_segment_url("https://cdn.example.com/hls/master.m3u8", "https://other.com/seg0.ts");
         assert_eq!(result.unwrap(), "https://other.com/seg0.ts");
     }
 
@@ -609,8 +580,7 @@ mod tests {
 
     #[test]
     fn test_resolve_segment_url_absolute_path() {
-        let result =
-            resolve_segment_url("https://cdn.example.com/hls/master.m3u8", "/videos/seg0.ts");
+        let result = resolve_segment_url("https://cdn.example.com/hls/master.m3u8", "/videos/seg0.ts");
         assert_eq!(result.unwrap(), "https://cdn.example.com/videos/seg0.ts");
     }
 
@@ -677,9 +647,7 @@ mod tests {
             #EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"aud\"\n\
             v.m3u8\n\
             #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=9999999,URI=\"iframe.m3u8\"\n";
-        let Ok(ParsedPlaylist::Master { variants }) =
-            parse_playlist_bytes(data, "https://e.com/m.m3u8")
-        else {
+        let Ok(ParsedPlaylist::Master { variants }) = parse_playlist_bytes(data, "https://e.com/m.m3u8") else {
             panic!("expected master playlist");
         };
         assert_eq!(variants.len(), 1);
@@ -694,14 +662,9 @@ mod tests {
             "#EXT-X-KEY:METHOD=AES-128,URI=\"skd://x\",KEYFORMAT=\"com.apple.streamingkeydelivery\"",
             "#EXT-X-KEY:METHOD=AES-128",
         ] {
-            let pl = format!(
-                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{key}\n#EXTINF:4.0,\ns.ts\n#EXT-X-ENDLIST\n"
-            );
+            let pl = format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n{key}\n#EXTINF:4.0,\ns.ts\n#EXT-X-ENDLIST\n");
             let err = parse_playlist_bytes(pl.as_bytes(), "https://e.com/a.m3u8").err();
-            assert!(
-                err.is_some_and(|e| e.contains("Unsupported HLS encryption")),
-                "{key}"
-            );
+            assert!(err.is_some_and(|e| e.contains("Unsupported HLS encryption")), "{key}");
         }
     }
 
@@ -711,9 +674,7 @@ mod tests {
             #EXTINF:4.0,\n#EXT-X-BYTERANGE:100@0\na.ts\n\
             #EXTINF:4.0,\n#EXT-X-BYTERANGE:50\na.ts\n\
             #EXTINF:4.0,\n#EXT-X-BYTERANGE:70\nb.ts\n#EXT-X-ENDLIST\n";
-        let Ok(ParsedPlaylist::Media { segments, .. }) =
-            parse_playlist_bytes(pl, "https://e.com/a.m3u8")
-        else {
+        let Ok(ParsedPlaylist::Media { segments, .. }) = parse_playlist_bytes(pl, "https://e.com/a.m3u8") else {
             panic!("expected media playlist");
         };
         let offsets: Vec<u64> = segments
@@ -726,9 +687,7 @@ mod tests {
     #[test]
     fn accepts_fmp4_playlist_with_ext_x_map() {
         let pl = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"10@0\"\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:10@10\nmedia.mp4\n#EXT-X-ENDLIST\n";
-        let Ok(ParsedPlaylist::Media { segments, .. }) =
-            parse_playlist_bytes(pl, "https://example.com/a.m3u8")
-        else {
+        let Ok(ParsedPlaylist::Media { segments, .. }) = parse_playlist_bytes(pl, "https://example.com/a.m3u8") else {
             panic!("expected media playlist");
         };
         assert_eq!(segments.len(), 2);
@@ -762,10 +721,7 @@ mod tests {
 
         let result = parse_playlist_bytes(data, "https://example.com/hls/playlist.m3u8");
         assert!(result.is_ok());
-        if let ParsedPlaylist::Media {
-            segments, end_list, ..
-        } = result.unwrap()
-        {
+        if let ParsedPlaylist::Media { segments, end_list, .. } = result.unwrap() {
             assert!(end_list);
             assert_eq!(segments.len(), 3);
             assert_eq!(segments[0].url, "https://example.com/hls/seg0.ts");

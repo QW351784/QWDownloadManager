@@ -45,11 +45,7 @@ pub struct CachedAccount<'a> {
 }
 
 impl<'a> CachedAccount<'a> {
-    pub fn new(
-        host: impl Into<String>,
-        account: Option<&'a Account>,
-        plugin: Option<&'a dyn HostPlugin>,
-    ) -> Self {
+    pub fn new(host: impl Into<String>, account: Option<&'a Account>, plugin: Option<&'a dyn HostPlugin>) -> Self {
         let host = host.into();
         let account_type = match account {
             None => AccountCacheType::None,
@@ -126,8 +122,8 @@ impl<'a> CachedAccount<'a> {
             return false;
         }
         let account = self.account_view();
-        let mut can_handle = plugin.can_handle(link, account.as_ref())
-            && plugin.enough_traffic_for(link, account.as_ref());
+        let mut can_handle =
+            plugin.can_handle(link, account.as_ref()) && plugin.enough_traffic_for(link, account.as_ref());
         if can_handle && self.account_type == AccountCacheType::Multi {
             let Some(account) = self.account else {
                 return can_handle;
@@ -370,7 +366,7 @@ mod tests {
     use super::*;
     use crate::engines::jdownloader::account::AccountInfo;
     use crate::engines::jdownloader::contract::{
-        clear_captcha_cache_for_tests, captcha_cache_test_lock, AvailableStatus, HostPluginDescriptor, PluginException,
+        captcha_cache_test_lock, clear_captcha_cache_for_tests, AvailableStatus, HostPluginDescriptor, PluginException,
     };
 
     struct CachePlugin {
@@ -401,10 +397,7 @@ mod tests {
             &self.descriptor
         }
 
-        fn request_file_information(
-            &self,
-            _link: &mut DownloadLink,
-        ) -> Result<AvailableStatus, PluginException> {
+        fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
             Ok(AvailableStatus::True)
         }
 
@@ -466,10 +459,7 @@ mod tests {
         deny.allow_handle = false;
         assert!(!cached_original.can_handle(&link, Some(&deny)));
 
-        assert_eq!(
-            cached_none.to_upstream_string(),
-            "Plugin:none|Type:NONE|Account:null"
-        );
+        assert_eq!(cached_none.to_upstream_string(), "Plugin:none|Type:NONE|Account:null");
         assert!(cached_original
             .to_upstream_string()
             .starts_with("Plugin:multihost.test|"));
@@ -485,11 +475,7 @@ mod tests {
         account.set_hoster(Some("captcha.test"));
         account.set_type(Some(AccountType::Premium));
         let link = DownloadLink::new("f.bin", "https://captcha.test/f.bin", "captcha.test");
-        let free_link = DownloadLink::new(
-            "f.bin",
-            "https://free.captcha.test/f.bin",
-            "free.captcha.test",
-        );
+        let free_link = DownloadLink::new("f.bin", "https://free.captcha.test/f.bin", "free.captcha.test");
         let cached = CachedAccount::new("captcha.test", Some(&account), Some(&plugin));
         assert!(cached.has_captcha(&link));
         let view = AccountView {
@@ -502,10 +488,7 @@ mod tests {
         };
         plugin.set_has_captcha(&link, Some(&view), Some(true));
         plugin.set_has_captcha(&free_link, Some(&view), Some(false));
-        assert!(
-            !CachedAccount::new("captcha.test", Some(&account), Some(&plugin))
-                .has_captcha(&free_link)
-        );
+        assert!(!CachedAccount::new("captcha.test", Some(&account), Some(&plugin)).has_captcha(&free_link));
         assert!(!CachedAccount::new("captcha.test", None::<&Account>, None).has_captcha(&link));
         clear_captcha_cache_for_tests();
     }
@@ -541,22 +524,10 @@ mod tests {
         valid_mut.set_hoster(Some("example.test"));
 
         let mut disabled_group = CachedAccountGroup::new(AccountGroupRule::Disabled);
-        disabled_group.push(CachedAccount::new(
-            "example.test",
-            Some(&valid_mut),
-            Some(&plugin),
-        ));
+        disabled_group.push(CachedAccount::new("example.test", Some(&valid_mut), Some(&plugin)));
         let mut order_group = CachedAccountGroup::new(AccountGroupRule::Order);
-        order_group.push(CachedAccount::new(
-            "example.test",
-            Some(&disabled),
-            Some(&plugin),
-        ));
-        order_group.push(CachedAccount::new(
-            "example.test",
-            Some(&invalid),
-            Some(&plugin),
-        ));
+        order_group.push(CachedAccount::new("example.test", Some(&disabled), Some(&plugin)));
+        order_group.push(CachedAccount::new("example.test", Some(&invalid), Some(&plugin)));
         let order_valid = CachedAccount::new("example.test", Some(&valid_mut), Some(&plugin));
         order_group.push(order_valid.clone());
         let cache = AccountCache::new(vec![disabled_group, order_group]);
@@ -596,30 +567,18 @@ mod tests {
         // 剩余 500 < 需下载 1000：不可补满 false；可补满对应 WaitForTraffic，bool 同样 false。
         info.set_traffic_left(500);
         account.set_account_info(Some(info.clone()));
-        assert!(
-            !CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
-                .can_handle(&link, None)
-        );
+        assert!(!CachedAccount::new("traffic.test", Some(&account), Some(&plugin)).can_handle(&link, None));
         info.set_traffic_refill(true);
         account.set_account_info(Some(info.clone()));
-        assert!(
-            !CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
-                .can_handle(&link, None)
-        );
+        assert!(!CachedAccount::new("traffic.test", Some(&account), Some(&plugin)).can_handle(&link, None));
 
         // 特殊流量 / 不限流量直接放行。
         info.set_special_traffic(true);
         account.set_account_info(Some(info.clone()));
-        assert!(
-            CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
-                .can_handle(&link, None)
-        );
+        assert!(CachedAccount::new("traffic.test", Some(&account), Some(&plugin)).can_handle(&link, None));
         info.set_special_traffic(false);
         info.set_unlimited_traffic();
         account.set_account_info(Some(info));
-        assert!(
-            CachedAccount::new("traffic.test", Some(&account), Some(&plugin))
-                .can_handle(&link, None)
-        );
+        assert!(CachedAccount::new("traffic.test", Some(&account), Some(&plugin)).can_handle(&link, None));
     }
 }

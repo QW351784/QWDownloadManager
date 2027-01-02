@@ -15,8 +15,7 @@ use super::models::HeaderMap;
 use super::response::HttpResponseMeta;
 use super::retriever::{XdmClientError, XdmHttpClient};
 use super::retry::{
-    classify, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision, RetryTimings,
-    Trouble,
+    classify, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision, RetryTimings, Trouble,
 };
 
 /// 上游 `MAX_MANIFEST_BYTES`。
@@ -182,9 +181,7 @@ mod tests {
     }
 
     impl FakeClient {
-        fn new(
-            responses: Vec<Result<(i32, Vec<u8>, HashMap<String, String>), XdmClientError>>,
-        ) -> Self {
+        fn new(responses: Vec<Result<(i32, Vec<u8>, HashMap<String, String>), XdmClientError>>) -> Self {
             Self {
                 responses: Mutex::new(responses),
                 requests: Mutex::new(Vec::new()),

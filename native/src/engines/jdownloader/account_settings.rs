@@ -20,15 +20,9 @@ pub const MIN_TEMP_DISABLE_ON_ERROR_TIMEOUT_MINUTES: i32 = 1;
 pub struct AccountSettings {
     #[serde(rename = "Accounts", alias = "accounts")]
     pub accounts: HashMap<String, Vec<AccountData>>,
-    #[serde(
-        rename = "TempDisableOnErrorTimeout",
-        alias = "tempDisableOnErrorTimeout"
-    )]
+    #[serde(rename = "TempDisableOnErrorTimeout", alias = "tempDisableOnErrorTimeout")]
     pub temp_disable_on_error_timeout: i32,
-    #[serde(
-        rename = "AutoAccountRefreshEnabled",
-        alias = "autoAccountRefreshEnabled"
-    )]
+    #[serde(rename = "AutoAccountRefreshEnabled", alias = "autoAccountRefreshEnabled")]
     pub auto_account_refresh_enabled: bool,
     #[serde(rename = "ListID", alias = "listID", alias = "listId")]
     pub list_id: i64,
@@ -113,8 +107,7 @@ impl AccountSettings {
     }
 
     pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(self)
-            .map_err(|error| format!("序列化 AccountSettings 失败: {error}"))
+        serde_json::to_string_pretty(self).map_err(|error| format!("序列化 AccountSettings 失败: {error}"))
     }
 
     pub fn from_json(json: &str) -> Result<Self, String> {

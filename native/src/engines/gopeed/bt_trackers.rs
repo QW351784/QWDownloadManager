@@ -72,10 +72,7 @@ fn unix_to_rfc3339(secs: u64) -> String {
 }
 
 /// 阻塞抓取单个 Tracker 订阅原始字节（2 MiB 上限）。
-pub fn fetch_subscription_bytes_blocking(
-    client: &reqwest::blocking::Client,
-    url: &str,
-) -> Result<Vec<u8>, String> {
+pub fn fetch_subscription_bytes_blocking(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String> {
     let response = client
         .get(url)
         .send()
@@ -94,19 +91,12 @@ pub fn fetch_subscription_bytes_blocking(
 }
 
 /// 阻塞抓取单个 Tracker 订阅：2 MiB 上限 + 上游 `parseTrackers` 校验。
-pub fn fetch_subscription_blocking(
-    client: &reqwest::blocking::Client,
-    url: &str,
-) -> Result<Vec<String>, String> {
+pub fn fetch_subscription_blocking(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<String>, String> {
     parse_trackers(&fetch_subscription_bytes_blocking(client, url)?)
 }
 
 /// 按上游 `updateTrackers` 语义更新配置状态；`fetch` 可注入以便测试。
-pub fn update_trackers_with<F>(
-    config: &mut BtConfig,
-    scheduled: bool,
-    fetch: F,
-) -> Result<TrackerUpdateOutcome, String>
+pub fn update_trackers_with<F>(config: &mut BtConfig, scheduled: bool, fetch: F) -> Result<TrackerUpdateOutcome, String>
 where
     F: Fn(&str) -> Result<Vec<u8>, String> + Sync + Send,
 {
@@ -114,8 +104,7 @@ where
         return Ok(TrackerUpdateOutcome::Skipped);
     }
     let urls = unique_trackers(&[config.tracker_subscribe_urls.as_slice()]);
-    let results: Arc<Mutex<HashMap<String, Result<Vec<String>, String>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let results: Arc<Mutex<HashMap<String, Result<Vec<String>, String>>>> = Arc::new(Mutex::new(HashMap::new()));
     let next = Arc::new(AtomicUsize::new(0));
     let workers = TRACKER_FETCH_CONCURRENCY.min(urls.len()).max(1);
     std::thread::scope(|scope| {
@@ -153,10 +142,7 @@ where
         let success = error.is_none();
         if success {
             succeeded += 1;
-            config
-                .state
-                .tracker_sources
-                .insert(url.clone(), trackers.clone());
+            config.state.tracker_sources.insert(url.clone(), trackers.clone());
         } else if let Some(error) = error {
             failures.push(format!("subscription {url}: {error}"));
         }
@@ -181,18 +167,13 @@ where
 }
 
 /// 从订阅源抓取并更新配置（使用默认阻塞 HTTP 客户端，30 秒超时）。
-pub fn update_trackers_blocking(
-    config: &mut BtConfig,
-    scheduled: bool,
-) -> Result<TrackerUpdateOutcome, String> {
+pub fn update_trackers_blocking(config: &mut BtConfig, scheduled: bool) -> Result<TrackerUpdateOutcome, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("Gopeed/1.0")
         .build()
         .map_err(|e| e.to_string())?;
-    update_trackers_with(config, scheduled, |url| {
-        fetch_subscription_bytes_blocking(&client, url)
-    })
+    update_trackers_with(config, scheduled, |url| fetch_subscription_bytes_blocking(&client, url))
 }
 
 /// 把配置状态 JSON 原子写盘/读回（Gopeed 上游由数据库保存，这里用侧车文件）。
@@ -233,10 +214,10 @@ mod tests {
             "https://a/sub".into(),
             vec!["udp://a:1".into(), "udp://custom:80".into()],
         );
-        config.state.tracker_sources.insert(
-            "https://b/sub".into(),
-            vec!["udp://b:1".into(), "udp://a:1".into()],
-        );
+        config
+            .state
+            .tracker_sources
+            .insert("https://b/sub".into(), vec!["udp://b:1".into(), "udp://a:1".into()]);
         assert_eq!(
             effective_trackers(&config),
             vec!["udp://custom:80", "udp://a:1", "udp://b:1",]
@@ -288,8 +269,7 @@ mod tests {
 
         // 全部成功才写 lastTrackerUpdateTime。
         config.tracker_subscribe_urls = vec!["https://ok/sub".into()];
-        let outcome =
-            update_trackers_with(&mut config, true, |_| Ok(b"udp://only:1\n".to_vec())).unwrap();
+        let outcome = update_trackers_with(&mut config, true, |_| Ok(b"udp://only:1\n".to_vec())).unwrap();
         assert!(matches!(
             outcome,
             TrackerUpdateOutcome::Updated {
@@ -328,10 +308,7 @@ mod tests {
             .build()
             .unwrap();
         let ok = fetch_subscription_blocking(&client, &format!("http://{addr}/list")).unwrap();
-        assert_eq!(
-            ok,
-            vec!["udp://tracker.local:6969", "http://tracker.local/announce"]
-        );
+        assert_eq!(ok, vec!["udp://tracker.local:6969", "http://tracker.local/announce"]);
         let err = fetch_subscription_blocking(&client, &format!("http://{addr}/big")).unwrap_err();
         assert!(err.contains("2 MiB"), "{err}");
         server.join().unwrap();
@@ -342,10 +319,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "gopeed-bt-state-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         let path = dir.join("gopeed-bt.json");
         let mut config = BtConfig::default();

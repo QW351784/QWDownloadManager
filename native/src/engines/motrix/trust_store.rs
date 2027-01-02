@@ -8,13 +8,7 @@ use tokio::fs;
 
 pub const CA_BUNDLE_FILENAME: &str = "aria2-ca-bundle.pem";
 
-const PROXY_ENVIRONMENT_KEYS: &[&str] = &[
-    "http_proxy",
-    "https_proxy",
-    "ftp_proxy",
-    "all_proxy",
-    "no_proxy",
-];
+const PROXY_ENVIRONMENT_KEYS: &[&str] = &["http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"];
 
 const WINDOWS_OPENSSL_OVERRIDE_KEYS: &[&str] = &[
     "openssl_conf",
@@ -110,9 +104,7 @@ impl Aria2TrustStore {
         let dir = user_config_dir.as_ref().to_path_buf();
         let bundle_path = dir.join(CA_BUNDLE_FILENAME).to_string_lossy().into_owned();
         Self {
-            platform: options
-                .platform
-                .unwrap_or_else(|| std::env::consts::OS.to_string()),
+            platform: options.platform.unwrap_or_else(|| std::env::consts::OS.to_string()),
             env: options.env.unwrap_or_else(default_process_env),
             get_certificates: options
                 .get_certificates
@@ -139,12 +131,7 @@ impl Aria2TrustStore {
             return Ok(child_environment);
         }
         // 调用方显式提供 OpenSSL 信任库时原样沿用。
-        let caller_provided = |key: &str| {
-            self.env
-                .get(key)
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false)
-        };
+        let caller_provided = |key: &str| self.env.get(key).map(|value| !value.trim().is_empty()).unwrap_or(false);
         if caller_provided("SSL_CERT_FILE") || caller_provided("SSL_CERT_DIR") {
             return Ok(child_environment);
         }
@@ -156,8 +143,7 @@ impl Aria2TrustStore {
             Err(_) => Vec::new(),
         };
         if certificates.is_empty() {
-            certificates =
-                normalize_certificates((self.get_certificates)(Aria2CertificateSource::Bundled));
+            certificates = normalize_certificates((self.get_certificates)(Aria2CertificateSource::Bundled));
         }
         if certificates.is_empty() {
             return Err("No CA certificates are available for aria2 HTTPS".into());
@@ -174,9 +160,7 @@ impl Aria2TrustStore {
 
 async fn write_atomic_0600(path: &str, contents: &[u8]) -> Result<(), String> {
     let temp = format!("{path}.tmp-{}", std::process::id());
-    fs::write(&temp, contents)
-        .await
-        .map_err(|e| e.to_string())?;
+    fs::write(&temp, contents).await.map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -196,10 +180,7 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> EnvMap {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
     #[tokio::test]
@@ -223,10 +204,7 @@ mod tests {
         assert!(!out.contains_key("https_proxy"));
         assert!(!out.contains_key("NO_PROXY"));
         assert_eq!(out.get("PATH").map(String::as_str), Some("/usr/bin"));
-        assert_eq!(
-            out.get("SSL_CERT_FILE").map(String::as_str),
-            Some("/custom/ca.pem")
-        );
+        assert_eq!(out.get("SSL_CERT_FILE").map(String::as_str), Some("/custom/ca.pem"));
     }
 
     #[tokio::test]
@@ -246,10 +224,7 @@ mod tests {
         let out = store.prepare_environment().await.unwrap();
         assert!(!out.contains_key("OPENSSL_CONF"));
         assert!(!out.contains_key("OpenSSL_ia32cap"));
-        assert_eq!(
-            out.get("SystemRoot").map(String::as_str),
-            Some("C:\\Windows")
-        );
+        assert_eq!(out.get("SystemRoot").map(String::as_str), Some("C:\\Windows"));
     }
 
     #[tokio::test]
@@ -262,22 +237,16 @@ mod tests {
                 platform: Some("linux".into()),
                 env: Some(env(&[("PATH", "/usr/bin")])),
                 get_certificates: Some(Arc::new(|source| match source {
-                    Aria2CertificateSource::System => vec![
-                        " CERT-A \n".into(),
-                        "CERT-B".into(),
-                        "CERT-A".into(),
-                        "  ".into(),
-                    ],
+                    Aria2CertificateSource::System => {
+                        vec![" CERT-A \n".into(), "CERT-B".into(), "CERT-A".into(), "  ".into()]
+                    }
                     Aria2CertificateSource::Bundled => vec![],
                 })),
             },
         );
         let out = store.prepare_environment().await.unwrap();
         let path = store.bundle_path().to_string();
-        assert_eq!(
-            out.get("SSL_CERT_FILE").map(String::as_str),
-            Some(path.as_str())
-        );
+        assert_eq!(out.get("SSL_CERT_FILE").map(String::as_str), Some(path.as_str()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "CERT-A\nCERT-B\n");
         #[cfg(unix)]
         {
@@ -303,10 +272,7 @@ mod tests {
             },
         );
         let out = store.prepare_environment().await.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(store.bundle_path()).unwrap(),
-            "BUNDLED\n"
-        );
+        assert_eq!(std::fs::read_to_string(store.bundle_path()).unwrap(), "BUNDLED\n");
         assert!(out.contains_key("SSL_CERT_FILE"));
 
         let caller = Aria2TrustStore::new(
@@ -318,10 +284,7 @@ mod tests {
             },
         );
         let out = caller.prepare_environment().await.unwrap();
-        assert_eq!(
-            out.get("SSL_CERT_DIR").map(String::as_str),
-            Some("/etc/ssl/certs")
-        );
+        assert_eq!(out.get("SSL_CERT_DIR").map(String::as_str), Some("/etc/ssl/certs"));
         assert!(!out.contains_key("SSL_CERT_FILE"));
     }
 

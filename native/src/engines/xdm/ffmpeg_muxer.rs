@@ -30,13 +30,11 @@ fn is_windows() -> bool {
     cfg!(target_os = "windows")
 }
 
-static RX_DURATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Duration:\s+(\d\d):(\d\d):(\d\d)\.\d\d,\s").expect("duration regex")
-});
+static RX_DURATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Duration:\s+(\d\d):(\d\d):(\d\d)\.\d\d,\s").expect("duration regex"));
 
-static RX_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"frame=.*?time=(\d\d):(\d\d):(\d\d)\.\d\d.*?bitrate=").expect("time regex")
-});
+static RX_TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"frame=.*?time=(\d\d):(\d\d):(\d\d)\.\d\d.*?bitrate=").expect("time regex"));
 
 /// 上游 `FFmpegMuxer`。`app_dir` 是旧核心的 ffmpeg 可执行文件查找起点；
 /// 同时按桌面端 `xdm-app/media/FFmpegMuxer.kt` 使用 `concatf:` 列表输入，
@@ -111,12 +109,8 @@ impl FFmpegMuxer {
                 format!("ffmpeg not found: {path}"),
             ));
         }
-        find_ffmpeg_binary(&self.app_dir).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "ffmpeg not found: no path set",
-            )
-        })
+        find_ffmpeg_binary(&self.app_dir)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::NotFound, "ffmpeg not found: no path set"))
     }
 
     fn stopped(&self) -> bool {
@@ -132,8 +126,7 @@ impl FFmpegMuxer {
                 .iter()
                 .any(|segment| segment.ends_with(".mp4") || segment.ends_with(".m4s"))
         {
-            if segments.len() > 2 && segments[0].ends_with(".mp4") && segments[1].ends_with(".m4s")
-            {
+            if segments.len() > 2 && segments[0].ends_with(".mp4") && segments[1].ends_with(".m4s") {
                 return true;
             }
             return false;
@@ -213,13 +206,7 @@ impl FFmpegMuxer {
         }
     }
 
-    fn merge(
-        &self,
-        tracks: &[Vec<String>],
-        output_file: &str,
-        progress: &mut dyn FnMut(i32),
-        temp_dir: &str,
-    ) -> bool {
+    fn merge(&self, tracks: &[Vec<String>], output_file: &str, progress: &mut dyn FnMut(i32), temp_dir: &str) -> bool {
         self.set_error(None);
         let inputs: Vec<&Vec<String>> = tracks.iter().filter(|track| !track.is_empty()).collect();
         if inputs.is_empty() {
@@ -234,10 +221,7 @@ impl FFmpegMuxer {
         };
         let format = format_name(self.container.as_deref())
             .or_else(|| {
-                let extension = output_file
-                    .rsplit_once('.')
-                    .map(|(_, ext)| ext)
-                    .unwrap_or("");
+                let extension = output_file.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
                 format_name(Some(extension))
             })
             .unwrap_or_else(|| "mp4".to_string());
@@ -245,14 +229,9 @@ impl FFmpegMuxer {
         let succeeded = (|| -> Result<(), String> {
             let mut lists = Vec::new();
             for track in &inputs {
-                let list = self
-                    .write_list(track, temp_dir)
-                    .map_err(|err| err.to_string())?;
+                let list = self.write_list(track, temp_dir).map_err(|err| err.to_string())?;
                 made.push(list.clone());
-                lists.push(format!(
-                    "concatf:{}",
-                    absolute_path(&list.to_string_lossy())
-                ));
+                lists.push(format!("concatf:{}", absolute_path(&list.to_string_lossy())));
             }
             let mut result = self.run_ffmpeg(&exe, &lists, output_file, &format, progress);
             if matches!(result, RunResult::NoConcatf) && !self.stopped() {
@@ -261,9 +240,7 @@ impl FFmpegMuxer {
                     if track.len() == 1 {
                         joined_inputs.push(track[0].clone());
                     } else {
-                        let joined = self
-                            .join_bytes(track, temp_dir)
-                            .map_err(|err| err.to_string())?;
+                        let joined = self.join_bytes(track, temp_dir).map_err(|err| err.to_string())?;
                         made.push(joined.clone());
                         joined_inputs.push(joined.to_string_lossy().into_owned());
                     }
@@ -349,10 +326,7 @@ impl FFmpegMuxer {
         };
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        *self
-            .ffmpeg_process
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(child);
+        *self.ffmpeg_process.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         if let Some(stream) = stdout {
             spawn_line_reader(stream, tx.clone());
@@ -371,10 +345,7 @@ impl FFmpegMuxer {
             self.process_output(&text, progress);
         }
         let status = loop {
-            let mut guard = self
-                .ffmpeg_process
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.ffmpeg_process.lock().unwrap_or_else(|e| e.into_inner());
             match guard.as_mut() {
                 Some(child) => match child.try_wait() {
                     Ok(Some(status)) => break Some(status),
@@ -387,16 +358,11 @@ impl FFmpegMuxer {
                 None => break None,
             }
         };
-        *self
-            .ffmpeg_process
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.ffmpeg_process.lock().unwrap_or_else(|e| e.into_inner()) = None;
         match status {
             Some(status) if status.success() => RunResult::Ok,
             Some(status) if no_concatf => RunResult::NoConcatf,
-            Some(status) => {
-                RunResult::Failed(format!("ffmpeg exited {}", status.code().unwrap_or(-1)))
-            }
+            Some(status) => RunResult::Failed(format!("ffmpeg exited {}", status.code().unwrap_or(-1))),
             None => RunResult::Failed("ffmpeg failed".to_string()),
         }
     }
@@ -484,12 +450,7 @@ pub(crate) fn format_name(container: Option<&str>) -> Option<String> {
 }
 
 /// 上游 `FFmpegMuxer.command`：`concatf:`/拼接文件统一作为输入，单遍合并多轨。
-pub(crate) fn command(
-    exe: &str,
-    inputs: &[String],
-    output_file: &str,
-    format: &str,
-) -> Vec<String> {
+pub(crate) fn command(exe: &str, inputs: &[String], output_file: &str, format: &str) -> Vec<String> {
     let mut cmd = vec![
         exe.to_string(),
         "-hide_banner".to_string(),
@@ -570,10 +531,7 @@ impl Muxer for FFmpegMuxer {
 
     fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
-        let mut guard = self
-            .ffmpeg_process
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.ffmpeg_process.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(process) = guard.as_mut() {
             let _ = process.kill();
         }
@@ -703,10 +661,7 @@ mod tests {
     fn command_uses_concatf_inputs_maps_and_faststart() {
         let cmd = command(
             "ffmpeg",
-            &[
-                "concatf:/tmp/v.txt".to_string(),
-                "concatf:/tmp/a.txt".to_string(),
-            ],
+            &["concatf:/tmp/v.txt".to_string(), "concatf:/tmp/a.txt".to_string()],
             "/out/merged.mp4",
             "mp4",
         );
@@ -736,10 +691,7 @@ mod tests {
         );
         let webm = command("ffmpeg", &["in.ts".to_string()], "out.webm", "webm");
         assert!(!webm.iter().any(|arg| arg == "+faststart"));
-        assert_eq!(
-            &webm[webm.len() - 3..],
-            ["-f", "webm", "out.webm"].as_slice()
-        );
+        assert_eq!(&webm[webm.len() - 3..], ["-f", "webm", "out.webm"].as_slice());
     }
 
     #[cfg(unix)]
@@ -771,10 +723,7 @@ mod tests {
         assert_eq!(muxer.last_error(), None);
         let mut progress = |_p: i32| {};
         assert!(muxer.mux_streams(
-            &[
-                a1.to_string_lossy().into_owned(),
-                a2.to_string_lossy().into_owned()
-            ],
+            &[a1.to_string_lossy().into_owned(), a2.to_string_lossy().into_owned()],
             &[v.to_string_lossy().into_owned()],
             &out,
             &mut progress,
@@ -788,16 +737,9 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(&temp)
             .unwrap()
             .flatten()
-            .filter(|entry| {
-                entry.file_name() != "a1.ts"
-                    && entry.file_name() != "a2.ts"
-                    && entry.file_name() != "v.ts"
-            })
+            .filter(|entry| entry.file_name() != "a1.ts" && entry.file_name() != "a2.ts" && entry.file_name() != "v.ts")
             .collect();
-        assert!(
-            leftovers.is_empty(),
-            "lists and joined bytes should be removed"
-        );
+        assert!(leftovers.is_empty(), "lists and joined bytes should be removed");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -835,21 +777,9 @@ mod tests {
         assert!(muxer.should_append(&["a.ts".into(), "b.ts".into()], false, false));
         assert!(!muxer.should_append(&["a.ts".into(), "b.ts".into()], true, false));
         assert!(!muxer.should_append(&["a.mp4".into(), "b.m4s".into()], false, true));
-        assert!(muxer.should_append(
-            &["a.mp4".into(), "b.m4s".into(), "c.m4s".into()],
-            false,
-            true
-        ));
-        assert!(muxer.should_append(
-            &["a.mp4".into(), "b.m4s".into(), "c.m4s".into()],
-            false,
-            false
-        ));
-        assert!(!muxer.should_append(
-            &["a.mp4".into(), "b.mp4".into(), "c.mp4".into()],
-            false,
-            true
-        ));
+        assert!(muxer.should_append(&["a.mp4".into(), "b.m4s".into(), "c.m4s".into()], false, true));
+        assert!(muxer.should_append(&["a.mp4".into(), "b.m4s".into(), "c.m4s".into()], false, false));
+        assert!(!muxer.should_append(&["a.mp4".into(), "b.mp4".into(), "c.mp4".into()], false, true));
     }
 
     #[test]
@@ -900,10 +830,7 @@ mod tests {
         let muxer = FFmpegMuxer::new(app.to_string_lossy().into_owned());
         let mut progress = |_p: i32| {};
         assert!(muxer.mux(
-            &[
-                one.to_string_lossy().into_owned(),
-                two.to_string_lossy().into_owned(),
-            ],
+            &[one.to_string_lossy().into_owned(), two.to_string_lossy().into_owned(),],
             &out,
             &mut progress,
             &temp.to_string_lossy(),
@@ -915,13 +842,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(&temp)
             .unwrap()
             .flatten()
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .map(|ext| ext == "txt")
-                    .unwrap_or(false)
-            })
+            .filter(|entry| entry.path().extension().map(|ext| ext == "txt").unwrap_or(false))
             .collect();
         assert!(leftovers.is_empty(), "concat txt should be removed");
         let _ = fs::remove_dir_all(&dir);

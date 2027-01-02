@@ -23,32 +23,22 @@ pub mod speed;
 pub mod split;
 
 pub use client::ReqwestAbClient;
-pub use connection::{
-    AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient, SpeedLimiter,
-};
+pub use connection::{AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient, SpeedLimiter};
 pub use default_categories::{category_of_file_name, default_categories, Category};
 pub use destination::FileDestination;
-pub use download_item::{
-    DownloadJobStatus, DownloadStatus, HttpCredentialsData, HttpDownloadItem, LENGTH_UNKNOWN,
-};
-pub use download_job::{
-    HttpDownloadJob, JobError, PartSlot, PartStatusAction, RetryDecision, SchedulePlan,
-};
+pub use download_item::{DownloadJobStatus, DownloadStatus, HttpCredentialsData, HttpDownloadItem, LENGTH_UNKNOWN};
+pub use download_job::{HttpDownloadJob, JobError, PartSlot, PartStatusAction, RetryDecision, SchedulePlan};
 pub use http_part_downloader::{HttpPartDownloader, PART_MAX_TRIES, RETRY_DELAY};
 pub use job_runner::{AbJobRunner, JobControl, RunReport};
-pub use part::{
-    DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart,
-    SAFE_ZONE_SIZE,
-};
+pub use part::{DownloadPart, MediaSegment, PartDownloadStatus, PartSplitSupport, Parts, RangedPart, SAFE_ZONE_SIZE};
 pub use part_store::PartListFileStorage;
 pub use queue::{
-    current_local_time_snapshot, DownloadQueue, LocalTimeSnapshot, ManualDownloadQueue,
-    QueueControl, QueueEvent, QueueModel, QueueRuntime, RuntimeTick, ScheduleTimes, ShakeResult,
-    SCHEDULE_REARM_DELAY_MS, SHAKE_DEBOUNCE_MS,
+    current_local_time_snapshot, DownloadQueue, LocalTimeSnapshot, ManualDownloadQueue, QueueControl, QueueEvent,
+    QueueModel, QueueRuntime, RuntimeTick, ScheduleTimes, ShakeResult, SCHEDULE_REARM_DELAY_MS, SHAKE_DEBOUNCE_MS,
 };
 pub use queue_manager::{
-    FileQueueDatabase, MemoryQueueDatabase, QueueDatabase, QueueManager, DEFAULT_QUEUE_ID,
-    DEFAULT_QUEUE_NAME, RESERVED_UNTIL_QUEUE_ID,
+    FileQueueDatabase, MemoryQueueDatabase, QueueDatabase, QueueManager, DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME,
+    RESERVED_UNTIL_QUEUE_ID,
 };
 pub use response::{ContentRangeValue, HttpResponseInfo};
 pub use speed::AbSpeedLimiter;

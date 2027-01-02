@@ -93,11 +93,7 @@ impl OggWriter {
             }
             lacing.push((p.len() % 255) as u8);
         }
-        assert!(
-            lacing.len() <= 255,
-            "Ogg page with {} segments",
-            lacing.len()
-        );
+        assert!(lacing.len() <= 255, "Ogg page with {} segments", lacing.len());
         let body_size: usize = packets.iter().map(|p| p.len()).sum();
         let mut page = vec![0u8; 27 + lacing.len() + body_size];
         page[0..4].copy_from_slice(b"OggS");
@@ -239,11 +235,7 @@ impl ContainerWriter for OggWriter {
             let _ = fs::remove_file(&self.spool_file);
             return false;
         }
-        let single = if usable.len() == 1 {
-            Some(usable[0])
-        } else {
-            None
-        };
+        let single = if usable.len() == 1 { Some(usable[0]) } else { None };
         let head = single.and_then(|t| t.decoder_config_record.as_ref());
         let Some(track) = single else {
             let _ = fs::remove_file(&self.spool_file);
@@ -284,24 +276,8 @@ impl ContainerWriter for OggWriter {
         let mut out = BufWriter::with_capacity(1 << 20, file);
         let serial = random_serial();
         let mut sequence = 0u32;
-        Self::write_page(
-            &mut out,
-            serial,
-            &mut sequence,
-            &[head.clone()],
-            0,
-            true,
-            false,
-        );
-        Self::write_page(
-            &mut out,
-            serial,
-            &mut sequence,
-            &[opus_tags()],
-            0,
-            false,
-            false,
-        );
+        Self::write_page(&mut out, serial, &mut sequence, &[head.clone()], 0, true, false);
+        Self::write_page(&mut out, serial, &mut sequence, &[opus_tags()], 0, false, false);
 
         let s = &track.samples;
         let mut packets: Vec<Vec<u8>> = Vec::new();
@@ -317,24 +293,14 @@ impl ContainerWriter for OggWriter {
                 .expect("seek opus spool");
             spool_reader.read_exact(&mut p).expect("read opus packet");
             let segs = p.len() / 255 + 1;
-            if !packets.is_empty()
-                && (segments + segs > 255 || granule - page_start >= PAGE_SAMPLES)
-            {
+            if !packets.is_empty() && (segments + segs > 255 || granule - page_start >= PAGE_SAMPLES) {
                 let cancelled = self.cancelled.as_mut().map(|cb| cb()).unwrap_or(false);
                 if cancelled {
                     drop(out);
                     self.abort();
                     return false;
                 }
-                Self::write_page(
-                    &mut out,
-                    serial,
-                    &mut sequence,
-                    &packets,
-                    granule,
-                    false,
-                    false,
-                );
+                Self::write_page(&mut out, serial, &mut sequence, &packets, granule, false, false);
                 packets.clear();
                 segments = 0;
                 page_start = granule;
@@ -348,15 +314,7 @@ impl ContainerWriter for OggWriter {
             let trim = track.end_padding_ns * 48_000 / 1_000_000_000;
             granule = page_start.max(granule - trim);
         }
-        Self::write_page(
-            &mut out,
-            serial,
-            &mut sequence,
-            &packets,
-            granule,
-            false,
-            true,
-        );
+        Self::write_page(&mut out, serial, &mut sequence, &packets, granule, false, true);
         out.flush().expect("flush opus output");
         drop(out);
         let _ = fs::remove_file(&self.spool_file);
@@ -378,8 +336,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("qw-ogg-writer-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qw-ogg-writer-{}-{}", std::process::id(), name));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -511,9 +468,7 @@ mod tests {
         t.sample_rate = 48_000;
         t.audio_specific_config = Some(vec![0x12, 0x10]);
         t.samples.add(0, 1, 0, 0, true, 1);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            writer.finish(std::slice::from_ref(&t))
-        }));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer.finish(std::slice::from_ref(&t))));
         assert!(result.is_err());
         assert!(!dir.join("out.opus.spool").exists());
 

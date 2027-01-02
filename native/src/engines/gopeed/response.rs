@@ -11,9 +11,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::sync::{Arc, Mutex};
 
 use reqwest::blocking::Response as ReqwestResponse;
-use reqwest::header::{
-    HeaderMap, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
-};
+use reqwest::header::{HeaderMap, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE};
 use reqwest::{StatusCode, Url};
 
 const ERR_INVALID_RANGE_RESPONSE: &str = "invalid HTTP range response";
@@ -106,9 +104,7 @@ impl HttpResponse {
         }
         if code == 206 {
             return Err(DecodeError {
-                message: format!(
-                    "{ERR_INVALID_RANGE_RESPONSE}: cannot decode a content-encoded byte range"
-                ),
+                message: format!("{ERR_INVALID_RANGE_RESPONSE}: cannot decode a content-encoded byte range"),
                 terminal: false,
             });
         }
@@ -207,25 +203,21 @@ impl DecodedBody {
             return Ok(());
         }
         let Some(source) = self.source.take() else {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
-                "HTTP decoded body source missing",
-            ));
+            return Err(io::Error::new(io::ErrorKind::Other, "HTTP decoded body source missing"));
         };
         let total = self.decode_order.len();
         let mut current: Option<Box<dyn Read + Send>> = Some(source);
         for (index, coding) in self.decode_order.iter().enumerate() {
-            let input = current.take().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::Other, "HTTP decoded body input missing")
-            })?;
+            let input = current
+                .take()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "HTTP decoded body input missing"))?;
             let next: Result<Box<dyn Read + Send>, io::Error> = match coding.as_str() {
                 "gzip" | "x-gzip" => Ok(Box::new(flate2::read::MultiGzDecoder::new(input))),
                 "deflate" => deflate_reader(input).map(|reader| reader as Box<dyn Read + Send>),
-                "br" => Ok(Box::new(brotli_decompressor::Decompressor::new(
-                    input, 4096,
-                ))),
-                "zstd" => zstd::stream::read::Decoder::new(input)
-                    .map(|decoder| Box::new(decoder) as Box<dyn Read + Send>),
+                "br" => Ok(Box::new(brotli_decompressor::Decompressor::new(input, 4096))),
+                "zstd" => {
+                    zstd::stream::read::Decoder::new(input).map(|decoder| Box::new(decoder) as Box<dyn Read + Send>)
+                }
                 other => Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("decode HTTP {other}: unsupported coding"),
@@ -240,10 +232,7 @@ impl DecodedBody {
                     return Err(wrapped);
                 }
             };
-            let layer = Arc::new(Mutex::new(DecoderLayer {
-                decoder,
-                error: None,
-            }));
+            let layer = Arc::new(Mutex::new(DecoderLayer { decoder, error: None }));
             if index + 1 < total {
                 self.outer_layers.push(layer.clone());
                 current = Some(Box::new(SharedLayer::new(layer)));
@@ -295,16 +284,11 @@ fn deflate_reader(source: Box<dyn Read + Send>) -> io::Result<Box<dyn Read + Sen
     let mut buffered = BufReader::new(source);
     let header = buffered.fill_buf()?;
     if header.len() < 2 {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "unexpected EOF",
-        ));
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF"));
     }
     let first = header[0];
     let second = header[1];
-    let is_zlib = first & 15 == 8
-        && first >> 4 <= 7
-        && ((usize::from(first) << 8) | usize::from(second)) % 31 == 0;
+    let is_zlib = first & 15 == 8 && first >> 4 <= 7 && ((usize::from(first) << 8) | usize::from(second)) % 31 == 0;
     if is_zlib {
         Ok(Box::new(flate2::read::ZlibDecoder::new(buffered)))
     } else {
@@ -460,11 +444,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_encoding_terminally() {
-        let url = serve_once(
-            200,
-            vec![("Content-Encoding", "snappy".into())],
-            b"x".to_vec(),
-        );
+        let url = serve_once(200, vec![("Content-Encoding", "snappy".into())], b"x".to_vec());
         let raw = raw_client().get(url).send().unwrap();
         let error = HttpResponse::from_reqwest(raw).err().unwrap();
         assert!(error.terminal);

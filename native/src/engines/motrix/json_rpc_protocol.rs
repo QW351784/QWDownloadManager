@@ -61,11 +61,7 @@ impl std::fmt::Display for JsonRpcError {
 impl std::error::Error for JsonRpcError {}
 
 /// 对应上游 `JsonRpcRequestTooLargeError`。
-pub fn request_too_large_message(
-    method: &str,
-    request_bytes: usize,
-    max_request_bytes: usize,
-) -> String {
+pub fn request_too_large_message(method: &str, request_bytes: usize, max_request_bytes: usize) -> String {
     format!(
         "JSON-RPC request \"{method}\" is {request_bytes} bytes, exceeding the configured {max_request_bytes}-byte limit (including metadata and options)"
     )
@@ -117,14 +113,9 @@ pub struct JsonRpcProtocol {
 }
 
 impl JsonRpcProtocol {
-    pub fn new(
-        transport: Arc<dyn JsonRpcTransport>,
-        options: JsonRpcProtocolOptions,
-    ) -> Result<Self, JsonRpcError> {
+    pub fn new(transport: Arc<dyn JsonRpcTransport>, options: JsonRpcProtocolOptions) -> Result<Self, JsonRpcError> {
         let timeout_ms = options.timeout_ms.unwrap_or(10_000);
-        let max_request_bytes = options
-            .max_request_bytes
-            .unwrap_or(MAX_TORRENT_RPC_BODY_LIMIT_BYTES);
+        let max_request_bytes = options.max_request_bytes.unwrap_or(MAX_TORRENT_RPC_BODY_LIMIT_BYTES);
         if max_request_bytes == 0 {
             return Err(JsonRpcError::new(
                 JsonRpcErrorKind::InvalidOptions,
@@ -226,14 +217,10 @@ impl JsonRpcProtocol {
                 params: &call.params,
             })
             .collect();
-        let entries_value = serde_json::to_value(&entries)
-            .map_err(|e| JsonRpcError::new(JsonRpcErrorKind::Protocol, e.to_string()))?;
+        let entries_value =
+            serde_json::to_value(&entries).map_err(|e| JsonRpcError::new(JsonRpcErrorKind::Protocol, e.to_string()))?;
         let results = self
-            .call(
-                "system.multicall",
-                vec![entries_value],
-                JsonRpcCallOptions::default(),
-            )
+            .call("system.multicall", vec![entries_value], JsonRpcCallOptions::default())
             .await?;
         let Value::Array(items) = results else {
             return Err(JsonRpcError::new(
@@ -251,10 +238,7 @@ impl JsonRpcProtocol {
     }
 
     /// 感知每项故障的批调用，形态对应 `Promise.allSettled`。
-    pub async fn multicall_settled(
-        &self,
-        calls: Vec<JsonRpcCall>,
-    ) -> Result<Vec<SettledResult>, JsonRpcError> {
+    pub async fn multicall_settled(&self, calls: Vec<JsonRpcCall>) -> Result<Vec<SettledResult>, JsonRpcError> {
         let entries: Vec<MulticallEntry> = calls
             .iter()
             .map(|call| MulticallEntry {
@@ -262,14 +246,10 @@ impl JsonRpcProtocol {
                 params: &call.params,
             })
             .collect();
-        let entries_value = serde_json::to_value(&entries)
-            .map_err(|e| JsonRpcError::new(JsonRpcErrorKind::Protocol, e.to_string()))?;
+        let entries_value =
+            serde_json::to_value(&entries).map_err(|e| JsonRpcError::new(JsonRpcErrorKind::Protocol, e.to_string()))?;
         let results = self
-            .call(
-                "system.multicall",
-                vec![entries_value],
-                JsonRpcCallOptions::default(),
-            )
+            .call("system.multicall", vec![entries_value], JsonRpcCallOptions::default())
             .await?;
         let Value::Array(items) = results else {
             return Err(JsonRpcError::new(
@@ -280,15 +260,9 @@ impl JsonRpcProtocol {
         Ok(items
             .into_iter()
             .map(|item| match item {
-                Value::Array(values) => {
-                    SettledResult::Fulfilled(values.into_iter().next().unwrap_or(Value::Null))
-                }
+                Value::Array(values) => SettledResult::Fulfilled(values.into_iter().next().unwrap_or(Value::Null)),
                 Value::Object(obj) => {
-                    let message = obj
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
+                    let message = obj.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     SettledResult::Rejected { reason: message }
                 }
                 other => SettledResult::Rejected {
@@ -314,11 +288,7 @@ impl JsonRpcProtocol {
         if obj.get("id") == Some(&Value::Null) && error_obj.is_some() {
             let error = error_obj.unwrap();
             let code = error.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
-            let message = error
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let message = error.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let diagnostic = JsonRpcError::new(
                 JsonRpcErrorKind::Uncorrelated,
                 format!("JSON-RPC peer reported {code}: {message} without a request id"),
@@ -344,18 +314,12 @@ impl JsonRpcProtocol {
                 return;
             };
             if let Some(error) = error_obj {
-                let message = error
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let message = error.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let _ = entry
                     .sender
                     .send(Err(JsonRpcError::new(JsonRpcErrorKind::Remote, message)));
             } else {
-                let _ = entry
-                    .sender
-                    .send(Ok(obj.get("result").cloned().unwrap_or(Value::Null)));
+                let _ = entry.sender.send(Ok(obj.get("result").cloned().unwrap_or(Value::Null)));
             }
             return;
         }
@@ -416,16 +380,11 @@ mod tests {
 
     fn respond_error(protocol: &JsonRpcProtocol, id: &str, code: i64, message: &str) {
         protocol.handle_message(
-            &json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-                .to_string(),
+            &json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string(),
         );
     }
 
-    fn protocol_with(
-        transport: Arc<FakeTransport>,
-        timeout_ms: u64,
-        max: Option<usize>,
-    ) -> JsonRpcProtocol {
+    fn protocol_with(transport: Arc<FakeTransport>, timeout_ms: u64, max: Option<usize>) -> JsonRpcProtocol {
         JsonRpcProtocol::new(
             transport,
             JsonRpcProtocolOptions {
@@ -453,11 +412,7 @@ mod tests {
         let bytes = serde_json::to_string(&request).unwrap().len();
         let limited = protocol_with(Arc::clone(&transport), 5000, Some(bytes - 1));
         let err = limited
-            .call(
-                "aria2.addTorrent",
-                params.clone(),
-                JsonRpcCallOptions::default(),
-            )
+            .call("aria2.addTorrent", params.clone(), JsonRpcCallOptions::default())
             .await
             .unwrap_err();
         assert_eq!(err.kind, JsonRpcErrorKind::RequestTooLarge);
@@ -494,13 +449,10 @@ mod tests {
         });
         sleep(Duration::from_millis(20)).await;
         protocol.handle_message(
-            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error."}})
-                .to_string(),
+            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error."}}).to_string(),
         );
         let err = handle.await.unwrap().unwrap_err();
-        assert!(err
-            .message
-            .contains("JSON-RPC peer reported -32700: Parse error."));
+        assert!(err.message.contains("JSON-RPC peer reported -32700: Parse error."));
         assert_eq!(protocol.pending_len(), 0);
     }
 
@@ -518,14 +470,11 @@ mod tests {
             .await
         });
         let p2 = Arc::clone(&protocol);
-        let healthy = tokio::spawn(async move {
-            p2.call("aria2.getVersion", vec![], JsonRpcCallOptions::default())
-                .await
-        });
+        let healthy =
+            tokio::spawn(async move { p2.call("aria2.getVersion", vec![], JsonRpcCallOptions::default()).await });
         sleep(Duration::from_millis(20)).await;
         protocol.handle_message(
-            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error."}})
-                .to_string(),
+            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error."}}).to_string(),
         );
         respond(&protocol, "2", json!("version"));
         assert_eq!(healthy.await.unwrap().unwrap(), json!("version"));
@@ -544,9 +493,7 @@ mod tests {
             p1.call(
                 "aria2.addTorrent",
                 vec![json!("torrent")],
-                JsonRpcCallOptions {
-                    timeout_ms: Some(500),
-                },
+                JsonRpcCallOptions { timeout_ms: Some(500) },
             )
             .await
         });
@@ -581,10 +528,8 @@ mod tests {
         let transport = Arc::new(FakeTransport::default());
         let protocol = Arc::new(protocol_with(Arc::clone(&transport), 500, None));
         let p1 = Arc::clone(&protocol);
-        let task = tokio::spawn(async move {
-            p1.call("aria2.getVersion", vec![], JsonRpcCallOptions::default())
-                .await
-        });
+        let task =
+            tokio::spawn(async move { p1.call("aria2.getVersion", vec![], JsonRpcCallOptions::default()).await });
         sleep(Duration::from_millis(20)).await;
         let sent = transport.sent();
         let request: Value = serde_json::from_str(&sent[0]).unwrap();
@@ -612,12 +557,7 @@ mod tests {
         });
         sleep(Duration::from_millis(20)).await;
         let request: Value = serde_json::from_str(&transport.sent()[1]).unwrap();
-        respond_error(
-            &protocol,
-            request["id"].as_str().unwrap(),
-            -1,
-            "No URI given",
-        );
+        respond_error(&protocol, request["id"].as_str().unwrap(), -1, "No URI given");
         let err = bad.await.unwrap().unwrap_err();
         assert_eq!(err.kind, JsonRpcErrorKind::Remote);
         assert_eq!(err.message, "No URI given");
@@ -628,17 +568,10 @@ mod tests {
         let transport = Arc::new(FakeTransport::default());
         let protocol = protocol_with(transport, 30, None);
         let err = protocol
-            .call(
-                "aria2.tellStatus",
-                vec![json!("abc")],
-                JsonRpcCallOptions::default(),
-            )
+            .call("aria2.tellStatus", vec![json!("abc")], JsonRpcCallOptions::default())
             .await
             .unwrap_err();
-        assert_eq!(
-            err.message,
-            "JSON-RPC call \"aria2.tellStatus\" timed out after 30ms"
-        );
+        assert_eq!(err.message, "JSON-RPC call \"aria2.tellStatus\" timed out after 30ms");
     }
 
     #[tokio::test]
@@ -647,15 +580,11 @@ mod tests {
         let protocol = Arc::new(protocol_with(Arc::clone(&transport), 50, None));
         let p1 = Arc::clone(&protocol);
         let t1 = tokio::spawn(async move {
-            let _ = p1
-                .call("aria2.method1", vec![], JsonRpcCallOptions::default())
-                .await;
+            let _ = p1.call("aria2.method1", vec![], JsonRpcCallOptions::default()).await;
         });
         let p2 = Arc::clone(&protocol);
         let t2 = tokio::spawn(async move {
-            let _ = p2
-                .call("aria2.method2", vec![], JsonRpcCallOptions::default())
-                .await;
+            let _ = p2.call("aria2.method2", vec![], JsonRpcCallOptions::default()).await;
         });
         sleep(Duration::from_millis(10)).await;
         let sent = transport.sent();
@@ -757,12 +686,7 @@ mod tests {
         });
         sleep(Duration::from_millis(20)).await;
         let request: Value = serde_json::from_str(&transport.sent()[2]).unwrap();
-        respond_error(
-            &protocol,
-            request["id"].as_str().unwrap(),
-            1,
-            "Unauthorized",
-        );
+        respond_error(&protocol, request["id"].as_str().unwrap(), 1, "Unauthorized");
         let err = batch_err.await.unwrap().unwrap_err();
         assert_eq!(err.message, "Unauthorized");
     }
@@ -776,25 +700,18 @@ mod tests {
             let _ = tx.send((method.to_string(), params));
         }));
         protocol.handle_message(
-            &json!({"jsonrpc":"2.0","method":"aria2.onDownloadComplete","params":[{"gid":"abc123"}]})
-                .to_string(),
+            &json!({"jsonrpc":"2.0","method":"aria2.onDownloadComplete","params":[{"gid":"abc123"}]}).to_string(),
         );
         let (method, params) = rx.recv().unwrap();
         assert_eq!(method, "aria2.onDownloadComplete");
         assert_eq!(params, vec![json!({"gid": "abc123"})]);
 
         let p1 = Arc::clone(&protocol);
-        let task = tokio::spawn(async move {
-            p1.call("aria2.getVersion", vec![], JsonRpcCallOptions::default())
-                .await
-        });
+        let task =
+            tokio::spawn(async move { p1.call("aria2.getVersion", vec![], JsonRpcCallOptions::default()).await });
         sleep(Duration::from_millis(20)).await;
         let request: Value = serde_json::from_str(&transport.sent()[0]).unwrap();
-        respond(
-            &protocol,
-            request["id"].as_str().unwrap(),
-            json!({"version": "1.37.0"}),
-        );
+        respond(&protocol, request["id"].as_str().unwrap(), json!({"version": "1.37.0"}));
         let _ = task.await;
         assert!(rx.try_recv().is_err());
     }
@@ -811,9 +728,6 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(
-            err.message,
-            "maxRequestBytes must be a positive safe integer"
-        );
+        assert_eq!(err.message, "maxRequestBytes must be a positive safe integer");
     }
 }

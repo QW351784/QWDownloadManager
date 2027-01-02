@@ -93,15 +93,12 @@ pub type ErrorHandler = Arc<dyn Fn(String) + Send + Sync>;
 
 pub fn redact_args(args: &[String]) -> Vec<String> {
     args.iter()
-        .map(|arg| {
-            match REDACTED_ARG_PREFIXES
-                .iter()
-                .find(|prefix| arg.starts_with(**prefix))
-            {
+        .map(
+            |arg| match REDACTED_ARG_PREFIXES.iter().find(|prefix| arg.starts_with(**prefix)) {
                 Some(prefix) => format!("{prefix}<redacted>"),
                 None => arg.clone(),
-            }
-        })
+            },
+        )
         .collect()
 }
 
@@ -109,10 +106,7 @@ pub fn redact_sensitive_text(text: &str, args: &[String]) -> String {
     let mut redacted = text.to_string();
     let mut values: Vec<(&str, String)> = Vec::new();
     for arg in args {
-        if let Some(prefix) = REDACTED_ARG_PREFIXES
-            .iter()
-            .find(|prefix| arg.starts_with(**prefix))
-        {
+        if let Some(prefix) = REDACTED_ARG_PREFIXES.iter().find(|prefix| arg.starts_with(**prefix)) {
             let value = arg[prefix.len()..].to_string();
             redacted = redacted.replace(arg.as_str(), &format!("{prefix}<redacted>"));
             if !value.is_empty() {
@@ -181,12 +175,7 @@ fn parse_version_output(stdout: &str) -> Option<EngineFeatureReport> {
     let features = features_re
         .captures(stdout)
         .and_then(|c| c.get(1))
-        .map(|m| {
-            m.as_str()
-                .split(',')
-                .map(|f| f.trim().to_string())
-                .collect::<Vec<_>>()
-        })
+        .map(|m| m.as_str().split(',').map(|f| f.trim().to_string()).collect::<Vec<_>>())
         .unwrap_or_default();
     Some(build_feature_report(&version, features))
 }
@@ -303,17 +292,15 @@ impl Aria2ProcessManager {
                 }
                 Err((code, message)) => {
                     let retry_delay = self.probe_retry_delays_ms.get(attempt - 1).copied();
-                    let retryable = transient_probe_code(&code)
-                        || (cfg!(windows) && windows_transient_probe_code(&code));
+                    let retryable =
+                        transient_probe_code(&code) || (cfg!(windows) && windows_transient_probe_code(&code));
                     if let Some(retry_delay) = retry_delay.filter(|_| retryable) {
                         delay(retry_delay);
                         continue;
                     }
                     return Err(Aria2ProbeError {
                         probe_code: code.clone(),
-                        message: format!(
-                            "Failed to probe aria2 binary at {binary_path} ({code}): {message}"
-                        ),
+                        message: format!("Failed to probe aria2 binary at {binary_path} ({code}): {message}"),
                     });
                 }
             }
@@ -327,11 +314,7 @@ impl Aria2ProcessManager {
         }
     }
 
-    fn exec_for_output(
-        &self,
-        binary_path: &str,
-        args: &[&str],
-    ) -> Result<String, (String, String)> {
+    fn exec_for_output(&self, binary_path: &str, args: &[&str]) -> Result<String, (String, String)> {
         let mut child = Command::new(binary_path)
             .args(args)
             .env("LC_ALL", "C")
@@ -362,10 +345,7 @@ impl Aria2ProcessManager {
                     {
                         use std::os::unix::process::ExitStatusExt;
                         if let Some(signal) = status.signal() {
-                            return Err((
-                                format!("SIG_{signal}"),
-                                format!("terminated by signal {signal}"),
-                            ));
+                            return Err((format!("SIG_{signal}"), format!("terminated by signal {signal}")));
                         }
                     }
                     let code = status.code().unwrap_or(-1);
@@ -433,43 +413,41 @@ impl Aria2ProcessManager {
         let shared = Arc::clone(&self.shared);
         let args_vec = args.to_vec();
 
-        let spawn_reader = |stream: OutputStream,
-                            pipe: Option<Box<dyn Read + Send>>,
-                            shared: Arc<SharedState>,
-                            generation: u64| {
-            let args_for_redact = args_vec.clone();
-            std::thread::spawn(move || {
-                let Some(mut pipe) = pipe else {
-                    return;
-                };
-                let mut output = Aria2ProcessOutput::new(
-                    stream,
-                    move |record: Aria2OutputRecord| {
-                        if stream == OutputStream::Stderr
-                            && shared.output_generation.load(Ordering::SeqCst) == generation
-                        {
-                            let mut tail = shared.recent_stderr.lock().unwrap();
-                            tail.push_str(&record.fields.data);
-                            tail.push('\n');
-                            if tail.len() > STDERR_TAIL_LIMIT {
-                                let cut = tail.len() - STDERR_TAIL_LIMIT;
-                                let new_tail = tail[cut..].to_string();
-                                *tail = new_tail;
+        let spawn_reader =
+            |stream: OutputStream, pipe: Option<Box<dyn Read + Send>>, shared: Arc<SharedState>, generation: u64| {
+                let args_for_redact = args_vec.clone();
+                std::thread::spawn(move || {
+                    let Some(mut pipe) = pipe else {
+                        return;
+                    };
+                    let mut output = Aria2ProcessOutput::new(
+                        stream,
+                        move |record: Aria2OutputRecord| {
+                            if stream == OutputStream::Stderr
+                                && shared.output_generation.load(Ordering::SeqCst) == generation
+                            {
+                                let mut tail = shared.recent_stderr.lock().unwrap();
+                                tail.push_str(&record.fields.data);
+                                tail.push('\n');
+                                if tail.len() > STDERR_TAIL_LIMIT {
+                                    let cut = tail.len() - STDERR_TAIL_LIMIT;
+                                    let new_tail = tail[cut..].to_string();
+                                    *tail = new_tail;
+                                }
                             }
+                        },
+                        move |text| redact_sensitive_text(text, &args_for_redact),
+                    );
+                    let mut buffer = [0u8; 8192];
+                    loop {
+                        match pipe.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => output.write(&buffer[..n]),
                         }
-                    },
-                    move |text| redact_sensitive_text(text, &args_for_redact),
-                );
-                let mut buffer = [0u8; 8192];
-                loop {
-                    match pipe.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => output.write(&buffer[..n]),
                     }
-                }
-                output.end();
-            })
-        };
+                    output.end();
+                })
+            };
         let stdout_handle = spawn_reader(
             OutputStream::Stdout,
             stdout.map(|s| Box::new(s) as Box<dyn Read + Send>),
@@ -514,11 +492,7 @@ impl Aria2ProcessManager {
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::ExitStatusExt;
-                    status
-                        .as_ref()
-                        .ok()
-                        .and_then(|s| s.signal())
-                        .map(|s| s.to_string())
+                    status.as_ref().ok().and_then(|s| s.signal()).map(|s| s.to_string())
                 }
                 #[cfg(not(unix))]
                 {
@@ -526,12 +500,7 @@ impl Aria2ProcessManager {
                     None::<String>
                 }
             };
-            let was_current = shared_exit
-                .pid
-                .lock()
-                .unwrap()
-                .map(|p| p == pid)
-                .unwrap_or(false);
+            let was_current = shared_exit.pid.lock().unwrap().map(|p| p == pid).unwrap_or(false);
             if was_current {
                 *shared_exit.pid.lock().unwrap() = None;
                 shared_exit.running.store(false, Ordering::SeqCst);
@@ -563,11 +532,7 @@ impl Aria2ProcessManager {
             if now >= deadline {
                 return false;
             }
-            let (next, _) = self
-                .shared
-                .exit_cv
-                .wait_timeout(guard, deadline - now)
-                .unwrap();
+            let (next, _) = self.shared.exit_cv.wait_timeout(guard, deadline - now).unwrap();
             guard = next;
         }
     }
@@ -589,11 +554,7 @@ impl Aria2ProcessManager {
         }
     }
 
-    pub fn graceful_stop(
-        &self,
-        timeout_ms: u64,
-        request_shutdown: Option<&dyn Fn()>,
-    ) -> Result<(), String> {
+    pub fn graceful_stop(&self, timeout_ms: u64, request_shutdown: Option<&dyn Fn()>) -> Result<(), String> {
         let Some(pid) = self.get_pid() else {
             return Ok(());
         };
@@ -642,24 +603,15 @@ impl Aria2ProcessManager {
         self.shared.recent_stderr.lock().unwrap().clone()
     }
 
-    pub fn inspect_port(
-        &self,
-        port: u16,
-        expected: &ExpectedAria2Process,
-    ) -> Option<EngineProcessInfo> {
+    pub fn inspect_port(&self, port: u16, expected: &ExpectedAria2Process) -> Option<EngineProcessInfo> {
         let inspected = self.inspector.inspect_listening_port(port)?;
         let current_pid = self.get_pid();
         if self.is_running() && current_pid == Some(inspected.pid) {
-            return Some(self.to_process_info(
-                &inspected,
-                EngineProcessOwnership::CurrentApp,
-                true,
-            ));
+            return Some(self.to_process_info(&inspected, EngineProcessOwnership::CurrentApp, true));
         }
         let record = self.read_ownership_record();
         let executable_matches = executable_matches(&inspected, &expected.binary_path);
-        let launch_fingerprint_matches =
-            launch_fingerprint_matches(inspected.command_line.as_deref(), &expected.args);
+        let launch_fingerprint_matches = launch_fingerprint_matches(inspected.command_line.as_deref(), &expected.args);
         let record_matches = record
             .as_ref()
             .map(|record| {
@@ -672,24 +624,13 @@ impl Aria2ProcessManager {
                         .all(|marker| expected.args.contains(marker))
             })
             .unwrap_or(false);
-        let expected_uses_rpc_secret = expected
-            .args
-            .iter()
-            .any(|arg| arg.starts_with("--rpc-secret="));
+        let expected_uses_rpc_secret = expected.args.iter().any(|arg| arg.starts_with("--rpc-secret="));
         let identity_matches = record_matches || (expected_uses_rpc_secret && executable_matches);
         if is_aria2(&inspected) && identity_matches && launch_fingerprint_matches {
-            return Some(self.to_process_info(
-                &inspected,
-                EngineProcessOwnership::VerifiedOrphan,
-                true,
-            ));
+            return Some(self.to_process_info(&inspected, EngineProcessOwnership::VerifiedOrphan, true));
         }
         if is_aria2(&inspected) {
-            return Some(self.to_process_info(
-                &inspected,
-                EngineProcessOwnership::ExternalAria2,
-                false,
-            ));
+            return Some(self.to_process_info(&inspected, EngineProcessOwnership::ExternalAria2, false));
         }
         let ownership = if inspected.name == "unknown" {
             EngineProcessOwnership::Unknown
@@ -712,9 +653,7 @@ impl Aria2ProcessManager {
         if process_info.pid != expected_pid || !process_info.safe_to_terminate {
             return Err("The process changed or is not verified as Motrix-owned".into());
         }
-        if process_info.ownership == EngineProcessOwnership::CurrentApp
-            && self.get_pid() == Some(expected_pid)
-        {
+        if process_info.ownership == EngineProcessOwnership::CurrentApp && self.get_pid() == Some(expected_pid) {
             self.kill();
         } else {
             self.inspector.force_terminate(expected_pid)?;
@@ -754,18 +693,11 @@ impl Aria2ProcessManager {
         }
     }
 
-    fn write_ownership_record(
-        &self,
-        pid: u32,
-        binary_path: &str,
-        args: &[String],
-    ) -> Result<(), String> {
+    fn write_ownership_record(&self, pid: u32, binary_path: &str, args: &[String]) -> Result<(), String> {
         let Some(path) = &self.ownership_file_path else {
             return Ok(());
         };
-        let port_arg = args
-            .iter()
-            .find(|arg| arg.starts_with("--rpc-listen-port="));
+        let port_arg = args.iter().find(|arg| arg.starts_with("--rpc-listen-port="));
         let rpc_port: u16 = port_arg
             .and_then(|arg| arg["--rpc-listen-port=".len()..].parse().ok())
             .ok_or_else(|| "Invalid ownership record".to_string())?;
@@ -792,11 +724,7 @@ impl Aria2ProcessManager {
 
 fn owner_markers(args: &[String]) -> Vec<String> {
     args.iter()
-        .filter(|arg| {
-            OWNER_MARKER_PREFIXES
-                .iter()
-                .any(|prefix| arg.starts_with(prefix))
-        })
+        .filter(|arg| OWNER_MARKER_PREFIXES.iter().any(|prefix| arg.starts_with(prefix)))
         .cloned()
         .collect()
 }
@@ -821,8 +749,7 @@ fn write_ownership_record_at(path: &str, record: &OwnerRecord) -> Result<(), Str
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     }
     if let Err(error) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
@@ -877,9 +804,7 @@ fn launch_fingerprint_matches(command_line: Option<&str>, expected_args: &[Strin
         .iter()
         .filter(|marker| command_line.contains(marker.as_str()))
         .count();
-    let secret = expected_args
-        .iter()
-        .find(|arg| arg.starts_with("--rpc-secret="));
+    let secret = expected_args.iter().find(|arg| arg.starts_with("--rpc-secret="));
     let authentication_mode_matches = match secret {
         Some(secret) => command_line.contains(secret.as_str()),
         None => {
@@ -975,15 +900,11 @@ mod tests {
             "--rpc-secret=abc".into(),
         ];
         assert!(launch_fingerprint_matches(
-            Some(
-                "aria2c --conf-path=/tmp/aria.conf --save-session=/tmp/s.session --rpc-secret=abc"
-            ),
+            Some("aria2c --conf-path=/tmp/aria.conf --save-session=/tmp/s.session --rpc-secret=abc"),
             &args
         ));
         assert!(!launch_fingerprint_matches(
-            Some(
-                "aria2c --conf-path=/tmp/aria.conf --save-session=/tmp/s.session --rpc-secret=zzz"
-            ),
+            Some("aria2c --conf-path=/tmp/aria.conf --save-session=/tmp/s.session --rpc-secret=zzz"),
             &args
         ));
         let no_secret_args = vec!["--conf-path=/tmp/a".into(), "--save-session=/tmp/s".into()];
@@ -1006,8 +927,7 @@ mod tests {
 
     #[test]
     fn probe_missing_binary_reports_code_without_retry_delays() {
-        let manager =
-            Aria2ProcessManager::with_options(None, Aria2ProcessInspector::default(), 2000, vec![]);
+        let manager = Aria2ProcessManager::with_options(None, Aria2ProcessInspector::default(), 2000, vec![]);
         let error = manager.probe("/definitely/not/aria2c").unwrap_err();
         assert_eq!(error.probe_code, "ENOENT");
         assert!(error.message.contains("Failed to probe aria2 binary"));

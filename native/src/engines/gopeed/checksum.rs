@@ -28,25 +28,17 @@ pub fn verify_checksum(path: &Path, option: Option<&ChecksumOption>) -> Result<(
         "md5" => digest_file::<Md5>(path)?,
         "sha1" | "sha-1" => digest_file::<Sha1>(path)?,
         "sha256" | "sha-256" => digest_file::<Sha256>(path)?,
-        _ => {
-            return Err(format!(
-                "unsupported checksum algorithm: {}",
-                option.algorithm
-            ))
-        }
+        _ => return Err(format!("unsupported checksum algorithm: {}", option.algorithm)),
     };
     let expected = option.expected.trim().to_ascii_lowercase();
     if !actual.eq_ignore_ascii_case(&expected) {
-        return Err(format!(
-            "checksum mismatch: expected {expected}, got {actual}"
-        ));
+        return Err(format!("checksum mismatch: expected {expected}, got {actual}"));
     }
     Ok(())
 }
 
 fn digest_file<D: Digest + Default>(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path)
-        .map_err(|error| format!("open file for checksum verification failed: {error}"))?;
+    let mut file = File::open(path).map_err(|error| format!("open file for checksum verification failed: {error}"))?;
     let mut hasher = D::default();
     let mut buffer = vec![0u8; CHECKSUM_BUFFER_SIZE];
     loop {
@@ -73,8 +65,7 @@ mod tests {
 
     fn temp_file(name: &str, data: &[u8]) -> std::path::PathBuf {
         // Windows 不允许文件名里出现引号，目录名只用进程号 + ASCII 标签。
-        let dir =
-            std::env::temp_dir().join(format!("qwget-checksum-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qwget-checksum-{}-{}", std::process::id(), name));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("payload.bin");
         let mut file = File::create(&path).unwrap();
@@ -92,16 +83,8 @@ mod tests {
     #[test]
     fn verifies_md5_sha1_sha256() {
         let path = temp_file("algos", b"abc");
-        assert!(verify_checksum(
-            &path,
-            Some(&option("md5", "900150983CD24FB0D6963F7D28E17F72"))
-        )
-        .is_ok());
-        assert!(verify_checksum(
-            &path,
-            Some(&option("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"))
-        )
-        .is_ok());
+        assert!(verify_checksum(&path, Some(&option("md5", "900150983CD24FB0D6963F7D28E17F72"))).is_ok());
+        assert!(verify_checksum(&path, Some(&option("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"))).is_ok());
         assert!(verify_checksum(
             &path,
             Some(&option(

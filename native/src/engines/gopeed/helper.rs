@@ -9,10 +9,7 @@ use std::path::Path;
 pub const ERR_INVALID_RANGE_RESPONSE: &str = "invalid HTTP range response";
 
 /// 上游 `parseRangeResponse`：只接受带已知总长度的单段 206。
-pub fn parse_range_response(
-    content_range: &str,
-    content_length: Option<i64>,
-) -> Result<(i64, i64, i64), String> {
+pub fn parse_range_response(content_range: &str, content_length: Option<i64>) -> Result<(i64, i64, i64), String> {
     let fields: Vec<&str> = content_range.split_whitespace().collect();
     if fields.len() != 2 || !fields[0].eq_ignore_ascii_case("bytes") {
         return Err(format!(
@@ -33,15 +30,15 @@ pub fn parse_range_response(
         ));
     }
 
-    let start = bounds[0].parse::<i64>().map_err(|_| {
-        format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}")
-    })?;
-    let end = bounds[1].parse::<i64>().map_err(|_| {
-        format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}")
-    })?;
-    let total = range_and_total[1].parse::<i64>().map_err(|_| {
-        format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}")
-    })?;
+    let start = bounds[0]
+        .parse::<i64>()
+        .map_err(|_| format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}"))?;
+    let end = bounds[1]
+        .parse::<i64>()
+        .map_err(|_| format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}"))?;
+    let total = range_and_total[1]
+        .parse::<i64>()
+        .map_err(|_| format!("{ERR_INVALID_RANGE_RESPONSE}: malformed Content-Range {content_range:?}"))?;
 
     if start < 0 || end < start || total <= end {
         return Err(format!(
@@ -70,11 +67,7 @@ pub fn validate_range_response(
     total_size: i64,
 ) -> Result<(i64, i64), String> {
     let (start, end, total) = parse_range_response(content_range, content_length)?;
-    if start != requested_start
-        || requested_end
-            .map(|value| value != end)
-            .unwrap_or(end != total - 1)
-    {
+    if start != requested_start || requested_end.map(|value| value != end).unwrap_or(end != total - 1) {
         return Err(format!(
             "{ERR_INVALID_RANGE_RESPONSE}: Content-Range {start}-{end} does not match requested range"
         ));
@@ -453,11 +446,7 @@ fn param_value_end(value: &str) -> Option<usize> {
                 match bytes[cursor] {
                     b'&' => {
                         let chars = &value[cursor + 1..index];
-                        if !chars.is_empty()
-                            && chars
-                                .chars()
-                                .all(|ch| ch.is_ascii_alphanumeric() || ch == '#')
-                        {
+                        if !chars.is_empty() && chars.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '#') {
                             is_entity = true;
                         }
                         break;
@@ -475,12 +464,7 @@ fn param_value_end(value: &str) -> Option<usize> {
 }
 
 fn mime_media_type(content_type: &str) -> String {
-    content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase()
+    content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
 }
 
 fn mime_extension(media_type: &str) -> Option<&'static str> {
@@ -534,15 +518,10 @@ mod tests {
 
     #[test]
     fn validate_range_requires_exact_bounds() {
-        let (length, total) =
-            validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 500).unwrap();
+        let (length, total) = validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 500).unwrap();
         assert_eq!((length, total), (100, 500));
-        assert!(
-            validate_range_response("bytes 100-199/500", Some(100), 101, Some(199), 500).is_err()
-        );
-        assert!(
-            validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 501).is_err()
-        );
+        assert!(validate_range_response("bytes 100-199/500", Some(100), 101, Some(199), 500).is_err());
+        assert!(validate_range_response("bytes 100-199/500", Some(100), 100, Some(199), 501).is_err());
     }
 
     #[test]
@@ -551,10 +530,7 @@ mod tests {
             parse_filename("attachment; filename=release.zip; filename*=UTF-8''preview.zip"),
             "preview.zip"
         );
-        assert_eq!(
-            parse_filename("attachment; filename=release.zip"),
-            "release.zip"
-        );
+        assert_eq!(parse_filename("attachment; filename=release.zip"), "release.zip");
     }
 
     #[test]
@@ -564,9 +540,7 @@ mod tests {
             "release.zip"
         );
         assert_eq!(
-            parse_filename(
-                r#"attachment; note="text; filename*=UTF-8''preview.zip"; filename=release.zip"#
-            ),
+            parse_filename(r#"attachment; note="text; filename*=UTF-8''preview.zip"; filename=release.zip"#),
             "release.zip"
         );
         assert_eq!(
@@ -607,14 +581,8 @@ mod tests {
     #[test]
     fn filename_extended_rejects_malformed_segments() {
         assert_eq!(parse_filename("attachment; filename*=UTF-8''"), "");
-        assert_eq!(
-            parse_filename("attachment; filename*=UTF-8%20broken.txt"),
-            ""
-        );
-        assert_eq!(
-            parse_filename("attachment; filename*=UTF-8''bad%zz.txt"),
-            ""
-        );
+        assert_eq!(parse_filename("attachment; filename*=UTF-8%20broken.txt"), "");
+        assert_eq!(parse_filename("attachment; filename*=UTF-8''bad%zz.txt"), "");
     }
 
     #[test]
@@ -628,10 +596,7 @@ mod tests {
 
     #[test]
     fn extension_follows_content_type() {
-        assert_eq!(
-            append_filename_extension("download", "image/png"),
-            "download.png"
-        );
+        assert_eq!(append_filename_extension("download", "image/png"), "download.png");
         assert_eq!(
             append_filename_extension("download", "image/png; charset=binary"),
             "download.png"
@@ -640,10 +605,7 @@ mod tests {
             append_filename_extension("download.zip", "application/zip"),
             "download.zip"
         );
-        assert_eq!(
-            append_filename_extension("download", "not a content type"),
-            "download"
-        );
+        assert_eq!(append_filename_extension("download", "not a content type"), "download");
         assert_eq!(
             append_filename_extension("kubectl", "application/octet-stream"),
             "kubectl"
@@ -677,10 +639,7 @@ mod tests {
             ("attachment; filename==?Big5?B?tPq41S56aXA=?=; size=3", "測試.zip"),
             ("attachment; filename=\"=?utf8?B?5rWL6K+VLnppcA==?=\"", "测试.zip"),
             ("attachment; filename=\"=?UTF8?B?5rU=?= =?UTF8?B?iw==?=.zip\"", "测.zip"),
-            (
-                "attachment; filename=\"=?x-unknown?B?YQ==?=\"",
-                "=?x-unknown?B?YQ==?=",
-            ),
+            ("attachment; filename=\"=?x-unknown?B?YQ==?=\"", "=?x-unknown?B?YQ==?="),
             (
                 "attachment; filename=\"=?iso-2022-kr?B?YQ==?=\"",
                 "=?iso-2022-kr?B?YQ==?=",
@@ -689,5 +648,4 @@ mod tests {
             assert_eq!(parse_filename(disposition), expected, "{disposition}");
         }
     }
-
 }

@@ -53,11 +53,7 @@ impl FfmpegException {
         }
     }
 
-    pub fn with_outputs(
-        message: impl Into<String>,
-        stdout: Option<&str>,
-        stderr: Option<&str>,
-    ) -> Self {
+    pub fn with_outputs(message: impl Into<String>, stdout: Option<&str>, stderr: Option<&str>) -> Self {
         Self {
             message: message.into(),
             stdout: stdout.map(str::to_string),
@@ -111,11 +107,7 @@ pub enum FfmpegFlagType {
 }
 
 impl FfmpegFlagType {
-    pub const ALL: [FfmpegFlagType; 3] = [
-        FfmpegFlagType::Lib,
-        FfmpegFlagType::Format,
-        FfmpegFlagType::Codec,
-    ];
+    pub const ALL: [FfmpegFlagType; 3] = [FfmpegFlagType::Lib, FfmpegFlagType::Format, FfmpegFlagType::Codec];
 
     /// 对应 `getSupported(flagType)` 传给 `execute` 的参数（LIB 无参）。
     pub fn command_args(self) -> &'static [&'static str] {
@@ -175,10 +167,7 @@ impl FfmpegFlag {
 }
 
 /// 对应 `getSupported(flagType)` 的输出判定部分：只检查该类型的输出是否命中任一 FLAG。
-pub fn supported_flags_for_type_from_outputs(
-    flag_type: FfmpegFlagType,
-    outputs: &[&str],
-) -> HashSet<FfmpegFlag> {
+pub fn supported_flags_for_type_from_outputs(flag_type: FfmpegFlagType, outputs: &[&str]) -> HashSet<FfmpegFlag> {
     let mut supported = HashSet::new();
     for flag in FfmpegFlag::ALL {
         if flag.get_type() != flag_type {
@@ -196,10 +185,7 @@ pub fn supported_flags_from_outputs(flag_outputs: &[(&str, &str); 3]) -> HashSet
     let mut supported = HashSet::new();
     for (index, flag_type) in FfmpegFlagType::ALL.iter().enumerate() {
         let (stdout, stderr) = flag_outputs[index];
-        supported.extend(supported_flags_for_type_from_outputs(
-            *flag_type,
-            &[stdout, stderr],
-        ));
+        supported.extend(supported_flags_for_type_from_outputs(*flag_type, &[stdout, stderr]));
     }
     supported
 }
@@ -211,30 +197,22 @@ pub fn flag_supported_in_outputs(flag: FfmpegFlag, stdout: &str, stderr: &str) -
 
 /// 对应 `FFmpegSetup` 的 `@DefaultStringArrayValue` 默认命令（按 `FFmpeg.java` 调用顺序）。
 pub const DEFAULT_MUX_TO_MP4_COMMAND: &[&str] = &[
-    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy",
-    "-f", "mp4", "%out", "-y",
+    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy", "-f", "mp4", "%out",
+    "-y",
 ];
 pub const DEFAULT_MUX_TO_MKV_COMMAND: &[&str] = &[
-    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy",
-    "-f", "matroska", "%out", "-y",
+    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy", "-f", "matroska",
+    "%out", "-y",
 ];
 pub const DEFAULT_MUX_TO_WEBM_COMMAND: &[&str] = &[
-    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy",
-    "-f", "webm", "%out", "-y",
+    "-i", "%video", "-i", "%audio", "-map", "0:0", "-c:v", "copy", "-map", "1:0", "-c:a", "copy", "-f", "webm", "%out",
+    "-y",
 ];
-pub const DEFAULT_DASH2_M4A_COMMAND: &[&str] =
-    &["-i", "%audio", "-f", "mp4", "-c:a", "copy", "%out", "-y"];
-pub const DEFAULT_DASH2_AAC_COMMAND: &[&str] =
-    &["-i", "%audio", "-f", "adts", "-c:a", "copy", "%out", "-y"];
-pub const DEFAULT_DEMUX2_AAC_COMMAND: &[&str] = &[
-    "-i", "%audio", "-vn", "-f", "adts", "-c:a", "copy", "%out", "-y",
-];
-pub const DEFAULT_DEMUX2_M4A_COMMAND: &[&str] = &[
-    "-i", "%audio", "-vn", "-f", "mp4", "-c:a", "copy", "%out", "-y",
-];
-pub const DEFAULT_DEMUX2_MP3_COMMAND: &[&str] = &[
-    "-i", "%audio", "-vn", "-f", "mp3", "-c:a", "copy", "%out", "-y",
-];
+pub const DEFAULT_DASH2_M4A_COMMAND: &[&str] = &["-i", "%audio", "-f", "mp4", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DASH2_AAC_COMMAND: &[&str] = &["-i", "%audio", "-f", "adts", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DEMUX2_AAC_COMMAND: &[&str] = &["-i", "%audio", "-vn", "-f", "adts", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DEMUX2_M4A_COMMAND: &[&str] = &["-i", "%audio", "-vn", "-f", "mp4", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DEMUX2_MP3_COMMAND: &[&str] = &["-i", "%audio", "-vn", "-f", "mp3", "-c:a", "copy", "%out", "-y"];
 pub const DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND: &[&str] = &[
     "-i",
     "%audio",
@@ -248,13 +226,9 @@ pub const DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND: &[&str] = &[
     "%out",
     "-y",
 ];
-pub const DEFAULT_DEMUX_GENERIC_COMMAND: &[&str] = &[
-    "-i", "%audio", "%map", "-acodec", "copy", "-vn", "%out", "-y",
-];
-pub const DEFAULT_DASH2_OPUS_AUDIO_COMMAND: &[&str] =
-    &["-i", "%audio", "-f", "opus", "-c:a", "copy", "%out", "-y"];
-pub const DEFAULT_DASH2_OGG_AUDIO_COMMAND: &[&str] =
-    &["-i", "%audio", "-f", "ogg", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DEMUX_GENERIC_COMMAND: &[&str] = &["-i", "%audio", "%map", "-acodec", "copy", "-vn", "%out", "-y"];
+pub const DEFAULT_DASH2_OPUS_AUDIO_COMMAND: &[&str] = &["-i", "%audio", "-f", "opus", "-c:a", "copy", "%out", "-y"];
+pub const DEFAULT_DASH2_OGG_AUDIO_COMMAND: &[&str] = &["-i", "%audio", "-f", "ogg", "-c:a", "copy", "%out", "-y"];
 
 /// 对应 `FFmpegSetup` 可覆盖的命令配置（默认值来自上游 `@DefaultStringArrayValue`）。
 /// `binary_path` 对应 `FFmpeg.getFullPath()`（上游默认由安装器解析，本模型由调用方注入）。
@@ -306,16 +280,12 @@ impl Default for FfmpegCommands {
 }
 
 fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
-    haystack
-        .to_ascii_lowercase()
-        .contains(&needle.to_ascii_lowercase())
+    haystack.to_ascii_lowercase().contains(&needle.to_ascii_lowercase())
 }
 
 /// 对应 `AbstractFFmpegBinary.runCommand` 退出码非 0 时的 stderr 分类（顺序与上游一致）。
 pub fn classify_ffmpeg_failure(stdout: &str, stderr: &str) -> FfmpegException {
-    if contains_ignore_case(stderr, "No such file or directory")
-        || contains_ignore_case(stderr, "Invalid argument")
-    {
+    if contains_ignore_case(stderr, "No such file or directory") || contains_ignore_case(stderr, "Invalid argument") {
         FfmpegException::with_error(
             "FFmpeg Failed: path too long?",
             Some(stdout),
@@ -331,9 +301,7 @@ pub fn classify_ffmpeg_failure(stdout: &str, stderr: &str) -> FfmpegException {
             Some(stderr),
             Some(FfmpegErrorKind::TooOld),
         )
-    } else if contains_ignore_case(stderr, "No space left on device")
-        && contains_ignore_case(stderr, "Error writing")
-    {
+    } else if contains_ignore_case(stderr, "No space left on device") && contains_ignore_case(stderr, "Error writing") {
         FfmpegException::with_error(
             "FFmpeg Failed: disk full",
             Some(stdout),
@@ -386,11 +354,7 @@ pub fn sha256_file_hex(path: &Path) -> Option<String> {
 
 /// 对应 `FFmpeg.isCompatible()`：仅 Windows 且系统低于 Windows 7 时检查二进制 SHA-256，
 /// 命中黑名单返回 false；其余情况（含无法读取/计算摘要）返回 true。
-pub fn is_ffmpeg_hash_compatible(
-    is_windows: bool,
-    at_least_windows_7: bool,
-    sha256: Option<&str>,
-) -> bool {
+pub fn is_ffmpeg_hash_compatible(is_windows: bool, at_least_windows_7: bool, sha256: Option<&str>) -> bool {
     if is_windows && !at_least_windows_7 {
         if let Some(sha256) = sha256 {
             if WINDOWS_PRE7_BLOCKED_FFMPEG_SHA256
@@ -405,11 +369,7 @@ pub fn is_ffmpeg_hash_compatible(
 }
 
 /// 文件路径版本：仅在需要时读取并计算 SHA-256 后沿用 `is_ffmpeg_hash_compatible`。
-pub fn is_ffmpeg_binary_compatible(
-    is_windows: bool,
-    at_least_windows_7: bool,
-    binary_path: Option<&Path>,
-) -> bool {
+pub fn is_ffmpeg_binary_compatible(is_windows: bool, at_least_windows_7: bool, binary_path: Option<&Path>) -> bool {
     let sha256 = if is_windows && !at_least_windows_7 {
         binary_path.and_then(sha256_file_hex)
     } else {
@@ -419,11 +379,7 @@ pub fn is_ffmpeg_binary_compatible(
 }
 
 /// 对应 `runCommand` 的退出码处理：0 返回 stdout，否则按 stderr 分类抛 `FFmpegException`。
-pub fn check_ffmpeg_exit(
-    exit_code: i32,
-    stdout: &str,
-    stderr: &str,
-) -> Result<String, FfmpegException> {
+pub fn check_ffmpeg_exit(exit_code: i32, stdout: &str, stderr: &str) -> Result<String, FfmpegException> {
     if exit_code == 0 {
         Ok(stdout.to_string())
     } else {
@@ -628,8 +584,7 @@ pub fn codec_to_container(codec: &str) -> &str {
 /// 对应 `FFmpeg.demuxAudio` 中解析 stderr 的正则
 /// `Stream \#0\:(\d+)[^\:]*\: Audio\: ([\w\d]+)`，返回 `(stream_index, codec)`。
 pub fn parse_audio_streams(stderr: &str) -> Vec<(String, String)> {
-    let pattern = regex::Regex::new(r"Stream \#0\:(\d+)[^\:]*\: Audio\: ([\w\d]+)")
-        .expect("audio stream regex");
+    let pattern = regex::Regex::new(r"Stream \#0\:(\d+)[^\:]*\: Audio\: ([\w\d]+)").expect("audio stream regex");
     pattern
         .captures_iter(stderr)
         .map(|captures| (captures[1].to_string(), captures[2].to_string()))
@@ -659,12 +614,7 @@ mod tests {
         assert_eq!(err.get_stderr(), None);
         assert_eq!(err.to_string(), "plain");
 
-        let err = FfmpegException::with_error(
-            "bad path",
-            Some("out"),
-            Some("err"),
-            Some(FfmpegErrorKind::PathLength),
-        );
+        let err = FfmpegException::with_error("bad path", Some("out"), Some("err"), Some(FfmpegErrorKind::PathLength));
         assert_eq!(err.get_error(), FfmpegErrorKind::PathLength);
         assert_eq!(err.get_stdout(), Some("out"));
         assert_eq!(err.get_stderr(), Some("err"));
@@ -681,14 +631,8 @@ mod tests {
         assert!(!requires_adtsto_asc(None));
 
         assert_eq!(get_default_format_by_file_name("clip.mp4"), Some("mp4"));
-        assert_eq!(
-            get_default_format_by_file_name("clip.unknown.MKV"),
-            Some("matroska")
-        );
-        assert_eq!(
-            get_default_format_by_file_name("clip.unknown.mp4"),
-            Some("mp4")
-        );
+        assert_eq!(get_default_format_by_file_name("clip.unknown.MKV"), Some("matroska"));
+        assert_eq!(get_default_format_by_file_name("clip.unknown.mp4"), Some("mp4"));
         assert_eq!(get_default_format_by_file_name("clip.txt"), None);
         assert_eq!(get_default_format_by_file_name(".mp4"), None);
         assert_eq!(get_default_format_by_file_name("noext"), None);
@@ -704,10 +648,7 @@ mod tests {
     #[test]
     fn ffmpeg_fill_command_placeholders_and_maps_match_upstream() {
         let mut map = HashMap::new();
-        map.insert(
-            "%map".to_string(),
-            vec!["-map".to_string(), "0:1".to_string()],
-        );
+        map.insert("%map".to_string(), vec!["-map".to_string(), "0:1".to_string()]);
         let mc = vec![
             "-i".to_string(),
             "%audio".to_string(),
@@ -820,9 +761,7 @@ mod tests {
 
         assert_eq!(check_ffmpeg_exit(0, "ok", "").unwrap(), "ok");
         assert_eq!(
-            check_ffmpeg_exit(1, "", "Invalid argument")
-                .unwrap_err()
-                .get_error(),
+            check_ffmpeg_exit(1, "", "Invalid argument").unwrap_err().get_error(),
             FfmpegErrorKind::PathLength
         );
     }
@@ -927,11 +866,7 @@ mod tests {
         assert!(!FfmpegFlag::Dash.is_supported(" D  hls,applehttp"));
         // stdout/stderr 任一命中即可。
         assert!(flag_supported_in_outputs(FfmpegFlag::Opus, "", codecs));
-        assert!(!flag_supported_in_outputs(
-            FfmpegFlag::Vorbis,
-            "",
-            " D  hls"
-        ));
+        assert!(!flag_supported_in_outputs(FfmpegFlag::Vorbis, "", " D  hls"));
         let codec_set = supported_flags_for_type_from_outputs(FfmpegFlagType::Codec, &[codecs, ""]);
         assert_eq!(
             codec_set,

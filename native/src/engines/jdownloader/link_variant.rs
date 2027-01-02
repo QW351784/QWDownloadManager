@@ -131,11 +131,7 @@ impl From<FfmpegException> for LinkVariantError {
 impl GenericVariants {
     /// 对应 `runPreDownload`：非 ORIGINAL 先经 `checkFFmpeg` 校验 FFmpeg 可用
     /// （缺失/不兼容时对应 `SkipReasonException(FFMPEG_MISSING)`），再写入内部临时后缀。
-    pub fn run_pre_download(
-        self,
-        download_link: &mut DownloadLink,
-        ffmpeg_available: bool,
-    ) -> Result<(), SkipReason> {
+    pub fn run_pre_download(self, download_link: &mut DownloadLink, ffmpeg_available: bool) -> Result<(), SkipReason> {
         if self == Self::Original {
             return Ok(());
         }
@@ -196,15 +192,13 @@ impl GenericVariants {
             Self::DemuxMp3 => ffmpeg.demux_mp3(runner, Some(progress), &final_str, &file_str)?,
             Self::DemuxAac => ffmpeg.demux_aac(runner, Some(progress), &final_str, &file_str)?,
             Self::DemuxM4a => ffmpeg.demux_m4a(runner, Some(progress), &final_str, &file_str)?,
-            Self::DemuxGenericAudio => {
-                match ffmpeg.demux_audio(runner, Some(progress), &final_str, &file_str)? {
-                    Some(files) => {
-                        self.rename_generic_audio_outputs(download_link, final_file, &files);
-                        true
-                    }
-                    None => false,
+            Self::DemuxGenericAudio => match ffmpeg.demux_audio(runner, Some(progress), &final_str, &file_str)? {
+                Some(files) => {
+                    self.rename_generic_audio_outputs(download_link, final_file, &files);
+                    true
                 }
-            }
+                None => false,
+            },
         };
         if !converted {
             return Err(LinkVariantError::Plugin(PluginException::new(
@@ -225,15 +219,9 @@ impl GenericVariants {
     /// 首个输出改名为 `<finalBase>.<ext>` 并设置自定义扩展名/校验大小（上游在 rename 前取
     /// `newFile.length()`，因此新路径不存在时写入 0），后续输出改名为 `<finalBase>.<i>.<ext>`；
     /// 重名时按上游 `while` 递增 `i`（同时影响外层遍历）。
-    fn rename_generic_audio_outputs(
-        self,
-        download_link: &mut DownloadLink,
-        final_file: &Path,
-        files: &[PathBuf],
-    ) {
+    fn rename_generic_audio_outputs(self, download_link: &mut DownloadLink, final_file: &Path, files: &[PathBuf]) {
         let final_abs = final_file.to_string_lossy().into_owned();
-        let final_ext =
-            super::link_info::get_extension(Some(&final_abs)).unwrap_or("null".to_string());
+        let final_ext = super::link_info::get_extension(Some(&final_abs)).unwrap_or("null".to_string());
         let base = if final_abs.ends_with(&format!(".{final_ext}")) {
             final_abs[..final_abs.len() - final_ext.len() - 1].to_string()
         } else {
@@ -243,8 +231,7 @@ impl GenericVariants {
         while i < files.len() {
             let out = &files[i];
             let out_abs = out.to_string_lossy().into_owned();
-            let extension =
-                super::link_info::get_extension(Some(&out_abs)).unwrap_or("null".to_string());
+            let extension = super::link_info::get_extension(Some(&out_abs)).unwrap_or("null".to_string());
             if i == 0 {
                 let new_file = PathBuf::from(format!("{base}.{extension}"));
                 download_link.set_custom_extension(Some(&extension));
@@ -286,18 +273,9 @@ mod tests {
         assert_eq!(GenericVariants::DemuxMp3.get_extension(), Some("mp3"));
         assert_eq!(GenericVariants::DemuxAac.get_extension(), Some("acc"));
         assert_eq!(GenericVariants::DemuxM4a.get_extension(), Some("m4a"));
-        assert_eq!(
-            GenericVariants::DemuxGenericAudio.get_extension(),
-            Some("audio")
-        );
-        assert_eq!(
-            GenericVariants::DemuxAac.get_name(None),
-            "Extract AAC Audio"
-        );
-        assert_eq!(
-            GenericVariants::DemuxMp3.get_unique_id(),
-            "DEMUX_MP3".to_string()
-        );
+        assert_eq!(GenericVariants::DemuxGenericAudio.get_extension(), Some("audio"));
+        assert_eq!(GenericVariants::DemuxAac.get_name(None), "Extract AAC Audio");
+        assert_eq!(GenericVariants::DemuxMp3.get_unique_id(), "DEMUX_MP3".to_string());
         assert_eq!(
             GenericVariants::DemuxM4a.get_tooltip_description(None),
             "Extract M4A Audio [DEMUX_M4A]"
@@ -310,10 +288,7 @@ mod tests {
         GenericVariants::Original.apply_pre_download_tmp_append(&mut link);
         assert_eq!(link.get_internal_tmp_filename_append(), None);
         GenericVariants::DemuxMp3.apply_pre_download_tmp_append(&mut link);
-        assert_eq!(
-            link.get_internal_tmp_filename_append(),
-            Some(".DEMUX_MP3.tmp")
-        );
+        assert_eq!(link.get_internal_tmp_filename_append(), Some(".DEMUX_MP3.tmp"));
     }
     #[test]
     fn generic_variant_pre_download_checks_ffmpeg_then_appends_tmp() {
@@ -325,17 +300,9 @@ mod tests {
             SkipReason::FfmpegMissing
         );
         assert_eq!(link.get_internal_tmp_filename_append(), None);
-        GenericVariants::DemuxMp3
-            .run_pre_download(&mut link, true)
-            .unwrap();
-        assert_eq!(
-            link.get_internal_tmp_filename_append(),
-            Some(".DEMUX_MP3.tmp")
-        );
-        assert_eq!(
-            GenericVariants::Original.run_pre_download(&mut link, false),
-            Ok(())
-        );
+        GenericVariants::DemuxMp3.run_pre_download(&mut link, true).unwrap();
+        assert_eq!(link.get_internal_tmp_filename_append(), Some(".DEMUX_MP3.tmp"));
+        assert_eq!(GenericVariants::Original.run_pre_download(&mut link, false), Ok(()));
     }
 
     struct WriteOutputRunner {
@@ -357,14 +324,9 @@ mod tests {
             }
             if let Some(stderr) = &self.fail_info_with {
                 if command_line.last().map(String::as_str) == Some("-i")
-                    || command_line.contains(&"-i".to_string())
-                        && !command_line.contains(&"-vn".to_string())
+                    || command_line.contains(&"-i".to_string()) && !command_line.contains(&"-vn".to_string())
                 {
-                    return Err(FfmpegException::with_outputs(
-                        "FFmpeg Failed",
-                        Some(""),
-                        Some(stderr),
-                    ));
+                    return Err(FfmpegException::with_outputs("FFmpeg Failed", Some(""), Some(stderr)));
                 }
             }
             let out = command_line
@@ -390,9 +352,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut link = DownloadLink::new("clip.mp3", "https://example.com/clip.mp3", "example.com");
-        GenericVariants::DemuxMp3
-            .run_pre_download(&mut link, true)
-            .unwrap();
+        GenericVariants::DemuxMp3.run_pre_download(&mut link, true).unwrap();
         let dir_str = dir.to_string_lossy().into_owned();
         let temp_file = dir.join("clip.mp3.DEMUX_MP3.tmp");
         let final_file = dir.join("clip.mp3");
@@ -412,10 +372,7 @@ mod tests {
         assert_eq!(link.get_download_size(), 9);
         assert_eq!(link.get_download_current(), 9);
         assert_eq!(link.get_internal_tmp_filename_append(), None);
-        assert!(
-            link.plugin_progress_entries().is_empty(),
-            "progress removed in finally"
-        );
+        assert!(link.plugin_progress_entries().is_empty(), "progress removed in finally");
         assert_eq!(runner.calls.len(), 1);
         assert!(runner.calls[0]
             .iter()
@@ -444,10 +401,7 @@ mod tests {
         std::fs::write(&temp_file, b"video-audio").unwrap();
         let mut runner = WriteOutputRunner {
             out_if_success: final_file.to_string_lossy().into_owned(),
-            fail_info_with: Some(
-                "Stream #0:0[0x1](und): Audio: aac (LC)\nStream #0:2[0x2]: Audio: mp3\n"
-                    .to_string(),
-            ),
+            fail_info_with: Some("Stream #0:0[0x1](und): Audio: aac (LC)\nStream #0:2[0x2]: Audio: mp3\n".to_string()),
             fail_all: None,
             calls: Vec::new(),
         };
@@ -465,11 +419,7 @@ mod tests {
             0,
             "upstream reads newFile.length() before rename"
         );
-        assert_eq!(
-            link.get_download_size(),
-            0,
-            "finalFile was removed before sizing"
-        );
+        assert_eq!(link.get_download_size(), 0, "finalFile was removed before sizing");
         assert!(link.plugin_progress_entries().is_empty());
         assert_eq!(runner.calls.len(), 3);
         crate::engines::jdownloader::cleanup_test_dir(&dir);
@@ -486,9 +436,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut link = DownloadLink::new("clip.mp3", "https://example.com/clip.mp3", "example.com");
-        GenericVariants::DemuxMp3
-            .run_pre_download(&mut link, true)
-            .unwrap();
+        GenericVariants::DemuxMp3.run_pre_download(&mut link, true).unwrap();
         let dir_str = dir.to_string_lossy().into_owned();
         let temp_file = dir.join("clip.mp3.DEMUX_MP3.tmp");
         std::fs::write(&temp_file, b"raw-audio").unwrap();
@@ -503,19 +451,13 @@ mod tests {
             .run_post_download(&mut link, &dir_str, &ffmpeg, &mut runner)
             .unwrap_err();
         assert!(matches!(error, LinkVariantError::Ffmpeg(_)));
-        assert!(
-            temp_file.exists(),
-            "failed conversion must keep temp download file"
-        );
+        assert!(temp_file.exists(), "failed conversion must keep temp download file");
         assert!(!dir.join("clip.mp3").exists());
         assert!(
             link.plugin_progress_entries().is_empty(),
             "progress removed even on failure"
         );
-        assert_eq!(
-            link.get_internal_tmp_filename_append(),
-            Some(".DEMUX_MP3.tmp")
-        );
+        assert_eq!(link.get_internal_tmp_filename_append(), Some(".DEMUX_MP3.tmp"));
         crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
     #[test]

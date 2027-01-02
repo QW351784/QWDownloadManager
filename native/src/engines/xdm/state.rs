@@ -116,10 +116,7 @@ fn read_long_string<R: Read>(r: &mut R) -> io::Result<String> {
     r.read_exact(&mut len)?;
     let len = i64::from_be_bytes(len);
     if len < 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "negative string",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "negative string"));
     }
     let mut bytes = vec![0u8; len as usize];
     r.read_exact(&mut bytes)?;
@@ -180,11 +177,7 @@ fn write_chunk<W: Write>(w: &mut W, chunk: &Chunk) -> io::Result<()> {
     write_long_string(w, &format!("{status:?}"))
 }
 
-fn write_context<W: Write>(
-    w: &mut W,
-    context: &HttpTaskContext,
-    chunks: &HashMap<i64, Arc<Chunk>>,
-) -> io::Result<()> {
+fn write_context<W: Write>(w: &mut W, context: &HttpTaskContext, chunks: &HashMap<i64, Arc<Chunk>>) -> io::Result<()> {
     w.write_all(&context.id.to_be_bytes())?;
     w.write_all(&(chunks.len() as i32).to_be_bytes())?;
     for (id, chunk) in chunks.iter() {
@@ -199,17 +192,10 @@ fn write_context<W: Write>(
         }
         None => w.write_all(&[0u8])?,
     }
-    let synced_total: i64 = chunks
-        .values()
-        .map(|c| c.synced.load(Ordering::SeqCst))
-        .sum();
+    let synced_total: i64 = chunks.values().map(|c| c.synced.load(Ordering::SeqCst)).sum();
     w.write_all(&synced_total.to_be_bytes())?;
     write_long_string(w, &context.url())?;
-    let content_type = context
-        .content_type
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let content_type = context.content_type.lock().unwrap_or_else(|e| e.into_inner()).clone();
     write_nullable_string(w, content_type.as_deref())?;
     let headers = strip_sensitive(context.id, context.headers.clone());
     write_nullable_headers(w, headers.as_ref())?;
@@ -245,11 +231,7 @@ fn read_chunk<R: Read>(r: &mut R) -> io::Result<Chunk> {
     Ok(chunk)
 }
 
-fn read_context<R: Read>(
-    r: &mut R,
-    temp_folder: &str,
-    temp_file_name: &str,
-) -> io::Result<HttpTaskContext> {
+fn read_context<R: Read>(r: &mut R, temp_folder: &str, temp_file_name: &str) -> io::Result<HttpTaskContext> {
     let id = read_i64(r)?;
     let count = read_i32(r)?;
     let mut chunk_map: HashMap<i64, Arc<Chunk>> = HashMap::new();
@@ -307,19 +289,12 @@ fn read_context<R: Read>(
     context.init.store(init, Ordering::SeqCst);
     context.set_total_size(total_size);
     context.downloaded.store(downloaded, Ordering::SeqCst);
-    *context
-        .content_type
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = content_type;
+    *context.content_type.lock().unwrap_or_else(|e| e.into_inner()) = content_type;
     context.completed.store(completed, Ordering::SeqCst);
-    context
-        .temp_file_created
-        .store(temp_file_created, Ordering::SeqCst);
+    context.temp_file_created.store(temp_file_created, Ordering::SeqCst);
     context.disk_error.store(disk_error, Ordering::SeqCst);
     *context.validator.lock().unwrap_or_else(|e| e.into_inner()) = validator;
-    context
-        .no_range_support
-        .store(no_range_support, Ordering::SeqCst);
+    context.no_range_support.store(no_range_support, Ordering::SeqCst);
     Ok(context)
 }
 
@@ -343,11 +318,7 @@ pub fn save_state_with(
     let path = state_path(context.id, config_dir);
     let tmp = path.with_extension("state.tmp");
     {
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp)?;
+        let file = OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)?;
         let mut writer = BufWriter::new(file);
         write_context(&mut writer, context, chunks)?;
         writer.flush()?;
@@ -357,12 +328,7 @@ pub fn save_state_with(
 }
 
 /// 上游 `loadState(id, configDir, http, host, tempFolder, tempFileName)`。
-pub fn load_state(
-    id: i64,
-    config_dir: &str,
-    temp_folder: &str,
-    temp_file_name: &str,
-) -> io::Result<HttpTaskContext> {
+pub fn load_state(id: i64, config_dir: &str, temp_folder: &str, temp_file_name: &str) -> io::Result<HttpTaskContext> {
     let path = state_path(id, config_dir);
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
@@ -407,10 +373,7 @@ fn read_f64<R: Read>(r: &mut R) -> io::Result<f64> {
     Ok(f64::from_be_bytes(bytes))
 }
 
-fn write_streaming_chunks<W: Write>(
-    w: &mut W,
-    chunks: &[std::sync::Arc<StreamingChunk>],
-) -> io::Result<()> {
+fn write_streaming_chunks<W: Write>(w: &mut W, chunks: &[std::sync::Arc<StreamingChunk>]) -> io::Result<()> {
     w.write_all(&(chunks.len() as i32).to_be_bytes())?;
     for chunk in chunks {
         w.write_all(&chunk.id.to_be_bytes())?;
@@ -440,10 +403,7 @@ fn write_streaming_chunks<W: Write>(
 fn read_streaming_chunks<R: Read>(r: &mut R) -> io::Result<Vec<StreamingChunk>> {
     let count = read_i32(r)?;
     if count < 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "negative chunk count",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "negative chunk count"));
     }
     let mut chunks = Vec::with_capacity(count as usize);
     for _ in 0..count {
@@ -476,10 +436,7 @@ fn read_streaming_chunks<R: Read>(r: &mut R) -> io::Result<Vec<StreamingChunk>> 
     Ok(chunks)
 }
 
-fn write_chunk_timeline<W: Write>(
-    w: &mut W,
-    chunks: &[std::sync::Arc<StreamingChunk>],
-) -> io::Result<()> {
+fn write_chunk_timeline<W: Write>(w: &mut W, chunks: &[std::sync::Arc<StreamingChunk>]) -> io::Result<()> {
     w.write_all(&(chunks.len() as i32).to_be_bytes())?;
     for chunk in chunks {
         write_f64(w, chunk.duration)?;
@@ -518,23 +475,14 @@ fn write_hls_context<W: Write>(w: &mut W, context: &HlsTaskContext) -> io::Resul
         None => write_bool(w, false)?,
     }
     w.write_all(&context.downloaded.load(Ordering::SeqCst).to_be_bytes())?;
-    let content_type = context
-        .content_type
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let content_type = context.content_type.lock().unwrap_or_else(|e| e.into_inner()).clone();
     write_nullable_string(w, content_type.as_deref())?;
     let headers = strip_sensitive(context.id, context.headers.clone());
     write_nullable_headers(w, headers.as_ref())?;
     write_nullable_string(w, context.cookie.as_deref())?;
     write_bool(w, context.completed.load(Ordering::SeqCst))?;
     write_bool(w, context.has_separate_streams.load(Ordering::SeqCst))?;
-    w.write_all(
-        &context
-            .piece_completed_count
-            .load(Ordering::SeqCst)
-            .to_be_bytes(),
-    )?;
+    w.write_all(&context.piece_completed_count.load(Ordering::SeqCst).to_be_bytes())?;
     write_long_string(w, &context.url)?;
     write_nullable_string(w, context.audio_url.as_deref())?;
     write_bool(w, context.audio_only)?;
@@ -558,8 +506,7 @@ fn read_hls_context(r: &mut Cursor<&[u8]>, total: u64) -> io::Result<HlsTaskCont
     let total_size = if has_size { Some(read_i64(r)?) } else { None };
     let downloaded = read_i64(r)?;
     let content_type = read_nullable_string(r)?;
-    let headers =
-        restore_sensitive(id, read_nullable_headers(r)?).or_else(|| Some(HeaderMap::new()));
+    let headers = restore_sensitive(id, read_nullable_headers(r)?).or_else(|| Some(HeaderMap::new()));
     let cookie = read_nullable_string(r)?;
     let completed = read_bool(r)?;
     let has_separate_streams = read_bool(r)?;
@@ -579,16 +526,12 @@ fn read_hls_context(r: &mut Cursor<&[u8]>, total: u64) -> io::Result<HlsTaskCont
     if r.position() < total {
         read_chunk_timeline(r, &mut raw_chunks)?;
     }
-    let chunks: Vec<std::sync::Arc<StreamingChunk>> =
-        raw_chunks.into_iter().map(std::sync::Arc::new).collect();
+    let chunks: Vec<std::sync::Arc<StreamingChunk>> = raw_chunks.into_iter().map(std::sync::Arc::new).collect();
     let mut context = HlsTaskContext::new(id, chunks, temp_folder, temp_file_name, url);
     context.init.store(init, Ordering::SeqCst);
     context.set_total_size(total_size);
     context.downloaded.store(downloaded, Ordering::SeqCst);
-    *context
-        .content_type
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = content_type;
+    *context.content_type.lock().unwrap_or_else(|e| e.into_inner()) = content_type;
     context.headers = headers;
     context.cookie = cookie;
     context.completed.store(completed, Ordering::SeqCst);
@@ -622,23 +565,14 @@ fn write_dash_context<W: Write>(w: &mut W, context: &DashTaskContext) -> io::Res
         None => write_bool(w, false)?,
     }
     w.write_all(&context.downloaded.load(Ordering::SeqCst).to_be_bytes())?;
-    let content_type = context
-        .content_type
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let content_type = context.content_type.lock().unwrap_or_else(|e| e.into_inner()).clone();
     write_nullable_string(w, content_type.as_deref())?;
     let headers = strip_sensitive(context.id, context.headers.clone());
     write_nullable_headers(w, headers.as_ref())?;
     write_nullable_string(w, context.cookie.as_deref())?;
     write_bool(w, context.completed.load(Ordering::SeqCst))?;
     write_bool(w, context.has_separate_streams.load(Ordering::SeqCst))?;
-    w.write_all(
-        &context
-            .piece_completed_count
-            .load(Ordering::SeqCst)
-            .to_be_bytes(),
-    )?;
+    w.write_all(&context.piece_completed_count.load(Ordering::SeqCst).to_be_bytes())?;
     write_long_string(w, &context.url)?;
     write_long_string(w, &context.audio_mime)?;
     write_long_string(w, &context.video_mime)?;
@@ -659,8 +593,7 @@ fn read_dash_context(r: &mut Cursor<&[u8]>, total: u64) -> io::Result<DashTaskCo
     let total_size = if has_size { Some(read_i64(r)?) } else { None };
     let downloaded = read_i64(r)?;
     let content_type = read_nullable_string(r)?;
-    let headers =
-        restore_sensitive(id, read_nullable_headers(r)?).or_else(|| Some(HeaderMap::new()));
+    let headers = restore_sensitive(id, read_nullable_headers(r)?).or_else(|| Some(HeaderMap::new()));
     let cookie = read_nullable_string(r)?;
     let completed = read_bool(r)?;
     let has_separate_streams = read_bool(r)?;
@@ -677,24 +610,12 @@ fn read_dash_context(r: &mut Cursor<&[u8]>, total: u64) -> io::Result<DashTaskCo
     if r.position() < total {
         read_chunk_timeline(r, &mut raw_chunks)?;
     }
-    let chunks: Vec<std::sync::Arc<StreamingChunk>> =
-        raw_chunks.into_iter().map(std::sync::Arc::new).collect();
-    let mut context = DashTaskContext::new(
-        id,
-        chunks,
-        temp_folder,
-        temp_file_name,
-        url,
-        audio_mime,
-        video_mime,
-    );
+    let chunks: Vec<std::sync::Arc<StreamingChunk>> = raw_chunks.into_iter().map(std::sync::Arc::new).collect();
+    let mut context = DashTaskContext::new(id, chunks, temp_folder, temp_file_name, url, audio_mime, video_mime);
     context.init.store(init, Ordering::SeqCst);
     context.set_total_size(total_size);
     context.downloaded.store(downloaded, Ordering::SeqCst);
-    *context
-        .content_type
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = content_type;
+    *context.content_type.lock().unwrap_or_else(|e| e.into_inner()) = content_type;
     context.headers = headers;
     context.cookie = cookie;
     context.completed.store(completed, Ordering::SeqCst);
@@ -717,11 +638,7 @@ where
     let path = state_path(id, config_dir);
     let tmp = path.with_extension("state.tmp");
     {
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp)?;
+        let file = OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)?;
         let mut writer = BufWriter::new(file);
         write(&mut writer)?;
         writer.flush()?;
@@ -732,16 +649,12 @@ where
 
 /// 上游 `saveState(context: HlsTaskContext, configDir)`。
 pub fn save_hls_state(context: &HlsTaskContext, config_dir: &str) -> io::Result<()> {
-    write_streaming_state(context.id, config_dir, |writer| {
-        write_hls_context(writer, context)
-    })
+    write_streaming_state(context.id, config_dir, |writer| write_hls_context(writer, context))
 }
 
 /// 上游 `saveState(context: DashTaskContext, configDir)`。
 pub fn save_dash_state(context: &DashTaskContext, config_dir: &str) -> io::Result<()> {
-    write_streaming_state(context.id, config_dir, |writer| {
-        write_dash_context(writer, context)
-    })
+    write_streaming_state(context.id, config_dir, |writer| write_dash_context(writer, context))
 }
 
 /// 上游 `loadHlsState(id, configDir, ...)`。
@@ -797,13 +710,7 @@ mod tests {
         ctx.chunks.lock().insert(7, Arc::new(chunk));
 
         save_state(&ctx, &dir.to_string_lossy()).unwrap();
-        let loaded = load_state(
-            42,
-            &dir.to_string_lossy(),
-            &dir.to_string_lossy(),
-            ".2a.xdm-part",
-        )
-        .unwrap();
+        let loaded = load_state(42, &dir.to_string_lossy(), &dir.to_string_lossy(), ".2a.xdm-part").unwrap();
         assert_eq!(loaded.id, 42);
         assert!(loaded.init.load(Ordering::SeqCst));
         assert_eq!(loaded.total_size(), Some(1000));
@@ -946,12 +853,7 @@ mod tests {
         assert_eq!(loaded.url, context.url);
         assert_eq!(loaded.cookie.as_deref(), Some("sid=1"));
         assert_eq!(
-            loaded
-                .headers
-                .as_ref()
-                .unwrap()
-                .get("Accept")
-                .map(String::as_str),
+            loaded.headers.as_ref().unwrap().get("Accept").map(String::as_str),
             Some("*/*")
         );
         assert_eq!(loaded.total_size(), Some(1000));

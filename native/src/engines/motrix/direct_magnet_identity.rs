@@ -27,23 +27,21 @@ pub struct DirectMagnetIdentityPatch {
 
 fn is_forbidden_filename_character(character: char) -> bool {
     let code = character as u32;
-    code <= 0x1f
-        || code == 0x7f
-        || matches!(character, '<' | '>' | '"' | ':' | '|' | '?' | '*' | '/' | '\\')
+    code <= 0x1f || code == 0x7f || matches!(character, '<' | '>' | '"' | ':' | '|' | '?' | '*' | '/' | '\\')
 }
 
 fn is_reserved_filename_stem(stem: &str) -> bool {
     let upper = stem.to_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
         return true;
     }
     let Some(rest) = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT")) else {
         return false;
     };
-    matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    matches!(
+        rest,
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+    )
 }
 
 fn dereserve_filename(name: &str) -> String {
@@ -115,9 +113,7 @@ fn has_bt_storage_layout(task: &DownloadTask) -> bool {
         .as_ref()
         .map(|meta| {
             meta.get("storageLayout").is_some_and(|value| !value.is_null())
-                || meta
-                    .get("btStorageLayout")
-                    .is_some_and(|value| !value.is_null())
+                || meta.get("btStorageLayout").is_some_and(|value| !value.is_null())
         })
         .unwrap_or(false)
 }
@@ -149,17 +145,11 @@ pub fn needs_direct_magnet_identity_resolution(task: &DownloadTask) -> bool {
     if direct_storage_torrent_root_name(task).is_some() {
         return false;
     }
-    task.final_name.is_empty()
-        || task.disk_path.is_empty()
-        || task.final_path == task.save_dir
+    task.final_name.is_empty() || task.disk_path.is_empty() || task.final_path == task.save_dir
 }
 
 /// 上游 `isMagnetPlaceholderName`。
-pub fn is_magnet_placeholder_name(
-    name: &str,
-    info_hash: Option<&str>,
-    engine_task_id: Option<&str>,
-) -> bool {
+pub fn is_magnet_placeholder_name(name: &str, info_hash: Option<&str>, engine_task_id: Option<&str>) -> bool {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return true;
@@ -184,9 +174,7 @@ fn normalize_separators(value: &str) -> String {
 fn is_absolute_like(value: &str) -> bool {
     let normalized = normalize_separators(value);
     normalized.starts_with('/')
-        || (normalized.len() >= 3
-            && normalized.as_bytes()[1] == b':'
-            && normalized.as_bytes()[2] == b'/')
+        || (normalized.len() >= 3 && normalized.as_bytes()[1] == b':' && normalized.as_bytes()[2] == b'/')
 }
 
 /// 从 raw.dir 与首个文件路径推导相对顶层组件；不存在合法后代关系时返回 None。
@@ -224,17 +212,11 @@ pub fn extract_resolved_bt_name_from_raw(raw: Option<&Aria2TaskStatus>) -> Optio
         .filter(|name| !name.is_empty())
     {
         let lower = info_name.to_ascii_lowercase();
-        if info_name != raw.base.gid
-            && !lower.starts_with("[metadata]")
-            && !lower.starts_with("magnet:")
-        {
+        if info_name != raw.base.gid && !lower.starts_with("[metadata]") && !lower.starts_with("magnet:") {
             return Some(info_name.to_string());
         }
     }
-    let first_file_path = raw
-        .first_file()
-        .map(|file| file.path)
-        .unwrap_or_default();
+    let first_file_path = raw.first_file().map(|file| file.path).unwrap_or_default();
     if !first_file_path.is_empty()
         && !raw.base.dir.is_empty()
         && raw.base.total_length.parse::<f64>().unwrap_or(0.0) > 0.0
@@ -257,10 +239,7 @@ pub fn extract_resolved_bt_name_from_task(
     if engine_task.status == TaskStatus::FetchingMetadata {
         return None;
     }
-    if engine_task.bt.is_none()
-        && engine_task.total_bytes == 0
-        && engine_task.file_count == 0
-    {
+    if engine_task.bt.is_none() && engine_task.total_bytes == 0 && engine_task.file_count == 0 {
         return None;
     }
     let candidate = engine_task.name.trim();
@@ -382,9 +361,7 @@ mod tests {
         let mut raw = sample_raw();
         raw.base.bittorrent = Some(crate::engines::motrix::types::Aria2RawBtInfo {
             mode: "multi".into(),
-            info: crate::engines::motrix::types::Aria2BtInfoName {
-                name: "ubuntu".into(),
-            },
+            info: crate::engines::motrix::types::Aria2BtInfoName { name: "ubuntu".into() },
             ..Default::default()
         });
         assert_eq!(
@@ -400,10 +377,7 @@ mod tests {
             selected: "true".into(),
             ..Default::default()
         }]);
-        assert_eq!(
-            extract_resolved_bt_name_from_raw(Some(&raw)),
-            Some("demo".to_string())
-        );
+        assert_eq!(extract_resolved_bt_name_from_raw(Some(&raw)), Some("demo".to_string()));
     }
 
     #[test]

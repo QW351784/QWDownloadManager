@@ -69,16 +69,15 @@ impl ParsedFilename {
             extension = None;
             filename_without_extension = filename.to_string();
         }
-        let (extension_advanced, filename_without_extension_advanced) =
-            if let Some(advanced) = ext_advanced {
-                let without = filename
-                    .strip_suffix(&advanced)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| filename_without_extension.clone());
-                (Some(advanced), without)
-            } else {
-                (extension.clone(), filename_without_extension.clone())
-            };
+        let (extension_advanced, filename_without_extension_advanced) = if let Some(advanced) = ext_advanced {
+            let without = filename
+                .strip_suffix(&advanced)
+                .map(str::to_string)
+                .unwrap_or_else(|| filename_without_extension.clone());
+            (Some(advanced), without)
+        } else {
+            (extension.clone(), filename_without_extension.clone())
+        };
         Self {
             original_filename,
             filename_without_extension,
@@ -150,18 +149,12 @@ mod tests {
         assert_eq!(seven_zip.get_extension(), Some(".001"));
         assert_eq!(seven_zip.get_filename_without_extension(), "archive.7z");
         assert_eq!(seven_zip.get_extension_advanced(), Some(".7z.001"));
-        assert_eq!(
-            seven_zip.get_filename_without_extension_advanced(),
-            "archive"
-        );
+        assert_eq!(seven_zip.get_filename_without_extension_advanced(), "archive");
 
         // 仅命中具体匹配组：普通文件不产生 advanced 双点扩展名。
         let normal = ParsedFilename::new("movie.name.mp4");
         assert_eq!(normal.get_extension(), Some(".mp4"));
         assert_eq!(normal.get_extension_advanced(), Some(".mp4"));
-        assert_eq!(
-            normal.get_filename_without_extension_advanced(),
-            "movie.name"
-        );
+        assert_eq!(normal.get_filename_without_extension_advanced(), "movie.name");
     }
 }

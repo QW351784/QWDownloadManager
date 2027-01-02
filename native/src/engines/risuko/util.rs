@@ -34,10 +34,7 @@ pub(crate) fn atomic_saturating_sub(counter: &std::sync::atomic::AtomicU64, amou
     }
 }
 
-pub(crate) fn reserve_unique_path(
-    dir: &std::path::Path,
-    name: &str,
-) -> Result<std::path::PathBuf, String> {
+pub(crate) fn reserve_unique_path(dir: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, ""),
@@ -110,8 +107,7 @@ pub(crate) fn http_proxy_from_options(
     if server.is_empty() {
         return Ok(None);
     }
-    let proxy = super::proxy::Proxy::all(server)
-        .map_err(|error| format!("Invalid HTTP profile proxy: {error}"))?;
+    let proxy = super::proxy::Proxy::all(server).map_err(|error| format!("Invalid HTTP profile proxy: {error}"))?;
     let bypass = options
         .get("no-proxy")
         .and_then(serde_json::Value::as_str)
@@ -142,10 +138,7 @@ pub(crate) fn redact_url(raw: &str) -> String {
                 _ => {}
             }
         }
-        return format!(
-            "magnet:?xt={} ({trackers} trackers)",
-            hash.unwrap_or_default()
-        );
+        return format!("magnet:?xt={} ({trackers} trackers)", hash.unwrap_or_default());
     }
     if url.cannot_be_a_base() {
         return format!("{}:<redacted>", url.scheme());

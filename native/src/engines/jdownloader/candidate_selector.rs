@@ -124,10 +124,7 @@ impl DownloadLinkCandidate {
     }
 
     /// 对应 `DownloadLinkCandidate(DownloadLinkCandidate, AbstractProxySelectorImpl)`。
-    pub fn with_proxy_selector(
-        candidate: &DownloadLinkCandidate,
-        proxy_selector: Option<&str>,
-    ) -> Self {
+    pub fn with_proxy_selector(candidate: &DownloadLinkCandidate, proxy_selector: Option<&str>) -> Self {
         Self::new_full(
             candidate.get_link_id(),
             candidate.is_forced(),
@@ -248,11 +245,7 @@ impl DownloadLinkCandidateHistory {
 
     /// 对应 `dettach(candidate, result)`：仅当候选已 attach 且当前结果为空时写入结果并返回 true。
     /// 上游同步 `HistoryEntry.updateResult` 真实链接历史条目，本模型不含该引用。
-    pub fn dettach(
-        &mut self,
-        candidate: &DownloadLinkCandidate,
-        result: DownloadLinkCandidateResult,
-    ) -> bool {
+    pub fn dettach(&mut self, candidate: &DownloadLinkCandidate, result: DownloadLinkCandidateResult) -> bool {
         for (key, value) in &mut self.history {
             if key == candidate && value.is_none() {
                 *value = Some(result);
@@ -305,10 +298,7 @@ impl DownloadLinkCandidateHistory {
     /// 对应 `getResults(CachedAccount)`：候选非空且 `cachedAccount.equals(candidate.getCachedAccount())`。
     /// 本模型只保存 CachedAccount 的 host 键，因此按 host 键相等近似（账号类型/插件身份比较在
     /// `AccountCache` 已有，待候选模型接入真实 CachedAccount 引用后替换）。
-    pub fn get_results(
-        &self,
-        cached_account_host: Option<&str>,
-    ) -> Vec<DownloadLinkCandidateResult> {
+    pub fn get_results(&self, cached_account_host: Option<&str>) -> Vec<DownloadLinkCandidateResult> {
         self.select_results(Some(&|candidate, _result| {
             candidate.get_cached_account_host() == cached_account_host
         }))
@@ -361,9 +351,7 @@ impl DownloadLinkCandidateHistory {
                 HistoryResultKind::PluginDefect
                 | HistoryResultKind::AccountRequired
                 | HistoryResultKind::FatalError => return Some(next.clone()),
-                HistoryResultKind::Captcha
-                | HistoryResultKind::FailedIncomplete
-                | HistoryResultKind::Retry => {
+                HistoryResultKind::Captcha | HistoryResultKind::FailedIncomplete | HistoryResultKind::Retry => {
                     // 上游注释：these results(above) do NEVER block。
                 }
                 HistoryResultKind::CountryBlocked => {}
@@ -466,11 +454,7 @@ pub fn compare_candidate_results_for_cleanup(
         HistoryResultKind::PluginDefect,
         HistoryResultKind::FatalError,
     ];
-    let index_of = |result: HistoryResultKind| {
-        FINAL_RESULT_SORT_ORDER
-            .iter()
-            .position(|kind| *kind == result)
-    };
+    let index_of = |result: HistoryResultKind| FINAL_RESULT_SORT_ORDER.iter().position(|kind| *kind == result);
     match (index_of(first.get_result()), index_of(second.get_result())) {
         (Some(left), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
@@ -528,10 +512,7 @@ pub fn validate_download_link_candidate(
 /// `setExcluded(link)` 写入 `null` 后 `containsKey` 仍为 true 的语义。
 #[derive(Debug, Default, Clone)]
 pub struct CandidateRoundResults {
-    link_maps: Vec<(
-        Option<i64>,
-        Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)>,
-    )>,
+    link_maps: Vec<(Option<i64>, Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)>)>,
 }
 
 impl CandidateRoundResults {
@@ -539,12 +520,7 @@ impl CandidateRoundResults {
         Self::default()
     }
 
-    pub fn link_maps(
-        &self,
-    ) -> &[(
-        Option<i64>,
-        Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)>,
-    )] {
+    pub fn link_maps(&self) -> &[(Option<i64>, Vec<(DownloadLinkCandidate, DownloadLinkCandidateResult)>)] {
         &self.link_maps
     }
 
@@ -624,14 +600,9 @@ impl CandidateRoundResults {
                     }
                     other => return Err(other),
                 }
-                results.sort_by(|(_, left), (_, right)| {
-                    compare_candidate_results_for_cleanup(left, right)
-                });
+                results.sort_by(|(_, left), (_, right)| compare_candidate_results_for_cleanup(left, right));
                 let (best_candidate, best_result) = results[0].clone();
-                if let Some(entry) = ret
-                    .iter_mut()
-                    .find(|(existing, _)| existing == &best_candidate)
-                {
+                if let Some(entry) = ret.iter_mut().find(|(existing, _)| existing == &best_candidate) {
                     entry.1 = best_result;
                 } else {
                     ret.push((best_candidate, best_result));
@@ -672,11 +643,7 @@ pub struct DownloadLinkCandidateLoadBalancer {
 }
 
 impl DownloadLinkCandidateLoadBalancer {
-    pub fn new(
-        plugin_host: impl Into<String>,
-        special_handling: bool,
-        domain_info: Option<Arc<DomainInfo>>,
-    ) -> Self {
+    pub fn new(plugin_host: impl Into<String>, special_handling: bool, domain_info: Option<Arc<DomainInfo>>) -> Self {
         Self {
             plugin_host: plugin_host.into(),
             special_handling,
@@ -690,8 +657,7 @@ impl DownloadLinkCandidateLoadBalancer {
         let mut count = 0;
         for controller in active_downloads {
             if self.plugin_host == controller.plugin_host
-                && (!self.special_handling
-                    || option_arc_ptr_eq(&self.domain_info, &controller.domain_info))
+                && (!self.special_handling || option_arc_ptr_eq(&self.domain_info, &controller.domain_info))
             {
                 count += 1;
             }
@@ -756,12 +722,7 @@ pub struct CandidatePermissionAccount {
 }
 
 impl CandidatePermissionAccount {
-    pub fn new(
-        hoster: Option<&str>,
-        user: Option<&str>,
-        account_id: u64,
-        concurrent_use_possible: bool,
-    ) -> Self {
+    pub fn new(hoster: Option<&str>, user: Option<&str>, account_id: u64, concurrent_use_possible: bool) -> Self {
         Self {
             hoster: hoster.map(str::to_string),
             user: user.map(str::to_string),
@@ -935,13 +896,9 @@ pub fn get_download_link_candidate_permission(
             }
         }
         let download_domain = download.download_link_domain_tld.as_str();
-        let plugin_domain = download
-            .download_link_candidate_cached_account_host
-            .as_str();
+        let plugin_domain = download.download_link_candidate_cached_account_host.as_str();
         let file_name = download.download_link_name.as_str();
-        let account_user = download
-            .download_link_candidate_cached_account_user
-            .as_deref();
+        let account_user = download.download_link_candidate_cached_account_user.as_deref();
         let rule_set = domain_rule_set.get_or_insert_with(create_rule_set);
         for index in 0..rule_set.len() {
             let matches = rule_set.rules()[index].matches(
@@ -1037,13 +994,11 @@ mod tests {
         assert!(!candidate.is_forced());
         assert!(!candidate.is_customized_account());
         assert_eq!(
-            DownloadLinkCandidate::with_cached_account(&candidate, Some("host"), true)
-                .get_cached_account_host(),
+            DownloadLinkCandidate::with_cached_account(&candidate, Some("host"), true).get_cached_account_host(),
             Some("host")
         );
         assert_eq!(
-            DownloadLinkCandidate::with_proxy_selector(&candidate, Some("direct"))
-                .get_proxy_selector(),
+            DownloadLinkCandidate::with_proxy_selector(&candidate, Some("direct")).get_proxy_selector(),
             Some("direct")
         );
 
@@ -1051,8 +1006,7 @@ mod tests {
         assert!(!history.attach(candidate.clone()));
         assert_eq!(history.size(), 1);
         assert!(history.get_results(Some("host")).is_empty());
-        let account_candidate =
-            DownloadLinkCandidate::new_full(Some(8), false, Some("host"), None, false);
+        let account_candidate = DownloadLinkCandidate::new_full(Some(8), false, Some("host"), None, false);
         assert!(history.attach(account_candidate.clone()));
         assert_eq!(history.get_results(Some("host")).len(), 0);
         assert!(history.dettach(
@@ -1064,8 +1018,7 @@ mod tests {
         assert_eq!(history.select_results(None).len(), 1);
         assert_eq!(history.select_results(Some(&|_, _| false)).len(), 0);
         assert_eq!(
-            DownloadLinkCandidateHistory::select_results_from_histories(&[history.clone()], None)
-                .len(),
+            DownloadLinkCandidateHistory::select_results_from_histories(&[history.clone()], None).len(),
             1
         );
 
@@ -1076,12 +1029,8 @@ mod tests {
         history2.dettach(&c2, result(HistoryResultKind::FileUnavailable));
         assert!(history2.get_blocking_history(&c2, None).is_none());
 
-        let mut blocked = DownloadLinkCandidateResult::new(
-            HistoryResultKind::ConnectionIssues,
-            None,
-            Some("acct"),
-            false,
-        );
+        let mut blocked =
+            DownloadLinkCandidateResult::new(HistoryResultKind::ConnectionIssues, None, Some("acct"), false);
         blocked.set_finish_time(current_time_millis());
         blocked.set_wait_time(600_000);
         let c3 = DownloadLinkCandidate::new_full(Some(10), false, Some("acct2"), None, false);
@@ -1089,10 +1038,7 @@ mod tests {
         history3.attach(c3.clone());
         history3.dettach(&c3, blocked.clone());
         assert_eq!(
-            history3
-                .get_blocking_history(&c3, None)
-                .unwrap()
-                .get_result(),
+            history3.get_blocking_history(&c3, None).unwrap().get_result(),
             HistoryResultKind::ConnectionIssues
         );
 
@@ -1101,10 +1047,7 @@ mod tests {
         history4.attach(c4.clone());
         history4.dettach(&c4, result(HistoryResultKind::FatalError));
         assert_eq!(
-            history4
-                .get_blocking_history(&c4, None)
-                .unwrap()
-                .get_result(),
+            history4.get_blocking_history(&c4, None).unwrap().get_result(),
             HistoryResultKind::FatalError
         );
 
@@ -1133,9 +1076,7 @@ mod tests {
     fn blocking_counter_threshold_reset_and_history_side_effects_match_upstream() {
         let candidate = DownloadLinkCandidate::new_full(Some(1), false, Some("host"), None, false);
         let mut history = DownloadLinkCandidateHistory::new();
-        let five: Vec<_> = (0..5)
-            .map(|_| result(HistoryResultKind::FailedIncomplete))
-            .collect();
+        let five: Vec<_> = (0..5).map(|_| result(HistoryResultKind::FailedIncomplete)).collect();
         assert!(get_blocking_download_link_candidate_result(
             &five,
             &candidate,
@@ -1145,26 +1086,13 @@ mod tests {
         .is_none());
         assert_eq!(history.size(), 0);
 
-        let mut six: Vec<_> = (0..6)
-            .map(|_| result(HistoryResultKind::FailedIncomplete))
-            .collect();
+        let mut six: Vec<_> = (0..6).map(|_| result(HistoryResultKind::FailedIncomplete)).collect();
         six.push(result(HistoryResultKind::ConnectionIssues));
-        assert!(
-            get_blocking_download_link_candidate_result(&six, &candidate, &mut history, 1234)
-                .is_none()
-        );
+        assert!(get_blocking_download_link_candidate_result(&six, &candidate, &mut history, 1234).is_none());
 
         let six_retry: Vec<_> = (0..6).map(|_| result(HistoryResultKind::Retry)).collect();
-        assert!(get_blocking_download_link_candidate_result(
-            &six_retry[..1],
-            &candidate,
-            &mut history,
-            1234
-        )
-        .is_none());
-        let blocked =
-            get_blocking_download_link_candidate_result(&six_retry, &candidate, &mut history, 1234)
-                .unwrap();
+        assert!(get_blocking_download_link_candidate_result(&six_retry[..1], &candidate, &mut history, 1234).is_none());
+        let blocked = get_blocking_download_link_candidate_result(&six_retry, &candidate, &mut history, 1234).unwrap();
         assert_eq!(blocked.get_result(), HistoryResultKind::FileUnavailable);
         assert_eq!(blocked.get_wait_time(), 1234);
         assert_eq!(blocked.get_last_plugin_host(), Some("host"));
@@ -1203,13 +1131,7 @@ mod tests {
         );
         drop(cached);
         account.set_enabled(true, false);
-        account.set_error(
-            Some(AccountError::TempDisabled),
-            60_000,
-            Some("wait"),
-            false,
-            now,
-        );
+        account.set_error(Some(AccountError::TempDisabled), 60_000, Some("wait"), false, now);
         let cached = CachedAccount::new("example.test", Some(&account), None);
         assert_eq!(
             get_cached_account_permission(true, Some(&cached), now + 1_000),
@@ -1254,10 +1176,7 @@ mod tests {
         ];
         sort_candidate_results_for_cleanup(&mut final_list);
         assert_eq!(
-            final_list
-                .iter()
-                .map(|r| r.get_result())
-                .collect::<Vec<_>>(),
+            final_list.iter().map(|r| r.get_result()).collect::<Vec<_>>(),
             vec![
                 HistoryResultKind::Skipped,
                 HistoryResultKind::AccountRequired,
@@ -1265,10 +1184,7 @@ mod tests {
                 HistoryResultKind::FatalError
             ]
         );
-        assert_eq!(
-            compare_candidate_results_for_cleanup(&longer, &earlier),
-            Ordering::Less
-        );
+        assert_eq!(compare_candidate_results_for_cleanup(&longer, &earlier), Ordering::Less);
     }
 
     #[test]
@@ -1280,8 +1196,7 @@ mod tests {
             ActiveDownload::new("hoster", Some(domain_b.clone())),
             ActiveDownload::new("other", Some(domain_a.clone())),
         ];
-        let special =
-            DownloadLinkCandidateLoadBalancer::new("hoster", true, Some(domain_a.clone()));
+        let special = DownloadLinkCandidateLoadBalancer::new("hoster", true, Some(domain_a.clone()));
         assert_eq!(special.count_active_downloads(&active), 1);
         let generic = DownloadLinkCandidateLoadBalancer::new("hoster", false, None);
         assert_eq!(generic.count_active_downloads(&active), 2);
@@ -1298,14 +1213,8 @@ mod tests {
             cycle_free_proxies(&proxies, &counter),
             vec!["a", "b", "c", "a", "b", "c"]
         );
-        assert_eq!(
-            cycle_free_proxies(&proxies, &counter),
-            vec!["b", "c", "a", "b", "c"]
-        );
-        assert_eq!(
-            cycle_free_proxies(&proxies, &counter),
-            vec!["c", "a", "b", "c"]
-        );
+        assert_eq!(cycle_free_proxies(&proxies, &counter), vec!["b", "c", "a", "b", "c"]);
+        assert_eq!(cycle_free_proxies(&proxies, &counter), vec!["c", "a", "b", "c"]);
         assert_eq!(
             cycle_free_proxies(&proxies, &counter),
             vec!["a", "b", "c", "a", "b", "c"]
@@ -1368,12 +1277,7 @@ mod tests {
         let link_key = Some(88);
         let candidate = DownloadLinkCandidate::new(link_key, false);
         let second = DownloadLinkCandidate::new(link_key, true);
-        let skipped = DownloadLinkCandidateResult::skipped(
-            SkipReason::Manual,
-            None,
-            Some("example.test"),
-            false,
-        );
+        let skipped = DownloadLinkCandidateResult::skipped(SkipReason::Manual, None, Some("example.test"), false);
         let mut history = DownloadLinkCandidateHistory::new();
         let mut rounds = CandidateRoundResults::new();
         assert!(!rounds.is_excluded(link_key));
@@ -1397,32 +1301,16 @@ mod tests {
         let strong = DownloadLinkCandidate::new(quirk_link, false);
         let weak = DownloadLinkCandidate::new(quirk_link, true);
         let mut quirk = CandidateRoundResults::new();
-        quirk.add_excluded(
-            &strong,
-            &with_wait(HistoryResultKind::FileUnavailable, 20_000),
-            None,
-        );
-        quirk.add_excluded(
-            &weak,
-            &with_wait(HistoryResultKind::ConnectionIssues, 10_000),
-            None,
-        );
+        quirk.add_excluded(&strong, &with_wait(HistoryResultKind::FileUnavailable, 20_000), None);
+        quirk.add_excluded(&weak, &with_wait(HistoryResultKind::ConnectionIssues, 10_000), None);
         let finalized = quirk.finalize_download_link_candidates_results().unwrap();
         assert_eq!(finalized.len(), 1);
         assert_eq!(finalized[0].0, strong);
 
         // 先劣后优：两者都会按顺序进入 ret。
         let mut quirk2 = CandidateRoundResults::new();
-        quirk2.add_excluded(
-            &weak,
-            &with_wait(HistoryResultKind::ConnectionIssues, 10_000),
-            None,
-        );
-        quirk2.add_excluded(
-            &strong,
-            &with_wait(HistoryResultKind::FileUnavailable, 20_000),
-            None,
-        );
+        quirk2.add_excluded(&weak, &with_wait(HistoryResultKind::ConnectionIssues, 10_000), None);
+        quirk2.add_excluded(&strong, &with_wait(HistoryResultKind::FileUnavailable, 20_000), None);
         let finalized = quirk2.finalize_download_link_candidates_results().unwrap();
         assert_eq!(finalized.len(), 2);
         assert_eq!(finalized[0].0, weak);
@@ -1431,19 +1319,9 @@ mod tests {
         // CONNECTION_TEMP_UNAVAILABLE 跳过整个 link 的其它结果；此前已写入 ret 的同链
         // 结果不会回滚（上游 continue linkLoop 的原样行为）。
         let mut skipped_link = CandidateRoundResults::new();
-        skipped_link.add_excluded(
-            &strong,
-            &with_wait(HistoryResultKind::FileUnavailable, 20_000),
-            None,
-        );
-        skipped_link.add_excluded(
-            &weak,
-            &result(HistoryResultKind::ConnectionTempUnavailable),
-            None,
-        );
-        let finalized = skipped_link
-            .finalize_download_link_candidates_results()
-            .unwrap();
+        skipped_link.add_excluded(&strong, &with_wait(HistoryResultKind::FileUnavailable, 20_000), None);
+        skipped_link.add_excluded(&weak, &result(HistoryResultKind::ConnectionTempUnavailable), None);
+        let finalized = skipped_link.finalize_download_link_candidates_results().unwrap();
         assert_eq!(finalized.len(), 1);
         assert_eq!(finalized[0].0, strong);
 
@@ -1481,22 +1359,14 @@ mod tests {
         set_only.set_excluded(Some(1));
         assert!(set_only.is_excluded(Some(1)));
         assert_eq!(set_only.link_maps().len(), 1);
-        assert!(set_only
-            .finalize_download_link_candidates_results()
-            .unwrap()
-            .is_empty());
+        assert!(set_only.finalize_download_link_candidates_results().unwrap().is_empty());
     }
 
     #[test]
     fn candidate_permission_concurrency_account_domain_rules_and_forced_match_upstream() {
         use crate::engines::jdownloader::domain_rules::DomainRule;
 
-        fn account(
-            id: u64,
-            hoster: &str,
-            user: &str,
-            concurrent: bool,
-        ) -> CandidatePermissionAccount {
+        fn account(id: u64, hoster: &str, user: &str, concurrent: bool) -> CandidatePermissionAccount {
             CandidatePermissionAccount::new(Some(hoster), Some(user), id, concurrent)
         }
         fn candidate(forced: bool) -> CandidatePermissionCandidate {
@@ -1752,14 +1622,7 @@ mod tests {
         assert_eq!((balance_called, shuffle_called), (1, 1));
         // CYCLE 走既有 quirk helper。
         assert_eq!(
-            apply_free_proxy_balance_mode(
-                vec!["a", "b"],
-                false,
-                ProxyBalanceMode::Cycle,
-                &counter,
-                |_| {},
-                |_| {},
-            ),
+            apply_free_proxy_balance_mode(vec!["a", "b"], false, ProxyBalanceMode::Cycle, &counter, |_| {}, |_| {},),
             vec!["a", "b", "a", "b"]
         );
         assert_eq!(DEFAULT_FREE_PROXY_BALANCE_MODE, ProxyBalanceMode::Disabled);

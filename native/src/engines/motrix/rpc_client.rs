@@ -170,13 +170,7 @@ impl Aria2RpcClient {
     }
 
     fn invalidate_task_metadata(&self, gid: Option<String>) {
-        let listeners: Vec<MetadataListener> = self
-            .metadata_listeners
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect();
+        let listeners: Vec<MetadataListener> = self.metadata_listeners.lock().unwrap().values().cloned().collect();
         for listener in listeners {
             listener(gid.clone());
         }
@@ -188,11 +182,7 @@ impl Aria2RpcClient {
         self.connect_with_timeout(port, BASE_RPC_STARTUP_MS).await
     }
 
-    pub async fn connect_with_timeout(
-        &self,
-        port: u16,
-        timeout_ms: u64,
-    ) -> Result<(), JsonRpcError> {
+    pub async fn connect_with_timeout(&self, port: u16, timeout_ms: u64) -> Result<(), JsonRpcError> {
         if self.connecting.swap(true, Ordering::SeqCst) {
             return Err(JsonRpcError {
                 kind: JsonRpcErrorKind::Transport,
@@ -267,8 +257,7 @@ impl Aria2RpcClient {
                 self.transport.disconnect();
                 return Err(cancelled());
             }
-            *self.dns_network.lock().unwrap() =
-                self.read_dns_network.as_ref().and_then(|reader| reader());
+            *self.dns_network.lock().unwrap() = self.read_dns_network.as_ref().and_then(|reader| reader());
             self.dns_connected.store(true, Ordering::SeqCst);
             Ok(())
         }
@@ -347,16 +336,11 @@ impl Aria2RpcClient {
             return Ok(());
         }
         let revision = self.dns_revision.load(Ordering::SeqCst);
-        let options = match self
-            .call_internal("aria2.getGlobalOption", vec![], false)
-            .await
-        {
+        let options = match self.call_internal("aria2.getGlobalOption", vec![], false).await {
             Ok(Value::Object(map)) => map,
             _ => return Ok(()),
         };
-        if !self.dns_connected.load(Ordering::SeqCst)
-            || generation != self.dns_generation.load(Ordering::SeqCst)
-        {
+        if !self.dns_connected.load(Ordering::SeqCst) || generation != self.dns_generation.load(Ordering::SeqCst) {
             return Err(JsonRpcError {
                 kind: JsonRpcErrorKind::Transport,
                 message: "aria2 disconnected during DNS refresh".into(),
@@ -372,11 +356,7 @@ impl Aria2RpcClient {
             .map(str::to_string);
         if let Some(value) = value {
             let _ = self
-                .call_internal(
-                    "aria2.changeGlobalOption",
-                    vec![json!({"async-dns": value})],
-                    false,
-                )
+                .call_internal("aria2.changeGlobalOption", vec![json!({"async-dns": value})], false)
                 .await;
         }
         if revision == self.dns_revision.load(Ordering::SeqCst) {
@@ -393,12 +373,7 @@ impl Aria2RpcClient {
         self.call_internal(method, params, true).await
     }
 
-    async fn call_internal(
-        &self,
-        method: &str,
-        params: Vec<Value>,
-        _allow_dns: bool,
-    ) -> Result<Value, JsonRpcError> {
+    async fn call_internal(&self, method: &str, params: Vec<Value>, _allow_dns: bool) -> Result<Value, JsonRpcError> {
         let sequence = self.request_sequence.fetch_add(1, Ordering::SeqCst) + 1;
         let final_params = self.params_with_secret_if_needed(method, params.clone());
         // 大文件映射初始化可能较慢（即便请求仍在线上预算内）。
@@ -413,13 +388,7 @@ impl Aria2RpcClient {
         Ok(self.reconcile_result(method, &params, result, sequence))
     }
 
-    fn reconcile_result(
-        &self,
-        method: &str,
-        params: &[Value],
-        result: Value,
-        sequence: u64,
-    ) -> Value {
+    fn reconcile_result(&self, method: &str, params: &[Value], result: Value, sequence: u64) -> Value {
         if method == "aria2.changeOption" && result == json!("OK") {
             if let Some(gid) = params.first().and_then(|v| v.as_str()) {
                 // 含选择、输出路径与影响 URI 的任务选项。
@@ -521,22 +490,13 @@ impl Aria2RpcClient {
     /// 优雅 BT 暂停会在 tracker 请求排空后才确认；对该已接受的暂停在
     /// 原 settle 截止期内每 100ms 重试一次 unpause。
     pub async fn unpause(&self, gid: &str) -> Result<String, JsonRpcError> {
-        let pause = self
-            .pause_state
-            .lock()
-            .unwrap()
-            .get_pending_pause(gid)
-            .cloned();
-        let was_unconfirmed = pause
-            .as_ref()
-            .map(|p| p.confirmed_by.is_none())
-            .unwrap_or(false);
+        let pause = self.pause_state.lock().unwrap().get_pending_pause(gid).cloned();
+        let was_unconfirmed = pause.as_ref().map(|p| p.confirmed_by.is_none()).unwrap_or(false);
         loop {
             match self.call("aria2.unpause", vec![json!(gid)]).await {
                 Ok(value) => return string_result(value),
                 Err(error) => {
-                    let same_pending =
-                        |state: &Aria2PauseState| state.get_pending_pause(gid).cloned() == pause;
+                    let same_pending = |state: &Aria2PauseState| state.get_pending_pause(gid).cloned() == pause;
                     if pause.is_none()
                         || !was_unconfirmed
                         || error.kind != JsonRpcErrorKind::Remote
@@ -564,18 +524,10 @@ impl Aria2RpcClient {
     }
 
     pub async fn remove_download_result(&self, gid: &str) -> Result<String, JsonRpcError> {
-        string_result(
-            self.call("aria2.removeDownloadResult", vec![json!(gid)])
-                .await?,
-        )
+        string_result(self.call("aria2.removeDownloadResult", vec![json!(gid)]).await?)
     }
 
-    pub async fn change_position(
-        &self,
-        gid: &str,
-        pos: i64,
-        how: ChangePositionHow,
-    ) -> Result<i64, JsonRpcError> {
+    pub async fn change_position(&self, gid: &str, pos: i64, how: ChangePositionHow) -> Result<i64, JsonRpcError> {
         let value = self
             .call(
                 "aria2.changePosition",
@@ -590,11 +542,7 @@ impl Aria2RpcClient {
 
     // ─── Status queries ──────────────────────────────────────────
 
-    pub async fn tell_status(
-        &self,
-        gid: &str,
-        keys: Option<&[String]>,
-    ) -> Result<Aria2RawStatus, JsonRpcError> {
+    pub async fn tell_status(&self, gid: &str, keys: Option<&[String]>) -> Result<Aria2RawStatus, JsonRpcError> {
         let mut params = vec![json!(gid)];
         if let Some(keys) = keys {
             params.push(json!(keys));
@@ -603,10 +551,7 @@ impl Aria2RpcClient {
         serde_json::from_value(value).map_err(|e| JsonRpcError::new_protocol(e.to_string()))
     }
 
-    pub async fn tell_active(
-        &self,
-        keys: Option<&[String]>,
-    ) -> Result<Vec<Aria2RawStatus>, JsonRpcError> {
+    pub async fn tell_active(&self, keys: Option<&[String]>) -> Result<Vec<Aria2RawStatus>, JsonRpcError> {
         let mut params = vec![];
         if let Some(keys) = keys {
             params.push(json!(keys));
@@ -670,10 +615,7 @@ impl Aria2RpcClient {
         Ok(value.as_object().cloned().unwrap_or_default())
     }
 
-    pub async fn change_global_option(
-        &self,
-        options: Map<String, Value>,
-    ) -> Result<String, JsonRpcError> {
+    pub async fn change_global_option(&self, options: Map<String, Value>) -> Result<String, JsonRpcError> {
         if options.contains_key("async-dns") {
             self.dns_revision.fetch_add(1, Ordering::SeqCst);
         }
@@ -688,17 +630,10 @@ impl Aria2RpcClient {
         Ok(value.as_object().cloned().unwrap_or_default())
     }
 
-    pub async fn change_option(
-        &self,
-        gid: &str,
-        options: Map<String, Value>,
-    ) -> Result<String, JsonRpcError> {
+    pub async fn change_option(&self, gid: &str, options: Map<String, Value>) -> Result<String, JsonRpcError> {
         string_result(
-            self.call(
-                "aria2.changeOption",
-                vec![json!(gid), Value::Object(options)],
-            )
-            .await?,
+            self.call("aria2.changeOption", vec![json!(gid), Value::Object(options)])
+                .await?,
         )
     }
 
@@ -772,17 +707,12 @@ impl Aria2RpcClient {
         Ok(results
             .into_iter()
             .enumerate()
-            .map(|(index, result)| {
-                self.reconcile_result(&calls[index].method, &calls[index].params, result, sequence)
-            })
+            .map(|(index, result)| self.reconcile_result(&calls[index].method, &calls[index].params, result, sequence))
             .collect())
     }
 
     /// 感知每项故障的批调用（变更类批处理的必备形态）。
-    pub async fn multicall_settled(
-        &self,
-        calls: Vec<Aria2MethodCall>,
-    ) -> Result<Vec<SettledResult>, JsonRpcError> {
+    pub async fn multicall_settled(&self, calls: Vec<Aria2MethodCall>) -> Result<Vec<SettledResult>, JsonRpcError> {
         if self.prepare_batch_dns(&calls) {
             self.refresh_network_dns().await?;
         }
@@ -837,13 +767,8 @@ impl Aria2RpcClient {
         Ok(serde_json::from_value(value).unwrap_or_default())
     }
 
-    pub async fn get_checkpoint_status(
-        &self,
-        output_path: &str,
-    ) -> Result<Aria2CheckpointStatus, JsonRpcError> {
-        let value = self
-            .call("aria2.getCheckpointStatus", vec![json!(output_path)])
-            .await?;
+    pub async fn get_checkpoint_status(&self, output_path: &str) -> Result<Aria2CheckpointStatus, JsonRpcError> {
+        let value = self.call("aria2.getCheckpointStatus", vec![json!(output_path)]).await?;
         serde_json::from_value(value).map_err(|e| JsonRpcError::new_protocol(e.to_string()))
     }
 
@@ -877,8 +802,7 @@ impl Aria2RpcClient {
     }
 
     pub async fn inspect_legacy_checkpoint_v1(&self, input: Value) -> Result<Value, JsonRpcError> {
-        self.call("aria2.inspectLegacyCheckpointV1", vec![input])
-            .await
+        self.call("aria2.inspectLegacyCheckpointV1", vec![input]).await
     }
 
     pub async fn add_legacy_torrent_v1(&self, input: Value) -> Result<String, JsonRpcError> {
@@ -886,23 +810,15 @@ impl Aria2RpcClient {
     }
 
     pub async fn import_legacy_checkpoint_v1(&self, input: Value) -> Result<Value, JsonRpcError> {
-        self.call("aria2.importLegacyCheckpointV1", vec![input])
-            .await
+        self.call("aria2.importLegacyCheckpointV1", vec![input]).await
     }
 
-    pub async fn reconcile_legacy_checkpoint_v1(
-        &self,
-        input: Value,
-    ) -> Result<Value, JsonRpcError> {
-        self.call("aria2.reconcileLegacyCheckpointV1", vec![input])
-            .await
+    pub async fn reconcile_legacy_checkpoint_v1(&self, input: Value) -> Result<Value, JsonRpcError> {
+        self.call("aria2.reconcileLegacyCheckpointV1", vec![input]).await
     }
 
     pub async fn export_session(&self, file_path: &str) -> Result<String, JsonRpcError> {
-        string_result(
-            self.call("aria2.exportSession", vec![json!(file_path)])
-                .await?,
-        )
+        string_result(self.call("aria2.exportSession", vec![json!(file_path)]).await?)
     }
 
     pub async fn requeue_download_result(
@@ -1003,13 +919,8 @@ impl TaskFileMetadataRpc for Aria2RpcClient {
     fn get_files(
         &self,
         gid: String,
-    ) -> crate::engines::motrix::task_file_metadata::BoxFuture<'_, Result<Vec<Aria2RawFile>, String>>
-    {
-        Box::pin(async move {
-            Aria2RpcClient::get_files(self, &gid)
-                .await
-                .map_err(|e| e.message)
-        })
+    ) -> crate::engines::motrix::task_file_metadata::BoxFuture<'_, Result<Vec<Aria2RawFile>, String>> {
+        Box::pin(async move { Aria2RpcClient::get_files(self, &gid).await.map_err(|e| e.message) })
     }
 }
 
@@ -1026,9 +937,7 @@ impl crate::engines::motrix::polling_scheduler::PollingRpc for Aria2RpcClient {
                     params: c.params,
                 })
                 .collect();
-            Aria2RpcClient::multicall(self, calls)
-                .await
-                .map_err(|e| e.message)
+            Aria2RpcClient::multicall(self, calls).await.map_err(|e| e.message)
         })
     }
 
@@ -1036,8 +945,7 @@ impl crate::engines::motrix::polling_scheduler::PollingRpc for Aria2RpcClient {
         &self,
         gid: String,
         fields: Vec<String>,
-    ) -> crate::engines::motrix::polling_scheduler::BoxFuture<'_, Result<Aria2RawStatus, String>>
-    {
+    ) -> crate::engines::motrix::polling_scheduler::BoxFuture<'_, Result<Aria2RawStatus, String>> {
         Box::pin(async move {
             Aria2RpcClient::tell_status(self, &gid, Some(&fields))
                 .await
@@ -1047,25 +955,15 @@ impl crate::engines::motrix::polling_scheduler::PollingRpc for Aria2RpcClient {
 
     fn get_global_stat(
         &self,
-    ) -> crate::engines::motrix::polling_scheduler::BoxFuture<'_, Result<Aria2RawGlobalStat, String>>
-    {
-        Box::pin(async move {
-            Aria2RpcClient::get_global_stat(self)
-                .await
-                .map_err(|e| e.message)
-        })
+    ) -> crate::engines::motrix::polling_scheduler::BoxFuture<'_, Result<Aria2RawGlobalStat, String>> {
+        Box::pin(async move { Aria2RpcClient::get_global_stat(self).await.map_err(|e| e.message) })
     }
 
     fn get_files(
         &self,
         gid: String,
-    ) -> crate::engines::motrix::polling_scheduler::BoxFuture<'_, Result<Vec<Aria2RawFile>, String>>
-    {
-        Box::pin(async move {
-            Aria2RpcClient::get_files(self, &gid)
-                .await
-                .map_err(|e| e.message)
-        })
+    ) -> crate::engines::motrix::polling_scheduler::BoxFuture<'_, Result<Vec<Aria2RawFile>, String>> {
+        Box::pin(async move { Aria2RpcClient::get_files(self, &gid).await.map_err(|e| e.message) })
     }
 
     fn on_task_metadata_changed(&self, handler: Arc<dyn Fn(Option<String>) + Send + Sync>) {
@@ -1136,8 +1034,7 @@ mod tests {
 
     fn harness_with_dns(secret: &str, reader: Option<ReadDnsNetworkFn>) -> Harness {
         let json_transport = Arc::new(FakeProtocolTransport::default());
-        let protocol =
-            Arc::new(JsonRpcProtocol::new(json_transport.clone(), Default::default()).unwrap());
+        let protocol = Arc::new(JsonRpcProtocol::new(json_transport.clone(), Default::default()).unwrap());
         let ws = Arc::new(FakeWsTransport::default());
         let client = Aria2RpcClient::new(ws.clone(), protocol, secret, reader);
         Harness {
@@ -1267,11 +1164,8 @@ mod tests {
         }));
         let c = Arc::clone(&h.client);
         let task = tokio::spawn(async move {
-            c.change_option(
-                "gid1",
-                Map::from_iter([("select-file".to_string(), json!("1"))]),
-            )
-            .await
+            c.change_option("gid1", Map::from_iter([("select-file".to_string(), json!("1"))]))
+                .await
         });
         tokio::time::sleep(Duration::from_millis(10)).await;
         answer_next(&h, json!("OK")).await;
@@ -1298,7 +1192,8 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(10)).await;
         let request = sent_requests(&h).pop().unwrap();
-        let err = json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":1,"message":"GID#g1 cannot be unpaused now"}});
+        let err =
+            json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":1,"message":"GID#g1 cannot be unpaused now"}});
         h.answer_raw(&err.to_string());
         tokio::time::sleep(Duration::from_millis(150)).await;
         // 第二次尝试
@@ -1358,13 +1253,8 @@ mod tests {
         assert!(!h.client.is_connected());
 
         let h2 = harness("s");
-        *h2.ws.connect_results.lock().unwrap() =
-            vec![Err(TransportError::new(Some("EPROTO"), "bad upgrade"))];
-        let err = h2
-            .client
-            .connect_with_timeout(16800, 5000)
-            .await
-            .unwrap_err();
+        *h2.ws.connect_results.lock().unwrap() = vec![Err(TransportError::new(Some("EPROTO"), "bad upgrade"))];
+        let err = h2.client.connect_with_timeout(16800, 5000).await.unwrap_err();
         assert!(err.message.contains("bad upgrade"));
         assert_eq!(h2.ws.urls.lock().unwrap().len(), 1);
     }
@@ -1373,10 +1263,7 @@ mod tests {
     async fn connect_times_out_for_silent_peer() {
         struct Silent;
         impl Aria2Transport for Silent {
-            fn connect<'a>(
-                &'a self,
-                _url: &'a str,
-            ) -> RpcBoxFuture<'a, Result<(), TransportError>> {
+            fn connect<'a>(&'a self, _url: &'a str) -> RpcBoxFuture<'a, Result<(), TransportError>> {
                 Box::pin(async {
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     Ok(())
@@ -1402,8 +1289,7 @@ mod tests {
         let id = h.client.on_download_complete(Arc::new(move |event| {
             seen2.lock().unwrap().push(event.gid);
         }));
-        let data = json!({"jsonrpc":"2.0","method":"aria2.onDownloadComplete","params":[{"gid":"abc123"}]})
-            .to_string();
+        let data = json!({"jsonrpc":"2.0","method":"aria2.onDownloadComplete","params":[{"gid":"abc123"}]}).to_string();
         h.answer_raw(&data);
         assert_eq!(*seen.lock().unwrap(), vec!["abc123".to_string()]);
         h.client.remove_handler("aria2.onDownloadComplete", id);
@@ -1415,10 +1301,7 @@ mod tests {
     async fn dns_refresh_after_network_change_writes_async_dns_option() {
         let network = Arc::new(Mutex::new("net-a".to_string()));
         let net = Arc::clone(&network);
-        let h = harness_with_dns(
-            "s",
-            Some(Arc::new(move || Some(net.lock().unwrap().clone()))),
-        );
+        let h = harness_with_dns("s", Some(Arc::new(move || Some(net.lock().unwrap().clone()))));
         // 第一次连接建立 net-a 快照
         h.client.connect_with_timeout(16800, 5000).await.unwrap();
         *network.lock().unwrap() = "net-b".to_string();
@@ -1432,10 +1315,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         let change_request = sent_requests(&h).pop().unwrap();
         assert_eq!(change_request["method"], "aria2.changeGlobalOption");
-        assert_eq!(
-            change_request["params"],
-            json!(["token:s", {"async-dns":"true"}])
-        );
+        assert_eq!(change_request["params"], json!(["token:s", {"async-dns":"true"}]));
         answer_next(&h, json!("OK")).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
         let version_request = sent_requests(&h).pop().unwrap();

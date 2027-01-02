@@ -9,8 +9,7 @@
 use serde_json::Value;
 
 pub const DIRECT_PROTOCOLS: &[&str] = &["https", "http"];
-pub const AUTO_VIDEO_CODEC_ORDER: &[(&str, i64)] =
-    &[("av1", 4), ("vp9", 3), ("h265", 2), ("h264", 1)];
+pub const AUTO_VIDEO_CODEC_ORDER: &[(&str, i64)] = &[("av1", 4), ("vp9", 3), ("h265", 2), ("h264", 1)];
 
 pub(crate) fn field_str<'a>(fmt: &'a Value, key: &str) -> &'a str {
     fmt.get(key).and_then(Value::as_str).unwrap_or("")
@@ -205,10 +204,7 @@ pub(crate) fn formats_of(info: &Value) -> Vec<&Value> {
 fn direct_formats(info: &Value) -> Vec<&Value> {
     formats_of(info)
         .into_iter()
-        .filter(|fmt| {
-            DIRECT_PROTOCOLS.contains(&field_str(fmt, "protocol"))
-                && !field_str(fmt, "url").is_empty()
-        })
+        .filter(|fmt| DIRECT_PROTOCOLS.contains(&field_str(fmt, "protocol")) && !field_str(fmt, "url").is_empty())
         .collect()
 }
 
@@ -227,10 +223,7 @@ fn hdr_rank(fmt: &Value) -> i64 {
             value.to_ascii_uppercase()
         }
     };
-    if dynamic_range == "DV"
-        || dynamic_range.starts_with("DV ")
-        || dynamic_range.starts_with("DOLBY")
-    {
+    if dynamic_range == "DV" || dynamic_range.starts_with("DV ") || dynamic_range.starts_with("DOLBY") {
         0
     } else if dynamic_range == "SDR" {
         1
@@ -250,13 +243,8 @@ fn auto_codec_order(codec: &str) -> i64 {
 fn video_key_cmp(a: &Value, b: &Value, task: &YtDlpTaskOptions) -> std::cmp::Ordering {
     let build = |fmt: &Value| {
         let height = field_int(fmt, "height");
-        let is_within =
-            height > 0 && (task.max_video_height <= 0 || height <= task.max_video_height);
-        let res = (
-            height > 0,
-            is_within,
-            if is_within { height } else { -height },
-        );
+        let is_within = height > 0 && (task.max_video_height <= 0 || height <= task.max_video_height);
+        let res = (height > 0, is_within, if is_within { height } else { -height });
         let fps = field_num(fmt, "fps");
         let hdr = hdr_rank(fmt);
         let codec_key = to_codec_key(field_str(fmt, "vcodec"));
@@ -302,8 +290,7 @@ fn video_key_cmp(a: &Value, b: &Value, task: &YtDlpTaskOptions) -> std::cmp::Ord
 fn audio_key_cmp(a: &Value, b: &Value, task: &YtDlpTaskOptions) -> std::cmp::Ordering {
     let build = |fmt: &Value| {
         let abr = first_non_zero(fmt, "abr", "tbr");
-        let is_within = abr > 0.0
-            && (task.max_audio_bitrate <= 0 || abr <= task.max_audio_bitrate as f64 * 1.1);
+        let is_within = abr > 0.0 && (task.max_audio_bitrate <= 0 || abr <= task.max_audio_bitrate as f64 * 1.1);
         let ordered_abr = if is_within { abr } else { -abr };
         let codec_order = if task.video_codec == "h264" {
             match to_codec_key(field_str(fmt, "acodec")) {
@@ -427,9 +414,7 @@ pub fn build_format_pair(
                         .copied()
                         .filter(|fmt| {
                             fmt.get("format_id")
-                                .map(|value| {
-                                    value_to_id(value).split('-').next().unwrap_or("") == base_id
-                                })
+                                .map(|value| value_to_id(value).split('-').next().unwrap_or("") == base_id)
                                 .unwrap_or(false)
                         })
                         .collect();
@@ -585,26 +570,21 @@ pub fn build_video_tiers(info: &Value, task: &YtDlpTaskOptions) -> Vec<(String, 
                 value.to_ascii_uppercase()
             }
         };
-        let hdr_label = if dynamic_range == "DV"
-            || dynamic_range.starts_with("DV ")
-            || dynamic_range.starts_with("DOLBY")
-        {
-            " DV"
-        } else if dynamic_range == "SDR" {
-            ""
-        } else {
-            " HDR"
-        };
+        let hdr_label =
+            if dynamic_range == "DV" || dynamic_range.starts_with("DV ") || dynamic_range.starts_with("DOLBY") {
+                " DV"
+            } else if dynamic_range == "SDR" {
+                ""
+            } else {
+                " HDR"
+            };
         let codec_info = to_codec_label(fmt);
         let label = if !codec_info.is_empty() {
             format!("{height}p{fps_label}{hdr_label} ({codec_info})")
         } else {
             format!("{height}p{fps_label}{hdr_label}")
         };
-        result.push((
-            fmt.get("format_id").map(value_to_id).unwrap_or_default(),
-            label,
-        ));
+        result.push((fmt.get("format_id").map(value_to_id).unwrap_or_default(), label));
     }
     result
 }
@@ -678,10 +658,7 @@ pub fn build_audio_tiers(info: &Value, task: &YtDlpTaskOptions) -> Vec<(String, 
         match prev_abr {
             Some(prev) if abr <= prev => {}
             Some(_) => {
-                let index = best
-                    .iter()
-                    .position(|(existing, _)| *existing == key)
-                    .unwrap();
+                let index = best.iter().position(|(existing, _)| *existing == key).unwrap();
                 best[index].1 = (*fmt).clone();
             }
             None => best.push((key, (*fmt).clone())),
@@ -742,19 +719,13 @@ pub fn build_audio_tiers(info: &Value, task: &YtDlpTaskOptions) -> Vec<(String, 
         } else {
             format!("{abr}Kbps")
         };
-        result.push((
-            fmt.get("format_id").map(value_to_id).unwrap_or_default(),
-            label,
-        ));
+        result.push((fmt.get("format_id").map(value_to_id).unwrap_or_default(), label));
     }
     result
 }
 
 /// 对应上游 `buildSubtitleChoices`：返回 (choices, 自动字幕语言集合)。
-pub fn build_subtitle_choices(
-    info: &Value,
-    automatic_label: &str,
-) -> (Vec<(String, String)>, Vec<String>) {
+pub fn build_subtitle_choices(info: &Value, automatic_label: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut choices = Vec::new();
     let mut automatic = Vec::new();
     let mut seen = Vec::new();
@@ -785,9 +756,7 @@ pub fn build_audio_language_choices(info: &Value) -> Vec<(String, String)> {
         if is_none_codec(fmt, "acodec") || !is_none_codec(fmt, "vcodec") {
             continue;
         }
-        if !DIRECT_PROTOCOLS.contains(&field_str(fmt, "protocol"))
-            || field_str(fmt, "url").is_empty()
-        {
+        if !DIRECT_PROTOCOLS.contains(&field_str(fmt, "protocol")) || field_str(fmt, "url").is_empty() {
             continue;
         }
         let language = field_str(fmt, "language");
@@ -827,10 +796,7 @@ pub const ERROR_HINTS: &[(&str, &str)] = &[
         "is not available in your country",
         "该视频在您所在地区不可用，请尝试配置代理（{detail}）",
     ),
-    (
-        "video unavailable",
-        "视频不可用，可能已被删除或设为私密（{detail}）",
-    ),
+    ("video unavailable", "视频不可用，可能已被删除或设为私密（{detail}）"),
     (
         "private video",
         "私密视频，需要已授权账号的 Cookie。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
@@ -847,10 +813,7 @@ pub const ERROR_HINTS: &[(&str, &str)] = &[
         "confirm you're not a bot",
         "YouTube 需要人机验证。请通过浏览器扩展下载或在设置中手动导入 Cookie（{detail}）",
     ),
-    (
-        "http error 403",
-        "下载被拒绝（403），链接可能已失效（{detail}）",
-    ),
+    ("http error 403", "下载被拒绝（403），链接可能已失效（{detail}）"),
 ];
 
 const AUTH_ERROR_NEEDLES: &[&str] = &[
@@ -860,30 +823,21 @@ const AUTH_ERROR_NEEDLES: &[&str] = &[
     "confirm you're not a bot",
 ];
 const COOKIE_INVALID_NEEDLE: &str = "cookies are no longer valid";
-const COOKIE_INVALID_HINT: &str =
-    "YouTube Cookie 已失效或受限，请在设置中清除或重新导入 Cookie（{detail}）";
+const COOKIE_INVALID_HINT: &str = "YouTube Cookie 已失效或受限，请在设置中清除或重新导入 Cookie（{detail}）";
 
 /// 上游 `probeFormats` 判断错误是否已有明确中文提示（命中 ERROR_HINTS），
 /// 命中时不再尝试无 Cookie 重试。
 pub fn has_error_hint(detail: &str) -> bool {
     let lowered = detail.to_lowercase().replace('\u{2019}', "'");
-    ERROR_HINTS
-        .iter()
-        .any(|(needle, _)| lowered.contains(needle))
+    ERROR_HINTS.iter().any(|(needle, _)| lowered.contains(needle))
 }
 
 pub fn extract_error_message(detail: &str, warnings: &[String]) -> String {
     // 上游 4.7.3：规范化弯引号，避免 "confirm you’re not a bot" 匹配失败。
     let lowered = detail.to_lowercase().replace('\u{2019}', "'");
     let joined_warnings = warnings.join("\n").to_lowercase();
-    if let Some((needle, hint)) = ERROR_HINTS
-        .iter()
-        .find(|(needle, _)| lowered.contains(needle))
-        .copied()
-    {
-        if AUTH_ERROR_NEEDLES.contains(&needle)
-            && joined_warnings.contains(COOKIE_INVALID_NEEDLE)
-        {
+    if let Some((needle, hint)) = ERROR_HINTS.iter().find(|(needle, _)| lowered.contains(needle)).copied() {
+        if AUTH_ERROR_NEEDLES.contains(&needle) && joined_warnings.contains(COOKIE_INVALID_NEEDLE) {
             return COOKIE_INVALID_HINT.replace("{detail}", detail);
         }
         return hint.replace("{detail}", detail);
@@ -913,8 +867,7 @@ pub fn extract_error_message(detail: &str, warnings: &[String]) -> String {
                 return hint.replace("{detail}", detail);
             }
         }
-        return "请求的格式不可用，请在设置中更新 yt-dlp 后重试（{detail}）"
-            .replace("{detail}", detail);
+        return "请求的格式不可用，请在设置中更新 yt-dlp 后重试（{detail}）".replace("{detail}", detail);
     }
     let detail = if detail.is_empty() { "unknown" } else { detail };
     format!("视频信息提取失败：{detail}")
@@ -1012,10 +965,7 @@ mod tests {
             ),
         ];
         for (task, expected) in cases {
-            assert_eq!(
-                pair_ids(&info, &task),
-                (expected.0.into(), expected.1.into())
-            );
+            assert_eq!(pair_ids(&info, &task), (expected.0.into(), expected.1.into()));
         }
         // SDR-only 时 vp9 回落到 315；h264 落到 AV1 401（样本中 h264 仅在 1080）。
         let sdr_only = json!({
@@ -1071,10 +1021,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(pair_ids(&combined_only, &audio_only).1, "18");
-        assert_eq!(
-            to_codec_label(&combined_only["formats"][0]),
-            "H.264, 450Kbps"
-        );
+        assert_eq!(to_codec_label(&combined_only["formats"][0]), "H.264, 450Kbps");
     }
 
     #[test]

@@ -1,9 +1,7 @@
 //! 逐行移植自 Motrix `src/core/engine/aria2/aria2-legacy-http.ts`（MIT License，
 //! Copyright (c) 2018-present Dr_rOot）。
 
-use crate::engines::motrix::aria2_proxy_routing::{
-    extract_aria2_proxy_credentials, normalize_aria2_task_proxy_url,
-};
+use crate::engines::motrix::aria2_proxy_routing::{extract_aria2_proxy_credentials, normalize_aria2_task_proxy_url};
 use crate::engines::motrix::legacy_path::legacy_wire_path;
 use crate::engines::motrix::rpc_client::{Aria2RpcClient, RpcBoxFuture};
 use regex::Regex;
@@ -179,9 +177,9 @@ fn valid_entity_tag(value: &str) -> bool {
     if chars.first() != Some(&'"') || chars.last() != Some(&'"') {
         return false;
     }
-    chars[1..chars.len() - 1].iter().all(|character| {
-        *character != '"' && (*character as u32) > 32 && (*character as u32) != 127
-    })
+    chars[1..chars.len() - 1]
+        .iter()
+        .all(|character| *character != '"' && (*character as u32) > 32 && (*character as u32) != 127)
 }
 
 fn request_matches(options: &LegacyHttpOptions, input: &LegacyHttpBindingProof) -> bool {
@@ -195,19 +193,14 @@ fn request_matches(options: &LegacyHttpOptions, input: &LegacyHttpBindingProof) 
         if !seen_keys.insert(key.clone()) {
             return false;
         }
-        if !matches!(
-            key.as_str(),
-            "range" | "if-range" | "if-match" | "accept-encoding"
-        ) {
+        if !matches!(key.as_str(), "range" | "if-range" | "if-match" | "accept-encoding") {
             expected.insert(key, value.trim().to_string());
         }
     }
     expected.insert("if-match".into(), input.entity_tag.clone());
     expected.insert("accept-encoding".into(), "identity".into());
     expected.entry("cookie".into()).or_insert_with(String::new);
-    expected
-        .entry("accept".into())
-        .or_insert_with(|| "*/*".into());
+    expected.entry("accept".into()).or_insert_with(|| "*/*".into());
 
     let mut actual: BTreeMap<String, String> = BTreeMap::new();
     let mut actual_keys: HashSet<String> = HashSet::new();
@@ -240,18 +233,9 @@ fn request_matches(options: &LegacyHttpOptions, input: &LegacyHttpBindingProof) 
     }
     let proxy = request.proxy.as_deref().map(str::trim).unwrap_or("");
     if proxy.is_empty() {
-        return options
-            .get("all-proxy")
-            .map(|v| v.is_empty())
-            .unwrap_or(true)
-            && options
-                .get("all-proxy-user")
-                .map(|v| v.is_empty())
-                .unwrap_or(true)
-            && options
-                .get("all-proxy-passwd")
-                .map(|v| v.is_empty())
-                .unwrap_or(true);
+        return options.get("all-proxy").map(|v| v.is_empty()).unwrap_or(true)
+            && options.get("all-proxy-user").map(|v| v.is_empty()).unwrap_or(true)
+            && options.get("all-proxy-passwd").map(|v| v.is_empty()).unwrap_or(true);
     }
     let Some(expected_proxy) = normalize_aria2_task_proxy_url(proxy) else {
         return false;
@@ -259,9 +243,7 @@ fn request_matches(options: &LegacyHttpOptions, input: &LegacyHttpBindingProof) 
     let Some(credentials) = extract_aria2_proxy_credentials(proxy) else {
         return false;
     };
-    let actual_proxy = options
-        .get("all-proxy")
-        .and_then(normalize_aria2_task_proxy_url);
+    let actual_proxy = options.get("all-proxy").and_then(normalize_aria2_task_proxy_url);
     let Some(mut actual_proxy) = actual_proxy else {
         return false;
     };
@@ -287,9 +269,7 @@ pub async fn pin_legacy_http_options(
     let invalid = || ACTIVE_UNCERTAIN_ERROR.to_string();
     let tags = header_values_func(&options.header, "if-match");
     let encoding = header_values_func(&options.header, "accept-encoding");
-    let piece_length: Option<i64> = options
-        .get("piece-length")
-        .and_then(|v| v.trim().parse().ok());
+    let piece_length: Option<i64> = options.get("piece-length").and_then(|v| v.trim().parse().ok());
     let gid_ok = match params.gid.as_deref() {
         Some(gid) => GID_RE.is_match(gid) && !ZERO_GID_RE.is_match(gid),
         None => false,
@@ -309,8 +289,7 @@ pub async fn pin_legacy_http_options(
         Some(filename) => {
             Path::new(&params.save_dir).is_absolute()
                 && Path::new(&params.save_dir) == Path::new(&params.save_dir)
-                && Path::new(&params.save_dir).join(filename).to_string_lossy()
-                    == context.target_path
+                && Path::new(&params.save_dir).join(filename).to_string_lossy() == context.target_path
         }
         None => false,
     };
@@ -359,13 +338,7 @@ pub async fn pin_legacy_http_options(
     options.set("max-connection-per-server", "1");
     options.set("piece-length", &piece_length);
     options.set("no-proxy", params.no_proxy.as_deref().unwrap_or(""));
-    if params
-        .proxy
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty()
-    {
+    if params.proxy.as_deref().map(str::trim).unwrap_or("").is_empty() {
         options.set("all-proxy", "");
         options.set("all-proxy-user", "");
         options.set("all-proxy-passwd", "");
@@ -389,10 +362,7 @@ fn platform_name() -> &'static str {
 }
 
 /// 绝不凭 GID 或 checkpoint receipt 推断归属。
-pub async fn verify_legacy_http_binding(
-    rpc: &Aria2RpcClient,
-    input: &LegacyHttpBindingProof,
-) -> bool {
+pub async fn verify_legacy_http_binding(rpc: &Aria2RpcClient, input: &LegacyHttpBindingProof) -> bool {
     let Ok(raw) = rpc.tell_status(&input.engine_task_id, None).await else {
         return false;
     };
@@ -431,18 +401,13 @@ pub async fn verify_legacy_http_binding(
         }
         #[cfg(not(unix))]
         {
-            metadata.file_type().is_file()
-                && !metadata.file_type().is_symlink()
-                && metadata.len() == metadata.len()
+            metadata.file_type().is_file() && !metadata.file_type().is_symlink() && metadata.len() == metadata.len()
         }
     };
     let files_ok = files.len() == 1
         && files[0].path == wire_target
         && !files[0].uris.is_empty()
-        && files[0]
-            .uris
-            .iter()
-            .all(|source| source.uri == expected_uri);
+        && files[0].uris.iter().all(|source| source.uri == expected_uri);
     let raw_total_ok = raw
         .total_length
         .parse::<u64>()
@@ -457,17 +422,13 @@ pub async fn verify_legacy_http_binding(
     let fixed_ok = FIXED_OPTIONS
         .iter()
         .all(|(key, value)| options.get(key).unwrap_or("") == *value);
-    let piece_ok = options
-        .get("piece-length")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        == Some(input.expected_piece_bytes);
+    let piece_ok =
+        options.get("piece-length").and_then(|v| v.trim().parse::<u64>().ok()) == Some(input.expected_piece_bytes);
     raw.gid == input.engine_task_id
         && raw.bittorrent.is_none()
         && {
             let canonical_text = canonical.to_string_lossy().into_owned();
-            let normalized = canonical_text
-                .strip_prefix(r"\\?\")
-                .unwrap_or(&canonical_text);
+            let normalized = canonical_text.strip_prefix(r"\\?\").unwrap_or(&canonical_text);
             normalized == input.target_path
         }
         && stat_ok
@@ -536,9 +497,7 @@ mod tests {
         assert!(!request_matches(&options, &input));
         options.header.push("Accept: */*".into());
         options.header.push("Cookie: ".into());
-        options
-            .header
-            .retain(|line| !line.starts_with("User-Agent:"));
+        options.header.retain(|line| !line.starts_with("User-Agent:"));
         assert!(request_matches(&options, &input));
         options.set("user-agent", "Other");
         assert!(!request_matches(&options, &input));
@@ -562,11 +521,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let save_dir = dir.canonicalize().unwrap();
         let save_dir_text = save_dir.to_string_lossy().into_owned();
-        let save_dir = std::path::PathBuf::from(
-            save_dir_text
-                .strip_prefix(r"\\?\")
-                .unwrap_or(&save_dir_text),
-        );
+        let save_dir = std::path::PathBuf::from(save_dir_text.strip_prefix(r"\\?\").unwrap_or(&save_dir_text));
         let filename = "a.iso".to_string();
         let target = save_dir.join(&filename).to_string_lossy().into_owned();
         let gid = "0123456789abcdef".to_string();
@@ -580,10 +535,7 @@ mod tests {
             },
         };
         let mut options = LegacyHttpOptions {
-            header: vec![
-                "If-Match: \"abc\"".into(),
-                "Accept-Encoding: identity".into(),
-            ],
+            header: vec!["If-Match: \"abc\"".into(), "Accept-Encoding: identity".into()],
             ..Default::default()
         };
         let mut params = LegacyHttpCreateParams {

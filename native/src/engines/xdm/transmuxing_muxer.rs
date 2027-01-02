@@ -116,9 +116,7 @@ struct WriterHandle {
 
 impl SampleSink for WriterHandle {
     fn write_sample_data(&mut self, data: &[u8], offset: usize, length: usize) -> i64 {
-        self.inner
-            .borrow_mut()
-            .write_sample_data(data, offset, length)
+        self.inner.borrow_mut().write_sample_data(data, offset, length)
     }
 }
 
@@ -178,9 +176,7 @@ impl TransmuxingMuxer {
         if self.stopped() {
             return false;
         }
-        let mut body = |writer: WriterHandle, ctx: &mut MuxContext| {
-            self.demux_list(segments, writer, progress, ctx)
-        };
+        let mut body = |writer: WriterHandle, ctx: &mut MuxContext| self.demux_list(segments, writer, progress, ctx);
         if self.remux(
             &mut st,
             output,
@@ -210,9 +206,8 @@ impl TransmuxingMuxer {
             return false;
         }
         let all_kind = |list: &[String], kind: Container| {
-            list.iter().all(|path| {
-                segment_probe::locate(Path::new(path)).map(|l| l.container) == Some(kind)
-            })
+            list.iter()
+                .all(|path| segment_probe::locate(Path::new(path)).map(|l| l.container) == Some(kind))
         };
         if !all_kind(&kinds[0], Container::Ts) {
             return false;
@@ -224,13 +219,7 @@ impl TransmuxingMuxer {
     }
 
     /// `primary` (video or the only list) written as one `.ts`: joined or merged with secondary.
-    fn keep_as_ts(
-        &self,
-        all_primary: &[String],
-        all_secondary: &[String],
-        output: &Path,
-        st: &mut MuxState,
-    ) -> bool {
+    fn keep_as_ts(&self, all_primary: &[String], all_secondary: &[String], output: &Path, st: &mut MuxState) -> bool {
         let primary = Self::media(all_primary);
         let secondary = Self::media(all_secondary);
         let Some(p): Option<Vec<Located>> = primary
@@ -241,11 +230,7 @@ impl TransmuxingMuxer {
             return false;
         };
         let ok = if secondary.is_empty() {
-            let files: Vec<(String, i64)> = primary
-                .iter()
-                .cloned()
-                .zip(p.iter().map(|l| l.offset))
-                .collect();
+            let files: Vec<(String, i64)> = primary.iter().cloned().zip(p.iter().map(|l| l.offset)).collect();
             self.join(
                 &files,
                 output,
@@ -264,19 +249,14 @@ impl TransmuxingMuxer {
                 return false;
             };
             let packed = s.first().map(|l| l.container) == Some(Container::PackedAudio);
-            let inputs =
-                |list: &[String], loc: &[Located], info: &BTreeMap<String, SegmentInfo>| {
-                    list.iter()
-                        .enumerate()
-                        .map(|(i, path)| {
-                            TsMergeInput::new(
-                                path.clone(),
-                                loc[i].offset,
-                                info.get(path).map(|seg| seg.section),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                };
+            let inputs = |list: &[String], loc: &[Located], info: &BTreeMap<String, SegmentInfo>| {
+                list.iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        TsMergeInput::new(path.clone(), loc[i].offset, info.get(path).map(|seg| seg.section))
+                    })
+                    .collect::<Vec<_>>()
+            };
             let p_inputs = inputs(&primary, &p, &st.segment_info);
             let s_inputs = inputs(&secondary, &s, &st.segment_info);
             let stop = self.stop_flag.clone();
@@ -312,11 +292,7 @@ impl TransmuxingMuxer {
             return true;
         }
         let mut tried = st.planned_format.clone().unwrap_or_default();
-        while self.may_fall_back(st)
-            && matches!(
-                st.last_error.as_ref().map(|e| e.kind),
-                Some(MuxErrorKind::TrackLost)
-            )
+        while self.may_fall_back(st) && matches!(st.last_error.as_ref().map(|e| e.kind), Some(MuxErrorKind::TrackLost))
         {
             let next = if tried == mux_container::OPUS {
                 Some("mka")
@@ -328,15 +304,7 @@ impl TransmuxingMuxer {
             let Some(next) = next else {
                 return false;
             };
-            if self.transmux(
-                st,
-                output,
-                temp_dir,
-                inputs,
-                discontinuous,
-                Some(next),
-                body,
-            ) {
+            if self.transmux(st, output, temp_dir, inputs, discontinuous, Some(next), body) {
                 return true;
             }
             tried = next.to_string();
@@ -354,18 +322,12 @@ impl TransmuxingMuxer {
             .iter()
             .map(|path| segment_probe::locate(Path::new(path)))
             .collect();
-        let all_ts = located
-            .iter()
-            .all(|it| it.map(|l| l.container) == Some(Container::Ts));
+        let all_ts = located.iter().all(|it| it.map(|l| l.container) == Some(Container::Ts));
         let done = if all_ts {
             let files: Vec<(String, i64)> = segments
                 .iter()
                 .cloned()
-                .zip(
-                    located
-                        .iter()
-                        .map(|it| it.expect("TS segment located").offset),
-                )
+                .zip(located.iter().map(|it| it.expect("TS segment located").offset))
                 .collect();
             self.join(
                 &files,
@@ -380,11 +342,7 @@ impl TransmuxingMuxer {
             let files: Vec<(String, i64)> = segments
                 .iter()
                 .cloned()
-                .zip(
-                    located
-                        .iter()
-                        .map(|it| it.expect("fMP4 segment located").offset),
-                )
+                .zip(located.iter().map(|it| it.expect("fMP4 segment located").offset))
                 .collect();
             self.join(
                 &files,
@@ -411,27 +369,16 @@ impl TransmuxingMuxer {
         let lists: Vec<&Vec<String>> = inputs.iter().filter(|it| !it.is_empty()).collect();
         let loc: Vec<Vec<Option<Located>>> = lists
             .iter()
-            .map(|list| {
-                list.iter()
-                    .map(|path| segment_probe::locate(Path::new(path)))
-                    .collect()
-            })
+            .map(|list| list.iter().map(|path| segment_probe::locate(Path::new(path))).collect())
             .collect();
-        let all_ts = |i: usize| {
-            loc[i]
-                .iter()
-                .all(|it| it.map(|l| l.container) == Some(Container::Ts))
-        };
+        let all_ts = |i: usize| loc[i].iter().all(|it| it.map(|l| l.container) == Some(Container::Ts));
         match lists.len() {
             1 => all_ts(0) || single_init_fmp4(lists[0], &loc[0]),
             2 => {
                 if !all_ts(0) {
                     return false;
                 }
-                let second: Vec<Container> = loc[1]
-                    .iter()
-                    .filter_map(|it| it.map(|l| l.container))
-                    .collect();
+                let second: Vec<Container> = loc[1].iter().filter_map(|it| it.map(|l| l.container)).collect();
                 loc[1].iter().all(|it| it.is_some())
                     && !second.is_empty()
                     && (second.iter().all(|k| *k == Container::Ts)
@@ -442,13 +389,7 @@ impl TransmuxingMuxer {
     }
 
     /// Two renditions that couldn't be remuxed together: merged into one `.ts`.
-    fn merge_fallback(
-        &self,
-        primary: &[String],
-        secondary: &[String],
-        output: &Path,
-        st: &mut MuxState,
-    ) -> bool {
+    fn merge_fallback(&self, primary: &[String], secondary: &[String], output: &Path, st: &mut MuxState) -> bool {
         if primary.is_empty() {
             return self.single_list_fallback(secondary, output, st);
         }
@@ -467,8 +408,7 @@ impl TransmuxingMuxer {
             .iter()
             .map(|path| segment_probe::locate(Path::new(path)))
             .collect();
-        let sec_kinds: Vec<Option<Container>> =
-            s.iter().map(|it| it.map(|l| l.container)).collect();
+        let sec_kinds: Vec<Option<Container>> = s.iter().map(|it| it.map(|l| l.container)).collect();
         let secondary_kind: Option<Container> = if sec_kinds.is_empty() {
             None
         } else {
@@ -479,42 +419,33 @@ impl TransmuxingMuxer {
                 None
             }
         };
-        if p.iter()
-            .any(|it| it.map(|l| l.container) != Some(Container::Ts))
-            || (secondary_kind != Some(Container::Ts)
-                && secondary_kind != Some(Container::PackedAudio))
+        if p.iter().any(|it| it.map(|l| l.container) != Some(Container::Ts))
+            || (secondary_kind != Some(Container::Ts) && secondary_kind != Some(Container::PackedAudio))
         {
             st.last_error = reason;
             return false;
         }
-        let inputs =
-            |list: &[String], loc: &[Option<Located>], info: &BTreeMap<String, SegmentInfo>| {
-                list.iter()
-                    .enumerate()
-                    .map(|(i, path)| {
-                        TsMergeInput::new(
-                            path.clone(),
-                            loc[i].expect("merge segment located").offset,
-                            info.get(path).map(|seg| seg.section),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            };
+        let inputs = |list: &[String], loc: &[Option<Located>], info: &BTreeMap<String, SegmentInfo>| {
+            list.iter()
+                .enumerate()
+                .map(|(i, path)| {
+                    TsMergeInput::new(
+                        path.clone(),
+                        loc[i].expect("merge segment located").offset,
+                        info.get(path).map(|seg| seg.section),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         let p_inputs = inputs(primary, &p, &st.segment_info);
         let s_inputs = inputs(secondary, &s, &st.segment_info);
         let packed = secondary_kind == Some(Container::PackedAudio);
         let kind_name = if packed { "packed_audio" } else { "ts" };
         let what = format!("renditions merged into one .ts ({kind_name} secondary)");
         let stop = self.stop_flag.clone();
-        let done = self.write(
-            output,
-            "ts",
-            OutputKind::TsFallback,
-            &what,
-            true,
-            st,
-            |out| Ok(TsMerge::new(stop.clone()).merge(&p_inputs, &s_inputs, packed, out)),
-        );
+        let done = self.write(output, "ts", OutputKind::TsFallback, &what, true, st, |out| {
+            Ok(TsMerge::new(stop.clone()).merge(&p_inputs, &s_inputs, packed, out))
+        });
         if !done && self.may_fall_back(st) && st.last_error.is_none() {
             st.last_error = reason;
         }
@@ -537,12 +468,7 @@ impl TransmuxingMuxer {
         F: FnMut(&mut dyn Write) -> std::io::Result<bool>,
     {
         let _ = (what, fallback);
-        let file = match OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(output)
-        {
+        let file = match OpenOptions::new().create(true).write(true).truncate(true).open(output) {
             Ok(file) => file,
             Err(err) => {
                 let _ = fs::remove_file(output);
@@ -658,15 +584,7 @@ impl TransmuxingMuxer {
             }
         );
         let files: Vec<(String, i64)> = segments.iter().map(|s| (s.clone(), 0)).collect();
-        self.join(
-            &files,
-            output,
-            kind.extension(),
-            OutputKind::AsIs,
-            &what,
-            true,
-            st,
-        )
+        self.join(&files, output, kind.extension(), OutputKind::AsIs, &what, true, st)
     }
 
     /// Throws when the non-empty input list (one track of a merge) gave no audio or video.
@@ -680,9 +598,7 @@ impl TransmuxingMuxer {
         let file = first.rsplit('/').next().unwrap_or(first);
         Err(MuxError::new(
             MuxErrorKind::Unsupported,
-            format!(
-                "The {what} ({label}, {file}) has no audio or video XDM can read; not merging without it"
-            ),
+            format!("The {what} ({label}, {file}) has no audio or video XDM can read; not merging without it"),
         ))
     }
 
@@ -784,20 +700,13 @@ impl TransmuxingMuxer {
     }
 
     /// Separate playlists kept as one `.ts`: video primary; an empty list leaves the other alone.
-    fn keep_original_lists(
-        &self,
-        video: &[String],
-        audio: &[String],
-        output: &Path,
-        st: &mut MuxState,
-    ) -> bool {
+    fn keep_original_lists(&self, video: &[String], audio: &[String], output: &Path, st: &mut MuxState) -> bool {
         let (primary, secondary): (Vec<String>, Vec<String>) = if video.is_empty() {
             (audio.to_vec(), Vec::new())
         } else {
             (video.to_vec(), audio.to_vec())
         };
-        self.keep_ts(&[primary.clone(), secondary.clone()])
-            && self.keep_as_ts(&primary, &secondary, output, st)
+        self.keep_ts(&[primary.clone(), secondary.clone()]) && self.keep_as_ts(&primary, &secondary, output, st)
     }
 
     fn mux_lists(
@@ -995,26 +904,18 @@ impl TransmuxingMuxer {
 }
 
 fn single_init_fmp4(segments: &[String], located: &[Option<Located>]) -> bool {
-    if segments.len() < 2
-        || located
-            .iter()
-            .any(|it| it.map(|l| l.container) != Some(Container::Mp4))
-    {
+    if segments.len() < 2 || located.iter().any(|it| it.map(|l| l.container) != Some(Container::Mp4)) {
         return false;
     }
     let inits: Vec<usize> = segments
         .iter()
         .enumerate()
-        .filter(|(i, _)| {
-            top_level_boxes(&segments[*i], located[*i].expect("fmp4 located").offset)
-                .contains("moov")
-        })
+        .filter(|(i, _)| top_level_boxes(&segments[*i], located[*i].expect("fmp4 located").offset).contains("moov"))
         .map(|(i, _)| i)
         .collect();
     inits == vec![0]
-        && (1..segments.len()).all(|i| {
-            top_level_boxes(&segments[i], located[i].expect("fmp4 located").offset).contains("moof")
-        })
+        && (1..segments.len())
+            .all(|i| top_level_boxes(&segments[i], located[i].expect("fmp4 located").offset).contains("moof"))
 }
 
 fn top_level_boxes(path: &str, from: i64) -> HashSet<String> {
@@ -1026,9 +927,7 @@ fn top_level_boxes(path: &str, from: i64) -> HashSet<String> {
     let mut pos = from;
     let mut h = [0u8; 16];
     while pos + 8 <= length && types.len() < 32 {
-        if raf.seek(SeekFrom::Start(pos.max(0) as u64)).is_err()
-            || raf.read_exact(&mut h[..8]).is_err()
-        {
+        if raf.seek(SeekFrom::Start(pos.max(0) as u64)).is_err() || raf.read_exact(&mut h[..8]).is_err() {
             break;
         }
         let mut size = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as i64;
@@ -1055,13 +954,9 @@ fn is_out_of_space(error: Option<&str>) -> bool {
         return false;
     };
     let lower = error.to_ascii_lowercase();
-    [
-        "enospc",
-        "no space left on device",
-        "not enough space on the disk",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    ["enospc", "no space left on device", "not enough space on the disk"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn panic_to_error(payload: &(dyn Any + Send)) -> MuxError {
@@ -1101,9 +996,7 @@ impl Demux {
         let state = match container {
             Container::Ts => DemuxState::Ts(TsDemuxer::new(Box::new(writer))),
             Container::Mkv => DemuxState::Mkv(Box::new(MatroskaDemuxer::new(Box::new(writer)))),
-            Container::PackedAudio => {
-                DemuxState::Packed(Box::new(PackedAudioDemuxer::new(Box::new(writer))))
-            }
+            Container::PackedAudio => DemuxState::Packed(Box::new(PackedAudioDemuxer::new(Box::new(writer)))),
             Container::Mp4 => DemuxState::Mp4(Box::new(Mp4Demuxer::new(Box::new(writer)))),
             Container::Flv => DemuxState::Flv(Box::new(FlvDemuxer::new(Box::new(writer)))),
         };
@@ -1117,8 +1010,7 @@ impl Demux {
     fn feed(&mut self, seg: &str, from: i64, stop: &AtomicBool) -> Result<(), MuxError> {
         match &mut self.state {
             DemuxState::Ts(demux) => {
-                let mut input =
-                    File::open(seg).map_err(|e| MuxError::new(MuxErrorKind::Io, e.to_string()))?;
+                let mut input = File::open(seg).map_err(|e| MuxError::new(MuxErrorKind::Io, e.to_string()))?;
                 input
                     .seek(SeekFrom::Start(from.max(0) as u64))
                     .map_err(|e| MuxError::new(MuxErrorKind::Io, e.to_string()))?;
@@ -1195,10 +1087,7 @@ impl Demux {
 
     /// Whether the demuxer can be left and fed again later.
     fn resumable(&self) -> bool {
-        matches!(
-            self.container,
-            Container::Mp4 | Container::Mkv | Container::Flv
-        )
+        matches!(self.container, Container::Mp4 | Container::Mkv | Container::Flv)
     }
 }
 
@@ -1281,11 +1170,7 @@ impl<'a> SegmentSource<'a> {
         };
         // A discontinuity in the playlist before this segment: its section opens at a keyframe.
         let section = ctx.segment_info.get(&seg).map(|info| info.section);
-        if section.is_some()
-            && self.last_section.is_some()
-            && section != self.last_section
-            && !switched
-        {
+        if section.is_some() && self.last_section.is_some() && section != self.last_section && !switched {
             self.used[index].section_start();
         }
         if let Some(section) = section {
@@ -1443,10 +1328,7 @@ impl Muxer for TransmuxingMuxer {
     }
 
     fn last_error(&self) -> Option<String> {
-        self.lock_state()
-            .last_error
-            .as_ref()
-            .map(|e| e.message.clone())
+        self.lock_state().last_error.as_ref().map(|e| e.message.clone())
     }
 
     fn output_container(&self) -> Option<String> {
@@ -1481,11 +1363,7 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "qw-transmuxing-muxer-{}-{}",
-            std::process::id(),
-            name
-        ));
+        let dir = std::env::temp_dir().join(format!("qw-transmuxing-muxer-{}-{}", std::process::id(), name));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("tmp")).unwrap();
         dir
@@ -1501,9 +1379,7 @@ mod tests {
         for i in 0..4 {
             let data = vec![i as u8 + 1; 10];
             let at = writer.write_sample_data(&data, 0, data.len());
-            track
-                .samples
-                .add(at, 10, i as i64 * 1024, i as i64 * 1024, true, 1);
+            track.samples.add(at, 10, i as i64 * 1024, i as i64 * 1024, true, 1);
         }
         track.samples.set_last_duration(1024);
         assert!(writer.finish(&[track]));
@@ -1541,9 +1417,7 @@ mod tests {
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].codec, Codec::Aac);
         assert_eq!(tracks[0].samples.size(), 4);
-        let total: i64 = (0..4)
-            .map(|i| tracks[0].samples.sample_size(i) as i64)
-            .sum();
+        let total: i64 = (0..4).map(|i| tracks[0].samples.sample_size(i) as i64).sum();
         assert_eq!(total, 40);
     }
 
@@ -1594,10 +1468,7 @@ mod tests {
         assert!(!output.exists());
         // There is no non-empty track, so the one-file fallback also fails (nothing to copy).
         let err = muxer.last_error().unwrap_or_default();
-        assert!(
-            err.contains("No audio or video"),
-            "unexpected error: {err:?}"
-        );
+        assert!(err.contains("No audio or video"), "unexpected error: {err:?}");
     }
 
     #[test]

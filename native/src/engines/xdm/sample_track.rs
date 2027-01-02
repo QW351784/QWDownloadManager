@@ -244,15 +244,7 @@ impl SampleTableInner {
         self.cache1 = None;
     }
 
-    fn add(
-        &mut self,
-        file_offset: i64,
-        size: i32,
-        pts: i64,
-        dts: i64,
-        keyframe: bool,
-        description_index: i32,
-    ) {
+    fn add(&mut self, file_offset: i64, size: i32, pts: i64, dts: i64, keyframe: bool, description_index: i32) {
         assert!(
             (1..=MAX_DESCRIPTION_INDEX).contains(&description_index),
             "sample description index {description_index}"
@@ -266,8 +258,7 @@ impl SampleTableInner {
         self.tail.size[k] = size;
         self.tail.pts[k] = pts;
         self.tail.dts[k] = dts;
-        self.tail.flags[k] =
-            ((if keyframe { KEY_FLAG } else { 0 }) as i32 | description_index) as u16;
+        self.tail.flags[k] = ((if keyframe { KEY_FLAG } else { 0 }) as i32 | description_index) as u16;
         self.count += 1;
         self.last_duration = -1;
     }
@@ -417,15 +408,7 @@ impl SampleTable {
         }
     }
 
-    pub fn add(
-        &self,
-        file_offset: i64,
-        size: i32,
-        pts: i64,
-        dts: i64,
-        keyframe: bool,
-        description_index: i32,
-    ) {
+    pub fn add(&self, file_offset: i64, size: i32, pts: i64, dts: i64, keyframe: bool, description_index: i32) {
         self.inner
             .borrow_mut()
             .add(file_offset, size, pts, dts, keyframe, description_index);
@@ -726,9 +709,7 @@ impl Track {
             return true;
         }
         match self.codec {
-            Codec::H264 | Codec::H265 => {
-                self.width > 0 && self.height > 0 && !self.parameter_sets.is_empty()
-            }
+            Codec::H264 | Codec::H265 => self.width > 0 && self.height > 0 && !self.parameter_sets.is_empty(),
             Codec::Aac => self.audio_specific_config.is_some() && self.sample_rate > 0,
             Codec::Ac3 | Codec::Eac3 | Codec::Mp3 => self.sample_rate > 0,
             Codec::Opus => self.decoder_config_record.is_some(),
@@ -869,11 +850,7 @@ mod tests {
             }
             assert_eq!(rows(&memory), rows(&spilled), "changes survive eviction");
             scope.close();
-            assert_eq!(
-                fs::read_dir(&dir).unwrap().count(),
-                0,
-                "scratch file deleted"
-            );
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "scratch file deleted");
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -885,9 +862,7 @@ mod tests {
             vec![5i64],
             vec![1, 9],
             vec![1, 2, 3, 10, 1001],
-            (0..101)
-                .map(|i| ((i * 7919) % 10007) as i64)
-                .collect::<Vec<_>>(),
+            (0..101).map(|i| ((i * 7919) % 10007) as i64).collect::<Vec<_>>(),
         ] {
             let mut sorted = values.clone();
             sorted.sort();

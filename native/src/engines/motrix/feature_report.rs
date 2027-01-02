@@ -15,9 +15,8 @@ pub const STANDARD_ARIA2_CONNECTION_LIMIT: usize = 16;
 /// Motrix fork 私有持久化能力标记。
 pub const FEATURE_SQLITE3_PERSISTENCE: &str = "SQLite3-Persistence";
 
-static MOTRIX_VERSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(\d+\.\d+\.\d+)-motrix\.(\d+)(?:-dev(?:\.[a-z0-9-]+)*)?$").unwrap()
-});
+static MOTRIX_VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(\d+\.\d+\.\d+)-motrix\.(\d+)(?:-dev(?:\.[a-z0-9-]+)*)?$").unwrap());
 
 /// 对应上游 `EngineFeatureReport`（`@shared/types/engine`）。
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -33,14 +32,8 @@ pub struct EngineFeatureReport {
 
 /// 宽松的点分版本比较：任意一段无法解析时返回 false。
 pub fn semver_gte(a: &str, b: &str) -> bool {
-    let pa: Vec<Option<i64>> = a
-        .split('.')
-        .map(|part| part.trim().parse::<i64>().ok())
-        .collect();
-    let pb: Vec<Option<i64>> = b
-        .split('.')
-        .map(|part| part.trim().parse::<i64>().ok())
-        .collect();
+    let pa: Vec<Option<i64>> = a.split('.').map(|part| part.trim().parse::<i64>().ok()).collect();
+    let pb: Vec<Option<i64>> = b.split('.').map(|part| part.trim().parse::<i64>().ok()).collect();
     for i in 0..3 {
         let ai = match pa.get(i).copied().flatten() {
             Some(v) => v,
@@ -106,10 +99,7 @@ fn has_motrix_revision(version: &str, minimum: u32) -> bool {
         return false;
     };
     let base = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-    let patch = caps
-        .get(2)
-        .and_then(|m| m.as_str().parse::<u32>().ok())
-        .unwrap_or(0);
+    let patch = caps.get(2).and_then(|m| m.as_str().parse::<u32>().ok()).unwrap_or(0);
     if !semver_gte(base, BT_FEATURES_MIN_VERSION) {
         return false;
     }
@@ -135,19 +125,13 @@ mod tests {
 
     #[test]
     fn reads_sqlite_persistence_feature() {
-        assert!(
-            build_feature_report("1.37.0", vec![FEATURE_SQLITE3_PERSISTENCE.into()])
-                .has_sqlite_persistence
-        );
+        assert!(build_feature_report("1.37.0", vec![FEATURE_SQLITE3_PERSISTENCE.into()]).has_sqlite_persistence);
         assert!(!build_feature_report("1.37.0", vec![]).has_sqlite_persistence);
     }
 
     #[test]
     fn passes_through_version_and_features_and_move_storage_false() {
-        let r = build_feature_report(
-            "1.37.0",
-            vec!["BitTorrent".into(), FEATURE_SQLITE3_PERSISTENCE.into()],
-        );
+        let r = build_feature_report("1.37.0", vec!["BitTorrent".into(), FEATURE_SQLITE3_PERSISTENCE.into()]);
         assert_eq!(r.version, "1.37.0");
         assert_eq!(r.features, vec!["BitTorrent", FEATURE_SQLITE3_PERSISTENCE]);
         assert!(!r.has_move_storage);
@@ -172,10 +156,7 @@ mod tests {
             "1.37.0",
             vec![FEATURE_SQLITE3_PERSISTENCE.into()]
         )));
-        assert!(!is_motrix_fork(&build_feature_report(
-            "1.37.0-motrix.10",
-            vec![]
-        )));
+        assert!(!is_motrix_fork(&build_feature_report("1.37.0-motrix.10", vec![])));
     }
 
     #[test]

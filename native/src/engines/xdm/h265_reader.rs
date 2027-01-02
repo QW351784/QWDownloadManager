@@ -167,11 +167,7 @@ impl H265Reader {
         // 余下 SPS（H.265 7.3.2.2）只为走到 VUI：宽高比与颜色。
         let log2_max_poc_lsb = bit.read_ue() + 4;
         let ordering_all = bit.read_bit(); // sps_sub_layer_ordering_info_present_flag
-        let start = if ordering_all {
-            0usize
-        } else {
-            max_sub_layers_minus1
-        };
+        let start = if ordering_all { 0usize } else { max_sub_layers_minus1 };
         for _ in start..=max_sub_layers_minus1 {
             bit.read_ue();
             bit.read_ue();
@@ -461,10 +457,7 @@ mod tests {
         assert_eq!(track.samples.pts(0), 180_000);
         let data = sink_data.borrow();
         let size0 = track.samples.sample_size(0) as usize;
-        assert_eq!(
-            size0,
-            4 + vps.len() + 4 + sps.len() + 4 + pps.len() + 4 + idr.len()
-        );
+        assert_eq!(size0, 4 + vps.len() + 4 + sps.len() + 4 + pps.len() + 4 + idr.len());
         assert_eq!(track.samples.sample_size(1) as usize, 4 + traili.len());
         assert_eq!(data.len(), size0 + 4 + traili.len());
         // 第一个 NAL 的长度前缀应是 VPS 长度

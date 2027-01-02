@@ -50,17 +50,10 @@ pub fn property_value_to_json(value: &PropertyValue) -> Value {
         PropertyValue::Pairs(values) => Value::Array(
             values
                 .iter()
-                .map(|(key, value)| {
-                    Value::Array(vec![
-                        Value::String(key.clone()),
-                        Value::String(value.clone()),
-                    ])
-                })
+                .map(|(key, value)| Value::Array(vec![Value::String(key.clone()), Value::String(value.clone())]))
                 .collect(),
         ),
-        PropertyValue::StrList(values) => {
-            Value::Array(values.iter().cloned().map(Value::String).collect())
-        }
+        PropertyValue::StrList(values) => Value::Array(values.iter().cloned().map(Value::String).collect()),
     }
 }
 
@@ -118,9 +111,7 @@ fn properties_to_json(properties: &HashMap<String, PropertyValue>) -> HashMap<St
 fn properties_from_json(properties: &HashMap<String, Value>) -> HashMap<String, PropertyValue> {
     properties
         .iter()
-        .filter_map(|(key, value)| {
-            json_to_property_value(value).map(|property| (key.clone(), property))
-        })
+        .filter_map(|(key, value)| json_to_property_value(value).map(|property| (key.clone(), property)))
         .collect()
 }
 
@@ -381,10 +372,7 @@ mod tests {
         account.set_property("accountInt".to_string(), Some(PropertyValue::Int(77)));
         account.set_property(
             "accountList".to_string(),
-            Some(PropertyValue::StrList(vec![
-                "x".to_string(),
-                "y".to_string(),
-            ])),
+            Some(PropertyValue::StrList(vec!["x".to_string(), "y".to_string()])),
         );
         let mut info = AccountInfo::new();
         info.set_create_time(1234);
@@ -403,13 +391,7 @@ mod tests {
             ])),
         );
         account.set_account_info(Some(info));
-        account.set_error(
-            Some(AccountError::TempDisabled),
-            -1,
-            Some("busy"),
-            true,
-            1_000,
-        );
+        account.set_error(Some(AccountError::TempDisabled), -1, Some("busy"), true, 1_000);
         account.set_tmp_disabled_timeout(123_456_789);
 
         let data = AccountData::create(&account);
@@ -424,10 +406,7 @@ mod tests {
         assert_eq!(value["statusString"], "Premium Account");
         assert_eq!(value["infoProperties"]["multiHostSupport"][1], "hoster-b");
         assert_eq!(value["properties"]["accountBool"], true);
-        assert_eq!(
-            value["hosterHistory"],
-            serde_json::json!(["a.com", "b.com"])
-        );
+        assert_eq!(value["hosterHistory"], serde_json::json!(["a.com", "b.com"]));
         assert_eq!(value["id"], account.get_id() as i64);
         assert!(value.get("infoProperties").is_some());
 
@@ -445,20 +424,11 @@ mod tests {
         assert_eq!(restored.get_error(), Some(AccountError::TempDisabled));
         assert_eq!(restored.get_error_string(), Some("busy"));
         assert_eq!(restored.get_tmp_disabled_timeout(), 123_456_789);
-        assert_eq!(
-            restored.get_property("accountBool"),
-            Some(&PropertyValue::Bool(true))
-        );
-        assert_eq!(
-            restored.get_property("accountInt"),
-            Some(&PropertyValue::Int(77))
-        );
+        assert_eq!(restored.get_property("accountBool"), Some(&PropertyValue::Bool(true)));
+        assert_eq!(restored.get_property("accountInt"), Some(&PropertyValue::Int(77)));
         assert_eq!(
             restored.get_property("accountList"),
-            Some(&PropertyValue::StrList(vec![
-                "x".to_string(),
-                "y".to_string()
-            ]))
+            Some(&PropertyValue::StrList(vec!["x".to_string(), "y".to_string()]))
         );
         let restored_info = restored.get_account_info().unwrap();
         assert_eq!(restored_info.get_create_time(), 1234);
@@ -500,8 +470,7 @@ mod tests {
 
     #[test]
     fn account_data_tolerates_null_properties_and_missing_fields() {
-        let minimal =
-            r#"{"user":"u","password":"p","hoster":"h","enabled":true,"properties":null}"#;
+        let minimal = r#"{"user":"u","password":"p","hoster":"h","enabled":true,"properties":null}"#;
         let decoded: AccountData = serde_json::from_str(minimal).unwrap();
         assert!(decoded.get_properties().is_empty());
         assert_eq!(decoded.get_tmp_disabled_timeout(), -1);
@@ -519,10 +488,7 @@ mod tests {
         let cases = [
             (PropertyValue::Bool(false), Value::Bool(false)),
             (PropertyValue::Int(-5), Value::from(-5)),
-            (
-                PropertyValue::Str("s".to_string()),
-                Value::String("s".to_string()),
-            ),
+            (PropertyValue::Str("s".to_string()), Value::String("s".to_string())),
             (
                 PropertyValue::StrList(vec!["a".to_string(), "b".to_string()]),
                 serde_json::json!(["a", "b"]),

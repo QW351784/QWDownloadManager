@@ -22,8 +22,7 @@ fn build_track_box(
     let duration = sample_count * sample_delta;
     let mut tkhd_payload = vec![0u8; 84];
     tkhd_payload[0..4].copy_from_slice(&[0, 0, 0, 3]);
-    tkhd_payload[12..16]
-        .copy_from_slice(&(if handler_type == b"vide" { 1u32 } else { 2u32 }).to_be_bytes());
+    tkhd_payload[12..16].copy_from_slice(&(if handler_type == b"vide" { 1u32 } else { 2u32 }).to_be_bytes());
     tkhd_payload[20..24].copy_from_slice(&duration.to_be_bytes());
     let tkhd = super::super::ffmpeg_container::build_box(b"tkhd", &tkhd_payload);
 
@@ -40,9 +39,7 @@ fn build_track_box(
 
     let mut stsd_payload = vec![0u8; 4];
     stsd_payload.extend_from_slice(&1u32.to_be_bytes());
-    stsd_payload.extend_from_slice(&super::super::ffmpeg_container::build_box(
-        b"avc1", &[0u8; 78],
-    ));
+    stsd_payload.extend_from_slice(&super::super::ffmpeg_container::build_box(b"avc1", &[0u8; 78]));
     let stsd = super::super::ffmpeg_container::build_box(b"stsd", &stsd_payload);
 
     let mut stts_payload = vec![0u8; 4];
@@ -77,10 +74,7 @@ fn build_track_box(
         for sample in samples {
             stss_payload.extend_from_slice(&sample.to_be_bytes());
         }
-        stbl_children.push(super::super::ffmpeg_container::build_box(
-            b"stss",
-            &stss_payload,
-        ));
+        stbl_children.push(super::super::ffmpeg_container::build_box(b"stss", &stss_payload));
     }
     stbl_children.extend([stsc, stsz, stco]);
     let mut stbl_payload = Vec::new();
@@ -230,12 +224,8 @@ impl RangeServer {
                         None => Some((0, total.saturating_sub(1))),
                     };
                     let Some((start, end)) = parsed else {
-                        let mut response =
-                            Response::from_data(Vec::new()).with_status_code(StatusCode(416));
-                        response.add_header(
-                            Header::from_bytes("Content-Range", format!("bytes */{total}"))
-                                .unwrap(),
-                        );
+                        let mut response = Response::from_data(Vec::new()).with_status_code(StatusCode(416));
+                        response.add_header(Header::from_bytes("Content-Range", format!("bytes */{total}")).unwrap());
                         let _ = request.respond(response);
                         return;
                     };
@@ -245,30 +235,19 @@ impl RangeServer {
                     if range.is_some() {
                         response = response.with_status_code(StatusCode(206));
                         response.add_header(
-                            Header::from_bytes(
-                                "Content-Range",
-                                format!("bytes {start}-{end}/{total}"),
-                            )
-                            .unwrap(),
+                            Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{total}")).unwrap(),
                         );
                     }
                     response = response.with_chunked_threshold(8 * 1024 * 1024);
-                    response.add_header(
-                        Header::from_bytes("Content-Type", content_type.clone()).unwrap(),
-                    );
+                    response.add_header(Header::from_bytes("Content-Type", content_type.clone()).unwrap());
                     if !name.is_empty() {
                         response.add_header(
-                            Header::from_bytes(
-                                "Content-Disposition",
-                                format!("attachment; filename=\"{name}\""),
-                            )
-                            .unwrap(),
+                            Header::from_bytes("Content-Disposition", format!("attachment; filename=\"{name}\""))
+                                .unwrap(),
                         );
                     }
                     response.add_header(Header::from_bytes("Accept-Ranges", "bytes").unwrap());
-                    response.add_header(
-                        Header::from_bytes("Content-Length", length.to_string()).unwrap(),
-                    );
+                    response.add_header(Header::from_bytes("Content-Length", length.to_string()).unwrap());
                     let _ = request.respond(response);
                 });
             }
@@ -392,10 +371,7 @@ fn set_time_range_updates_name_and_size() {
     assert_eq!(task.video_step.http.http_byte_offset, 0);
     assert_eq!(task.video_step.http.file_size, mp4.len() as i64);
     assert!(task.ffmpeg_step.base.output_path.is_empty());
-    assert_eq!(
-        task.video_step.output_path(),
-        dir.path().join("lecture.mp4")
-    );
+    assert_eq!(task.video_step.output_path(), dir.path().join("lecture.mp4"));
 }
 
 #[test]
@@ -451,11 +427,7 @@ fn run_merge_failure_reports_expected_error() {
             "[out#0/mp4] Error opening output: Permission denied",
             "无权限写入成品文件",
         ),
-        (
-            1,
-            "Invalid data found when processing input",
-            "FFmpeg 合并失败",
-        ),
+        (1, "Invalid data found when processing input", "FFmpeg 合并失败"),
     ];
     let mp4 = build_progressive_mp4(true, 0);
     for (exit_code, stderr_line, expected_prefix) in cases {
@@ -468,11 +440,7 @@ fn run_merge_failure_reports_expected_error() {
         assert!(run_task(&mut task, &runtime).is_err());
         assert_eq!(task.status(), TaskStatus::Failed);
         let last = task.task.last_error().unwrap();
-        assert!(
-            last.message.starts_with(expected_prefix),
-            "message={}",
-            last.message
-        );
+        assert!(last.message.starts_with(expected_prefix), "message={}", last.message);
     }
 }
 
@@ -521,10 +489,7 @@ fn relink_accepts_http_task_with_same_size() {
     task.relink(&http_task).unwrap();
     assert_eq!(task.task.url, server.url("/mirror"));
     assert!(task.video_index.is_some());
-    assert_eq!(
-        run_task(&mut task, &missing_runtime()).unwrap(),
-        RunOutcome::Completed
-    );
+    assert_eq!(run_task(&mut task, &missing_runtime()).unwrap(), RunOutcome::Completed);
     assert_eq!(fs::read(dir.path().join("v.mp4")).unwrap(), mp4);
 }
 
@@ -618,10 +583,7 @@ fn completed_file_survives_placeholder_cleanup() {
     let server = RangeServer::start(mp4.clone(), "video/mp4", "v.mp4");
     let dir = tempfile::tempdir().unwrap();
     let mut task = parse_video(&server.url("/media"), dir.path()).unwrap();
-    assert_eq!(
-        run_task(&mut task, &missing_runtime()).unwrap(),
-        RunOutcome::Completed
-    );
+    assert_eq!(run_task(&mut task, &missing_runtime()).unwrap(), RunOutcome::Completed);
     task.task.delete_placeholders();
     assert_eq!(fs::read(dir.path().join("v.mp4")).unwrap(), mp4);
 }
@@ -678,16 +640,10 @@ fn ffmpeg_task_state_machine_matches_upstream_selection() {
 
     // 未裁剪单视频：FFmpegStep 不参与状态汇总，任务在视频完成后即可结束。
     let mut untrimmed = task.clone();
-    assert_eq!(
-        untrimmed.set_status(TaskStatus::Running),
-        TaskStatus::Running
-    );
+    assert_eq!(untrimmed.set_status(TaskStatus::Running), TaskStatus::Running);
     assert_eq!(untrimmed.video_step.http.base.status, TaskStatus::Running);
     assert_eq!(untrimmed.ffmpeg_step.base.status, TaskStatus::Waiting);
-    assert_eq!(
-        untrimmed.set_status(TaskStatus::Completed),
-        TaskStatus::Completed
-    );
+    assert_eq!(untrimmed.set_status(TaskStatus::Completed), TaskStatus::Completed);
     assert_eq!(untrimmed.task.steps[0].status, TaskStatus::Completed);
     assert_eq!(untrimmed.task.steps[1].status, TaskStatus::Waiting);
 
@@ -710,10 +666,7 @@ fn ffmpeg_runtime_installs_verified_archive_and_rejects_bad_checksum() {
 
     fn sha256_hex(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     let dir = std::env::temp_dir().join(format!(
@@ -743,11 +696,7 @@ fn ffmpeg_runtime_installs_verified_archive_and_rejects_bad_checksum() {
     let archive_bytes = gzip.finish().unwrap();
     let expected_sha = sha256_hex(&archive_bytes);
     let mut progress_seen = Vec::new();
-    let mut fetch = |_tag: &str,
-                     asset: &str,
-                     path: &Path,
-                     progress: &mut dyn FnMut(f64)|
-     -> Result<(), TaskError> {
+    let mut fetch = |_tag: &str, asset: &str, path: &Path, progress: &mut dyn FnMut(f64)| -> Result<(), TaskError> {
         if asset.ends_with(".sha256") {
             std::fs::write(path, format!("{expected_sha}  {asset_name}\n")).unwrap();
         } else {
@@ -762,9 +711,7 @@ fn ffmpeg_runtime_installs_verified_archive_and_rejects_bad_checksum() {
     assert_eq!(progress_seen, vec![1.0]);
     assert!(runtime.path().starts_with(&dir.to_string_lossy()[..]));
     assert!(runtime.path().ends_with("ffmpeg"));
-    assert!(!runtime
-        .ffprobe_path()
-        .starts_with(&dir.to_string_lossy()[..]));
+    assert!(!runtime.ffprobe_path().starts_with(&dir.to_string_lossy()[..]));
     assert!(!dir.join(&asset_name).exists());
     assert!(!dir.join(format!("{asset_name}.sha256")).exists());
 
@@ -776,18 +723,15 @@ fn ffmpeg_runtime_installs_verified_archive_and_rejects_bad_checksum() {
     ));
     let _ = std::fs::remove_dir_all(&bad_dir);
     let bad_runtime = FFmpegRuntime::new(&bad_dir);
-    let mut bad_fetch = |_tag: &str,
-                         asset: &str,
-                         path: &Path,
-                         _progress: &mut dyn FnMut(f64)|
-     -> Result<(), TaskError> {
-        if asset.ends_with(".sha256") {
-            std::fs::write(path, "deadbeef  archive\n").unwrap();
-        } else {
-            std::fs::write(path, b"corrupted").unwrap();
-        }
-        Ok(())
-    };
+    let mut bad_fetch =
+        |_tag: &str, asset: &str, path: &Path, _progress: &mut dyn FnMut(f64)| -> Result<(), TaskError> {
+            if asset.ends_with(".sha256") {
+                std::fs::write(path, "deadbeef  archive\n").unwrap();
+            } else {
+                std::fs::write(path, b"corrupted").unwrap();
+            }
+            Ok(())
+        };
     let error = bad_runtime
         .install_release("v1.0.0", &mut |_| {}, &mut bad_fetch)
         .unwrap_err();
@@ -822,9 +766,7 @@ fn ffmpeg_config_json_normalizes_paths_and_roundtrips() {
     }
     .normalized();
     assert!(relative.install_folder.is_absolute());
-    assert!(relative
-        .install_folder
-        .ends_with("GhostDownloader/custom/ffmpeg"));
+    assert!(relative.install_folder.ends_with("GhostDownloader/custom/ffmpeg"));
 
     let absolute = if cfg!(windows) {
         r"C:\opt\qw-ffmpeg"

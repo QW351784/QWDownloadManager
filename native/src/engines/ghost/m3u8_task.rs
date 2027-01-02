@@ -51,18 +51,14 @@ static LIVE_RECORD_RE: Lazy<Regex> = Lazy::new(|| {
 });
 static TIME_SUFFIX_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\s*\[\d{2,}m\d{2}s-\d{2,}m\d{2}s\](\(\d+\))?$").unwrap());
-static LOG_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\d{2}:\d{2}:\d{2}\.\d{3}\s+(INFO|WARN|ERROR)\s*:\s*").unwrap());
+static LOG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d{2}:\d{2}:\d{2}\.\d{3}\s+(INFO|WARN|ERROR)\s*:\s*").unwrap());
 static MUX_FAILED_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\d{2}:\d{2}:\d{2}\.\d{3}\s+ERROR\s*:\s*Mux failed").unwrap());
-static FAILED_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\d{2}:\d{2}:\d{2}\.\d{3}\s+ERROR\s*:\s*Failed\b").unwrap());
-static UNHANDLED_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"Unhandled exception:\s*\S+:\s*(.*)").unwrap());
+static FAILED_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d{2}:\d{2}:\d{2}\.\d{3}\s+ERROR\s*:\s*Failed\b").unwrap());
+static UNHANDLED_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"Unhandled exception:\s*\S+:\s*(.*)").unwrap());
 static SELECTED_MARKER_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:Selected streams|已选择的流|已選擇的流)\s*:").unwrap());
-static ENCRYPTED_STREAM_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\*(?:CENC|SAMPLE_AES(?:_CTR)?)\b").unwrap());
+static ENCRYPTED_STREAM_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\*(?:CENC|SAMPLE_AES(?:_CTR)?)\b").unwrap());
 static DECRYPT_ACTIVITY_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:Decrypting|解密中|mp4decrypt|shaka-packager)").unwrap());
 static CUE_TIME_RE: Lazy<Regex> = Lazy::new(|| {
@@ -71,11 +67,9 @@ static CUE_TIME_RE: Lazy<Regex> = Lazy::new(|| {
     )
     .unwrap()
 });
-static VTT_HEADER_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(?:NOTE|STYLE|REGION)(?:[ \t]|$)").unwrap());
-static XML_NS_ATTR_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"\b(?:xmlns(?::[\w.-]+)?|xsi:schemaLocation)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap()
-});
+static VTT_HEADER_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(?:NOTE|STYLE|REGION)(?:[ \t]|$)").unwrap());
+static XML_NS_ATTR_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"\b(?:xmlns(?::[\w.-]+)?|xsi:schemaLocation)\s*=\s*(?:"[^"]*"|'[^']*')"#).unwrap());
 
 const ERROR_HINTS: &[(&str, &str)] = &[
     (
@@ -86,18 +80,9 @@ const ERROR_HINTS: &[(&str, &str)] = &[
         "response status code does not indicate success: 404",
         "资源不存在（404），链接可能已失效（{detail}）",
     ),
-    (
-        "no such host is known",
-        "无法解析域名，请检查网络连接（{detail}）",
-    ),
-    (
-        "connection refused",
-        "连接被拒绝，请检查网络连接（{detail}）",
-    ),
-    (
-        "proxy connection failed",
-        "代理连接失败，请检查代理设置（{detail}）",
-    ),
+    ("no such host is known", "无法解析域名，请检查网络连接（{detail}）"),
+    ("connection refused", "连接被拒绝，请检查网络连接（{detail}）"),
+    ("proxy connection failed", "代理连接失败，请检查代理设置（{detail}）"),
     (
         "the request was canceled due to the configured httpclient.timeout",
         "连接超时，请检查网络连接（{detail}）",
@@ -107,10 +92,7 @@ const ERROR_HINTS: &[(&str, &str)] = &[
         "the ssl connection could not be established",
         "SSL 连接失败，请检查网络连接（{detail}）",
     ),
-    (
-        "upstream connection failed",
-        "连接失败，请检查网络连接（{detail}）",
-    ),
+    ("upstream connection failed", "连接失败，请检查网络连接（{detail}）"),
     (
         "response status code does not indicate success:",
         "服务器返回了错误（{detail}）",
@@ -274,10 +256,7 @@ pub fn parse_diagnostic(output: &str) -> String {
 pub fn parse_error(output: &str, returncode: i32, has_decryption_key: bool) -> Option<TaskError> {
     if let Some(mux_failure) = MUX_FAILED_RE.find(output) {
         let entries = parse_logs(&output[..mux_failure.start()]);
-        let detail = entries
-            .last()
-            .map(|(_, body)| body.clone())
-            .unwrap_or_default();
+        let detail = entries.last().map(|(_, body)| body.clone()).unwrap_or_default();
         return Some(TaskError::new("合并音视频失败（{detail}）").with_param("detail", detail));
     }
     if let Some(generic_failure) = FAILED_RE.find(output) {
@@ -294,9 +273,7 @@ pub fn parse_error(output: &str, returncode: i32, has_decryption_key: bool) -> O
             if let Some(selected) = SELECTED_MARKER_RE.find(output) {
                 let tail = &output[selected.end()..];
                 if ENCRYPTED_STREAM_RE.is_match(tail) && !DECRYPT_ACTIVITY_RE.is_match(tail) {
-                    return Some(TaskError::new(
-                        "流受加密保护，请在编辑任务参数中填写解密密钥后重试",
-                    ));
+                    return Some(TaskError::new("流受加密保护，请在编辑任务参数中填写解密密钥后重试"));
                 }
             }
         }
@@ -341,9 +318,7 @@ pub fn find_output_file(folder: &Path, preferred_suffix: &str) -> Option<PathBuf
             .extension()
             .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
             .unwrap_or_default();
-        if IGNORED_OUTPUT_SUFFIXES.contains(&suffix.as_str())
-            || !name.to_lowercase().starts_with(&prefix)
-        {
+        if IGNORED_OUTPUT_SUFFIXES.contains(&suffix.as_str()) || !name.to_lowercase().starts_with(&prefix) {
             continue;
         }
         let mtime = entry
@@ -369,10 +344,7 @@ pub fn parse_cue_millis(timestamp: &str) -> i64 {
     let mut pieces = normalized.splitn(2, '.');
     let hms = pieces.next().unwrap_or("");
     let ms_text = pieces.next().unwrap_or("0");
-    let parts: Vec<i64> = hms
-        .split(':')
-        .filter_map(|part| part.parse::<i64>().ok())
-        .collect();
+    let parts: Vec<i64> = hms.split(':').filter_map(|part| part.parse::<i64>().ok()).collect();
     let (hours, minutes, seconds) = match parts.as_slice() {
         [minutes, seconds] => (0, *minutes, *seconds),
         [hours, minutes, seconds] => (*hours, *minutes, *seconds),
@@ -409,10 +381,7 @@ pub fn trim_subtitle(content: &str, start_seconds: i64, end_seconds: i64) -> Str
     };
 
     let trimmed = normalized.trim();
-    let blocks: Vec<&str> = Regex::new(r"\n(?:[ \t]*\n)+")
-        .unwrap()
-        .split(trimmed)
-        .collect();
+    let blocks: Vec<&str> = Regex::new(r"\n(?:[ \t]*\n)+").unwrap().split(trimmed).collect();
     let mut header_blocks: Vec<String> = Vec::new();
     let mut cue_blocks: Vec<String> = Vec::new();
     let mut cue_index = 1;
@@ -500,11 +469,7 @@ pub fn to_legacy_media_track(data: &serde_json::Value) -> MediaTrack {
     }
     let width = data.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
     let height = data.get("height").and_then(|v| v.as_i64()).unwrap_or(0);
-    let codecs = data
-        .get("codecs")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let codecs = data.get("codecs").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let frame_rate = data.get("frameRate").and_then(|v| v.as_f64());
     let mut parts: Vec<String> = Vec::new();
     if width != 0 && height != 0 {
@@ -555,10 +520,7 @@ pub fn match_default_subtitles(configured: &str, steps: &[M3U8SubtitleStep]) -> 
         let lang = step.language.to_lowercase();
         let key = step.key().to_lowercase();
         let matches = wanted.iter().any(|w| {
-            lang == *w
-                || lang.starts_with(&format!("{w}-"))
-                || lang.starts_with(&format!("{w}_"))
-                || key == *w
+            lang == *w || lang.starts_with(&format!("{w}-")) || lang.starts_with(&format!("{w}_")) || key == *w
         });
         if matches {
             selected.push(step.key());
@@ -668,12 +630,7 @@ impl M3U8TaskStep {
         self.error = None;
     }
 
-    pub fn build_transfer_args(
-        &self,
-        proxy_url: &str,
-        config: &M3U8Config,
-        ffmpeg_path: &str,
-    ) -> Vec<String> {
+    pub fn build_transfer_args(&self, proxy_url: &str, config: &M3U8Config, ffmpeg_path: &str) -> Vec<String> {
         let mut args = vec![
             format!("--save-dir={}", to_posix_path(&self.save_folder())),
             format!("--save-name={OUTPUT_STEM}"),
@@ -681,18 +638,12 @@ impl M3U8TaskStep {
             format!("--thread-count={}", config.thread_count),
             format!("--download-retry-count={}", config.retry_count),
             format!("--http-request-timeout={}", config.request_timeout),
-            format!(
-                "--concurrent-download={}",
-                to_bool(config.should_concurrent_download)
-            ),
+            format!("--concurrent-download={}", to_bool(config.should_concurrent_download)),
             format!(
                 "--append-url-params={}",
                 to_bool(self.should_append_url_params || config.should_append_url_params)
             ),
-            format!(
-                "--check-segments-count={}",
-                to_bool(config.should_check_segments_count)
-            ),
+            format!("--check-segments-count={}", to_bool(config.should_check_segments_count)),
             "--del-after-done=true".to_string(),
             format!("--sub-format={}", self.subtitle_format),
             "--write-meta-json=false".to_string(),
@@ -724,11 +675,7 @@ impl M3U8TaskStep {
             "--mp4-real-time-decryption={}",
             to_bool(config.should_use_mp4_real_time_decryption)
         ));
-        let decryption_binary = config
-            .decryption_binary_path
-            .to_string_lossy()
-            .trim()
-            .to_string();
+        let decryption_binary = config.decryption_binary_path.to_string_lossy().trim().to_string();
         if config.decryption_engine != "FFmpeg" && !decryption_binary.is_empty() {
             args.push(format!(
                 "--decryption-binary-path={}",
@@ -743,10 +690,7 @@ impl M3U8TaskStep {
         }
         let key_file = self.decryption_key_file.trim();
         if !key_file.is_empty() {
-            args.push(format!(
-                "--key-text-file={}",
-                to_posix_path(Path::new(key_file))
-            ));
+            args.push(format!("--key-text-file={}", to_posix_path(Path::new(key_file))));
         }
         args
     }
@@ -788,11 +732,7 @@ impl M3U8TaskStep {
         let is_trimmed = start_time > 0 || end_time > 0;
         if is_trimmed && !self.task_is_live {
             let end_sec = if end_time != 0 { end_time } else { duration };
-            let range_end = if end_sec > 0 {
-                to_hms(end_sec)
-            } else {
-                String::new()
-            };
+            let range_end = if end_sec > 0 { to_hms(end_sec) } else { String::new() };
             args.push(format!("--custom-range={}-{range_end}", to_hms(start_time)));
         }
 
@@ -831,11 +771,7 @@ impl M3U8TaskStep {
     }
 
     pub fn build_process_env(&self, config: &M3U8Config) -> Option<HashMap<String, String>> {
-        let decryption_binary = config
-            .decryption_binary_path
-            .to_string_lossy()
-            .trim()
-            .to_string();
+        let decryption_binary = config.decryption_binary_path.to_string_lossy().trim().to_string();
         if config.decryption_engine != "FFmpeg" && !decryption_binary.is_empty() {
             let binary_dir = Path::new(&decryption_binary)
                 .parent()
@@ -861,47 +797,30 @@ impl M3U8TaskStep {
             return;
         }
         if let Some(caps) = last_capture(&VOD_PROGRESS_RE, text) {
-            self.progress = caps
-                .get(3)
-                .and_then(|m| m.as_str().parse::<f64>().ok())
-                .unwrap_or(0.0);
+            self.progress = caps.get(3).and_then(|m| m.as_str().parse::<f64>().ok()).unwrap_or(0.0);
             if let Some(bytes_val) = caps.get(4) {
                 let unit = caps.get(5).map(|m| m.as_str()).unwrap_or("B");
                 let value = bytes_val.as_str().parse::<f64>().unwrap_or(0.0);
                 self.received_bytes = to_bytes(value, unit);
                 if is_main_step {
                     if let (Some(total_val), Some(total_unit)) = (caps.get(6), caps.get(7)) {
-                        let total_size = to_bytes(
-                            total_val.as_str().parse::<f64>().unwrap_or(0.0),
-                            total_unit.as_str(),
-                        );
+                        let total_size =
+                            to_bytes(total_val.as_str().parse::<f64>().unwrap_or(0.0), total_unit.as_str());
                         if total_size > 0 {
                             *task_file_size = total_size;
                         }
                     }
                 }
             }
-            let speed_val = caps
-                .get(8)
-                .and_then(|m| m.as_str().parse::<f64>().ok())
-                .unwrap_or(0.0);
+            let speed_val = caps.get(8).and_then(|m| m.as_str().parse::<f64>().ok()).unwrap_or(0.0);
             let speed_unit = caps.get(9).map(|m| m.as_str()).unwrap_or("Bps");
             self.speed = to_bytes(speed_val, speed_unit);
             return;
         }
         if let Some(caps) = last_capture(&LIVE_PROGRESS_RE, text) {
-            self.live_elapsed = caps
-                .get(1)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default();
-            self.live_status = caps
-                .get(3)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default();
-            self.progress = caps
-                .get(4)
-                .and_then(|m| m.as_str().parse::<f64>().ok())
-                .unwrap_or(0.0);
+            self.live_elapsed = caps.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+            self.live_status = caps.get(3).map(|m| m.as_str().to_string()).unwrap_or_default();
+            self.progress = caps.get(4).and_then(|m| m.as_str().parse::<f64>().ok()).unwrap_or(0.0);
             if caps.get(5).map(|m| m.as_str()) == Some("-") {
                 self.speed = 0;
             } else if let (Some(value), Some(unit)) = (caps.get(6), caps.get(7)) {
@@ -911,14 +830,8 @@ impl M3U8TaskStep {
             return;
         }
         if let Some(caps) = last_capture(&LIVE_RECORD_RE, text) {
-            self.live_elapsed = caps
-                .get(1)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default();
-            self.live_status = caps
-                .get(3)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default();
+            self.live_elapsed = caps.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+            self.live_status = caps.get(3).map(|m| m.as_str().to_string()).unwrap_or_default();
             if caps.get(4).map(|m| m.as_str()) == Some("-") {
                 self.speed = 0;
             } else if let (Some(value), Some(unit)) = (caps.get(5), caps.get(6)) {
@@ -1018,18 +931,10 @@ impl M3U8SubtitleStep {
     }
 
     pub fn save_folder(&self) -> PathBuf {
-        self.base
-            .part_path
-            .join(format!("subtitle{}", self.base.step_index))
+        self.base.part_path.join(format!("subtitle{}", self.base.step_index))
     }
 
-    pub fn build_command(
-        &self,
-        source: &str,
-        proxy_url: &str,
-        config: &M3U8Config,
-        ffmpeg_path: &str,
-    ) -> Vec<String> {
+    pub fn build_command(&self, source: &str, proxy_url: &str, config: &M3U8Config, ffmpeg_path: &str) -> Vec<String> {
         let selector = if !self.selector.is_empty() {
             self.selector.clone()
         } else if !self.language.is_empty() {
@@ -1038,10 +943,7 @@ impl M3U8SubtitleStep {
             eq_selector("name", &self.name)
         };
         let mut args = vec![source.to_string()];
-        args.extend(
-            self.base
-                .build_transfer_args(proxy_url, config, ffmpeg_path),
-        );
+        args.extend(self.base.build_transfer_args(proxy_url, config, ffmpeg_path));
         args.push(format!("--select-subtitle={selector}:for=best"));
         args
     }
@@ -1113,15 +1015,7 @@ pub fn run_subtitle_step(
     ffmpeg_path: &str,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), TaskError> {
-    run_subtitle_step_with_hooks(
-        task,
-        subtitle_index,
-        runtime,
-        config,
-        ffmpeg_path,
-        cancel,
-        None,
-    )
+    run_subtitle_step_with_hooks(task, subtitle_index, runtime, config, ffmpeg_path, cancel, None)
 }
 
 /// 带 Ghost 执行钩子的字幕 Side File 下载：代理流同样上报全局 SpeedMeter 并受全局限速约束。
@@ -1144,8 +1038,8 @@ pub fn run_subtitle_step_with_hooks(
     task.subtitle_steps[subtitle_index] = step.clone();
     let exec_path = runtime.path();
     if exec_path.is_empty() {
-        let error = TaskError::new("{name} 未安装，请在设置中安装")
-            .with_param("name", super::m3u8_config::M3U8_BINARY_NAME);
+        let error =
+            TaskError::new("{name} 未安装，请在设置中安装").with_param("name", super::m3u8_config::M3U8_BINARY_NAME);
         step.base.set_error(error.clone());
         task.subtitle_steps[subtitle_index] = step;
         task.update_status();
@@ -1153,19 +1047,17 @@ pub fn run_subtitle_step_with_hooks(
     }
     let _ = std::fs::create_dir_all(step.save_folder());
     let env = step.base.build_process_env(config);
-    let (report_speed, wait_speed_limit): (
-        super::m3u8_proxy::SpeedCallback,
-        super::m3u8_proxy::WaitCallback,
-    ) = match hooks {
-        Some(hooks) => {
-            let report = hooks.report_speed.clone();
-            (
-                Arc::new(move |bytes: usize| report(bytes as u64)),
-                hooks.wait_speed_limit.clone(),
-            )
-        }
-        None => (Arc::new(|_| {}), Arc::new(|| {})),
-    };
+    let (report_speed, wait_speed_limit): (super::m3u8_proxy::SpeedCallback, super::m3u8_proxy::WaitCallback) =
+        match hooks {
+            Some(hooks) => {
+                let report = hooks.report_speed.clone();
+                (
+                    Arc::new(move |bytes: usize| report(bytes as u64)),
+                    hooks.wait_speed_limit.clone(),
+                )
+            }
+            None => (Arc::new(|_| {}), Arc::new(|| {})),
+        };
     let proxy_handle = match super::m3u8_proxy::ProxyHandle::start(
         Some(&step.base.headers),
         Some(config.request_timeout.max(1) as u64),
@@ -1259,8 +1151,7 @@ pub fn run_subtitle_step_with_hooks(
         if !channel_closed {
             match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(line) => {
-                    step.base
-                        .parse_output_line(&line, &mut task_file_size, false);
+                    step.base.parse_output_line(&line, &mut task_file_size, false);
                     output.push_str(&line);
                     output.push('\n');
                 }
@@ -1293,13 +1184,7 @@ pub fn run_subtitle_step_with_hooks(
         return Err(error);
     }
     let trimmed = task.is_trimmed();
-    step.move_output(
-        &task.name,
-        &task.output_folder,
-        trimmed,
-        task.start_time,
-        task.end_time,
-    );
+    step.move_output(&task.name, &task.output_folder, trimmed, task.start_time, task.end_time);
     step.base.set_status(TaskStatus::Completed);
     task.subtitle_steps[subtitle_index] = step;
     task.update_status();
@@ -1370,10 +1255,7 @@ impl M3U8Task {
     }
 
     pub fn part_path(&self) -> PathBuf {
-        PathBuf::from(format!(
-            "{}.ghd",
-            self.output_folder.join(&self.name).display()
-        ))
+        PathBuf::from(format!("{}.ghd", self.output_folder.join(&self.name).display()))
     }
 
     pub fn output_path(&self) -> PathBuf {
@@ -1494,14 +1376,10 @@ impl M3U8Task {
         let start = start_time.max(0);
         let mut end = end_time.max(0);
         if self.duration > 0 {
-            end = if end > 0 {
-                end.min(self.duration)
-            } else {
-                self.duration
-            };
+            end = if end > 0 { end.min(self.duration) } else { self.duration };
         }
-        let normalize = (start == 0 && (end == 0 || (self.duration > 0 && end >= self.duration)))
-            || (end > 0 && end <= start);
+        let normalize =
+            (start == 0 && (end == 0 || (self.duration > 0 && end >= self.duration))) || (end > 0 && end <= start);
         if normalize {
             self.start_time = 0;
             self.end_time = 0;
@@ -1537,37 +1415,26 @@ impl M3U8Task {
                 next_audio = "all".to_string();
             }
             if self.audio_tracks.is_empty() && next_video == "none" {
-                next_video = if !self.main_step.select_video.is_empty()
-                    && self.main_step.select_video != "none"
-                {
+                next_video = if !self.main_step.select_video.is_empty() && self.main_step.select_video != "none" {
                     self.main_step.select_video.clone()
                 } else {
                     "best".to_string()
                 };
             }
             if next_video == "none" && next_audio == "none" {
-                if !self.main_step.select_video.is_empty() && self.main_step.select_video != "none"
-                {
+                if !self.main_step.select_video.is_empty() && self.main_step.select_video != "none" {
                     next_video = self.main_step.select_video.clone();
-                } else if !self.main_step.select_audio.is_empty()
-                    && self.main_step.select_audio != "none"
-                {
+                } else if !self.main_step.select_audio.is_empty() && self.main_step.select_audio != "none" {
                     next_audio = self.main_step.select_audio.clone();
                 } else {
                     next_video = "best".to_string();
                 }
             }
             if sanitized.contains_key("selectVideo") || next_video != self.main_step.select_video {
-                sanitized.insert(
-                    "selectVideo".to_string(),
-                    serde_json::Value::String(next_video),
-                );
+                sanitized.insert("selectVideo".to_string(), serde_json::Value::String(next_video));
             }
             if sanitized.contains_key("selectAudio") || next_audio != self.main_step.select_audio {
-                sanitized.insert(
-                    "selectAudio".to_string(),
-                    serde_json::Value::String(next_audio),
-                );
+                sanitized.insert("selectAudio".to_string(), serde_json::Value::String(next_audio));
             }
         }
 
@@ -1581,19 +1448,13 @@ impl M3U8Task {
             self.main_step.record_limit = value.to_string();
         }
         if let Some(value) = sanitized.get("decryptionKeys").and_then(|v| v.as_array()) {
-            self.main_step.decryption_keys = value
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect();
+            self.main_step.decryption_keys = value.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
         }
         if let Some(value) = sanitized.get("decryptionKeyFile").and_then(|v| v.as_str()) {
             self.main_step.decryption_key_file = value.to_string();
         }
         if let Some(value) = sanitized.get("muxImports").and_then(|v| v.as_array()) {
-            self.main_step.mux_imports = value
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect();
+            self.main_step.mux_imports = value.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
         }
         if let Some(value) = sanitized.get("selectVideo").and_then(|v| v.as_str()) {
             self.main_step.select_video = if value.is_empty() {
@@ -1609,20 +1470,12 @@ impl M3U8Task {
                 value.to_string()
             };
         }
-        if let Some(value) = sanitized
-            .get("subtitleLanguages")
-            .and_then(|v| v.as_array())
-        {
-            self.subtitle_languages = value
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect();
+        if let Some(value) = sanitized.get("subtitleLanguages").and_then(|v| v.as_array()) {
+            self.subtitle_languages = value.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
         }
         if self.main_step.select_video != prev_video || self.main_step.select_audio != prev_audio {
-            let should_reset = matches!(
-                self.main_step.status,
-                TaskStatus::Paused | TaskStatus::Failed
-            ) || self.main_step.progress > 0.0
+            let should_reset = matches!(self.main_step.status, TaskStatus::Paused | TaskStatus::Failed)
+                || self.main_step.progress > 0.0
                 || self.main_step.received_bytes > 0;
             if should_reset {
                 self.main_step.reset();
@@ -1676,9 +1529,7 @@ impl M3U8Task {
             let matched = if select_video.is_empty() || select_video == "best" {
                 None
             } else {
-                self.streams
-                    .iter()
-                    .find(|track| track.selector == *select_video)
+                self.streams.iter().find(|track| track.selector == *select_video)
             };
             bandwidth += matched.unwrap_or(&self.streams[0]).bandwidth;
         }
@@ -1687,11 +1538,7 @@ impl M3U8Task {
                 bandwidth += self.audio_tracks.iter().map(|t| t.bandwidth).sum::<i64>();
             } else if select_audio.is_empty() || select_audio == "best" {
                 bandwidth += self.audio_tracks[0].bandwidth;
-            } else if let Some(matched) = self
-                .audio_tracks
-                .iter()
-                .find(|track| track.selector == *select_audio)
-            {
+            } else if let Some(matched) = self.audio_tracks.iter().find(|track| track.selector == *select_audio) {
                 bandwidth += matched.bandwidth;
             }
         }
@@ -1855,19 +1702,17 @@ pub fn run_main_step_with_hooks(
     let _ = std::fs::create_dir_all(step.temp_folder());
     let env = step.build_process_env(config);
 
-    let (report_speed, wait_speed_limit): (
-        super::m3u8_proxy::SpeedCallback,
-        super::m3u8_proxy::WaitCallback,
-    ) = match hooks {
-        Some(hooks) => {
-            let report = hooks.report_speed.clone();
-            (
-                Arc::new(move |bytes: usize| report(bytes as u64)),
-                hooks.wait_speed_limit.clone(),
-            )
-        }
-        None => (Arc::new(|_| {}), Arc::new(|| {})),
-    };
+    let (report_speed, wait_speed_limit): (super::m3u8_proxy::SpeedCallback, super::m3u8_proxy::WaitCallback) =
+        match hooks {
+            Some(hooks) => {
+                let report = hooks.report_speed.clone();
+                (
+                    Arc::new(move |bytes: usize| report(bytes as u64)),
+                    hooks.wait_speed_limit.clone(),
+                )
+            }
+            None => (Arc::new(|_| {}), Arc::new(|| {})),
+        };
     let proxy_handle = match super::m3u8_proxy::ProxyHandle::start(
         Some(&step.headers),
         Some(config.request_timeout.max(1) as u64),
@@ -2038,13 +1883,12 @@ pub fn run_main_step_with_hooks(
 }
 
 fn write_vimeo_source(task: &M3U8Task, config: &M3U8Config) -> Result<String, TaskError> {
-    let client =
-        crate::engines::ghost::configure_ghost_client(reqwest::blocking::Client::builder())
-            .timeout(std::time::Duration::from_secs(
-                config.request_timeout.clamp(5, 600) as u64,
-            ))
-            .build()
-            .map_err(|error| TaskError::new(error.to_string()))?;
+    let client = crate::engines::ghost::configure_ghost_client(reqwest::blocking::Client::builder())
+        .timeout(std::time::Duration::from_secs(
+            config.request_timeout.clamp(5, 600) as u64
+        ))
+        .build()
+        .map_err(|error| TaskError::new(error.to_string()))?;
     let mut request = client.get(&task.url);
     for (key, value) in &task.main_step.headers {
         request = request.header(key, value);
@@ -2055,13 +1899,10 @@ fn write_vimeo_source(task: &M3U8Task, config: &M3U8Config) -> Result<String, Ta
         .error_for_status()
         .map_err(|error| TaskError::new(error.to_string()))?;
     let playlist_url = response.url().to_string();
-    let body = response
-        .text()
-        .map_err(|error| TaskError::new(error.to_string()))?;
+    let body = response.text().map_err(|error| TaskError::new(error.to_string()))?;
     let files = super::m3u8_vimeo::build_vimeo_files(&body, &playlist_url)?;
     let folder = task.part_path().join("vimeo");
-    super::m3u8_vimeo::write_vimeo_files(&folder, &files)
-        .map_err(|error| TaskError::new(error.to_string()))?;
+    super::m3u8_vimeo::write_vimeo_files(&folder, &files).map_err(|error| TaskError::new(error.to_string()))?;
     Ok(crate::engines::ghost::m3u8_task::to_posix_path(
         &folder.join("master.m3u8"),
     ))
@@ -2080,9 +1921,7 @@ mod tests {
             "Response status code does not indicate success: 403 (Forbidden). (2/10)"
         );
         assert_eq!(
-            parse_diagnostic(
-                "22:17:48.730 WARN : some warning\n22:18:00.000 ERROR: ffmpeg not found\n"
-            ),
+            parse_diagnostic("22:17:48.730 WARN : some warning\n22:18:00.000 ERROR: ffmpeg not found\n"),
             "ffmpeg not found"
         );
         assert_eq!(
@@ -2101,12 +1940,24 @@ mod tests {
     #[test]
     fn parse_error_matches_upstream_error_hints() {
         let cases = [
-            ("Response status code does not indicate success: 403 (Forbidden). (10/10)", "服务器拒绝了请求"),
-            ("Response status code does not indicate success: 404 (Not Found). (3/10)", "资源不存在"),
-            ("Response status code does not indicate success: 500 (Internal Server Error). (1/10)", "服务器返回了错误"),
+            (
+                "Response status code does not indicate success: 403 (Forbidden). (10/10)",
+                "服务器拒绝了请求",
+            ),
+            (
+                "Response status code does not indicate success: 404 (Not Found). (3/10)",
+                "资源不存在",
+            ),
+            (
+                "Response status code does not indicate success: 500 (Internal Server Error). (1/10)",
+                "服务器返回了错误",
+            ),
             ("No such host is known. (1/10)", "无法解析域名"),
             ("Connection refused (1/10)", "连接被拒绝"),
-            ("The request was canceled due to the configured HttpClient.Timeout (1/10)", "连接超时"),
+            (
+                "The request was canceled due to the configured HttpClient.Timeout (1/10)",
+                "连接超时",
+            ),
             ("The SSL connection could not be established (1/10)", "SSL 连接失败"),
             ("Proxy connection failed", "代理连接失败"),
             ("Upstream timeout", "连接超时"),
@@ -2114,11 +1965,7 @@ mod tests {
         for (line, expected) in cases {
             let output = format!("22:18:00.000 WARN : {line}\n");
             let error = parse_error(&output, 1, true).unwrap();
-            assert!(
-                error.message.contains(expected),
-                "{line} => {}",
-                error.message
-            );
+            assert!(error.message.contains(expected), "{line} => {}", error.message);
         }
         let error = parse_error("22:18:00.000 ERROR: some unknown error\n", 1, true).unwrap();
         assert!(error.message.contains("进程异常退出"));
@@ -2131,10 +1978,7 @@ mod tests {
         assert!(error.message.contains("不是有效的播放列表"));
         assert_eq!(error.params["detail"], "garbled text");
         let missing = "17:07:01.414 INFO : N_m3u8DL-RE (Beta version) 20260628\nUnhandled exception: System.IO.FileNotFoundException: ffmpeg not found, please download at: https://ffmpeg.org\n   at N_m3u8DL_RE.Program.<DoWorkAsync>d__3.MoveNext()\n";
-        assert!(parse_error(missing, 1, true)
-            .unwrap()
-            .message
-            .contains("缺少依赖程序"));
+        assert!(parse_error(missing, 1, true).unwrap().message.contains("缺少依赖程序"));
         let unhandled = "17:07:01.414 INFO : N_m3u8DL-RE started\nUnhandled exception: System.Exception: something went wrong\n   at SomeNamespace.SomeMethod()\n";
         assert_eq!(
             parse_error(unhandled, 1, true).unwrap().params["detail"],
@@ -2148,10 +1992,7 @@ mod tests {
         let mux = "20:18:50.025 WARN : v.zh.srt20:18:50.025 WARN : Muxing to v.MUX.mp420:18:50.053 WARN : [sost#0:4 @ 00000202c7921e80] Unknown encoder 'mov_text'20:18:50.053 WARN : Error opening output files: Encoder not found20:18:50.056 ERROR: Mux failed20:18:50.056 ERROR: Failed";
         let error = parse_error(mux, 0, true).unwrap();
         assert!(error.message.contains("合并音视频失败"));
-        assert_eq!(
-            error.params["detail"],
-            "Error opening output files: Encoder not found"
-        );
+        assert_eq!(error.params["detail"], "Error opening output files: Encoder not found");
 
         let generic = "20:18:49.000 WARN : Segment count mismatch\n20:18:50.056 ERROR: Failed\n";
         let error = parse_error(generic, 0, true).unwrap();
@@ -2170,10 +2011,7 @@ mod tests {
         let unselected = "12:00:00.050 INFO : Vid *CENC 1920x1080 | 6000 Kbps | avc1.640028\n12:00:00.051 INFO : Aud 192 Kbps | en | mp4a.40.2\n12:00:00.100 INFO : Selected streams:\n12:00:00.101 INFO : Aud 192 Kbps | en | mp4a.40.2\n12:00:05.000 INFO : Done\n";
         assert!(parse_error(unselected, 0, false).is_none());
         let zh_tw = "12:00:00.100 INFO : 已選擇的流:\n12:00:00.101 INFO : Vid *CENC 1920x1080 | 6000 Kbps | avc1.640028\n12:00:05.000 INFO : Done\n";
-        assert!(parse_error(zh_tw, 0, false)
-            .unwrap()
-            .message
-            .contains("流受加密保护"));
+        assert!(parse_error(zh_tw, 0, false).unwrap().message.contains("流受加密保护"));
         for marker in ["*SAMPLE_AES", "*SAMPLE_AES_CTR"] {
             let output = format!("12:00:00.100 INFO : Selected streams:\n12:00:00.101 INFO : Vid {marker} 1920x1080 | 6000 Kbps | avc1.640028\n12:00:05.000 INFO : Done\n");
             assert!(parse_error(&output, 0, false).is_some());
@@ -2185,13 +2023,10 @@ mod tests {
     fn decode_text_matches_upstream() {
         let text = "22:00:00.000 INFO : 二进制合并中... ━━━ X 上的测试";
         assert_eq!(decode_text(text.as_bytes(), "gbk"), text);
-        let gbk =
-            "21:47:26.120 WARN : Rename to (1) X 上的 Alexey Fateev：“https t.co FkpOOsDFNI”.mp4";
+        let gbk = "21:47:26.120 WARN : Rename to (1) X 上的 Alexey Fateev：“https t.co FkpOOsDFNI”.mp4";
         let (encoded, _, _) = encoding_rs::GBK.encode(gbk);
         assert_eq!(decode_text(&encoded, "gbk"), gbk);
-        assert!(
-            decode_text(&[0xff, 0xfe, b'h', b'e', b'l', b'l', b'o'], "utf-8").contains("hello")
-        );
+        assert!(decode_text(&[0xff, 0xfe, b'h', b'e', b'l', b'l', b'o'], "utf-8").contains("hello"));
     }
 
     #[test]
@@ -2208,8 +2043,7 @@ mod tests {
 
     #[test]
     fn trim_subtitle_handles_srt_and_vtt() {
-        let srt =
-            "1\n00:00:01,000 --> 00:00:03,000\nhello\n\n2\n00:00:04,500 --> 00:00:06,000\nworld\n";
+        let srt = "1\n00:00:01,000 --> 00:00:03,000\nhello\n\n2\n00:00:04,500 --> 00:00:06,000\nworld\n";
         let trimmed = trim_subtitle(srt, 2, 5);
         assert_eq!(
             trimmed,
@@ -2217,8 +2051,7 @@ mod tests {
         );
         let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHi\n\nNOTE keep\nstill note\n\n00:00:10.000 --> 00:00:11.000\nBye\n";
         let trimmed = trim_subtitle(vtt, 1, 5);
-        assert!(trimmed
-            .starts_with("WEBVTT\n\nNOTE keep\nstill note\n\n00:00:00.000 --> 00:00:01.500\nHi\n"));
+        assert!(trimmed.starts_with("WEBVTT\n\nNOTE keep\nstill note\n\n00:00:00.000 --> 00:00:01.500\nHi\n"));
         assert!(!trimmed.contains("Bye"));
         assert_eq!(parse_cue_millis("01:02:03,004"), 3723004);
         assert_eq!(format_cue_millis(3723004, ","), "01:02:03,004");
@@ -2228,11 +2061,7 @@ mod tests {
     fn progress_parsing_matches_upstream_patterns() {
         let mut step = M3U8TaskStep::new(1);
         let mut size = 1;
-        step.parse_output_line(
-            "12:34:56.000 INFO : 3/10 45.6% 1.50MB/3.00MB 2.00MBps",
-            &mut size,
-            true,
-        );
+        step.parse_output_line("12:34:56.000 INFO : 3/10 45.6% 1.50MB/3.00MB 2.00MBps", &mut size, true);
         assert_eq!(step.progress, 45.6);
         assert_eq!(size, 3 * 1024 * 1024);
         assert_eq!(step.received_bytes, (1.5 * 1024.0 * 1024.0) as u64);

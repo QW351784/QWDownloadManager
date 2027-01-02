@@ -25,9 +25,7 @@ impl TimestampUnwrapper {
     const UNSET: i64 = i64::MIN;
 
     pub fn new() -> Self {
-        Self {
-            reference: Self::UNSET,
-        }
+        Self { reference: Self::UNSET }
     }
 
     /// `v`（33 位，或负表示无时间戳）在共享时间线上的值；负数保持负数。
@@ -152,8 +150,7 @@ impl StreamType {
         non_av_descriptor: bool,
         ac4_descriptor: bool,
     ) -> StreamMapping {
-        let blu_ray =
-            program_registration == Some(Self::HDMV) || program_registration == Some(Self::HDPR);
+        let blu_ray = program_registration == Some(Self::HDMV) || program_registration == Some(Self::HDPR);
         if blu_ray {
             match stream_type {
                 0x80 => return skip_unsupported("Blu-ray LPCM"),
@@ -189,9 +186,7 @@ impl StreamType {
             0x81 => read(StreamReader::Ac3),  // ATSC
             0x87 => read(StreamReader::Eac3), // ATSC
             0x8A => read(StreamReader::Dts),
-            Self::PRIVATE_DATA => {
-                Self::private_data(registration, dvb_audio, non_av_descriptor, ac4_descriptor)
-            }
+            Self::PRIVATE_DATA => Self::private_data(registration, dvb_audio, non_av_descriptor, ac4_descriptor),
             // Blu-ray 之外的 DigiCipher II 视频（MPEG-2），同 Media3；先由内容决定。
             0x80 => StreamMapping::Probe(Some(StreamReader::MpegVideo)),
             // 已知非 A/V：private sections、DSM-CC、ID3 timed metadata、SCTE-35。
@@ -202,9 +197,7 @@ impl StreamType {
                 Some(r) if r == fourcc("VVC ") => skip_unsupported("H.266/VVC"),
                 Some(r) if r == fourcc("AC-3") => read(StreamReader::Ac3),
                 Some(r) if r == fourcc("EAC3") => read(StreamReader::Eac3),
-                Some(r) if r == fourcc("DTS1") || r == fourcc("DTS2") || r == fourcc("DTS3") => {
-                    read(StreamReader::Dts)
-                }
+                Some(r) if r == fourcc("DTS1") || r == fourcc("DTS2") || r == fourcc("DTS3") => read(StreamReader::Dts),
                 // 其余任意类型：由内容识别，同 ffmpeg 对没有表项的流进行 probing
                 //（例如没有 HDMV registration 时 0x82 上的 DTS）。
                 _ => StreamMapping::Probe(None),
@@ -329,14 +322,7 @@ mod tests {
         );
         // 私有数据：registration 优先于 DVB 音频描述符，再是 AC-4 描述符与非 A/V 描述符
         assert_eq!(
-            StreamType::map(
-                0x06,
-                None,
-                Some(fcc("AC-3")),
-                Some(StreamReader::Eac3),
-                false,
-                false
-            ),
+            StreamType::map(0x06, None, Some(fcc("AC-3")), Some(StreamReader::Eac3), false, false),
             read(StreamReader::Ac3)
         );
         assert_eq!(
@@ -366,10 +352,7 @@ mod tests {
             StreamMapping::Probe(None)
         );
         // 已知非 A/V
-        assert_eq!(
-            StreamType::map(0x86, None, None, None, false, false),
-            skip()
-        );
+        assert_eq!(StreamType::map(0x86, None, None, None, false, false), skip());
         assert_eq!(
             StreamType::map(0x1C, None, None, None, false, false),
             skip_unsupported("MPEG-4 audio without LATM/ADTS")

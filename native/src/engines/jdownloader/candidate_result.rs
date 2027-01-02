@@ -54,11 +54,7 @@ impl CandidateThrowable {
         }
     }
 
-    pub fn other(
-        class_name: impl Into<String>,
-        message: Option<&str>,
-        stack: Vec<StackFrame>,
-    ) -> Self {
+    pub fn other(class_name: impl Into<String>, message: Option<&str>, stack: Vec<StackFrame>) -> Self {
         Self {
             kind: CandidateThrowableKind::Other {
                 class_name: class_name.into(),
@@ -76,10 +72,7 @@ impl CandidateThrowable {
                 .error_message
                 .as_deref()
                 .filter(|message| !message.is_empty())
-                .or(exception
-                    .reason
-                    .as_deref()
-                    .filter(|reason| !reason.is_empty())),
+                .or(exception.reason.as_deref().filter(|reason| !reason.is_empty())),
             CandidateThrowableKind::Other { message, .. } => message.as_deref(),
         }
     }
@@ -99,16 +92,10 @@ impl CandidateThrowable {
                         "jd.plugins.PluginException: {message}->{status}|Value:{}",
                         exception.value
                     ),
-                    None => format!(
-                        "jd.plugins.PluginException: {status}|Value:{}",
-                        exception.value
-                    ),
+                    None => format!("jd.plugins.PluginException: {status}|Value:{}", exception.value),
                 }
             }
-            CandidateThrowableKind::Other {
-                class_name,
-                message,
-            } => match message {
+            CandidateThrowableKind::Other { class_name, message } => match message {
                 Some(message) => format!("{class_name}: {message}"),
                 None => class_name.clone(),
             },
@@ -310,20 +297,12 @@ impl DownloadLinkCandidateResult {
             if !throwable.stack.is_empty() {
                 let mut sb = match &throwable.kind {
                     CandidateThrowableKind::PluginException(exception) => {
-                        let message = exception
-                            .link_status
-                            .error_message
-                            .as_deref()
-                            .unwrap_or("null");
-                        format!(
-                            "PluginException: {message}({})",
-                            exception.link_status.status_label()
-                        )
+                        let message = exception.link_status.error_message.as_deref().unwrap_or("null");
+                        format!("PluginException: {message}({})", exception.link_status.status_label())
                     }
-                    CandidateThrowableKind::Other {
-                        class_name,
-                        message,
-                    } => format!("{class_name} : {}", message.as_deref().unwrap_or("null")),
+                    CandidateThrowableKind::Other { class_name, message } => {
+                        format!("{class_name} : {}", message.as_deref().unwrap_or("null"))
+                    }
                 };
                 let mut sb2 = sb.clone();
                 let mut found = false;
@@ -409,12 +388,7 @@ mod tests {
     #[test]
     fn candidate_result_constructors_and_time_fields_match_upstream() {
         let before = current_time_millis();
-        let mut result = DownloadLinkCandidateResult::skipped(
-            SkipReason::Captcha,
-            None,
-            Some("example.com"),
-            true,
-        );
+        let mut result = DownloadLinkCandidateResult::skipped(SkipReason::Captcha, None, Some("example.com"), true);
         assert_eq!(result.get_result(), HistoryResultKind::Skipped);
         assert_eq!(result.get_skip_reason(), Some(SkipReason::Captcha));
         assert_eq!(result.get_last_plugin_host(), Some("example.com"));
@@ -449,12 +423,8 @@ mod tests {
             2_000,
             None,
         );
-        let conditional =
-            DownloadLinkCandidateResult::conditional_skipped(reason, None, None, false);
-        assert_eq!(
-            conditional.get_result(),
-            HistoryResultKind::ConditionalSkipped
-        );
+        let conditional = DownloadLinkCandidateResult::conditional_skipped(reason, None, None, false);
+        assert_eq!(conditional.get_result(), HistoryResultKind::ConditionalSkipped);
         assert!(conditional.get_conditional_skip().is_some());
     }
 
@@ -469,15 +439,10 @@ mod tests {
             HistoryResultKind::PluginDefect,
         ] {
             let result = DownloadLinkCandidateResult::new(kind, None, None, false);
-            assert_eq!(
-                result.get_error_id().as_deref(),
-                Some(kind.as_str()),
-                "{kind:?}"
-            );
+            assert_eq!(result.get_error_id().as_deref(), Some(kind.as_str()), "{kind:?}");
         }
         assert_eq!(
-            DownloadLinkCandidateResult::new(HistoryResultKind::Finished, None, None, false)
-                .get_error_id(),
+            DownloadLinkCandidateResult::new(HistoryResultKind::Finished, None, None, false).get_error_id(),
             None
         );
 
@@ -485,10 +450,7 @@ mod tests {
         let throwable = CandidateThrowable::plugin_exception(
             ex,
             vec![
-                StackFrame::new(
-                    "jd.plugins.PluginException.<init>(PluginException.java:-1)",
-                    -1,
-                ),
+                StackFrame::new("jd.plugins.PluginException.<init>(PluginException.java:-1)", -1),
                 StackFrame::new("jd.plugins.hoster.Example.doDownload(Example.java:42)", 42),
                 StackFrame::new("after(Other.java:1)", 1),
             ],
@@ -498,12 +460,7 @@ mod tests {
             throwable.to_upstream_string(),
             "jd.plugins.PluginException: try later->ERROR_RETRY|Value:7"
         );
-        let result = DownloadLinkCandidateResult::new(
-            HistoryResultKind::Failed,
-            Some(throwable),
-            None,
-            false,
-        );
+        let result = DownloadLinkCandidateResult::new(HistoryResultKind::Failed, Some(throwable), None, false);
         assert_eq!(
             result.get_error_id().as_deref(),
             Some(
@@ -524,12 +481,8 @@ mod tests {
             generic.to_upstream_string(),
             "java.net.UnknownHostException: example.com"
         );
-        let result = DownloadLinkCandidateResult::new(
-            HistoryResultKind::ConnectionIssues,
-            Some(generic.clone()),
-            None,
-            false,
-        );
+        let result =
+            DownloadLinkCandidateResult::new(HistoryResultKind::ConnectionIssues, Some(generic.clone()), None, false);
         assert_eq!(
             result.get_error_id().as_deref(),
             Some("java.net.UnknownHostException : example.com\r\nHelper.call(Helper.java:-1)\r\nEntry.main(Entry.java:10)")
@@ -540,36 +493,19 @@ mod tests {
             None,
             vec![StackFrame::new("only(NoLine.java:-1)", -1)],
         );
-        let result = DownloadLinkCandidateResult::new(
-            HistoryResultKind::ConnectionIssues,
-            Some(no_line_numbers),
-            None,
-            false,
-        );
-        assert_eq!(
-            result.get_error_id().as_deref(),
-            Some("only(NoLine.java:-1)")
-        );
+        let result =
+            DownloadLinkCandidateResult::new(HistoryResultKind::ConnectionIssues, Some(no_line_numbers), None, false);
+        assert_eq!(result.get_error_id().as_deref(), Some("only(NoLine.java:-1)"));
 
         let bare = CandidateThrowable::other("java.lang.RuntimeException", None, vec![]);
-        let result =
-            DownloadLinkCandidateResult::new(HistoryResultKind::Failed, Some(bare), None, false);
-        assert_eq!(
-            result.get_error_id().as_deref(),
-            Some("java.lang.RuntimeException")
-        );
+        let result = DownloadLinkCandidateResult::new(HistoryResultKind::Failed, Some(bare), None, false);
+        assert_eq!(result.get_error_id().as_deref(), Some("java.lang.RuntimeException"));
     }
 
     #[test]
     fn candidate_result_history_update_includes_throwable_message() {
-        let throwable =
-            CandidateThrowable::other("java.io.IOException", Some("disk gone"), Vec::new());
-        let result = DownloadLinkCandidateResult::new(
-            HistoryResultKind::AccountError,
-            Some(throwable),
-            None,
-            false,
-        );
+        let throwable = CandidateThrowable::other("java.io.IOException", Some("disk gone"), Vec::new());
+        let result = DownloadLinkCandidateResult::new(HistoryResultKind::AccountError, Some(throwable), None, false);
         let update = result.to_history_update();
         assert_eq!(update.result, Some(HistoryResultKind::AccountError));
         assert_eq!(update.throwable_message.as_deref(), Some("disk gone"));

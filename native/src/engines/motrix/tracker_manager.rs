@@ -6,9 +6,9 @@
 
 use crate::engines::motrix::tracker_prober::{ProbeOptions, TrackerProber};
 use crate::engines::motrix::tracker_selector::{
-    select_trackers, source_key, validate_tracker_settings, ProxyConfig, SelectTrackersInput,
-    SourceFetchStatus, SyncResult, TrackerHealth, TrackerSettings, TrackerState, TrackerSyncRun,
-    TRACKER_HISTORY_MAX_AGE_MS, TRACKER_PROBE_FRESH_MS,
+    select_trackers, source_key, validate_tracker_settings, ProxyConfig, SelectTrackersInput, SourceFetchStatus,
+    SyncResult, TrackerHealth, TrackerSettings, TrackerState, TrackerSyncRun, TRACKER_HISTORY_MAX_AGE_MS,
+    TRACKER_PROBE_FRESH_MS,
 };
 use crate::engines::motrix::tracker_store::{merge_source_snapshots, prune_tracker_health, TrackerStore};
 use crate::engines::motrix::tracker_syncer::TrackerSyncer;
@@ -20,9 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 宿主提供的引擎全局选项推送器（对应上游 RPC `aria2.changeGlobalOption`）。
-pub type EnginePush = Arc<
-    dyn Fn(TrackerState) -> BoxFuture<'static, Result<(), String>> + Send + Sync,
->;
+pub type EnginePush = Arc<dyn Fn(TrackerState) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,17 +120,11 @@ impl TrackerManager {
     }
 
     pub fn state(&self) -> TrackerState {
-        self.state
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+        self.state.lock().map(|guard| guard.clone()).unwrap_or_default()
     }
 
     pub fn settings(&self) -> TrackerSettings {
-        self.settings
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+        self.settings.lock().map(|guard| guard.clone()).unwrap_or_default()
     }
 
     pub fn set_settings(&self, settings: TrackerSettings) {
@@ -204,9 +196,7 @@ impl TrackerManager {
             return 0.0;
         }
         snapshot.next_retry_at.unwrap_or_else(|| {
-            snapshot.last_success_at.unwrap_or(0.0)
-                + settings.sync_interval_hours as f64 * 3_600_000.0
-                + jitter_ms
+            snapshot.last_success_at.unwrap_or(0.0) + settings.sync_interval_hours as f64 * 3_600_000.0 + jitter_ms
         })
     }
 
@@ -270,14 +260,11 @@ impl TrackerManager {
         });
         let mut health_map = curated.health_map.clone();
         let probe_urls: Vec<String> = if settings.probe_enabled {
-            let mut candidates: Vec<&crate::engines::motrix::tracker_selector::TrackerCandidate> =
-                selection
-                    .candidates
-                    .iter()
-                    .filter(|candidate| {
-                        candidate.reason != "blacklisted" && candidate.reason != "unsupported"
-                    })
-                    .collect();
+            let mut candidates: Vec<&crate::engines::motrix::tracker_selector::TrackerCandidate> = selection
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.reason != "blacklisted" && candidate.reason != "unsupported")
+                .collect();
             candidates.sort_by(|left, right| {
                 let left_at = health_map
                     .get(&left.url)
@@ -296,7 +283,10 @@ impl TrackerManager {
                         return true;
                     };
                     health.route_key.as_deref() != Some(route_key.as_str())
-                        || health.last_probe_at.map(|at| now - at >= TRACKER_PROBE_FRESH_MS).unwrap_or(true)
+                        || health
+                            .last_probe_at
+                            .map(|at| now - at >= TRACKER_PROBE_FRESH_MS)
+                            .unwrap_or(true)
                 })
                 .take(100)
                 .map(|candidate| candidate.url.clone())
@@ -449,10 +439,7 @@ impl TrackerManager {
     }
 
     /// 重新选择并持久化（设置源/黑名单开关变化时调用）；对应上游 `applySelectionChange`。
-    pub async fn apply_selection_change(
-        &self,
-        engine_push: Option<&EnginePush>,
-    ) -> Result<(), String> {
+    pub async fn apply_selection_change(&self, engine_push: Option<&EnginePush>) -> Result<(), String> {
         let settings = self.settings();
         let route_key = self.route_key.lock().ok().and_then(|guard| guard.clone());
         let now = now_ms();
@@ -523,8 +510,7 @@ impl TrackerManager {
                 );
                 if startup
                     && !snapshot.map(|snapshot| snapshot.error.is_some()).unwrap_or(false)
-                    && now - snapshot.and_then(|snapshot| snapshot.last_success_at).unwrap_or(0.0)
-                        >= 30.0 * 60_000.0
+                    && now - snapshot.and_then(|snapshot| snapshot.last_success_at).unwrap_or(0.0) >= 30.0 * 60_000.0
                 {
                     due.push(now);
                 } else {
@@ -544,12 +530,7 @@ impl TrackerManager {
     }
 }
 
-fn reselect_state(
-    state: &mut TrackerState,
-    settings: &TrackerSettings,
-    route_key: Option<&str>,
-    now: f64,
-) {
+fn reselect_state(state: &mut TrackerState, settings: &TrackerSettings, route_key: Option<&str>, now: f64) {
     let result = select_trackers(SelectTrackersInput {
         settings,
         snapshots: &state.snapshots,
@@ -576,7 +557,10 @@ async fn fetch_kind(
     now: f64,
     jitter_ms: f64,
     proxy: Option<&ProxyConfig>,
-) -> (SyncResult, BTreeMap<String, crate::engines::motrix::tracker_selector::TrackerSourceSnapshot>) {
+) -> (
+    SyncResult,
+    BTreeMap<String, crate::engines::motrix::tracker_selector::TrackerSourceSnapshot>,
+) {
     let enabled = if kind == "tracker" {
         settings.sources_enabled
     } else {
@@ -599,8 +583,8 @@ async fn fetch_kind(
                 "retry" => snapshot.and_then(|snapshot| snapshot.error.as_ref()).is_some(),
                 "scheduled" => {
                     let error_none = snapshot.map(|snapshot| snapshot.error.is_none()).unwrap_or(true);
-                    let fresh_30m = now - snapshot.and_then(|snapshot| snapshot.last_success_at).unwrap_or(0.0)
-                        >= 30.0 * 60_000.0;
+                    let fresh_30m =
+                        now - snapshot.and_then(|snapshot| snapshot.last_success_at).unwrap_or(0.0) >= 30.0 * 60_000.0;
                     (startup_check && error_none && fresh_30m)
                         || TrackerManager::source_due_at(
                             curated,
@@ -748,7 +732,10 @@ mod tests {
         assert_eq!(second.total_healthy, 2);
         let state2 = manager.state();
         assert_eq!(state2.revision, 2);
-        assert_eq!(state2.snapshots["tracker:local"].content_changed_at, state.snapshots["tracker:local"].content_changed_at);
+        assert_eq!(
+            state2.snapshots["tracker:local"].content_changed_at,
+            state.snapshots["tracker:local"].content_changed_at
+        );
         handle.join().unwrap();
     }
 

@@ -42,11 +42,7 @@ impl DnsResolutionMode {
 
 pub fn is_dns_contact_failure(error_message: Option<&str>) -> bool {
     error_message
-        .map(|text| {
-            DNS_TRANSPORT_FAILURE_TEXTS
-                .iter()
-                .any(|needle| text.contains(needle))
-        })
+        .map(|text| DNS_TRANSPORT_FAILURE_TEXTS.iter().any(|needle| text.contains(needle)))
         .unwrap_or(false)
 }
 
@@ -75,15 +71,9 @@ mod tests {
 
     #[test]
     fn detects_c_ares_transport_failures_only() {
-        assert!(is_dns_contact_failure(Some(
-            "Could not contact DNS servers"
-        )));
-        assert!(is_dns_contact_failure(Some(
-            "Timeout while contacting DNS servers"
-        )));
-        assert!(is_dns_contact_failure(Some(
-            "No DNS servers were configured"
-        )));
+        assert!(is_dns_contact_failure(Some("Could not contact DNS servers")));
+        assert!(is_dns_contact_failure(Some("Timeout while contacting DNS servers")));
+        assert!(is_dns_contact_failure(Some("No DNS servers were configured")));
         assert!(!is_dns_contact_failure(Some("NXDOMAIN")));
         assert!(!is_dns_contact_failure(None));
     }
@@ -91,9 +81,7 @@ mod tests {
     #[test]
     fn detects_unreachable_route_failures() {
         assert!(is_unreachable_route_failure(Some("Network is unreachable")));
-        assert!(is_unreachable_route_failure(Some(
-            "Unknown socket error 10051"
-        )));
+        assert!(is_unreachable_route_failure(Some("Unknown socket error 10051")));
         assert!(!is_unreachable_route_failure(Some("Connection refused")));
         assert!(should_trigger_dns_fallback(Some("No route to host")));
     }

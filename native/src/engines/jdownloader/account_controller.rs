@@ -15,9 +15,7 @@
 
 use std::collections::HashMap;
 
-use super::account::{
-    Account, AccountError, AccountInfo, AccountProperty, AccountType, IS_MULTI_HOSTER_ACCOUNT,
-};
+use super::account::{Account, AccountError, AccountInfo, AccountProperty, AccountType, IS_MULTI_HOSTER_ACCOUNT};
 use super::account_checker::{is_account_checker_thread, AccountCheckJob, AccountChecker};
 use super::account_data::AccountData;
 use super::account_settings::AccountSettings;
@@ -81,25 +79,16 @@ fn temp_disabled_now(account: &Account, now_ms: i64) -> bool {
 }
 
 /// 对应 `AccountController.checkAccountUpOrDowngrade`：写入 lastKnown 属性并返回事件数据。
-pub fn check_account_up_or_downgrade(
-    account: &mut Account,
-    now_ms: i64,
-) -> Option<AccountUpOrDowngrade> {
+pub fn check_account_up_or_downgrade(account: &mut Account, now_ms: i64) -> Option<AccountUpOrDowngrade> {
     if account.get_account_info().is_none() {
         return None;
     }
-    if account.get_error().is_some()
-        || account.get_last_valid_timestamp() <= 0
-        || !account.has_plugin()
-    {
+    if account.get_error().is_some() || account.get_last_valid_timestamp() <= 0 || !account.has_plugin() {
         return None;
     }
     let current_type = account.get_type();
     let last_known_account_type = account
-        .get_string_property(
-            LAST_KNOWN_ACCOUNT_TYPE_PROPERTY,
-            Some(current_type.as_str()),
-        )
+        .get_string_property(LAST_KNOWN_ACCOUNT_TYPE_PROPERTY, Some(current_type.as_str()))
         .unwrap_or_else(|| AccountType::Unknown.as_str().to_string());
     account.set_property(
         LAST_KNOWN_ACCOUNT_TYPE_PROPERTY.to_string(),
@@ -109,10 +98,8 @@ pub fn check_account_up_or_downgrade(
     let has_last_known_valid_until = account
         .get_property(LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY)
         .is_some();
-    let last_known_valid_until = account.get_long_property(
-        LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY,
-        current_valid_until,
-    );
+    let last_known_valid_until =
+        account.get_long_property(LAST_KNOWN_VALID_UNTIL_TIMESTAMP_PROPERTY, current_valid_until);
     let is_premium_account = matches!(current_type, AccountType::Premium | AccountType::Lifetime);
     let was_premium_account = last_known_account_type == AccountType::Premium.as_str()
         || last_known_account_type == AccountType::Lifetime.as_str();
@@ -121,8 +108,7 @@ pub fn check_account_up_or_downgrade(
     let is_limited_renewal = current_valid_until > last_known_valid_until
         && current_valid_until - last_known_valid_until > MINIMUM_EXTEND_TIME_MS;
     let is_premium_limited_renewal = is_premium_account && is_limited_renewal;
-    let is_unlimited_renewal =
-        current_valid_until != last_known_valid_until && current_valid_until == -1;
+    let is_unlimited_renewal = current_valid_until != last_known_valid_until && current_valid_until == -1;
     let is_premium_unlimited_renewal = is_premium_account && is_unlimited_renewal;
     if is_premium_limited_renewal || is_premium_unlimited_renewal {
         account.set_property(
@@ -144,11 +130,7 @@ pub fn check_account_up_or_downgrade(
     } else {
         0
     };
-    if is_premium_downgraded
-        || is_premium_upgraded
-        || is_premium_limited_renewal
-        || is_premium_unlimited_renewal
-    {
+    if is_premium_downgraded || is_premium_upgraded || is_premium_limited_renewal || is_premium_unlimited_renewal {
         Some(AccountUpOrDowngrade {
             account_id: account.get_id(),
             is_premium_account,
@@ -183,19 +165,8 @@ pub trait AccountPlugin {
     fn invalidate_last_challenge_response(&mut self, _account: &mut Account) {}
 
     /// 对应 `plugin.handleAccountException(account, logger, e)`：默认把账号标为 PluginError。
-    fn handle_account_exception(
-        &mut self,
-        account: &mut Account,
-        message: &str,
-        now_ms: i64,
-    ) -> Option<AccountInfo> {
-        account.set_error(
-            Some(AccountError::PluginError),
-            -1,
-            Some(message),
-            true,
-            now_ms,
-        );
+    fn handle_account_exception(&mut self, account: &mut Account, message: &str, now_ms: i64) -> Option<AccountInfo> {
+        account.set_error(Some(AccountError::PluginError), -1, Some(message), true, now_ms);
         account.get_account_info().cloned()
     }
 
@@ -208,8 +179,9 @@ pub trait AccountPlugin {
         now_ms: i64,
     ) -> Option<AccountInfo> {
         let message = match exception {
-            AccountExceptionKind::Plugin { message, .. }
-            | AccountExceptionKind::Other { message } => message.clone().unwrap_or_default(),
+            AccountExceptionKind::Plugin { message, .. } | AccountExceptionKind::Other { message } => {
+                message.clone().unwrap_or_default()
+            }
             AccountExceptionKind::NoGateway => "No gateway available".to_string(),
             AccountExceptionKind::NullPointer => "Plugin defect".to_string(),
             AccountExceptionKind::Offline => "No Internet Connection".to_string(),
@@ -249,12 +221,7 @@ impl AccountPlugin for HostPluginAccount<'_> {
         self.plugin.invalidate_last_challenge_response();
     }
 
-    fn handle_account_exception(
-        &mut self,
-        account: &mut Account,
-        message: &str,
-        now_ms: i64,
-    ) -> Option<AccountInfo> {
+    fn handle_account_exception(&mut self, account: &mut Account, message: &str, now_ms: i64) -> Option<AccountInfo> {
         Some(self.plugin.handle_account_exception(
             account,
             &AccountExceptionKind::Other {
@@ -270,10 +237,7 @@ impl AccountPlugin for HostPluginAccount<'_> {
         exception: &AccountExceptionKind,
         now_ms: i64,
     ) -> Option<AccountInfo> {
-        Some(
-            self.plugin
-                .handle_account_exception(account, exception, now_ms),
-        )
+        Some(self.plugin.handle_account_exception(account, exception, now_ms))
     }
 }
 
@@ -323,8 +287,7 @@ impl AccountController {
     /// 对应 `AccountSettings.accounts` 的 JSON 序列化（与上游 Storable 的
     /// `{ "hoster": [AccountData...] }` 顶层结构一致）。
     pub fn save_accounts_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(&self.save_accounts())
-            .map_err(|error| format!("序列化账号表失败: {error}"))
+        serde_json::to_string_pretty(&self.save_accounts()).map_err(|error| format!("序列化账号表失败: {error}"))
     }
 
     /// 对应构造器 `loadAccounts(config)`（无 PluginFinder 版本）：按小写 host 归组，
@@ -420,11 +383,7 @@ impl AccountController {
         let ids: Vec<u64> = self
             .accounts
             .iter()
-            .filter(|account| {
-                account.has_plugin()
-                    && account.is_multi_host()
-                    && account.get_account_info().is_some()
-            })
+            .filter(|account| account.has_plugin() && account.is_multi_host() && account.get_account_info().is_some())
             .map(Account::get_id)
             .collect();
         for account_id in ids {
@@ -441,11 +400,7 @@ impl AccountController {
                 continue;
             };
             let support = info.get_multi_host_support().map(|items| items.to_vec());
-            info.set_multi_host_support_from_strings(
-                Some(plugin),
-                support.as_deref(),
-                plugin_finder,
-            );
+            info.set_multi_host_support_from_strings(Some(plugin), support.as_deref(), plugin_finder);
             self.push_event(AccountControllerEvent {
                 event_type: AccountControllerEventType::AccountChecked,
                 account_id,
@@ -460,11 +415,7 @@ impl AccountController {
     /// 读出账号表，为每个账号新建 `Account(user, pass)`、按保存 host 设置 hoster，并写入
     /// `im`（导入时间戳）、`slid`（listID）、`slv`（listVersion）三个属性，再调用
     /// `add_account(acc, true)`；返回加入/合并后的账号 id 列表（与上游返回列表顺序对应）。
-    pub fn import_accounts_from_settings(
-        &mut self,
-        settings: &AccountSettings,
-        now_ms: i64,
-    ) -> Vec<u64> {
+    pub fn import_accounts_from_settings(&mut self, settings: &AccountSettings, now_ms: i64) -> Vec<u64> {
         let mut added = Vec::new();
         for (saved_host, list) in &settings.accounts {
             if list.is_empty() {
@@ -479,14 +430,8 @@ impl AccountController {
                 );
                 account.set_hoster(Some(&host));
                 account.set_property("im".to_string(), Some(PropertyValue::Int(now_ms)));
-                account.set_property(
-                    "slid".to_string(),
-                    Some(PropertyValue::Int(settings.list_id)),
-                );
-                account.set_property(
-                    "slv".to_string(),
-                    Some(PropertyValue::Int(settings.list_version)),
-                );
+                account.set_property("slid".to_string(), Some(PropertyValue::Int(settings.list_id)));
+                account.set_property("slv".to_string(), Some(PropertyValue::Int(settings.list_version)));
                 added.push(self.add_account(account, true));
             }
         }
@@ -496,10 +441,7 @@ impl AccountController {
     /// `importAccounts(File)` 的磁盘入口：读取 `AccountSettings` JSON 文件（上游读取
     /// `f.getParent()/org.jdownloader.settings.AccountSettings`，本函数直接接收该文件路径）
     /// 并以当前时间为导入时间戳调用 `import_accounts_from_settings`。
-    pub fn import_accounts_from_file(
-        &mut self,
-        settings_file: &std::path::Path,
-    ) -> Result<Vec<u64>, String> {
+    pub fn import_accounts_from_file(&mut self, settings_file: &std::path::Path) -> Result<Vec<u64>, String> {
         let text = std::fs::read_to_string(settings_file)
             .map_err(|error| format!("读取账号设置失败 {}: {error}", settings_file.display()))?;
         let settings = AccountSettings::from_json(&text)?;
@@ -519,21 +461,15 @@ impl AccountController {
     }
 
     fn index_of_id(&self, account_id: u64) -> Option<usize> {
-        self.accounts
-            .iter()
-            .position(|account| account.get_id() == account_id)
+        self.accounts.iter().position(|account| account.get_id() == account_id)
     }
 
     pub fn get_account(&self, account_id: u64) -> Option<&Account> {
-        self.accounts
-            .iter()
-            .find(|account| account.get_id() == account_id)
+        self.accounts.iter().find(|account| account.get_id() == account_id)
     }
 
     pub fn get_account_mut(&mut self, account_id: u64) -> Option<&mut Account> {
-        self.accounts
-            .iter_mut()
-            .find(|account| account.get_id() == account_id)
+        self.accounts.iter_mut().find(|account| account.get_id() == account_id)
     }
 
     pub fn accounts(&self) -> &[Account] {
@@ -561,20 +497,13 @@ impl AccountController {
             }
         }
         if let Some(account) = self.get_account_mut(account_id) {
-            account.set_property(
-                IS_MULTI_HOSTER_ACCOUNT.to_string(),
-                Some(PropertyValue::Bool(is_multi)),
-            );
+            account.set_property(IS_MULTI_HOSTER_ACCOUNT.to_string(), Some(PropertyValue::Bool(is_multi)));
         }
     }
 
     /// 对应 `AccountController.addAccount(Account, boolean)`：同 host 下按对象/同用户名同密码/
     /// 同用户名查找已有账号；存在则合并密码、错误、账号信息与属性并重新启用，不存在则新增。
-    pub fn add_account(
-        &mut self,
-        account: Account,
-        force_account_check_on_property_change: bool,
-    ) -> u64 {
+    pub fn add_account(&mut self, account: Account, force_account_check_on_property_change: bool) -> u64 {
         let Some(raw_host) = account.get_hoster().map(str::to_string) else {
             return account.get_id();
         };
@@ -601,9 +530,7 @@ impl AccountController {
             })
             .or_else(|| {
                 self.accounts.iter().position(|candidate| {
-                    host_matches(candidate)
-                        && username.is_some()
-                        && candidate.get_user() == username
+                    host_matches(candidate) && username.is_some() && candidate.get_user() == username
                 })
             });
         if let Some(index) = existing_index {
@@ -751,22 +678,12 @@ impl AccountController {
 
     /// 对应 `getValidAccounts(PluginForHost)` / `getValidAccount(PluginForHost)`：
     /// 以插件规范 host 查询有效账号。
-    pub fn get_valid_accounts_for_plugin(
-        &self,
-        plugin: &dyn HostPlugin,
-        now_ms: i64,
-    ) -> Vec<&Account> {
+    pub fn get_valid_accounts_for_plugin(&self, plugin: &dyn HostPlugin, now_ms: i64) -> Vec<&Account> {
         self.get_valid_accounts(&plugin.host(), now_ms)
     }
 
-    pub fn get_valid_account_for_plugin(
-        &self,
-        plugin: &dyn HostPlugin,
-        now_ms: i64,
-    ) -> Option<&Account> {
-        self.get_valid_accounts_for_plugin(plugin, now_ms)
-            .into_iter()
-            .next()
+    pub fn get_valid_account_for_plugin(&self, plugin: &dyn HostPlugin, now_ms: i64) -> Option<&Account> {
+        self.get_valid_accounts_for_plugin(plugin, now_ms).into_iter().next()
     }
 
     /// 对应 `AccountController.hasAccount(host, isEnabled, isValid, isPremium, isExpired)`。
@@ -797,9 +714,7 @@ impl AccountController {
             if is_valid.is_some_and(|expected| expected != (account.get_error().is_none())) {
                 continue;
             }
-            if is_premium
-                .is_some_and(|expected| expected != (account.get_type() == AccountType::Premium))
-            {
+            if is_premium.is_some_and(|expected| expected != (account.get_type() == AccountType::Premium)) {
                 continue;
             }
             if let Some(expected) = is_expired {
@@ -824,8 +739,7 @@ impl AccountController {
     }
 
     pub fn has_multi_host_accounts(&self, host: &str) -> bool {
-        self.multihoster_accounts
-            .contains_key(&host.to_ascii_lowercase())
+        self.multihoster_accounts.contains_key(&host.to_ascii_lowercase())
     }
 
     /// 对应 `refreshAccountStats` 的待检查账号列表。
@@ -844,11 +758,7 @@ impl AccountController {
 
     /// 对应 `refreshAccountStats()` 中对每个待刷新账号调用
     /// `AccountChecker.getInstance().check(acc, false)` 的接线部分。
-    pub fn refresh_account_stats_and_schedule(
-        &self,
-        now_ms: i64,
-        checker: &AccountChecker,
-    ) -> Vec<AccountCheckJob> {
+    pub fn refresh_account_stats_and_schedule(&self, now_ms: i64, checker: &AccountChecker) -> Vec<AccountCheckJob> {
         let candidates: Vec<(u64, String)> = self
             .refresh_account_stats(now_ms)
             .into_iter()
@@ -927,9 +837,7 @@ impl AccountController {
             return None;
         }
         let hoster = account.get_hoster()?;
-        checker
-            .check(account.get_id(), Some(hoster), force_recheck)
-            .ok()
+        checker.check(account.get_id(), Some(hoster), force_recheck).ok()
     }
 
     /// 对应 `AccountController.fireAccountPropertyChange`：检查中的属性变化不向外广播。
@@ -1030,9 +938,7 @@ impl AccountController {
             .map(|account| factory.create_plugin(account))
             .unwrap_or(Ok(None));
         match created {
-            Ok(Some(mut plugin)) => {
-                self.run_account_plugin_update(account_id, now_ms, plugin.as_mut(), error_before)
-            }
+            Ok(Some(mut plugin)) => self.run_account_plugin_update(account_id, now_ms, plugin.as_mut(), error_before),
             Ok(None) => {
                 if let Some(account) = self.get_account_mut(account_id) {
                     account.set_error(Some(AccountError::PluginError), -1, None, true, now_ms);
@@ -1043,13 +949,7 @@ impl AccountController {
             }
             Err(message) => {
                 if let Some(account) = self.get_account_mut(account_id) {
-                    account.set_error(
-                        Some(AccountError::PluginError),
-                        -1,
-                        Some(&message),
-                        true,
-                        now_ms,
-                    );
+                    account.set_error(Some(AccountError::PluginError), -1, Some(&message), true, now_ms);
                     account.set_checking(false);
                 }
                 self.finalize_account_update(account_id, error_before, now_ms);
@@ -1060,12 +960,7 @@ impl AccountController {
 
     /// 对应 `setChecking(true)` + 非强制刷新前置判定；`Skipped` 时已清 checking，
     /// 由调用方走统一的 finally 收尾。
-    fn begin_account_update(
-        &mut self,
-        account_id: u64,
-        force_update: bool,
-        now_ms: i64,
-    ) -> AccountUpdateStart {
+    fn begin_account_update(&mut self, account_id: u64, force_update: bool, now_ms: i64) -> AccountUpdateStart {
         let Some(account) = self.get_account_mut(account_id) else {
             return AccountUpdateStart::NoAccount;
         };
@@ -1119,9 +1014,7 @@ impl AccountController {
                         .is_some_and(|info| info.is_expired_at(now_ms))
                     {
                         account.set_error(Some(AccountError::Expired), -1, None, true, now_ms);
-                    } else if temp_disabled_before > 0
-                        && account.get_tmp_disabled_timeout() == temp_disabled_before
-                    {
+                    } else if temp_disabled_before > 0 && account.get_tmp_disabled_timeout() == temp_disabled_before {
                         account.set_temp_disabled(false, now_ms);
                     }
                 }
@@ -1132,9 +1025,7 @@ impl AccountController {
                 account.set_update_time(now_ms);
                 returned = Some(plugin.handle_account_exception_with_kind(
                     account,
-                    &AccountExceptionKind::Other {
-                        message: Some(message),
-                    },
+                    &AccountExceptionKind::Other { message: Some(message) },
                     now_ms,
                 ));
             }
@@ -1151,15 +1042,8 @@ impl AccountController {
 
     /// 对应 `updateAccountInfo` 外层 finally：清 checking 后的 ACCOUNT_CHECKED、
     /// checkAccountUpOrDowngrade，以及错误状态变化时的 ERROR 属性事件。
-    fn finalize_account_update(
-        &mut self,
-        account_id: u64,
-        error_before: Option<AccountError>,
-        now_ms: i64,
-    ) {
-        let error_now = self
-            .get_account(account_id)
-            .and_then(|account| account.get_error());
+    fn finalize_account_update(&mut self, account_id: u64, error_before: Option<AccountError>, now_ms: i64) {
+        let error_now = self.get_account(account_id).and_then(|account| account.get_error());
         self.on_account_checked(account_id, now_ms);
         if error_before != error_now {
             self.push_event(AccountControllerEvent {
@@ -1172,11 +1056,7 @@ impl AccountController {
         }
     }
 
-    pub fn on_account_checked(
-        &mut self,
-        account_id: u64,
-        now_ms: i64,
-    ) -> Option<AccountUpOrDowngrade> {
+    pub fn on_account_checked(&mut self, account_id: u64, now_ms: i64) -> Option<AccountUpOrDowngrade> {
         let Some(account) = self.get_account_mut(account_id) else {
             return None;
         };
@@ -1216,11 +1096,7 @@ impl AccountController {
     }
 
     /// 同 `createFullBuyPremiumUrl`，时间戳由参数指定（内部/测试可复现用）。
-    pub fn create_full_buy_premium_url_at(
-        buy_premium_url: &str,
-        id: &str,
-        epoch_seconds: i64,
-    ) -> String {
+    pub fn create_full_buy_premium_url_at(buy_premium_url: &str, id: &str, epoch_seconds: i64) -> String {
         let timestamp = format_afflink_timestamp_local(epoch_seconds);
         let id = format!("{id}/{timestamp}");
         format!(
@@ -1235,14 +1111,8 @@ impl AccountController {
     /// 仍为空返回 `None`，否则经 `createFullBuyPremiumUrl` 包装。
     /// 本项目插件目录为扁平 `HostPluginRegistry`，`plugin` 对应已解析的原型插件，
     /// `lazy_host` 对应未解析时的 `LazyHostPlugin.getHost()`（无懒加载原型时传 `None`）。
-    pub fn build_afflink(
-        plugin: Option<&dyn HostPlugin>,
-        lazy_host: Option<&str>,
-        source: &str,
-    ) -> Option<String> {
-        let mut ret = plugin
-            .map(|plugin| plugin.get_buy_premium_url())
-            .unwrap_or_default();
+    pub fn build_afflink(plugin: Option<&dyn HostPlugin>, lazy_host: Option<&str>, source: &str) -> Option<String> {
+        let mut ret = plugin.map(|plugin| plugin.get_buy_premium_url()).unwrap_or_default();
         if !is_valid_http_url(&ret) {
             ret.clear();
         }
@@ -1259,11 +1129,7 @@ impl AccountController {
 
     /// 对应 `AccountController.openAfflink(...)`：构造 afflink 后经系统默认浏览器打开
     ///（上游 `CrossSystem.openURL`）。返回实际打开的 URL，构造失败或启动失败返回 `None`。
-    pub fn open_afflink(
-        plugin: Option<&dyn HostPlugin>,
-        lazy_host: Option<&str>,
-        source: &str,
-    ) -> Option<String> {
+    pub fn open_afflink(plugin: Option<&dyn HostPlugin>, lazy_host: Option<&str>, source: &str) -> Option<String> {
         let url = Self::build_afflink(plugin, lazy_host, source)?;
         let mut command = if cfg!(target_os = "windows") {
             let mut command = std::process::Command::new("cmd");
@@ -1292,9 +1158,7 @@ pub fn java_url_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.as_bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => {
-                out.push(*byte as char)
-            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => out.push(*byte as char),
             b' ' => out.push('+'),
             other => {
                 out.push('%');
@@ -1344,13 +1208,7 @@ fn local_time_components(epoch_seconds: i64) -> (i32, i32, i32, i32, i32) {
     if converted.is_null() {
         return utc_time_components(epoch_seconds);
     }
-    (
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-    )
+    (tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
 #[cfg(windows)]
@@ -1409,11 +1267,7 @@ fn utc_time_components(epoch_seconds: i64) -> (i32, i32, i32, i32, i32) {
 
 /// 对应 `updateAccountInfo` 中插件调用前的纯判定：无插件直接返回；非强制刷新时按
 /// 已过期/无效/刷新超时跳过，其余进入插件登录与配额抓取。
-pub fn update_account_info_precheck(
-    account: &mut Account,
-    force_update: bool,
-    now_ms: i64,
-) -> AccountUpdatePrecheck {
+pub fn update_account_info_precheck(account: &mut Account, force_update: bool, now_ms: i64) -> AccountUpdatePrecheck {
     if !account.has_plugin() {
         return AccountUpdatePrecheck::NoPlugin;
     }
@@ -1474,10 +1328,7 @@ mod tests {
         info.set_traffic_left(777);
         second.set_account_info(Some(info));
         second.set_error(None, -1, None, false, 0);
-        controller
-            .get_account_mut(first_id)
-            .unwrap()
-            .set_enabled(false, false);
+        controller.get_account_mut(first_id).unwrap().set_enabled(false, false);
         let got_id = controller.add_account(second, true);
         assert_eq!(got_id, first_id);
         let existing = controller.get_account(first_id).unwrap();
@@ -1516,13 +1367,7 @@ mod tests {
         new_info.set_property("cookie", Some(PropertyValue::Str("new".to_string())));
         new_info.set_traffic_left(200);
         second.set_account_info(Some(new_info));
-        second.set_error(
-            Some(AccountError::TempDisabled),
-            999,
-            Some("wait"),
-            false,
-            0,
-        );
+        second.set_error(Some(AccountError::TempDisabled), 999, Some("wait"), false, 0);
         second.set_tmp_disabled_timeout(12345);
         second.set_property("custom".to_string(), Some(PropertyValue::Int(5)));
         controller.add_account(second, true);
@@ -1538,10 +1383,7 @@ mod tests {
             merged.get_property("cookie"),
             Some(&PropertyValue::Str("keep".to_string()))
         );
-        assert_eq!(
-            existing.get_property("custom"),
-            Some(&PropertyValue::Int(5))
-        );
+        assert_eq!(existing.get_property("custom"), Some(&PropertyValue::Int(5)));
     }
 
     #[test]
@@ -1560,17 +1402,10 @@ mod tests {
         assert!(stored.is_multi_host());
 
         // 更新支持列表后旧 host 映射清理。
-        controller
-            .get_account_mut(99)
-            .unwrap()
-            .get_account_info()
-            .unwrap();
+        controller.get_account_mut(99).unwrap().get_account_info().unwrap();
         let mut info = AccountInfo::new();
         info.set_multi_host_support(Some(vec!["c.example".into()]));
-        controller
-            .get_account_mut(99)
-            .unwrap()
-            .set_account_info(Some(info));
+        controller.get_account_mut(99).unwrap().set_account_info(Some(info));
         controller.update_internal_multi_hoster_map(99);
         assert!(!controller.has_multi_host_accounts("a.example"));
         assert!(controller.has_multi_host_accounts("c.example"));
@@ -1617,10 +1452,7 @@ mod tests {
         assert_eq!(valid_accounts.len(), 2);
         assert_eq!(valid_accounts[0].get_id(), 1);
         assert_eq!(valid_accounts[1].get_id(), 2);
-        assert_eq!(
-            controller.get_valid_account("host", now).unwrap().get_id(),
-            1
-        );
+        assert_eq!(controller.get_valid_account("host", now).unwrap().get_id(), 1);
         assert!(controller.get_valid_accounts("", now).is_empty());
 
         assert!(controller.has_account("host", Some(true), Some(true), None, None, now));
@@ -1775,14 +1607,8 @@ mod tests {
         let upgrade = controller.on_account_checked(id, now).unwrap();
         assert!(upgrade.is_premium_upgraded);
         let tail = &controller.get_events()[events_before..];
-        assert_eq!(
-            tail[0].event_type,
-            AccountControllerEventType::AccountChecked
-        );
-        assert_eq!(
-            tail[1].event_type,
-            AccountControllerEventType::AccountUpOrDowngrade
-        );
+        assert_eq!(tail[0].event_type, AccountControllerEventType::AccountChecked);
+        assert_eq!(tail[1].event_type, AccountControllerEventType::AccountUpOrDowngrade);
         assert_eq!(tail[1].up_or_downgrade.as_ref().unwrap().account_id, id);
     }
 
@@ -1813,10 +1639,7 @@ mod tests {
         let json = controller.save_accounts_json().unwrap();
         let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(raw.get("Example.COM").is_some());
-        assert_eq!(
-            raw["Example.COM"][0]["properties"]["ACCOUNT_TYPE"],
-            "PREMIUM"
-        );
+        assert_eq!(raw["Example.COM"][0]["properties"]["ACCOUNT_TYPE"], "PREMIUM");
         assert_eq!(raw["Example.COM"][0]["maxSimultanDownloads"], 4);
         assert_eq!(
             raw["Example.COM"][0]["infoProperties"]["multiHostSupport"],
@@ -1832,10 +1655,7 @@ mod tests {
         assert_eq!(alice.get_user(), Some("alice"));
         assert_eq!(alice.get_pass().as_deref(), Some("secret"));
         assert_eq!(alice.get_max_simultan_downloads(), 4);
-        assert_eq!(
-            alice.get_property("customFlag"),
-            Some(&PropertyValue::Bool(true))
-        );
+        assert_eq!(alice.get_property("customFlag"), Some(&PropertyValue::Bool(true)));
         assert_eq!(alice.get_type(), AccountType::Premium);
         let restored_info = alice.get_account_info().unwrap();
         assert_eq!(restored_info.get_traffic_left(), 123);
@@ -1852,19 +1672,14 @@ mod tests {
         assert_eq!(restored.get_accounts_size("example.com"), 1);
         assert_eq!(restored.get_accounts_size("other.example"), 1);
         assert!(restored.get_valid_account("example.com", 1_000).is_some());
-        assert!(restored
-            .get_account(900_001)
-            .unwrap()
-            .get_account_info()
-            .is_some());
+        assert!(restored.get_account(900_001).unwrap().get_account_info().is_some());
 
         // 载入高 ID 后新建账号不再复用已占用的 ID。
         let fresh = Account::new("new", "pw");
         assert!(fresh.get_id() > 900_001);
 
         // 再保存一次，结构与首次保存等价。
-        let again: serde_json::Value =
-            serde_json::from_str(&restored.save_accounts_json().unwrap()).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&restored.save_accounts_json().unwrap()).unwrap();
         assert_eq!(again["example.com"][0]["id"], 900_000);
         assert!(AccountController::from_accounts_json("{bad json").is_err());
     }
@@ -1885,9 +1700,7 @@ mod tests {
 
     impl AccountPlugin for HookRecordingPlugin {
         fn validate_logins(&mut self, account: &mut Account) -> Result<(), String> {
-            self.counters
-                .validate
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.counters.validate.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert!(account.is_checking());
             match &self.fail_message {
                 Some(message) => Err(message.clone()),
@@ -1895,13 +1708,8 @@ mod tests {
             }
         }
 
-        fn fetch_account_info(
-            &mut self,
-            _account: &mut Account,
-        ) -> Result<Option<AccountInfo>, String> {
-            self.counters
-                .fetch
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fn fetch_account_info(&mut self, _account: &mut Account) -> Result<Option<AccountInfo>, String> {
+            self.counters.fetch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(Some(self.info.clone()))
         }
 
@@ -1948,21 +1756,16 @@ mod tests {
     }
 
     impl AccountPluginFactory for TestAccountPluginFactory {
-        fn create_plugin(
-            &self,
-            _account: &Account,
-        ) -> Result<Option<Box<dyn AccountPlugin>>, String> {
+        fn create_plugin(&self, _account: &Account) -> Result<Option<Box<dyn AccountPlugin>>, String> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             match &self.outcome {
                 TestFactoryOutcome::Missing => Ok(None),
                 TestFactoryOutcome::Fail(message) => Err(message.clone()),
-                TestFactoryOutcome::Plugin { info, fail_message } => {
-                    Ok(Some(Box::new(HookRecordingPlugin {
-                        counters: self.counters.clone(),
-                        info: info.clone(),
-                        fail_message: fail_message.clone(),
-                    })))
-                }
+                TestFactoryOutcome::Plugin { info, fail_message } => Ok(Some(Box::new(HookRecordingPlugin {
+                    counters: self.counters.clone(),
+                    info: info.clone(),
+                    fail_message: fail_message.clone(),
+                }))),
             }
         }
     }
@@ -1986,20 +1789,8 @@ mod tests {
             .unwrap();
         assert_eq!(returned.get_traffic_left(), 321);
         assert_eq!(factory.calls(), 1);
-        assert_eq!(
-            factory
-                .counters
-                .validate
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        assert_eq!(
-            factory
-                .counters
-                .fetch
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
+        assert_eq!(factory.counters.validate.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(factory.counters.fetch.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(
             factory
                 .counters
@@ -2051,9 +1842,7 @@ mod tests {
         // 实例化抛异常：写 PLUGIN_ERROR 与异常文本，返回 None。
         let error_account = account_with_host("error", "pw", "example.com");
         let error_id = controller.add_account(error_account, true);
-        let fail_factory = TestAccountPluginFactory::new(TestFactoryOutcome::Fail(
-            "class init failed".to_string(),
-        ));
+        let fail_factory = TestAccountPluginFactory::new(TestFactoryOutcome::Fail("class init failed".to_string()));
         assert!(controller
             .update_account_info_with_factory(error_id, true, now, &fail_factory)
             .is_none());
@@ -2126,10 +1915,7 @@ mod tests {
             }
         }
 
-        fn fetch_account_info(
-            &mut self,
-            account: &mut Account,
-        ) -> Result<Option<AccountInfo>, String> {
+        fn fetch_account_info(&mut self, account: &mut Account) -> Result<Option<AccountInfo>, String> {
             self.fetch_calls += 1;
             self.saw_checking |= account.is_checking();
             if self.upgrade_to_premium {
@@ -2161,9 +1947,7 @@ mod tests {
         info.set_multi_host_support(Some(vec!["HostA".to_string()]));
         let mut plugin = ScriptedAccountPlugin::returning(info);
         plugin.upgrade_to_premium = true;
-        let returned = controller
-            .update_account_info(id, false, now, &mut plugin)
-            .unwrap();
+        let returned = controller.update_account_info(id, false, now, &mut plugin).unwrap();
         assert_eq!(plugin.validate_calls, 1);
         assert_eq!(plugin.fetch_calls, 1);
         assert!(plugin.saw_checking);
@@ -2179,14 +1963,8 @@ mod tests {
             Some("Premium Account")
         );
         let tail = &controller.get_events()[controller.get_events().len() - 2..];
-        assert_eq!(
-            tail[0].event_type,
-            AccountControllerEventType::AccountChecked
-        );
-        assert_eq!(
-            tail[1].event_type,
-            AccountControllerEventType::AccountUpOrDowngrade
-        );
+        assert_eq!(tail[0].event_type, AccountControllerEventType::AccountChecked);
+        assert_eq!(tail[1].event_type, AccountControllerEventType::AccountUpOrDowngrade);
         let upgrade = tail[1].up_or_downgrade.as_ref().unwrap();
         assert!(upgrade.is_premium_upgraded);
         assert_eq!(upgrade.account_id, id);
@@ -2320,11 +2098,7 @@ mod tests {
         panic!("condition not reached before timeout");
     }
 
-    fn property_event(
-        account_id: u64,
-        property: AccountProperty,
-        value: Option<&str>,
-    ) -> AccountControllerEvent {
+    fn property_event(account_id: u64, property: AccountProperty, value: Option<&str>) -> AccountControllerEvent {
         AccountControllerEvent {
             event_type: AccountControllerEventType::AccountPropertyUpdate,
             account_id,
@@ -2344,10 +2118,7 @@ mod tests {
 
         // Enabled=false 不重检；Error 非空不重检。
         assert!(controller
-            .on_account_controller_event(
-                &property_event(id, AccountProperty::Enabled, Some("false")),
-                &checker
-            )
+            .on_account_controller_event(&property_event(id, AccountProperty::Enabled, Some("false")), &checker)
             .is_none());
         assert!(controller
             .on_account_controller_event(
@@ -2399,17 +2170,11 @@ mod tests {
             value: None,
             up_or_downgrade: None,
         };
-        assert!(controller
-            .on_account_controller_event(&checked, &checker)
-            .is_none());
+        assert!(controller.on_account_controller_event(&checked, &checker).is_none());
         assert_eq!(executor.log().len(), 5);
 
         // fireAccountPropertyChange 在检查中返回 false，平时携带 value 记录事件。
-        assert!(controller.fire_account_property_change(
-            id,
-            AccountProperty::Password,
-            Some("newpass".to_string())
-        ));
+        assert!(controller.fire_account_property_change(id, AccountProperty::Password, Some("newpass".to_string())));
         let last = controller.get_events().last().unwrap();
         assert_eq!(last.value.as_deref(), Some("newpass"));
         controller.get_account_mut(id).unwrap().set_checking(true);
@@ -2417,15 +2182,9 @@ mod tests {
         controller.get_account_mut(id).unwrap().set_checking(false);
 
         // 禁用账号不调度。
-        controller
-            .get_account_mut(id)
-            .unwrap()
-            .set_enabled(false, false);
+        controller.get_account_mut(id).unwrap().set_enabled(false, false);
         assert!(controller
-            .on_account_controller_event(
-                &property_event(id, AccountProperty::Error, None),
-                &checker
-            )
+            .on_account_controller_event(&property_event(id, AccountProperty::Error, None), &checker)
             .is_none());
         assert_eq!(executor.log().len(), 5);
     }
@@ -2438,10 +2197,7 @@ mod tests {
         let due_id = controller.add_account(due, true);
         let fresh = account_with_host("fresh", "pw", "example.com");
         let fresh_id = controller.add_account(fresh, true);
-        controller
-            .get_account_mut(fresh_id)
-            .unwrap()
-            .set_update_time(now);
+        controller.get_account_mut(fresh_id).unwrap().set_update_time(now);
         let mut disabled = account_with_host("disabled", "pw", "example.com");
         disabled.set_enabled(false, false);
         let _disabled_id = controller.add_account(disabled, true);
@@ -2565,11 +2321,7 @@ mod tests {
             Ok(())
         }
 
-        fn reset_download_link(
-            &mut self,
-            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
-        ) {
-        }
+        fn reset_download_link(&mut self, _link: &mut crate::engines::jdownloader::contract::DownloadLink) {}
     }
 
     #[test]
@@ -2643,10 +2395,7 @@ mod tests {
 
         let mut controller = AccountController::new();
         let mut bob = account_with_host("bob", "pw", "rapidgator");
-        bob.set_property(
-            IS_MULTI_HOSTER_ACCOUNT.to_string(),
-            Some(PropertyValue::Bool(true)),
-        );
+        bob.set_property(IS_MULTI_HOSTER_ACCOUNT.to_string(), Some(PropertyValue::Bool(true)));
         let mut bob_info = AccountInfo::new();
         bob_info.set_multi_host_support(Some(vec![
             "rapidgator.net".to_string(),
@@ -2661,10 +2410,10 @@ mod tests {
         carol_info.set_multi_host_support(Some(vec!["rapidgator.net".to_string()]));
         carol.set_account_info(Some(carol_info));
         let carol_id = controller.add_account(carol, true);
-        controller.get_account_mut(carol_id).unwrap().set_property(
-            IS_MULTI_HOSTER_ACCOUNT.to_string(),
-            Some(PropertyValue::Bool(false)),
-        );
+        controller
+            .get_account_mut(carol_id)
+            .unwrap()
+            .set_property(IS_MULTI_HOSTER_ACCOUNT.to_string(), Some(PropertyValue::Bool(false)));
 
         controller.check_plugin_updates(&finder);
         let bob = controller.get_account(bob_id).unwrap();
@@ -2693,11 +2442,8 @@ mod tests {
             java_url_encode("http://example.com/a b?x=1&y=~*"),
             "http%3A%2F%2Fexample.com%2Fa+b%3Fx%3D1%26y%3D%7E*"
         );
-        let wrapped = AccountController::create_full_buy_premium_url_at(
-            "https://example.com/buy?plan=premium",
-            "source/1",
-            0,
-        );
+        let wrapped =
+            AccountController::create_full_buy_premium_url_at("https://example.com/buy?plan=premium", "source/1", 0);
         let prefix =
             "http://update3.jdownloader.org/jdserv/BuyPremiumInterface/redirect?https%3A%2F%2Fexample.com%2Fbuy%3Fplan%3Dpremium&source%2F1%2F";
         assert!(wrapped.starts_with(prefix), "{wrapped}");
@@ -2709,33 +2455,26 @@ mod tests {
 
         let valid = ControllerTestHostPlugin::new("example", &["example.com"])
             .buy_premium_url("https://example.com/buy?plan=premium");
-        let aff = AccountController::build_afflink(Some(&valid), Some("fallback.example"), "src/1")
-            .expect("afflink");
+        let aff = AccountController::build_afflink(Some(&valid), Some("fallback.example"), "src/1").expect("afflink");
         assert!(aff.contains("https%3A%2F%2Fexample.com%2Fbuy%3Fplan%3Dpremium"));
         assert!(aff.contains("src%2F1%2F"));
 
         // 非法 buyPremiumUrl 丢弃后回退 https://<lazy host>。
-        let invalid =
-            ControllerTestHostPlugin::new("example", &["example.com"]).buy_premium_url("not a url");
-        let aff = AccountController::build_afflink(Some(&invalid), Some("fallback.example"), "s")
-            .expect("fallback afflink");
+        let invalid = ControllerTestHostPlugin::new("example", &["example.com"]).buy_premium_url("not a url");
+        let aff =
+            AccountController::build_afflink(Some(&invalid), Some("fallback.example"), "s").expect("fallback afflink");
         assert!(aff.contains("https%3A%2F%2Ffallback.example&s%2F"));
         assert!(AccountController::build_afflink(Some(&invalid), None, "s").is_none());
         assert!(AccountController::build_afflink(None, None, "s").is_none());
-        assert!(
-            AccountController::build_afflink(None, Some("hoster.example"), "s")
-                .unwrap()
-                .contains("https%3A%2F%2Fhoster.example&s%2F")
-        );
+        assert!(AccountController::build_afflink(None, Some("hoster.example"), "s")
+            .unwrap()
+            .contains("https%3A%2F%2Fhoster.example&s%2F"));
     }
 
     #[test]
     fn import_accounts_from_file_loads_account_settings_json() {
         let mut seed = AccountController::new();
-        seed.add_account(
-            account_with_host("disk-user", "disk-pass", "hoster.example"),
-            true,
-        );
+        seed.add_account(account_with_host("disk-user", "disk-pass", "hoster.example"), true);
         let mut settings = AccountSettings::with_initialized_list_id(77);
         settings.set_list_version(88);
         settings.set_accounts(seed.save_accounts());
@@ -2777,10 +2516,7 @@ mod tests {
                 .map(|account| account.get_user()),
             Some(Some("u"))
         );
-        assert_eq!(
-            controller.get_valid_accounts_for_plugin(&plugin, now).len(),
-            1
-        );
+        assert_eq!(controller.get_valid_accounts_for_plugin(&plugin, now).len(), 1);
     }
 
     struct AdapterHostPlugin {
@@ -2827,11 +2563,7 @@ mod tests {
             Ok(())
         }
 
-        fn reset_download_link(
-            &mut self,
-            _link: &mut crate::engines::jdownloader::contract::DownloadLink,
-        ) {
-        }
+        fn reset_download_link(&mut self, _link: &mut crate::engines::jdownloader::contract::DownloadLink) {}
     }
 
     #[test]

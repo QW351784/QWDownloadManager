@@ -31,19 +31,13 @@ impl CleanupMode {
     pub fn from_setting(value: Option<&str>) -> Self {
         match value.unwrap_or_default() {
             // the retired archive-volume choice only ever deleted parity files
-            "delete-par2" | "delete-par2-and-volumes" | "delete-par2-and-archives" => {
-                Self::DeletePar2
-            }
+            "delete-par2" | "delete-par2-and-volumes" | "delete-par2-and-archives" => Self::DeletePar2,
             _ => Self::KeepAll,
         }
     }
 }
 
-pub fn cleanup_after_success(
-    mode: CleanupMode,
-    verified_success: bool,
-    par2_files: &[PathBuf],
-) -> io::Result<()> {
+pub fn cleanup_after_success(mode: CleanupMode, verified_success: bool, par2_files: &[PathBuf]) -> io::Result<()> {
     if verified_success && mode == CleanupMode::DeletePar2 {
         remove_existing(par2_files)?;
     }
@@ -111,23 +105,14 @@ mod tests {
     #[test]
     fn the_retired_archive_choice_is_read_as_parity_only() {
         for retired in ["delete-par2-and-archives", "delete-par2-and-volumes"] {
-            assert_eq!(
-                CleanupMode::from_setting(Some(retired)),
-                CleanupMode::DeletePar2
-            );
+            assert_eq!(CleanupMode::from_setting(Some(retired)), CleanupMode::DeletePar2);
             assert_eq!(
                 serde_json::from_str::<CleanupMode>(&format!("\"{retired}\"")).unwrap(),
                 CleanupMode::DeletePar2
             );
         }
-        assert_eq!(
-            CleanupMode::from_setting(Some("delete-par2")),
-            CleanupMode::DeletePar2
-        );
-        assert_eq!(
-            CleanupMode::from_setting(Some("unknown")),
-            CleanupMode::KeepAll
-        );
+        assert_eq!(CleanupMode::from_setting(Some("delete-par2")), CleanupMode::DeletePar2);
+        assert_eq!(CleanupMode::from_setting(Some("unknown")), CleanupMode::KeepAll);
         assert_eq!(CleanupMode::from_setting(None), CleanupMode::KeepAll);
     }
 }

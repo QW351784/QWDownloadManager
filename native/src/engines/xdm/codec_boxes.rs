@@ -57,10 +57,7 @@ impl CodecBoxes {
             .filter(|nal| Self::h264_type(nal) == 8)
             .collect();
         let fallback_sps = vec![0u8, 0, 0, 0];
-        let sps: &[u8] = sps_list
-            .first()
-            .map(|s| s.as_slice())
-            .unwrap_or(&fallback_sps);
+        let sps: &[u8] = sps_list.first().map(|s| s.as_slice()).unwrap_or(&fallback_sps);
         let sps_ext: Vec<&Vec<u8>> = track
             .parameter_sets
             .iter()
@@ -123,11 +120,7 @@ impl CodecBoxes {
         let mut compat = [0xFFu8; 4];
         let mut constraints = [0xFFu8; 6];
         let mut merged = 0;
-        for (nal, at) in vps
-            .iter()
-            .map(|n| (*n, 4usize))
-            .chain(sps.iter().map(|n| (*n, 1usize)))
-        {
+        for (nal, at) in vps.iter().map(|n| (*n, 4usize)).chain(sps.iter().map(|n| (*n, 1usize))) {
             if nal.len() < 2 {
                 continue;
             }
@@ -139,11 +132,7 @@ impl CodecBoxes {
             let t = (b0 >> 5) & 1;
             let level = rbsp[at + 11] as u32;
             profile_space = b0 >> 6;
-            level_idc = if tier < t {
-                level
-            } else {
-                level_idc.max(level)
-            };
+            level_idc = if tier < t { level } else { level_idc.max(level) };
             tier = tier.max(t);
             profile_idc = profile_idc.max(b0 & 0x1F);
             for k in 0..4 {
@@ -172,9 +161,7 @@ impl CodecBoxes {
             b.u8(0xF8 | (((track.bit_depth_chroma - 8) & 7) as u32));
             b.u16(0); // avgFrameRate
                       // constantFrameRate(2)=0, numTemporalLayers(3), temporalIdNested(1), lengthSizeMinusOne(2)=3
-            b.u8(((track.temporal_layers as u32 & 7) << 3)
-                | ((if track.temporal_id_nested { 1 } else { 0 }) << 2)
-                | 3);
+            b.u8(((track.temporal_layers as u32 & 7) << 3) | ((if track.temporal_id_nested { 1 } else { 0 }) << 2) | 3);
             let arrays: Vec<(u32, &Vec<&Vec<u8>>)> = vec![(32, &vps), (33, &sps), (34, &pps)]
                 .into_iter()
                 .filter(|(_, list)| !list.is_empty())
@@ -240,13 +227,7 @@ impl CodecBoxes {
         Self::write_esds_ex(buf, object_type_indication, dsi, false, 0);
     }
 
-    pub fn write_esds_ex(
-        buf: &mut BoxBuf,
-        object_type_indication: i32,
-        dsi: Option<&[u8]>,
-        video: bool,
-        es_id: i32,
-    ) {
+    pub fn write_esds_ex(buf: &mut BoxBuf, object_type_indication: i32, dsi: Option<&[u8]>, video: bool, es_id: i32) {
         fn descriptor(b: &mut BoxBuf, tag: u8, size: usize) {
             b.u8(tag as u32);
             for i in (1..=3).rev() {

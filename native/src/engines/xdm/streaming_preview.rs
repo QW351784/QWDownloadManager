@@ -86,9 +86,7 @@ impl StreamingPreview {
     /// 已完成分段必须是 TS、fMP4 或 packed audio 且能找到媒体起点。
     pub fn supported(&self) -> bool {
         let media = self.media_chunks();
-        if !media.iter().any(|c| !c.init)
-            || media.iter().any(|c| !c.init && c.duration <= 0.0)
-        {
+        if !media.iter().any(|c| !c.init) || media.iter().any(|c| !c.init && c.duration <= 0.0) {
             return false;
         }
         [&self.video, &self.audio].iter().all(|track| {
@@ -172,12 +170,20 @@ impl StreamingPreview {
                 }
             }
         }
-        if any { end } else { f64::MAX }
+        if any {
+            end
+        } else {
+            f64::MAX
+        }
     }
 
     /// 上游 `firstEnd`：`FIRST_SECONDS` 内最后一个完整分段的结束时间，至少一个分段。
     fn first_end(&self) -> f64 {
-        let track = if self.video.is_empty() { &self.audio } else { &self.video };
+        let track = if self.video.is_empty() {
+            &self.audio
+        } else {
+            &self.video
+        };
         let mut end = 0.0;
         for chunk in track {
             if end > 0.0 && end + chunk.duration > FIRST_SECONDS {
@@ -210,11 +216,7 @@ impl StreamingPreview {
                 }
             }
         }
-        let done: Vec<_> = self
-            .media_chunks()
-            .into_iter()
-            .filter(|c| c.is_finished())
-            .collect();
+        let done: Vec<_> = self.media_chunks().into_iter().filter(|c| c.is_finished()).collect();
         let seconds = tracks[0]
             .iter()
             .filter(|c| c.is_finished())
@@ -228,10 +230,12 @@ impl StreamingPreview {
         let bandwidth = ((bytes as f64 * 8.0 / seconds) as i64).max(1);
         let head = "#EXTM3U\n#EXT-X-VERSION:7\n";
         if tracks.len() == 1 {
-            let name = if self.video.is_empty() { &audio_name } else { &video_name };
-            return Some(format!(
-                "{head}#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\n{name}\n"
-            ));
+            let name = if self.video.is_empty() {
+                &audio_name
+            } else {
+                &video_name
+            };
+            return Some(format!("{head}#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\n{name}\n"));
         }
         Some(format!(
             "{head}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"{audio_name}\"\n#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},AUDIO=\"audio\"\n{video_name}\n"
@@ -251,18 +255,17 @@ impl StreamingPreview {
                 break;
             }
         }
-        if out.iter().any(|c| !c.init) { Some(out) } else { None }
+        if out.iter().any(|c| !c.init) {
+            Some(out)
+        } else {
+            None
+        }
     }
 
     /// 上游 `media`。
     fn media(&self, track: &[Arc<StreamingChunk>], end: f64) -> Option<String> {
         let ready = self.ready(track, end)?;
-        let max_duration = track
-            .iter()
-            .map(|c| c.duration)
-            .fold(0.0f64, f64::max)
-            .ceil()
-            .max(1.0) as i64;
+        let max_duration = track.iter().map(|c| c.duration).fold(0.0f64, f64::max).ceil().max(1.0) as i64;
         let mut sb = format!(
             "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{max_duration}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n"
         );
@@ -334,7 +337,10 @@ impl StreamingPreview {
         } else {
             match segment_probe::locate(&(self.file)(chunk)) {
                 Some(located) => match located.container {
-                    Container::Ts => Media { extension: "ts".into(), offset: Some(located.offset) },
+                    Container::Ts => Media {
+                        extension: "ts".into(),
+                        offset: Some(located.offset),
+                    },
                     Container::Mp4 => Media {
                         extension: if chunk.init { "mp4" } else { "m4s" }.into(),
                         offset: Some(located.offset),
@@ -345,9 +351,15 @@ impl StreamingPreview {
                             .unwrap_or_else(|| "aac".into()),
                         offset: Some(located.offset),
                     },
-                    _ => Media { extension: "bin".into(), offset: None },
+                    _ => Media {
+                        extension: "bin".into(),
+                        offset: None,
+                    },
                 },
-                None => Media { extension: "bin".into(), offset: None },
+                None => Media {
+                    extension: "bin".into(),
+                    offset: None,
+                },
             }
         };
         self.probed
@@ -361,10 +373,7 @@ impl StreamingPreview {
         if chunk.init {
             return "mp4".into();
         }
-        let has_init = self
-            .media_chunks()
-            .iter()
-            .any(|c| c.init && c.tag == chunk.tag);
+        let has_init = self.media_chunks().iter().any(|c| c.init && c.tag == chunk.tag);
         if has_init {
             return "m4s".into();
         }
@@ -422,8 +431,7 @@ fn next_opening_id() -> String {
 /// 上游 `interleaveByTime`：按播放位置交错视频与音频分段，使边下边看时两条轨同步增长；
 /// 字幕排最后，同一轨内保持原顺序。
 pub fn interleave_by_time(chunks: Vec<Arc<StreamingChunk>>) -> Vec<Arc<StreamingChunk>> {
-    let (subtitles, media): (Vec<_>, Vec<_>) =
-        chunks.into_iter().partition(|c| c.tag == SUBS_TAG);
+    let (subtitles, media): (Vec<_>, Vec<_>) = chunks.into_iter().partition(|c| c.tag == SUBS_TAG);
     let mut tracks: Vec<Vec<Arc<StreamingChunk>>> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
     for chunk in &media {
@@ -493,10 +501,7 @@ mod tests {
         fn new(tag: &str) -> Arc<Self> {
             static SEQ: AtomicU64 = AtomicU64::new(1);
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "qxdm-preview-{tag}-{}-{n}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir().join(format!("qxdm-preview-{tag}-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Arc::new(Self {
@@ -518,13 +523,7 @@ mod tests {
             chunk
         }
 
-        fn chunk_section(
-            &self,
-            tag: &str,
-            duration: f64,
-            section: i32,
-            init: bool,
-        ) -> Arc<StreamingChunk> {
+        fn chunk_section(&self, tag: &str, duration: f64, section: i32, init: bool) -> Arc<StreamingChunk> {
             let id = self.next_id.fetch_add(1, Ordering::SeqCst);
             Arc::new(
                 StreamingChunk::new(id, 0, "https://cdn.example.com/s.ts", tag)
@@ -575,7 +574,6 @@ mod tests {
             || false,
         )
     }
-
 
     fn master_names(master: &str) -> (String, String) {
         let extract = |prefix: &str| {
@@ -772,10 +770,11 @@ mod tests {
     fn encrypted_segments_carry_local_key_and_iv() {
         let files = TempFiles::new("key");
         let mk = |id: i64, key: Option<&str>, iv: Option<&str>| {
-            let mut chunk = StreamingChunk::new(id, 0, "https://cdn.example.com/s.ts", "VIDEO")
-                .with_duration(4.0);
+            let mut chunk = StreamingChunk::new(id, 0, "https://cdn.example.com/s.ts", "VIDEO").with_duration(4.0);
             if let Some(key) = key {
-                chunk = chunk.with_key(Some(key.into()), iv.map(str::to_string)).with_encrypted(true);
+                chunk = chunk
+                    .with_key(Some(key.into()), iv.map(str::to_string))
+                    .with_encrypted(true);
             }
             let chunk = Arc::new(chunk);
             files.finish(&chunk, &ts());
@@ -835,7 +834,9 @@ mod tests {
         input.extend(v.clone());
         input.extend(a.clone());
         let ids: Vec<i64> = interleave_by_time(input).iter().map(|c| c.id).collect();
-        let mut expected = vec![v[0].id, a[0].id, a[1].id, v[1].id, a[2].id, a[3].id, v[2].id, a[4].id, a[5].id, s.id];
+        let mut expected = vec![
+            v[0].id, a[0].id, a[1].id, v[1].id, a[2].id, a[3].id, v[2].id, a[4].id, a[5].id, s.id,
+        ];
         assert_eq!(ids, expected.drain(..).collect::<Vec<_>>());
     }
 

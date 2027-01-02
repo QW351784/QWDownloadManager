@@ -83,9 +83,7 @@ pub enum Par2Error {
 impl std::fmt::Display for Par2Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingParity => {
-                formatter.write_str("PAR2 repair requires a complete index and recovery volume")
-            }
+            Self::MissingParity => formatter.write_str("PAR2 repair requires a complete index and recovery volume"),
             Self::Malformed(message) => write!(formatter, "malformed PAR2: {message}"),
             Self::UnusableNames(message) => formatter.write_str(message),
             Self::UnsafePath(path) => write!(formatter, "unsafe PAR2 filename: {path}"),
@@ -165,10 +163,7 @@ fn group_by_recovery_set(files: &[ValidatedParityFile]) -> Vec<ValidatedParityFi
         let set = &mut sets[position].1;
         set.total.bytes = set.total.bytes.saturating_add(file.stats.bytes);
         set.total.packets = set.total.packets.saturating_add(file.stats.packets);
-        set.total.recovery_blocks = set
-            .total
-            .recovery_blocks
-            .saturating_add(file.stats.recovery_blocks);
+        set.total.recovery_blocks = set.total.recovery_blocks.saturating_add(file.stats.recovery_blocks);
         set.files.push(file.clone());
     }
     sets.into_iter().map(|(_, set)| set).collect()
@@ -247,13 +242,7 @@ fn verify_or_repair_sets<'a>(
     if set_requests.is_empty() {
         return verify_or_repair_one_set(request, data_by_name, parity, cancel, SetMode::Apply);
     }
-    validate_task_budget(
-        request,
-        SourceStats {
-            bytes: source_bytes,
-        },
-        parity.total,
-    )?;
+    validate_task_budget(request, SourceStats { bytes: source_bytes }, parity.total)?;
 
     let mut usable = Vec::new();
     let mut skipped = Vec::new();
@@ -261,13 +250,7 @@ fn verify_or_repair_sets<'a>(
     for set in set_requests {
         check_cancel(cancel)?;
         check_active_time(request)?;
-        match verify_or_repair_one_set(
-            &set.request,
-            &set.data_by_name,
-            &set.parity,
-            cancel,
-            SetMode::CheckOnly,
-        ) {
+        match verify_or_repair_one_set(&set.request, &set.data_by_name, &set.parity, cancel, SetMode::CheckOnly) {
             Ok(_) => usable.push(set),
             Err(Par2Error::InsufficientRecovery { needed, available }) => {
                 let (total_needed, total_available) = short.unwrap_or_default();
@@ -313,13 +296,7 @@ fn verify_or_repair_sets<'a>(
     for set in &usable {
         check_cancel(cancel)?;
         check_active_time(request)?;
-        let result = verify_or_repair_one_set(
-            &set.request,
-            &set.data_by_name,
-            &set.parity,
-            cancel,
-            SetMode::Apply,
-        )?;
+        let result = verify_or_repair_one_set(&set.request, &set.data_by_name, &set.parity, cancel, SetMode::Apply)?;
         if result.report.outcome == Par2Outcome::Repaired {
             outcome = Par2Outcome::Repaired;
         }
@@ -343,15 +320,9 @@ fn verify_or_repair_one_set(
     mode: SetMode,
 ) -> Result<Par2RepairResult, Par2Error> {
     let links_work = hard_links_work(&request.destination);
-    verify_or_repair_one_set_with(
-        request,
-        data_by_name,
-        parity,
-        cancel,
-        mode,
-        links_work,
-        &|path| crate::engines::risuko::usenet_pipeline::available_space(path),
-    )
+    verify_or_repair_one_set_with(request, data_by_name, parity, cancel, mode, links_work, &|path| {
+        crate::engines::risuko::usenet_pipeline::available_space(path)
+    })
 }
 
 fn verify_or_repair_one_set_with(
@@ -364,12 +335,7 @@ fn verify_or_repair_one_set_with(
     available_space: &dyn Fn(&Path) -> io::Result<u64>,
 ) -> Result<Par2RepairResult, Par2Error> {
     let limits = request.limits;
-    let (file_set, source) = parse_index(
-        &parity.files,
-        data_by_name,
-        &request.required_incomplete_names,
-        limits,
-    )?;
+    let (file_set, source) = parse_index(&parity.files, data_by_name, &request.required_incomplete_names, limits)?;
     validate_task_budget(request, source, parity.total)?;
     validate_verification_resources(&file_set)?;
     ensure_staging_space(
@@ -378,8 +344,7 @@ fn verify_or_repair_one_set_with(
         parity.total.bytes,
         available_space,
     )?;
-    let stage =
-        StageTempDir::create_in(&request.destination, ".risuko-par2-").map_err(Par2Error::Io)?;
+    let stage = StageTempDir::create_in(&request.destination, ".risuko-par2-").map_err(Par2Error::Io)?;
     let probe = stage.path().join("probe");
     fs::create_dir(&probe)?;
     let sync_staging = mode != SetMode::CheckOnly;
@@ -389,14 +354,7 @@ fn verify_or_repair_one_set_with(
         .values()
         .map(|file| file.filename.as_str())
         .collect::<HashSet<_>>();
-    stage_data_files(
-        &probe,
-        &file_set,
-        data_by_name,
-        Some(&all_names),
-        cancel,
-        sync_staging,
-    )?;
+    stage_data_files(&probe, &file_set, data_by_name, Some(&all_names), cancel, sync_staging)?;
 
     check_cancel(cancel)?;
     check_active_time(request)?;
@@ -440,11 +398,7 @@ fn verify_or_repair_one_set_with(
         return Ok(checked_result(Par2Outcome::Repaired));
     }
 
-    let intact: HashSet<&str> = verification
-        .intact
-        .iter()
-        .map(|file| file.filename.as_str())
-        .collect();
+    let intact: HashSet<&str> = verification.intact.iter().map(|file| file.filename.as_str()).collect();
     fs::remove_dir_all(&probe)?;
     let changed_bytes = file_set
         .files
@@ -472,18 +426,11 @@ fn verify_or_repair_one_set_with(
     let repair_dir = stage.path().join("repair");
     fs::create_dir(&repair_dir)?;
     stage_parity_files(&repair_dir, &request.parity_files, cancel, true)?;
-    stage_data_files(
-        &repair_dir,
-        &file_set,
-        data_by_name,
-        Some(&intact),
-        cancel,
-        true,
-    )?;
+    stage_data_files(&repair_dir, &file_set, data_by_name, Some(&intact), cancel, true)?;
     check_cancel(cancel)?;
     check_active_time(request)?;
-    let repair = repair_from_verify_with_cancel(&file_set, &repair_dir, &verification, cancel)
-        .map_err(|error| match error {
+    let repair =
+        repair_from_verify_with_cancel(&file_set, &repair_dir, &verification, cancel).map_err(|error| match error {
             Par2Error::Cancelled => Par2Error::Cancelled,
             error => Par2Error::Repair(error.to_string()),
         })?;
@@ -494,12 +441,7 @@ fn verify_or_repair_one_set_with(
         .damaged
         .iter()
         .map(|file| file.filename.clone())
-        .chain(
-            verification
-                .missing
-                .iter()
-                .map(|file| file.filename.clone()),
-        )
+        .chain(verification.missing.iter().map(|file| file.filename.clone()))
         .collect();
     let promoted_outputs = promote_outputs(&repair_dir, &changed_names, data_by_name, cancel)?;
     Ok(Par2RepairResult {
@@ -571,69 +513,58 @@ fn verify_with_cancel_inner(
             .clamp(1, 8)
             .min(files.len());
         let next_index = AtomicUsize::new(0);
-        let mut collected: Vec<Option<FileVerifyOutcome>> =
-            (0..files.len()).map(|_| None).collect();
-        let outcomes = std::thread::scope(
-            |scope| -> Result<Vec<Vec<(usize, FileVerifyOutcome)>>, Par2Error> {
-                let mut handles = Vec::with_capacity(workers);
-                let mut spawn_err: Option<io::Error> = None;
-                for _ in 0..workers {
-                    let files = &files;
-                    let next_index = &next_index;
-                    match std::thread::Builder::new().spawn_scoped(scope, move || {
-                        let mut local = Vec::new();
-                        loop {
-                            let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                            if idx >= files.len() {
-                                break;
-                            }
-                            let outcome = verify_one_file(
-                                dir,
-                                file_set.slice_size,
-                                files[idx],
-                                cancel,
-                                None,
-                            )?;
-                            local.push((idx, outcome));
-                        }
-                        Ok::<_, Par2Error>(local)
-                    }) {
-                        Ok(handle) => handles.push(handle),
-                        Err(err) => {
-                            next_index.store(files.len(), Ordering::Relaxed);
-                            spawn_err = Some(err);
+        let mut collected: Vec<Option<FileVerifyOutcome>> = (0..files.len()).map(|_| None).collect();
+        let outcomes = std::thread::scope(|scope| -> Result<Vec<Vec<(usize, FileVerifyOutcome)>>, Par2Error> {
+            let mut handles = Vec::with_capacity(workers);
+            let mut spawn_err: Option<io::Error> = None;
+            for _ in 0..workers {
+                let files = &files;
+                let next_index = &next_index;
+                match std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                        if idx >= files.len() {
                             break;
                         }
+                        let outcome = verify_one_file(dir, file_set.slice_size, files[idx], cancel, None)?;
+                        local.push((idx, outcome));
+                    }
+                    Ok::<_, Par2Error>(local)
+                }) {
+                    Ok(handle) => handles.push(handle),
+                    Err(err) => {
+                        next_index.store(files.len(), Ordering::Relaxed);
+                        spawn_err = Some(err);
+                        break;
                     }
                 }
-                let mut all = Vec::with_capacity(handles.len());
-                let mut first_err: Option<Par2Error> = None;
-                for handle in handles {
-                    match handle.join() {
-                        Ok(Ok(local)) => all.push(local),
-                        Ok(Err(err)) => {
-                            if first_err.is_none() {
-                                first_err = Some(err);
-                            }
+            }
+            let mut all = Vec::with_capacity(handles.len());
+            let mut first_err: Option<Par2Error> = None;
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(local)) => all.push(local),
+                    Ok(Err(err)) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
                         }
-                        Err(_) => {
-                            if first_err.is_none() {
-                                first_err = Some(Par2Error::Repair(
-                                    "PAR2 verification worker panicked".into(),
-                                ));
-                            }
+                    }
+                    Err(_) => {
+                        if first_err.is_none() {
+                            first_err = Some(Par2Error::Repair("PAR2 verification worker panicked".into()));
                         }
                     }
                 }
-                if let Some(err) = first_err {
-                    return Err(err);
-                }
-                if let Some(err) = spawn_err {
-                    return Err(Par2Error::Io(err));
-                }
-                Ok(all)
-            },
-        )?;
+            }
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+            if let Some(err) = spawn_err {
+                return Err(Par2Error::Io(err));
+            }
+            Ok(all)
+        })?;
         for batch in outcomes {
             for (idx, outcome) in batch {
                 collected[idx] = Some(outcome);
@@ -832,12 +763,11 @@ fn recovery_block_count_with_cancel(
     if fs::read_dir(dir).is_err() {
         return Ok(file_set.recovery_block_count);
     }
-    let index =
-        match index_recovery_packets(dir, &file_set.recovery_set_id, file_set.slice_size, cancel) {
-            Ok((_, index)) => index,
-            Err(Par2Error::Cancelled) => return Err(Par2Error::Cancelled),
-            Err(_) => return Ok(file_set.recovery_block_count),
-        };
+    let index = match index_recovery_packets(dir, &file_set.recovery_set_id, file_set.slice_size, cancel) {
+        Ok((_, index)) => index,
+        Err(Par2Error::Cancelled) => return Err(Par2Error::Cancelled),
+        Err(_) => return Ok(file_set.recovery_block_count),
+    };
     Ok(if index.is_empty() {
         file_set.recovery_block_count
     } else {
@@ -853,9 +783,7 @@ fn repair_from_verify_with_cancel(
 ) -> Result<rust_par2::RepairResult, Par2Error> {
     check_cancel(cancel)?;
     if verification.all_correct() {
-        return Err(Par2Error::Repair(
-            "No damage detected — nothing to repair".into(),
-        ));
+        return Err(Par2Error::Repair("No damage detected — nothing to repair".into()));
     }
     let blocks_needed = verification.blocks_needed() as usize;
     let block_map = CancellableBlockMap::new(file_set);
@@ -876,10 +804,7 @@ fn repair_from_verify_with_cancel(
         )));
     }
     recovery_blocks.truncate(damaged_count);
-    let recovery_exponents = recovery_blocks
-        .iter()
-        .map(|block| block.exponent)
-        .collect::<Vec<_>>();
+    let recovery_exponents = recovery_blocks.iter().map(|block| block.exponent).collect::<Vec<_>>();
     let constants = rust_par2::matrix::par2_input_constants(block_map.total_blocks as usize);
     let mut matrix = rust_par2::matrix::GfMatrix::zeros(damaged_count, damaged_count);
     for (row, exponent) in recovery_exponents.iter().copied().enumerate() {
@@ -891,10 +816,7 @@ fn repair_from_verify_with_cancel(
     let inverse = invert_matrix_with_cancel(&matrix, cancel)?;
     let slice_size = file_set.slice_size as usize;
     let damaged_set = damaged_indices.iter().copied().collect::<HashSet<_>>();
-    let mut adjusted = recovery_blocks
-        .into_iter()
-        .map(|block| block.data)
-        .collect::<Vec<_>>();
+    let mut adjusted = recovery_blocks.into_iter().map(|block| block.data).collect::<Vec<_>>();
     let intact_indices = (0..block_map.total_blocks as usize)
         .filter(|index| !damaged_set.contains(index))
         .collect::<Vec<_>>();
@@ -914,10 +836,7 @@ fn repair_from_verify_with_cancel(
                 cancel,
             )?;
         }
-        let batch_refs: Vec<&[u8]> = batch_buffers[..batch.len()]
-            .iter()
-            .map(Vec::as_slice)
-            .collect();
+        let batch_refs: Vec<&[u8]> = batch_buffers[..batch.len()].iter().map(Vec::as_slice).collect();
         let coeffs: Vec<Vec<u16>> = recovery_exponents
             .iter()
             .map(|&exponent| {
@@ -932,23 +851,13 @@ fn repair_from_verify_with_cancel(
     drop(batch_buffers);
 
     let adjusted_refs = adjusted.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    let mut outputs = (0..damaged_count)
-        .map(|_| vec![0u8; slice_size])
-        .collect::<Vec<_>>();
+    let mut outputs = (0..damaged_count).map(|_| vec![0u8; slice_size]).collect::<Vec<_>>();
     let inverse_coeffs: Vec<Vec<u16>> = (0..damaged_count)
-        .map(|row| {
-            (0..damaged_count)
-                .map(|col| inverse.get(row, col))
-                .collect()
-        })
+        .map(|row| (0..damaged_count).map(|col| inverse.get(row, col)).collect())
         .collect();
     gf_mul_add_tiled_parallel(&mut outputs, &adjusted_refs, &inverse_coeffs, cancel)?;
 
-    let repaired_blocks = damaged_indices
-        .iter()
-        .copied()
-        .zip(outputs)
-        .collect::<Vec<_>>();
+    let repaired_blocks = damaged_indices.iter().copied().zip(outputs).collect::<Vec<_>>();
     let mut files_touched = HashSet::new();
     let mut current_write: Option<(String, fs::File)> = None;
     for (global_index, data) in &repaired_blocks {
@@ -989,12 +898,7 @@ fn repair_from_verify_with_cancel(
             .damaged
             .iter()
             .map(|file| file.filename.clone())
-            .chain(
-                verification
-                    .missing
-                    .iter()
-                    .map(|file| file.filename.clone()),
-            ),
+            .chain(verification.missing.iter().map(|file| file.filename.clone())),
     );
     let post_repair = verify_with_cancel_inner(file_set, dir, cancel, Some(&recheck), None)?;
     if !post_repair.all_correct() {
@@ -1039,11 +943,7 @@ fn invert_matrix_with_cancel(
         }
         let inverse = rust_par2::gf::inv(augmented.get(column, column));
         for index in 0..size * 2 {
-            augmented.set(
-                column,
-                index,
-                rust_par2::gf::mul(augmented.get(column, index), inverse),
-            );
+            augmented.set(column, index, rust_par2::gf::mul(augmented.get(column, index), inverse));
         }
         for row in 0..size {
             if row == column {
@@ -1088,9 +988,7 @@ fn gf_mul_add_tiled_parallel(
         .saturating_mul(sources.len())
         .saturating_mul(slice_size);
     let raw_tile = if workers > 1 && total_work >= 256 * 1024 {
-        slice_size
-            .div_ceil(workers)
-            .clamp(16 * 1024, MAX_TILE_BYTES)
+        slice_size.div_ceil(workers).clamp(16 * 1024, MAX_TILE_BYTES)
     } else {
         MAX_TILE_BYTES
     };
@@ -1106,31 +1004,26 @@ fn gf_mul_add_tiled_parallel(
     }
 
     const CANCEL_CHECK_BYTES: usize = 1024 * 1024;
-    let process_tile =
-        |(offset, mut dst_chunks): (usize, Vec<&mut [u8]>)| -> Result<(), Par2Error> {
-            for (row, dst_chunk) in dst_chunks.iter_mut().enumerate() {
-                check_cancel(cancel)?;
-                let len = dst_chunk.len();
-                let row_coeffs = &coeffs[row];
-                let mut work_since_check = 0usize;
-                for (col, src) in sources.iter().enumerate() {
-                    let coeff = row_coeffs[col];
-                    if coeff != 0 {
-                        if work_since_check >= CANCEL_CHECK_BYTES {
-                            check_cancel(cancel)?;
-                            work_since_check = 0;
-                        }
-                        rust_par2::gf_simd_public::mul_add_buffer(
-                            dst_chunk,
-                            &src[offset..offset + len],
-                            coeff,
-                        );
-                        work_since_check = work_since_check.saturating_add(len);
+    let process_tile = |(offset, mut dst_chunks): (usize, Vec<&mut [u8]>)| -> Result<(), Par2Error> {
+        for (row, dst_chunk) in dst_chunks.iter_mut().enumerate() {
+            check_cancel(cancel)?;
+            let len = dst_chunk.len();
+            let row_coeffs = &coeffs[row];
+            let mut work_since_check = 0usize;
+            for (col, src) in sources.iter().enumerate() {
+                let coeff = row_coeffs[col];
+                if coeff != 0 {
+                    if work_since_check >= CANCEL_CHECK_BYTES {
+                        check_cancel(cancel)?;
+                        work_since_check = 0;
                     }
+                    rust_par2::gf_simd_public::mul_add_buffer(dst_chunk, &src[offset..offset + len], coeff);
+                    work_since_check = work_since_check.saturating_add(len);
                 }
             }
-            Ok(())
-        };
+        }
+        Ok(())
+    };
 
     if workers == 1 || num_tiles == 1 || total_work < 256 * 1024 {
         for tile in tiles {
@@ -1147,27 +1040,19 @@ fn gf_mul_add_tiled_parallel(
         for _ in 0..thread_count {
             let queue = &queue;
             let process_tile = &process_tile;
-            match std::thread::Builder::new().spawn_scoped(
-                scope,
-                move || -> Result<(), Par2Error> {
-                    loop {
-                        let next = queue
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .next();
-                        let Some(tile) = next else {
-                            break;
-                        };
-                        process_tile(tile)?;
-                    }
-                    Ok(())
-                },
-            ) {
+            match std::thread::Builder::new().spawn_scoped(scope, move || -> Result<(), Par2Error> {
+                loop {
+                    let next = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).next();
+                    let Some(tile) = next else {
+                        break;
+                    };
+                    process_tile(tile)?;
+                }
+                Ok(())
+            }) {
                 Ok(handle) => handles.push(handle),
                 Err(err) => {
-                    let mut guard = queue
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut guard = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     for _ in &mut *guard {}
                     drop(guard);
                     spawn_err = Some(err);
@@ -1212,10 +1097,7 @@ fn index_recovery_packets(
     let mut paths = fs::read_dir(dir)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("par2"))
-        })
+        .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("par2")))
         .collect::<Vec<_>>();
     paths.sort();
     let mut index = RecoveryIndex::new();
@@ -1381,38 +1263,25 @@ impl CancellableBlockMap {
     }
 }
 
-fn cancellable_damaged_indices(
-    verification: &rust_par2::VerifyResult,
-    block_map: &CancellableBlockMap,
-) -> Vec<usize> {
+fn cancellable_damaged_indices(verification: &rust_par2::VerifyResult, block_map: &CancellableBlockMap) -> Vec<usize> {
     let mut indices = Vec::new();
     for damaged in &verification.damaged {
-        if let Some(file) = block_map
-            .files
-            .iter()
-            .find(|file| file.filename == damaged.filename)
-        {
+        if let Some(file) = block_map.files.iter().find(|file| file.filename == damaged.filename) {
             if damaged.damaged_block_indices.is_empty() {
-                indices.extend(
-                    (file.start_block..file.start_block + file.block_count)
-                        .map(|index| index as usize),
-                );
+                indices.extend((file.start_block..file.start_block + file.block_count).map(|index| index as usize));
             } else {
-                indices.extend(damaged.damaged_block_indices.iter().filter_map(|&index| {
-                    (index < file.block_count).then_some((file.start_block + index) as usize)
-                }));
+                indices.extend(
+                    damaged
+                        .damaged_block_indices
+                        .iter()
+                        .filter_map(|&index| (index < file.block_count).then_some((file.start_block + index) as usize)),
+                );
             }
         }
     }
     for missing in &verification.missing {
-        if let Some(file) = block_map
-            .files
-            .iter()
-            .find(|file| file.filename == missing.filename)
-        {
-            indices.extend(
-                (file.start_block..file.start_block + file.block_count).map(|index| index as usize),
-            );
+        if let Some(file) = block_map.files.iter().find(|file| file.filename == missing.filename) {
+            indices.extend((file.start_block..file.start_block + file.block_count).map(|index| index as usize));
         }
     }
     indices.sort_unstable();
@@ -1432,9 +1301,7 @@ fn read_source_block_into_with_cancel(
     let (filename, offset, _) = block_map.global_to_file(global_index, slice_size);
     let handle = match file_handles.entry(filename.clone()) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            entry.insert(fs::File::open(dir.join(&filename))?)
-        }
+        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(fs::File::open(dir.join(&filename))?),
     };
     handle.seek(SeekFrom::Start(offset as u64))?;
     let mut read_total = 0;
@@ -1462,9 +1329,7 @@ fn check_active_time(request: &Par2RepairRequest) -> Result<(), Par2Error> {
         .checked_add(repair_elapsed)
         .unwrap_or(Duration::MAX);
     if active_elapsed.as_secs() > request.limits.max_active_seconds {
-        return Err(Par2Error::Limits(
-            "PAR2 repair exceeded the active-time limit".into(),
-        ));
+        return Err(Par2Error::Limits("PAR2 repair exceeded the active-time limit".into()));
     }
     Ok(())
 }
@@ -1629,11 +1494,7 @@ fn hard_links_work(dir: &Path) -> bool {
     false
 }
 
-fn staging_write_bytes(
-    links_work: bool,
-    linked_bytes: u64,
-    copied_bytes: u64,
-) -> Result<u64, Par2Error> {
+fn staging_write_bytes(links_work: bool, linked_bytes: u64, copied_bytes: u64) -> Result<u64, Par2Error> {
     if links_work {
         return Ok(copied_bytes);
     }
@@ -1715,9 +1576,7 @@ fn validate_repair_resources(
         .checked_mul(2)
         .and_then(|workers| workers.checked_add(PAR2_REPAIR_BATCH_BLOCKS))
         .and_then(|blocks| blocks.checked_mul(slice_size))
-        .ok_or_else(|| {
-            Par2Error::Limits("PAR2 verification buffer calculation overflowed".into())
-        })?;
+        .ok_or_else(|| Par2Error::Limits("PAR2 verification buffer calculation overflowed".into()))?;
     let working_set = recovery_bytes
         .checked_add(repair_buffers)
         .and_then(|bytes| bytes.checked_add(matrix_bytes))
@@ -1745,10 +1604,7 @@ fn validate_input_files(
                 input.manifest_name
             )));
         }
-        if input
-            .expected_size
-            .is_some_and(|size| size > limits.max_entry_bytes)
-        {
+        if input.expected_size.is_some_and(|size| size > limits.max_entry_bytes) {
             return Err(Par2Error::Limits(format!(
                 "{} exceeds the per-file limit",
                 input.manifest_name
@@ -1943,9 +1799,10 @@ fn validate_par2_packets(path: &Path) -> Result<ParityFileStats, Par2Error> {
                     )));
                 }
                 let slices = (body_len - 16) / 20;
-                stats.source_blocks = stats.source_blocks.checked_add(slices).ok_or_else(|| {
-                    Par2Error::Limits("PAR2 source block count overflowed".into())
-                })?;
+                stats.source_blocks = stats
+                    .source_blocks
+                    .checked_add(slices)
+                    .ok_or_else(|| Par2Error::Limits("PAR2 source block count overflowed".into()))?;
                 if stats.source_blocks > MAX_PAR2_SOURCE_BLOCKS {
                     return Err(Par2Error::Limits(
                         "PAR2 source set has too many blocks for in-process repair".into(),
@@ -1962,12 +1819,13 @@ fn validate_par2_packets(path: &Path) -> Result<ParityFileStats, Par2Error> {
                 reader.read_exact(&mut main_prefix)?;
                 hasher.update(main_prefix);
                 remaining -= main_prefix.len() as u64;
-                let source_files =
-                    u64::from(u32::from_le_bytes(main_prefix[8..].try_into().unwrap()));
+                let source_files = u64::from(u32::from_le_bytes(main_prefix[8..].try_into().unwrap()));
                 let expected_body = 12u64
-                    .checked_add(source_files.checked_mul(16).ok_or_else(|| {
-                        Par2Error::Limits("PAR2 main packet file order overflowed".into())
-                    })?)
+                    .checked_add(
+                        source_files
+                            .checked_mul(16)
+                            .ok_or_else(|| Par2Error::Limits("PAR2 main packet file order overflowed".into()))?,
+                    )
                     .ok_or_else(|| Par2Error::Limits("PAR2 main packet size overflowed".into()))?;
                 if source_files > MAX_PAR2_SOURCE_FILES || body_len != expected_body {
                     return Err(Par2Error::Malformed(format!(
@@ -2010,10 +1868,7 @@ fn parse_index(
         match rust_par2::parse(&parity_file.path) {
             Ok(file_set) => {
                 if file_set.files.is_empty() {
-                    errors.push(format!(
-                        "{} has no source files",
-                        parity_file.path.display()
-                    ));
+                    errors.push(format!("{} has no source files", parity_file.path.display()));
                     continue;
                 }
                 match validate_file_set(&file_set, data_by_name, limits).and_then(|source| {
@@ -2021,10 +1876,7 @@ fn parse_index(
                     Ok(source)
                 }) {
                     Ok(source) => return Ok((file_set, source)),
-                    Err(
-                        error
-                        @ (Par2Error::UnsafePath(_) | Par2Error::Limits(_) | Par2Error::Io(_)),
-                    ) => {
+                    Err(error @ (Par2Error::UnsafePath(_) | Par2Error::Limits(_) | Par2Error::Io(_))) => {
                         return Err(error);
                     }
                     Err(error) => errors.push(format!("{}: {error}", parity_file.path.display())),
@@ -2068,9 +1920,7 @@ fn validate_file_set(
     data_by_name: &HashMap<String, &Par2InputFile>,
     limits: ArchiveLimits,
 ) -> Result<SourceStats, Par2Error> {
-    if file_set.slice_size == 0
-        || file_set.slice_size > MAX_PAR2_SLICE_BYTES
-        || !file_set.slice_size.is_multiple_of(2)
+    if file_set.slice_size == 0 || file_set.slice_size > MAX_PAR2_SLICE_BYTES || !file_set.slice_size.is_multiple_of(2)
     {
         return Err(Par2Error::Limits("invalid PAR2 slice size".into()));
     }
@@ -2085,10 +1935,7 @@ fn validate_file_set(
     let ordered_ids: HashSet<_> = file_set.file_order.iter().collect();
     if file_set.file_order.len() != file_set.files.len()
         || ordered_ids.len() != file_set.files.len()
-        || file_set
-            .file_order
-            .iter()
-            .any(|id| !file_set.files.contains_key(id))
+        || file_set.file_order.iter().any(|id| !file_set.files.contains_key(id))
     {
         return Err(Par2Error::Malformed("incomplete PAR2 file order".into()));
     }
@@ -2123,11 +1970,7 @@ fn validate_file_set(
                 file.filename
             )));
         }
-        if file.size
-            > input
-                .listed_bytes
-                .saturating_mul(limits.max_compression_ratio)
-        {
+        if file.size > input.listed_bytes.saturating_mul(limits.max_compression_ratio) {
             return Err(Par2Error::Limits(format!(
                 "{} declares more data than its articles carry at the {}:1 ratio limit",
                 file.filename, limits.max_compression_ratio
@@ -2165,9 +2008,7 @@ fn validate_file_set(
             "PAR2 source set has too many blocks for in-process repair".into(),
         ));
     }
-    Ok(SourceStats {
-        bytes: declared_bytes,
-    })
+    Ok(SourceStats { bytes: declared_bytes })
 }
 
 fn file_set_names(file_set: &rust_par2::Par2FileSet) -> Result<BTreeSet<String>, Par2Error> {
@@ -2190,11 +2031,7 @@ fn portable_filename_key(name: &str) -> String {
     name.to_lowercase()
 }
 
-fn validate_rust_par2_addressability(
-    file_size: u64,
-    slice_size: u64,
-    max_usize: u64,
-) -> Result<(), Par2Error> {
+fn validate_rust_par2_addressability(file_size: u64, slice_size: u64, max_usize: u64) -> Result<(), Par2Error> {
     if file_size > max_usize || slice_size > max_usize {
         return Err(Par2Error::Limits(
             "PAR2 source size exceeds this platform's addressable range".into(),
@@ -2258,11 +2095,7 @@ fn stage_data_files(
 }
 
 #[cfg(test)]
-fn link_or_copy(
-    source: &Path,
-    destination: &Path,
-    cancel: Option<&CancelToken>,
-) -> Result<(), Par2Error> {
+fn link_or_copy(source: &Path, destination: &Path, cancel: Option<&CancelToken>) -> Result<(), Par2Error> {
     link_or_copy_sync(source, destination, cancel, true)
 }
 
@@ -2276,22 +2109,16 @@ fn link_or_copy_sync(
     ensure_regular_file(source)?;
     match fs::hard_link(source, destination) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(Par2Error::Malformed(format!(
-                "PAR2 staging path already exists: {}",
-                destination.display()
-            )))
-        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Par2Error::Malformed(format!(
+            "PAR2 staging path already exists: {}",
+            destination.display()
+        ))),
         Err(_) => copy_file_with_cancel_sync(source, destination, cancel, None, sync),
     }
 }
 
 #[cfg(test)]
-fn copy_file_with_cancel(
-    source: &Path,
-    destination: &Path,
-    cancel: Option<&CancelToken>,
-) -> Result<(), Par2Error> {
+fn copy_file_with_cancel(source: &Path, destination: &Path, cancel: Option<&CancelToken>) -> Result<(), Par2Error> {
     copy_file_with_cancel_sync(source, destination, cancel, None, true)
 }
 
@@ -2314,10 +2141,7 @@ fn copy_file_with_cancel_sync(
 ) -> Result<(), Par2Error> {
     check_cancel(cancel)?;
     let mut reader = fs::File::open(source)?;
-    let mut writer = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(destination)?;
+    let mut writer = fs::OpenOptions::new().create_new(true).write(true).open(destination)?;
     let mut buffer = vec![0u8; SPARSE_COPY_BUFFER_BYTES];
     let result = (|| {
         loop {
@@ -2346,9 +2170,7 @@ fn copy_file_with_cancel_sync(
 
 fn is_all_zero(bytes: &[u8]) -> bool {
     let (prefix, middle, suffix) = bytemuck_zero_chunks(bytes);
-    prefix.iter().all(|&b| b == 0)
-        && middle.iter().all(|&w| w == 0)
-        && suffix.iter().all(|&b| b == 0)
+    prefix.iter().all(|&b| b == 0) && middle.iter().all(|&w| w == 0) && suffix.iter().all(|&b| b == 0)
 }
 
 fn bytemuck_zero_chunks(bytes: &[u8]) -> (&[u8], &[u128], &[u8]) {
@@ -2356,19 +2178,11 @@ fn bytemuck_zero_chunks(bytes: &[u8]) -> (&[u8], &[u128], &[u8]) {
     unsafe { bytes.align_to::<u128>() }
 }
 
-fn sparse_copy(
-    source: &Path,
-    destination: &Path,
-    cancel: Option<&CancelToken>,
-    sync: bool,
-) -> Result<(), Par2Error> {
+fn sparse_copy(source: &Path, destination: &Path, cancel: Option<&CancelToken>, sync: bool) -> Result<(), Par2Error> {
     ensure_regular_file(source)?;
     let source_length = fs::metadata(source)?.len();
     let mut reader = fs::File::open(source)?;
-    let mut writer = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(destination)?;
+    let mut writer = fs::OpenOptions::new().create_new(true).write(true).open(destination)?;
     let mut buffer = vec![0u8; SPARSE_COPY_BUFFER_BYTES];
     let mut written = 0u64;
     let mut skipped_zeros = false;
@@ -2539,8 +2353,7 @@ pub(crate) mod tests {
         )
     }
     fn tempdir() -> TempDir {
-        let dir =
-            std::env::temp_dir().join(format!("risuko-usenet-par2-test-{}", unique_temp_suffix()));
+        let dir = std::env::temp_dir().join(format!("risuko-usenet-par2-test-{}", unique_temp_suffix()));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
@@ -2573,15 +2386,8 @@ pub(crate) mod tests {
         Md5::digest(bytes).into()
     }
 
-    pub(crate) fn write_fixture(
-        parity_dir: &Path,
-        name: &str,
-        data: &[u8],
-        recovery: bool,
-    ) -> Vec<PathBuf> {
-        write_set_fixture(
-            parity_dir, [0x5a; 16], [0x11; 16], name, "sample", data, recovery,
-        )
+    pub(crate) fn write_fixture(parity_dir: &Path, name: &str, data: &[u8], recovery: bool) -> Vec<PathBuf> {
+        write_set_fixture(parity_dir, [0x5a; 16], [0x11; 16], name, "sample", data, recovery)
     }
 
     fn index_packets(set_id: [u8; 16], files: &[([u8; 16], &str, &[u8])]) -> Vec<u8> {
@@ -2613,9 +2419,7 @@ pub(crate) mod tests {
                 let mut block = vec![0u8; FIXTURE_SLICE_BYTES];
                 block[..chunk.len()].copy_from_slice(chunk);
                 ifsc.extend_from_slice(&md5(&block));
-                ifsc.extend_from_slice(
-                    &crate::engines::risuko::usenet_pipeline::crc32(&block).to_le_bytes(),
-                );
+                ifsc.extend_from_slice(&crate::engines::risuko::usenet_pipeline::crc32(&block).to_le_bytes());
             }
             index.extend_from_slice(&build_packet(set_id, TYPE_IFSC, &ifsc));
         }
@@ -2674,15 +2478,7 @@ pub(crate) mod tests {
     }
 
     fn two_set_request(dir: &Path, parity: &Path, a_recovery: bool) -> Par2RepairRequest {
-        let mut parity_files = write_set_fixture(
-            parity,
-            [0x5a; 16],
-            [0x11; 16],
-            "a.bin",
-            "a",
-            b"ABCDEFGH",
-            a_recovery,
-        );
+        let mut parity_files = write_set_fixture(parity, [0x5a; 16], [0x11; 16], "a.bin", "a", b"ABCDEFGH", a_recovery);
         parity_files.extend(write_set_fixture(
             parity,
             [0x6b; 16],
@@ -2703,8 +2499,7 @@ pub(crate) mod tests {
                 listed_bytes: u64::MAX,
             })
             .collect();
-        request.required_incomplete_names =
-            BTreeSet::from(["a.bin".to_string(), "b.bin".to_string()]);
+        request.required_incomplete_names = BTreeSet::from(["a.bin".to_string(), "b.bin".to_string()]);
         request
     }
 
@@ -2853,15 +2648,11 @@ pub(crate) mod tests {
             expected_size: Some(4),
             listed_bytes: u64::MAX,
         });
-        request
-            .required_incomplete_names
-            .insert("other.bin".to_string());
+        request.required_incomplete_names.insert("other.bin".to_string());
 
         let error = verify_or_repair(&request).unwrap_err();
 
-        assert!(error
-            .to_string()
-            .contains("covers incomplete files other.bin"));
+        assert!(error.to_string().contains("covers incomplete files other.bin"));
         assert_eq!(fs::read(dir.path().join("data.bin.part")).unwrap(), partial);
         assert!(!dir.path().join("data.bin").exists());
     }
@@ -2936,14 +2727,8 @@ pub(crate) mod tests {
         );
         assert!(!dir.path().join("a.bin").exists());
         assert!(!dir.path().join("b.bin").exists());
-        assert_eq!(
-            fs::read(dir.path().join("a.bin.part")).unwrap(),
-            b"ABCD\0\0\0\0"
-        );
-        assert_eq!(
-            fs::read(dir.path().join("b.bin.part")).unwrap(),
-            b"IJKL\0\0\0\0"
-        );
+        assert_eq!(fs::read(dir.path().join("a.bin.part")).unwrap(), b"ABCD\0\0\0\0");
+        assert_eq!(fs::read(dir.path().join("b.bin.part")).unwrap(), b"IJKL\0\0\0\0");
     }
 
     #[test]
@@ -2961,9 +2746,7 @@ pub(crate) mod tests {
             expected_size: Some(4),
             listed_bytes: u64::MAX,
         });
-        request
-            .required_incomplete_names
-            .insert("c.bin".to_string());
+        request.required_incomplete_names.insert("c.bin".to_string());
 
         let error = verify_or_repair(&request).unwrap_err();
 
@@ -3007,11 +2790,7 @@ pub(crate) mod tests {
         let excess = parity.path().join("excess.par2");
         let mut bytes = Vec::new();
         for exponent in 0..=MAX_PAR2_RECOVERY_BLOCKS {
-            bytes.extend_from_slice(&build_packet(
-                [0x7c; 16],
-                TYPE_RECOVERY,
-                &exponent.to_le_bytes(),
-            ));
+            bytes.extend_from_slice(&build_packet([0x7c; 16], TYPE_RECOVERY, &exponent.to_le_bytes()));
         }
         fs::write(&excess, bytes).unwrap();
         request.parity_files.push(excess);
@@ -3043,9 +2822,7 @@ pub(crate) mod tests {
         let parity = tempdir();
         let mut request = unusable_set_request(dir.path(), parity.path());
         fs::write(dir.path().join("a.bin.part"), b"ABCD\0\0\0\0").unwrap();
-        request
-            .required_incomplete_names
-            .insert("a.bin".to_string());
+        request.required_incomplete_names.insert("a.bin".to_string());
 
         let error = verify_or_repair(&request).unwrap_err();
 
@@ -3079,13 +2856,8 @@ pub(crate) mod tests {
         fs::write(&source, vec![1u8; SPARSE_COPY_BUFFER_BYTES * 2]).unwrap();
         let cancel = CancelToken::new();
         let cancel_after_first_write = || cancel.cancel();
-        let error = copy_file_with_cancel_inner(
-            &source,
-            &destination,
-            Some(&cancel),
-            Some(&cancel_after_first_write),
-        )
-        .unwrap_err();
+        let error = copy_file_with_cancel_inner(&source, &destination, Some(&cancel), Some(&cancel_after_first_write))
+            .unwrap_err();
 
         assert!(matches!(error, Par2Error::Cancelled));
         assert!(!destination.exists());
@@ -3117,12 +2889,10 @@ pub(crate) mod tests {
         let full = verify_with_cancel(&file_set, dir.path(), None).unwrap();
         assert_eq!(full.damaged.len(), 1);
         let none = HashSet::new();
-        let subset =
-            verify_with_cancel_inner(&file_set, dir.path(), None, Some(&none), None).unwrap();
+        let subset = verify_with_cancel_inner(&file_set, dir.path(), None, Some(&none), None).unwrap();
         assert!(subset.all_correct());
         let named = HashSet::from(["data.bin".to_string()]);
-        let subset =
-            verify_with_cancel_inner(&file_set, dir.path(), None, Some(&named), None).unwrap();
+        let subset = verify_with_cancel_inner(&file_set, dir.path(), None, Some(&named), None).unwrap();
         assert_eq!(subset.damaged.len(), 1);
     }
 
@@ -3187,8 +2957,7 @@ pub(crate) mod tests {
         let cancel = CancelToken::new();
         let cancel_for_hook = cancel.clone();
         let mut hook = move || cancel_for_hook.cancel();
-        let error =
-            verify_with_cancel_hook(&file_set, dir.path(), Some(&cancel), &mut hook).unwrap_err();
+        let error = verify_with_cancel_hook(&file_set, dir.path(), Some(&cancel), &mut hook).unwrap_err();
 
         assert!(matches!(error, Par2Error::Cancelled));
     }
@@ -3213,13 +2982,7 @@ pub(crate) mod tests {
         let data_by_name = validate_input_files(&inputs, platform_limits()).unwrap();
         let parity = validate_parity_files(&[bad[0].clone(), good[0].clone()]).unwrap();
 
-        let (file_set, _) = parse_index(
-            &parity.files,
-            &data_by_name,
-            &BTreeSet::new(),
-            platform_limits(),
-        )
-        .unwrap();
+        let (file_set, _) = parse_index(&parity.files, &data_by_name, &BTreeSet::new(), platform_limits()).unwrap();
 
         assert_eq!(file_set.files.len(), 1);
         assert_eq!(file_set.files.values().next().unwrap().filename, "data.bin");
@@ -3333,11 +3096,7 @@ pub(crate) mod tests {
         let path = dir.path().join("too-many-recovery.par2");
         let mut bytes = Vec::new();
         for exponent in 0..=MAX_PAR2_RECOVERY_BLOCKS {
-            bytes.extend_from_slice(&build_packet(
-                [0x5a; 16],
-                TYPE_RECOVERY,
-                &exponent.to_le_bytes(),
-            ));
+            bytes.extend_from_slice(&build_packet([0x5a; 16], TYPE_RECOVERY, &exponent.to_le_bytes()));
         }
         fs::write(&path, bytes).unwrap();
 
@@ -3364,9 +3123,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rejects_source_sizes_that_rust_par2_cannot_address_on_32_bit_targets() {
-        let error =
-            validate_rust_par2_addressability(u64::from(u32::MAX) + 1, 4, u64::from(u32::MAX))
-                .unwrap_err();
+        let error = validate_rust_par2_addressability(u64::from(u32::MAX) + 1, 4, u64::from(u32::MAX)).unwrap_err();
 
         assert!(matches!(error, Par2Error::Limits(_)));
     }
@@ -3590,8 +3347,7 @@ pub(crate) mod tests {
                 listed_bytes: u64::MAX,
             })
             .collect();
-        request.required_incomplete_names =
-            BTreeSet::from(["a.bin".to_string(), "b.bin".to_string()]);
+        request.required_incomplete_names = BTreeSet::from(["a.bin".to_string(), "b.bin".to_string()]);
 
         let result = verify_or_repair(&request).unwrap();
 
@@ -3622,8 +3378,7 @@ pub(crate) mod tests {
 
         fs::write(dir.path().join("vol.par2"), &bytes).unwrap();
 
-        let (paths, index) =
-            index_recovery_packets(dir.path(), &set_id, slice_size as u64, None).unwrap();
+        let (paths, index) = index_recovery_packets(dir.path(), &set_id, slice_size as u64, None).unwrap();
 
         assert_eq!(paths.len(), 1);
         assert_eq!(index.len(), 2);
@@ -3640,8 +3395,7 @@ pub(crate) mod tests {
         let sources = [src.as_slice()];
         let coeffs = vec![vec![1u16]];
 
-        let error = gf_mul_add_tiled_parallel(&mut destinations, &sources, &coeffs, Some(&cancel))
-            .unwrap_err();
+        let error = gf_mul_add_tiled_parallel(&mut destinations, &sources, &coeffs, Some(&cancel)).unwrap_err();
 
         assert!(matches!(error, Par2Error::Cancelled));
     }
@@ -3675,11 +3429,7 @@ pub(crate) mod tests {
         file.sync_all().unwrap();
     }
 
-    fn bench_index(
-        set_id: [u8; 16],
-        slice_bytes: usize,
-        files: &[([u8; 16], String, PathBuf)],
-    ) -> Vec<u8> {
+    fn bench_index(set_id: [u8; 16], slice_bytes: usize, files: &[([u8; 16], String, PathBuf)]) -> Vec<u8> {
         let mut index = Vec::new();
         let mut main = Vec::new();
         main.extend_from_slice(&(slice_bytes as u64).to_le_bytes());
@@ -3707,9 +3457,7 @@ pub(crate) mod tests {
                 let mut block = chunk.to_vec();
                 block.resize(slice_bytes, 0);
                 ifsc.extend_from_slice(&md5(&block));
-                ifsc.extend_from_slice(
-                    &crate::engines::risuko::usenet_pipeline::crc32(&block).to_le_bytes(),
-                );
+                ifsc.extend_from_slice(&crate::engines::risuko::usenet_pipeline::crc32(&block).to_le_bytes());
             }
             index.extend_from_slice(&build_packet(set_id, TYPE_IFSC, &ifsc));
         }
@@ -3724,12 +3472,7 @@ pub(crate) mod tests {
             .into_iter()
             .flatten()
             .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".risuko-par2-")
-            })
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".risuko-par2-"))
             .map(|entry| entry.path())
             .collect::<Vec<_>>();
         while let Some(path) = pending.pop() {
@@ -3760,9 +3503,7 @@ pub(crate) mod tests {
             let mut lowest = u64::MAX;
             let mut peak_copies = 0u64;
             loop {
-                if let Ok(available) =
-                    crate::engines::risuko::usenet_pipeline::available_space(&dir)
-                {
+                if let Ok(available) = crate::engines::risuko::usenet_pipeline::available_space(&dir) {
                     lowest = lowest.min(available);
                 }
                 peak_copies = peak_copies.max(staged_copy_bytes(&dir));
@@ -3809,17 +3550,9 @@ pub(crate) mod tests {
         let one = dir.join("one.par2");
         fs::write(&one, bench_index([0x5a; 16], slice_bytes, &entries)).unwrap();
         let first = dir.join("first.par2");
-        fs::write(
-            &first,
-            bench_index([0x6b; 16], slice_bytes, &entries[..half]),
-        )
-        .unwrap();
+        fs::write(&first, bench_index([0x6b; 16], slice_bytes, &entries[..half])).unwrap();
         let second = dir.join("second.par2");
-        fs::write(
-            &second,
-            bench_index([0x7c; 16], slice_bytes, &entries[half..]),
-        )
-        .unwrap();
+        fs::write(&second, bench_index([0x7c; 16], slice_bytes, &entries[half..])).unwrap();
 
         let mut limits = platform_limits();
         let default_reserve = limits.free_space_reserve_bytes;
@@ -3858,8 +3591,7 @@ pub(crate) mod tests {
                 active_elapsed_before_repair: None,
             };
             let parity_bytes = validate_parity_files(&parity_files).unwrap().total.bytes;
-            let available_before =
-                crate::engines::risuko::usenet_pipeline::available_space(dir).unwrap();
+            let available_before = crate::engines::risuko::usenet_pipeline::available_space(dir).unwrap();
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let sampler = sample_staging(dir.to_path_buf(), stop.clone());
             let started = Instant::now();
@@ -3872,12 +3604,7 @@ pub(crate) mod tests {
             let leftovers = fs::read_dir(dir)
                 .unwrap()
                 .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".risuko-par2-")
-                })
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with(".risuko-par2-"))
                 .count();
             assert_eq!(leftovers, 0);
             println!(

@@ -67,9 +67,7 @@ impl WaitingCause {
             Self::FileTempUnavailable => "warning_green",
             Self::HostTempUnavailable => "warning_red",
             Self::IpBlocked => "auto-reconnect",
-            Self::ConnectionTempUnavailable
-            | Self::MultihostQueueDownloadPending
-            | Self::RetryIn => "wait",
+            Self::ConnectionTempUnavailable | Self::MultihostQueueDownloadPending | Self::RetryIn => "wait",
         }
     }
 
@@ -80,9 +78,7 @@ impl WaitingCause {
             Self::FileTempUnavailable => Some("Temp. unavailable"),
             Self::ConnectionTempUnavailable => Some("Network problems"),
             Self::HostTempUnavailable => Some("Download from this host is currently not possible"),
-            Self::MultihostQueueDownloadPending => {
-                Some("Serverside queue download of this item is pending")
-            }
+            Self::MultihostQueueDownloadPending => Some("Serverside queue download of this item is pending"),
             Self::RetryIn => None,
         }
     }
@@ -109,11 +105,7 @@ impl WaitingSkipReason {
     }
 
     /// 测试用：直接指定超时截止时间（构造器用当前时间 + timeout 的确定性替代）。
-    pub fn with_timeout_timestamp(
-        cause: WaitingCause,
-        time_out_timestamp: i64,
-        message: Option<&str>,
-    ) -> Self {
+    pub fn with_timeout_timestamp(cause: WaitingCause, time_out_timestamp: i64, message: Option<&str>) -> Self {
         Self {
             cause,
             time_out_timestamp,
@@ -338,11 +330,7 @@ impl WaitWhileWaitingSkipReasonIsSet {
             | WaitingRequestor::ChannelCollector => requestor,
             _ => return None,
         };
-        <WaitingSkipReason as ConditionalSkipReason>::get_message_at(
-            &self.reason,
-            now_ms,
-            delegated,
-        )
+        <WaitingSkipReason as ConditionalSkipReason>::get_message_at(&self.reason, now_ms, delegated)
     }
 }
 
@@ -448,9 +436,9 @@ impl LinkConditionalSkipReason {
         link: Option<&DownloadLink>,
     ) -> Option<String> {
         match self {
-            Self::Waiting(reason) => <WaitingSkipReason as ConditionalSkipReason>::get_message_at(
-                reason, now_ms, requestor,
-            ),
+            Self::Waiting(reason) => {
+                <WaitingSkipReason as ConditionalSkipReason>::get_message_at(reason, now_ms, requestor)
+            }
             Self::WaitWhile(reason) => {
                 let node_matches = link
                     .map(|link| link.get_unique_id().get_id() == reason.source_link_id)
@@ -477,8 +465,7 @@ mod tests {
 
     #[test]
     fn waiting_skip_reason_timeout_and_messages_match_upstream() {
-        let reason =
-            WaitingSkipReason::with_timeout_timestamp(WaitingCause::IpBlocked, 1_000, None);
+        let reason = WaitingSkipReason::with_timeout_timestamp(WaitingCause::IpBlocked, 1_000, None);
         assert!(!reason.is_condition_reached_at(400));
         assert_eq!(reason.get_time_out_left_at(400), 600);
         assert_eq!(reason.get_message_at(400), "Download Limit reached");
@@ -497,11 +484,7 @@ mod tests {
             None
         );
         assert_eq!(
-            ConditionalSkipReason::get_message_at(
-                &reason,
-                400,
-                WaitingRequestor::DownloadControllerEventPublisher
-            ),
+            ConditionalSkipReason::get_message_at(&reason, 400, WaitingRequestor::DownloadControllerEventPublisher),
             Some("Download Limit reached".to_string())
         );
 
@@ -524,11 +507,8 @@ mod tests {
     #[test]
     fn wait_while_identity_validity_and_messages_match_upstream() {
         let mut link = DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
-        let reason = WaitingSkipReason::with_timeout_timestamp(
-            WaitingCause::HostTempUnavailable,
-            10_000,
-            Some("host wait"),
-        );
+        let reason =
+            WaitingSkipReason::with_timeout_timestamp(WaitingCause::HostTempUnavailable, 10_000, Some("host wait"));
         let wait = WaitWhileWaitingSkipReasonIsSet::for_link(reason.clone(), &link);
         assert_eq!(wait.get_cause(), WaitingCause::HostTempUnavailable);
         assert_eq!(wait.get_time_out_time_stamp(), 10_000);
@@ -544,10 +524,7 @@ mod tests {
 
         // getMessage 分支：Other 不委托；TaskColumn/HistoryEntry 即使 node 非 source 也委托；
         // node==source 时按原 requestor 委托（EtaColumn 得到剩余秒数）。
-        assert_eq!(
-            wait.get_message_at(7_000, WaitingRequestor::Other, true),
-            None
-        );
+        assert_eq!(wait.get_message_at(7_000, WaitingRequestor::Other, true), None);
         assert_eq!(
             wait.get_message_at(7_000, WaitingRequestor::TaskColumn, false)
                 .as_deref(),
@@ -558,13 +535,9 @@ mod tests {
                 .as_deref(),
             Some("host wait")
         );
+        assert_eq!(wait.get_message_at(7_000, WaitingRequestor::EtaColumn, false), None);
         assert_eq!(
-            wait.get_message_at(7_000, WaitingRequestor::EtaColumn, false),
-            None
-        );
-        assert_eq!(
-            wait.get_message_at(7_000, WaitingRequestor::EtaColumn, true)
-                .as_deref(),
+            wait.get_message_at(7_000, WaitingRequestor::EtaColumn, true).as_deref(),
             Some("3s")
         );
 
@@ -608,10 +581,7 @@ mod tests {
                 .as_deref(),
             Some("Wait 3s")
         );
-        assert_eq!(
-            retry.get_message_at(7_000, WaitingRequestor::EtaColumn, false),
-            None
-        );
+        assert_eq!(retry.get_message_at(7_000, WaitingRequestor::EtaColumn, false), None);
         assert_eq!(
             retry
                 .get_message_at(7_000, WaitingRequestor::EtaColumn, true)
@@ -635,23 +605,11 @@ mod tests {
             Some("Download from this host is currently not possible")
         );
         assert_eq!(WaitingCause::RetryIn.get_explanation(), None);
-        assert_eq!(
-            WaitingCause::FileTempUnavailable.get_icon_key(),
-            "warning_green"
-        );
-        assert_eq!(
-            WaitingCause::HostTempUnavailable.get_icon_key(),
-            "warning_red"
-        );
+        assert_eq!(WaitingCause::FileTempUnavailable.get_icon_key(), "warning_green");
+        assert_eq!(WaitingCause::HostTempUnavailable.get_icon_key(), "warning_red");
         assert_eq!(WaitingCause::IpBlocked.get_icon_key(), "auto-reconnect");
-        assert_eq!(
-            WaitingCause::ConnectionTempUnavailable.get_icon_key(),
-            "wait"
-        );
-        assert_eq!(
-            WaitingCause::MultihostQueueDownloadPending.get_icon_key(),
-            "wait"
-        );
+        assert_eq!(WaitingCause::ConnectionTempUnavailable.get_icon_key(), "wait");
+        assert_eq!(WaitingCause::MultihostQueueDownloadPending.get_icon_key(), "wait");
         assert_eq!(WaitingCause::RetryIn.get_icon_key(), "wait");
         let reason = WaitingSkipReason::with_timeout_timestamp(WaitingCause::RetryIn, 0, None);
         assert_eq!(reason.get_icon_key(), "wait");

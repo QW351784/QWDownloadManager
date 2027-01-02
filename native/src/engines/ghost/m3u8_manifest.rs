@@ -113,12 +113,7 @@ const AUDIO_CODECS: &[(&[&str], &str)] = &[
     (&["dts"], "DTS"),
 ];
 const CHANNEL_LABELS: &[(&str, &str)] = &[("1", "1.0"), ("2", "2.0"), ("6", "5.1"), ("8", "7.1")];
-const RANGE_LABELS: &[(&str, &str)] = &[
-    ("PQ", "HDR"),
-    ("HDR", "HDR"),
-    ("HDR10", "HDR"),
-    ("HLG", "HLG"),
-];
+const RANGE_LABELS: &[(&str, &str)] = &[("PQ", "HDR"), ("HDR", "HDR"), ("HDR10", "HDR"), ("HLG", "HLG")];
 const SMOOTH_AUDIO_TAGS: &[(&str, &str)] = &[("255", "AAC"), ("8192", "AC-3")];
 const DASH_ROLE_PRIORITY: &[&str] = &["main", "alternate", "dub", "commentary", "description"];
 const DASH_SUBTITLE_ROLE_PRIORITY: &[&str] = &[
@@ -137,14 +132,10 @@ const HLS_AUDIO_FIELDS: &[(&str, &str)] = &[
     ("name", "name"),
     ("channel", "channels"),
 ];
-const SMOOTH_AUDIO_FIELDS: &[(&str, &str)] = &[
-    ("id", "groupId"),
-    ("lang", "selectorLanguage"),
-    ("channel", "channels"),
-];
+const SMOOTH_AUDIO_FIELDS: &[(&str, &str)] =
+    &[("id", "groupId"), ("lang", "selectorLanguage"), ("channel", "channels")];
 
-static HLS_ATTR_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"([A-Z0-9-]+)=("[^"\r\n]*"|[^",\r\n]+)"#).unwrap());
+static HLS_ATTR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"([A-Z0-9-]+)=("[^"\r\n]*"|[^",\r\n]+)"#).unwrap());
 static RESOLUTION_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\d+)[xX](\d+)$").unwrap());
 static ISO_DURATION_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -152,8 +143,7 @@ static ISO_DURATION_RE: Lazy<Regex> = Lazy::new(|| {
     )
     .unwrap()
 });
-static AV1_10BIT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\bav01\.\d+\.\d+[mh]?\.10\b").unwrap());
+static AV1_10BIT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\bav01\.\d+\.\d+[mh]?\.10\b").unwrap());
 
 fn invalid_manifest() -> TaskError {
     TaskError::new("不是流媒体清单")
@@ -164,9 +154,7 @@ fn drm_system_from_uri(value: &str) -> String {
     if let Some((_, rest)) = normalized.split_once("urn:uuid:") {
         normalized = rest.to_string();
     }
-    let key = normalized
-        .trim_matches(|c| c == '{' || c == '}')
-        .replace('-', "");
+    let key = normalized.trim_matches(|c| c == '{' || c == '}').replace('-', "");
     match key.as_str() {
         "edef8ba979d64acea3c827dcd51d21ed" => "Widevine".to_string(),
         "9a04f07998404286ab92e65be0885f95" => "PlayReady".to_string(),
@@ -312,10 +300,7 @@ fn pick_video_codec_token(codecs: &str) -> String {
         .collect();
     for part in &parts {
         let lower = part.to_ascii_lowercase();
-        if !AUDIO_CODEC_PREFIXES
-            .iter()
-            .any(|prefix| lower.starts_with(prefix))
-        {
+        if !AUDIO_CODEC_PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) {
             return (*part).to_string();
         }
     }
@@ -382,9 +367,7 @@ fn format_audio_codec(codecs: &str) -> String {
         .copied()
         .find(|part| {
             let lower = part.to_ascii_lowercase();
-            AUDIO_CODEC_PREFIXES
-                .iter()
-                .any(|prefix| lower.starts_with(prefix))
+            AUDIO_CODEC_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
         })
         .unwrap_or(parts[0]);
     let lowered = token.to_ascii_lowercase();
@@ -504,8 +487,7 @@ fn format_audio_label(candidate: &AudioCandidate, is_multi_period: bool) -> Stri
     let title = if !candidate.name.is_empty() && !candidate.language.is_empty() {
         let name_lower = candidate.name.to_ascii_lowercase();
         let lang_lower = candidate.language.to_ascii_lowercase();
-        let has_lang =
-            name_lower.starts_with(&lang_lower) || contains_word(&name_lower, &lang_lower);
+        let has_lang = name_lower.starts_with(&lang_lower) || contains_word(&name_lower, &lang_lower);
         if has_lang {
             candidate.name.clone()
         } else {
@@ -567,11 +549,7 @@ fn parse_hls_attrs(raw: &str) -> HashMap<String, String> {
     attrs
 }
 
-fn collect_hls_drm(
-    attrs: &HashMap<String, String>,
-    systems: &mut Vec<String>,
-    kids: &mut Vec<String>,
-) {
+fn collect_hls_drm(attrs: &HashMap<String, String>, systems: &mut Vec<String>, kids: &mut Vec<String>) {
     let method = attrs
         .get("METHOD")
         .map(|value| value.trim().to_ascii_uppercase())
@@ -590,9 +568,7 @@ fn collect_hls_drm(
         .unwrap_or_default();
     let mut system = drm_system_from_uri(&key_format);
     if system.is_empty() {
-        if key_uri_lower.starts_with("skd://")
-            || key_format_lower.contains("com.apple.streamingkeydelivery")
-        {
+        if key_uri_lower.starts_with("skd://") || key_format_lower.contains("com.apple.streamingkeydelivery") {
             system = "FairPlay".to_string();
         } else if key_format_lower.contains("com.microsoft.playready") {
             system = "PlayReady".to_string();
@@ -737,20 +713,14 @@ fn build_res_video_tracks(
             ordered.clone()
         };
         let mut parts: Vec<String> = if candidate.has_selector_res {
-            vec![format!(
-                "res=\"^{}x{}$\"",
-                candidate.width, candidate.height
-            )]
+            vec![format!("res=\"^{}x{}$\"", candidate.width, candidate.height)]
         } else {
             Vec::new()
         };
         if remaining.len() > 1 {
             for (key, attr) in disambiguate_fields {
                 let value = video_attr(candidate, attr);
-                if remaining.len() > 1
-                    && !value.is_empty()
-                    && distinct_video_attr(&remaining, attr) > 1
-                {
+                if remaining.len() > 1 && !value.is_empty() && distinct_video_attr(&remaining, attr) > 1 {
                     parts.push(eq_selector(key, value));
                     remaining = remaining
                         .into_iter()
@@ -758,13 +728,8 @@ fn build_res_video_tracks(
                         .collect();
                 }
             }
-            let distinct_bandwidths: HashSet<i64> =
-                remaining.iter().map(|item| item.bandwidth).collect();
-            if !is_live
-                && remaining.len() > 1
-                && candidate.bandwidth > 0
-                && distinct_bandwidths.len() > 1
-            {
+            let distinct_bandwidths: HashSet<i64> = remaining.iter().map(|item| item.bandwidth).collect();
+            if !is_live && remaining.len() > 1 && candidate.bandwidth > 0 && distinct_bandwidths.len() > 1 {
                 parts.push(bw_selector(candidate.bandwidth));
             }
         }
@@ -811,11 +776,7 @@ fn pick_audio_selector(
         }
     }
     let distinct_bandwidths: HashSet<i64> = remaining.iter().map(|item| item.bandwidth).collect();
-    if remaining.len() > 1
-        && allow_bandwidth
-        && candidate.bandwidth > 0
-        && distinct_bandwidths.len() > 1
-    {
+    if remaining.len() > 1 && allow_bandwidth && candidate.bandwidth > 0 && distinct_bandwidths.len() > 1 {
         parts.push(bw_selector(candidate.bandwidth));
     }
     if parts.is_empty() {
@@ -838,16 +799,8 @@ fn pick_audio_selector(
 fn build_hls_audio_tracks(candidates: &[AudioCandidate]) -> Vec<MediaTrack> {
     let mut ordered: Vec<&AudioCandidate> = candidates.iter().collect();
     ordered.sort_by(|a, b| {
-        let ka = (
-            a.is_default,
-            a.is_auto_select,
-            channel_sort_key(&a.channels),
-        );
-        let kb = (
-            b.is_default,
-            b.is_auto_select,
-            channel_sort_key(&b.channels),
-        );
+        let ka = (a.is_default, a.is_auto_select, channel_sort_key(&a.channels));
+        let kb = (b.is_default, b.is_auto_select, channel_sort_key(&b.channels));
         kb.0.cmp(&ka.0)
             .then_with(|| kb.1.cmp(&ka.1))
             .then_with(|| kb.2 .0.cmp(&ka.2 .0))
@@ -892,8 +845,7 @@ pub fn is_hls_text(text: &str) -> bool {
 }
 
 pub fn parse_manifest(body: &str, uri: &str) -> Result<Manifest, TaskError> {
-    let text =
-        body.trim_start_matches(|ch: char| matches!(ch, '\u{feff}' | ' ' | '\t' | '\r' | '\n'));
+    let text = body.trim_start_matches(|ch: char| matches!(ch, '\u{feff}' | ' ' | '\t' | '\r' | '\n'));
     if is_hls_text(text) {
         return Ok(parse_hls(text, uri));
     }
@@ -909,8 +861,7 @@ pub fn parse_manifest(body: &str, uri: &str) -> Result<Manifest, TaskError> {
 }
 
 pub fn update_manifest(manifest: &Manifest, media_body: &str) -> Result<Manifest, TaskError> {
-    let text = media_body
-        .trim_start_matches(|ch: char| matches!(ch, '\u{feff}' | ' ' | '\t' | '\r' | '\n'));
+    let text = media_body.trim_start_matches(|ch: char| matches!(ch, '\u{feff}' | ' ' | '\t' | '\r' | '\n'));
     if !is_hls_text(text) {
         return Err(invalid_manifest());
     }
@@ -979,12 +930,7 @@ fn parse_hls(body: &str, uri: &str) -> Manifest {
                 }
             } else if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA:") {
                 let attrs = parse_hls_attrs(rest);
-                if attrs
-                    .get("URI")
-                    .map(|value| value.trim())
-                    .unwrap_or("")
-                    .is_empty()
-                {
+                if attrs.get("URI").map(|value| value.trim()).unwrap_or("").is_empty() {
                     continue;
                 }
                 let media_type = attrs
@@ -1071,21 +1017,12 @@ fn parse_hls(body: &str, uri: &str) -> Manifest {
         if first_variant_uri.is_empty() {
             first_variant_uri = line.to_string();
         }
-        let resolution = attrs
-            .get("RESOLUTION")
-            .map(|value| value.trim())
-            .unwrap_or("");
+        let resolution = attrs.get("RESOLUTION").map(|value| value.trim()).unwrap_or("");
         let Some(caps) = RESOLUTION_RE.captures(resolution) else {
             continue;
         };
-        let width = caps
-            .get(1)
-            .and_then(|m| m.as_str().parse::<i64>().ok())
-            .unwrap_or(0);
-        let height = caps
-            .get(2)
-            .and_then(|m| m.as_str().parse::<i64>().ok())
-            .unwrap_or(0);
+        let width = caps.get(1).and_then(|m| m.as_str().parse::<i64>().ok()).unwrap_or(0);
+        let height = caps.get(2).and_then(|m| m.as_str().parse::<i64>().ok()).unwrap_or(0);
         if width <= 0 || height <= 0 {
             continue;
         }
@@ -1104,12 +1041,7 @@ fn parse_hls(body: &str, uri: &str) -> Manifest {
             .map(|value| !value.trim().is_empty())
             .unwrap_or(false);
         let selector_codecs = if has_audio_group && raw_codecs.contains(',') {
-            raw_codecs
-                .split(',')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string()
+            raw_codecs.split(',').next().unwrap_or("").trim().to_string()
         } else {
             raw_codecs.clone()
         };
@@ -1155,11 +1087,7 @@ fn parse_hls(body: &str, uri: &str) -> Manifest {
     Manifest {
         is_live,
         duration,
-        videos: build_res_video_tracks(
-            &videos,
-            &[("codecs", "codecs"), ("range", "range")],
-            is_live,
-        ),
+        videos: build_res_video_tracks(&videos, &[("codecs", "codecs"), ("range", "range")], is_live),
         audios: build_hls_audio_tracks(&audios),
         subtitles,
         drm: DrmInfo {
@@ -1222,13 +1150,9 @@ fn decode_xml_entities(raw: &str) -> String {
                     "quot" => Some('"'),
                     "apos" => Some('\''),
                     _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                        u32::from_str_radix(&entity[2..], 16)
-                            .ok()
-                            .and_then(char::from_u32)
+                        u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
                     }
-                    _ if entity.starts_with('#') => {
-                        entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-                    }
+                    _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
                     _ => None,
                 };
                 if let Some(ch) = decoded {
@@ -1478,19 +1402,13 @@ fn read_element_meta(element: &XmlElement) -> (String, BTreeSet<String>, String,
         if name == "label" && label.is_empty() {
             label = child.text.trim().to_string();
         } else if name == "role" {
-            let value = child
-                .attr("value")
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
+            let value = child.attr("value").unwrap_or("").trim().to_ascii_lowercase();
             if !value.is_empty() {
                 roles.insert(value);
             }
         } else if name == "audiochannelconfiguration" && channels.is_empty() {
             channels = child.attr("value").unwrap_or("").trim().to_string();
-        } else if (name == "supplementalproperty" || name == "essentialproperty")
-            && transfer_range.is_empty()
-        {
+        } else if (name == "supplementalproperty" || name == "essentialproperty") && transfer_range.is_empty() {
             let scheme = child.attr("schemeIdUri").unwrap_or("").to_ascii_lowercase();
             if scheme.contains("transfercharacteristics") {
                 let value = child.attr("value").unwrap_or("").trim();
@@ -1528,10 +1446,7 @@ fn build_dash_video_selector(
             .filter(|item| item.rep_id == candidate.rep_id)
             .collect();
     } else {
-        parts.push(format!(
-            "res=\"^{}x{}$\"",
-            candidate.width, candidate.height
-        ));
+        parts.push(format!("res=\"^{}x{}$\"", candidate.width, candidate.height));
         remaining = all_videos
             .iter()
             .filter(|item| item.width == candidate.width && item.height == candidate.height)
@@ -1546,28 +1461,17 @@ fn build_dash_video_selector(
     }
     if remaining.len() > 1 {
         if !candidate.rep_id.is_empty() {
-            let distinct_dims: HashSet<(i64, i64)> = remaining
-                .iter()
-                .map(|item| (item.width, item.height))
-                .collect();
+            let distinct_dims: HashSet<(i64, i64)> = remaining.iter().map(|item| (item.width, item.height)).collect();
             if distinct_dims.len() > 1 {
-                parts.push(format!(
-                    "res=\"^{}x{}$\"",
-                    candidate.width, candidate.height
-                ));
+                parts.push(format!("res=\"^{}x{}$\"", candidate.width, candidate.height));
                 remaining = remaining
                     .into_iter()
                     .filter(|item| item.width == candidate.width && item.height == candidate.height)
                     .collect();
             }
         }
-        let distinct_bandwidths: HashSet<i64> =
-            remaining.iter().map(|item| item.bandwidth).collect();
-        if !is_live
-            && remaining.len() > 1
-            && candidate.bandwidth > 0
-            && distinct_bandwidths.len() > 1
-        {
+        let distinct_bandwidths: HashSet<i64> = remaining.iter().map(|item| item.bandwidth).collect();
+        if !is_live && remaining.len() > 1 && candidate.bandwidth > 0 && distinct_bandwidths.len() > 1 {
             parts.push(bw_selector(candidate.bandwidth));
         }
     }
@@ -1603,10 +1507,7 @@ fn build_dash_audio_selector(
             .collect();
     } else if !candidate.role.is_empty() {
         parts.push(eq_selector("role", &candidate.role));
-        remaining = all_audios
-            .iter()
-            .filter(|item| item.role == candidate.role)
-            .collect();
+        remaining = all_audios.iter().filter(|item| item.role == candidate.role).collect();
     } else {
         return String::new();
     }
@@ -1620,10 +1521,7 @@ fn build_dash_audio_selector(
     }
     if remaining.len() > 1 {
         if !candidate.rep_id.is_empty() && !candidate.language.is_empty() {
-            let distinct_langs: HashSet<&str> = remaining
-                .iter()
-                .map(|item| item.language.as_str())
-                .collect();
+            let distinct_langs: HashSet<&str> = remaining.iter().map(|item| item.language.as_str()).collect();
             if distinct_langs.len() > 1 {
                 parts.push(eq_selector("lang", &candidate.language));
                 remaining = remaining
@@ -1633,10 +1531,7 @@ fn build_dash_audio_selector(
             }
         }
         if remaining.len() > 1 && !candidate.channels.is_empty() {
-            let distinct_channels: HashSet<&str> = remaining
-                .iter()
-                .map(|item| item.channels.as_str())
-                .collect();
+            let distinct_channels: HashSet<&str> = remaining.iter().map(|item| item.channels.as_str()).collect();
             if distinct_channels.len() > 1 {
                 parts.push(eq_selector("channel", &candidate.channels));
                 remaining = remaining
@@ -1646,8 +1541,7 @@ fn build_dash_audio_selector(
             }
         }
         if remaining.len() > 1 && !candidate.role.is_empty() && !parts[0].starts_with("role=") {
-            let distinct_roles: HashSet<&str> =
-                remaining.iter().map(|item| item.role.as_str()).collect();
+            let distinct_roles: HashSet<&str> = remaining.iter().map(|item| item.role.as_str()).collect();
             if distinct_roles.len() > 1 {
                 parts.push(eq_selector("role", &candidate.role));
                 remaining = remaining
@@ -1656,8 +1550,7 @@ fn build_dash_audio_selector(
                     .collect();
             }
         }
-        let distinct_bandwidths: HashSet<i64> =
-            remaining.iter().map(|item| item.bandwidth).collect();
+        let distinct_bandwidths: HashSet<i64> = remaining.iter().map(|item| item.bandwidth).collect();
         if !is_live
             && remaining.len() > 1
             && candidate.bandwidth > 0
@@ -1728,11 +1621,7 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
         if !system.is_empty() {
             add_unique(&mut drm_systems, &system);
         } else {
-            let value = element
-                .attr("value")
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
+            let value = element.attr("value").unwrap_or("").trim().to_ascii_lowercase();
             if scheme.to_ascii_lowercase().contains("mp4protection")
                 || matches!(value.as_str(), "cenc" | "cbcs" | "cbc1" | "cens")
             {
@@ -1855,9 +1744,9 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
                     || (mime_type == "application/mp4"
                         && (codecs.to_ascii_lowercase().starts_with("stpp")
                             || codecs.to_ascii_lowercase().starts_with("wvtt")))
-                    || roles.iter().any(|role| {
-                        matches!(role.as_str(), "subtitle" | "forced-subtitle" | "caption")
-                    });
+                    || roles
+                        .iter()
+                        .any(|role| matches!(role.as_str(), "subtitle" | "forced-subtitle" | "caption"));
                 if is_subtitle {
                     let name = if !label.is_empty() {
                         label.clone()
@@ -1880,29 +1769,19 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
                     }
                     seen_sub_keys.insert(key);
                     let sub_role = first_role_in_priority(&roles, DASH_SUBTITLE_ROLE_PRIORITY);
-                    raw_subtitles.push((
-                        language,
-                        name,
-                        rep_id,
-                        sub_role,
-                        period_id.clone(),
-                        period_index,
-                    ));
+                    raw_subtitles.push((language, name, rep_id, sub_role, period_id.clone(), period_index));
                     continue;
                 }
 
                 let mime_type = mime_type.as_str();
-                let mut is_video = content_type == "video"
-                    || (content_type.is_empty() && mime_type.starts_with("video"));
-                let mut is_audio = content_type == "audio"
-                    || (content_type.is_empty() && mime_type.starts_with("audio"));
+                let mut is_video =
+                    content_type == "video" || (content_type.is_empty() && mime_type.starts_with("video"));
+                let mut is_audio =
+                    content_type == "audio" || (content_type.is_empty() && mime_type.starts_with("audio"));
                 if !is_video
                     && !is_audio
                     && content_type.is_empty()
-                    && matches!(
-                        mime_type,
-                        "" | "application/mp4" | "application/octet-stream"
-                    )
+                    && matches!(mime_type, "" | "application/mp4" | "application/octet-stream")
                 {
                     let rep_id_lower = rep_id.to_ascii_lowercase();
                     is_video = rep_id_lower.contains("video");
@@ -1961,12 +1840,7 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
                 }
                 if is_audio {
                     let audio_key = if !rep_id.is_empty() {
-                        Some((
-                            rep_id.clone(),
-                            language.clone(),
-                            codecs.clone(),
-                            channels.clone(),
-                        ))
+                        Some((rep_id.clone(), language.clone(), codecs.clone(), channels.clone()))
                     } else {
                         None
                     };
@@ -2024,12 +1898,7 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
         ordered_videos
             .iter()
             .map(|video| MediaTrack {
-                selector: build_dash_video_selector(
-                    video,
-                    &videos,
-                    is_multi_video_period,
-                    is_live,
-                ),
+                selector: build_dash_video_selector(video, &videos, is_multi_video_period, is_live),
                 label: format_video_label(video, is_multi_video_period),
                 bandwidth: video.bandwidth,
             })
@@ -2061,12 +1930,7 @@ fn parse_dash_root(root: &XmlElement) -> Result<Manifest, TaskError> {
         ordered_audios
             .iter()
             .map(|audio| MediaTrack {
-                selector: build_dash_audio_selector(
-                    audio,
-                    &audios,
-                    is_multi_audio_period,
-                    is_live,
-                ),
+                selector: build_dash_audio_selector(audio, &audios, is_multi_audio_period, is_live),
                 label: format_audio_label(audio, is_multi_audio_period),
                 bandwidth: audio.bandwidth,
             })
@@ -2287,12 +2151,7 @@ fn parse_smooth_root(root: &XmlElement) -> Result<Manifest, TaskError> {
         ordered_audios
             .iter()
             .map(|audio| MediaTrack {
-                selector: pick_audio_selector(
-                    audio,
-                    &ordered_audios,
-                    SMOOTH_AUDIO_FIELDS,
-                    !is_live,
-                ),
+                selector: pick_audio_selector(audio, &ordered_audios, SMOOTH_AUDIO_FIELDS, !is_live),
                 label: format_audio_label(audio, false),
                 bandwidth: audio.bandwidth,
             })

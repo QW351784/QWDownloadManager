@@ -31,9 +31,7 @@ pub fn to_temp_path(path: &str) -> String {
 }
 
 pub fn to_final_path(path: &str) -> String {
-    path.strip_suffix(INCOMPLETE_SUFFIX)
-        .unwrap_or(path)
-        .to_string()
+    path.strip_suffix(INCOMPLETE_SUFFIX).unwrap_or(path).to_string()
 }
 
 pub fn is_temp_path(path: &str) -> bool {
@@ -101,11 +99,7 @@ pub fn find_path_overrun(candidates: &[String], platform: &str) -> Option<PathOv
         let Some(overrun) = exceeds_path_limit(candidate, platform) else {
             continue;
         };
-        if worst
-            .as_ref()
-            .map(|w| overrun.length > w.length)
-            .unwrap_or(true)
-        {
+        if worst.as_ref().map(|w| overrun.length > w.length).unwrap_or(true) {
             worst = Some(PathOverrun {
                 length: overrun.length,
                 limit: overrun.limit,
@@ -122,8 +116,7 @@ pub fn translate_status(raw: &Aria2TaskStatus) -> TaskStatus {
     if raw.base.status == "active" && raw.base.seeder == "true" && raw.base.bittorrent.is_some() {
         return TaskStatus::Seeding;
     }
-    if raw.base.status == "active" && raw.base.total_length == "0" && raw.base.bittorrent.is_some()
-    {
+    if raw.base.status == "active" && raw.base.total_length == "0" && raw.base.bittorrent.is_some() {
         return TaskStatus::FetchingMetadata;
     }
     match raw.base.status.as_str() {
@@ -355,10 +348,7 @@ pub fn translate_bt_extension(raw: &Aria2TaskStatus) -> Option<BtExtension> {
     Some(BtExtension {
         peers: js_u64(&raw.base.connections) as usize,
         seeds: js_u64(&raw.base.num_seeders) as usize,
-        ratio: share_ratio(
-            js_number(&raw.base.upload_length),
-            js_number(&raw.base.total_length),
-        ),
+        ratio: share_ratio(js_number(&raw.base.upload_length), js_number(&raw.base.total_length)),
         trackers: bt.announce_list.iter().flatten().cloned().collect(),
         selected_files,
         peers_in_swarm: 0,
@@ -648,13 +638,7 @@ fn identify_peer_client(peer_id: &[u8]) -> Option<(String, Option<String>)> {
                     };
                     if let Some(client) = client {
                         let version = if version.chars().all(|c| c.is_ascii_digit()) {
-                            Some(
-                                version
-                                    .chars()
-                                    .map(|c| c.to_string())
-                                    .collect::<Vec<_>>()
-                                    .join("."),
-                            )
+                            Some(version.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("."))
                         } else {
                             None
                         };
@@ -682,12 +666,7 @@ fn identify_peer_client(peer_id: &[u8]) -> Option<(String, Option<String>)> {
 }
 
 pub fn translate_peer(raw: &Aria2RawPeer) -> TaskPeer {
-    let port = raw
-        .port
-        .trim()
-        .parse::<u32>()
-        .unwrap_or(0)
-        .min(u16::MAX as u32) as u16;
+    let port = raw.port.trim().parse::<u32>().unwrap_or(0).min(u16::MAX as u32) as u16;
     let buffer = decode_aria2_peer_id(&raw.peer_id);
     let (client, version) = identify_peer_client(&buffer)
         .map(|(c, v)| (Some(c), v))
@@ -763,9 +742,7 @@ mod tests {
             b.error_message = Some("Errors occurred while binding port.\n".into());
             b.bittorrent = Some(Aria2RawBtInfo {
                 mode: "single".into(),
-                info: Aria2BtInfoName {
-                    name: "sample".into(),
-                },
+                info: Aria2BtInfoName { name: "sample".into() },
                 ..Default::default()
             });
         });
@@ -782,14 +759,42 @@ mod tests {
     fn terminal_error_classification_table() {
         let cases: Vec<(Option<&str>, Option<&str>, Option<DownloadErrorCode>)> = vec![
             (Some("1"), Some("Permission denied"), Some(DownloadErrorCode::Unknown)),
-            (Some("1"), Some("SSL/TLS handshake failure: protocol error"), Some(DownloadErrorCode::NetworkError)),
-            (Some("1"), Some("SSL/TLS handshake failure: hostname does not match"), Some(DownloadErrorCode::NetworkError)),
-            (Some("1"), Some("Failed to bind a socket"), Some(DownloadErrorCode::Unknown)),
-            (Some("1"), Some("Network problem has occurred. cause:A socket operation was attempted to an unreachable network"), Some(DownloadErrorCode::NetworkError)),
-            (Some("1"), Some("Network problem has occurred. cause:Network is unreachable"), Some(DownloadErrorCode::NetworkError)),
-            (Some("1"), Some("Could not open /tmp/Errors occurred while binding port."), Some(DownloadErrorCode::Unknown)),
+            (
+                Some("1"),
+                Some("SSL/TLS handshake failure: protocol error"),
+                Some(DownloadErrorCode::NetworkError),
+            ),
+            (
+                Some("1"),
+                Some("SSL/TLS handshake failure: hostname does not match"),
+                Some(DownloadErrorCode::NetworkError),
+            ),
+            (
+                Some("1"),
+                Some("Failed to bind a socket"),
+                Some(DownloadErrorCode::Unknown),
+            ),
+            (
+                Some("1"),
+                Some("Network problem has occurred. cause:A socket operation was attempted to an unreachable network"),
+                Some(DownloadErrorCode::NetworkError),
+            ),
+            (
+                Some("1"),
+                Some("Network problem has occurred. cause:Network is unreachable"),
+                Some(DownloadErrorCode::NetworkError),
+            ),
+            (
+                Some("1"),
+                Some("Could not open /tmp/Errors occurred while binding port."),
+                Some(DownloadErrorCode::Unknown),
+            ),
             (Some("1"), None, Some(DownloadErrorCode::Unknown)),
-            (Some("13"), Some("Errors occurred while binding port."), Some(DownloadErrorCode::FileWriteError)),
+            (
+                Some("13"),
+                Some("Errors occurred while binding port."),
+                Some(DownloadErrorCode::FileWriteError),
+            ),
             (Some("0"), Some("Errors occurred while binding port."), None),
         ];
         for (code, msg, expected) in cases {
@@ -944,23 +949,13 @@ mod tests {
             (32, Some(DownloadErrorCode::ChecksumMismatch)),
         ];
         for (code, result) in expected {
-            assert_eq!(
-                translate_error_code(Some(&code.to_string())),
-                *result,
-                "{code}"
-            );
+            assert_eq!(translate_error_code(Some(&code.to_string())), *result, "{code}");
         }
         assert_eq!(translate_error_code(None), None);
         assert_eq!(translate_error_code(Some("")), None);
         assert_eq!(translate_error_code(Some("   ")), None);
-        assert_eq!(
-            translate_error_code(Some("invalid")),
-            Some(DownloadErrorCode::Unknown)
-        );
-        assert_eq!(
-            translate_error_code(Some("33")),
-            Some(DownloadErrorCode::Unknown)
-        );
+        assert_eq!(translate_error_code(Some("invalid")), Some(DownloadErrorCode::Unknown));
+        assert_eq!(translate_error_code(Some("33")), Some(DownloadErrorCode::Unknown));
     }
 
     #[test]
@@ -1026,10 +1021,7 @@ mod tests {
             Some("task.error.detail.pathTooLong")
         );
         let params = result.error_detail_params.unwrap();
-        assert_eq!(
-            params["length"],
-            over_limit.encode_utf16().count().to_string()
-        );
+        assert_eq!(params["length"], over_limit.encode_utf16().count().to_string());
         assert_eq!(params["limit"], WINDOWS_MAX_PATH.to_string());
         assert_eq!(params["path"], over_limit);
 
@@ -1060,9 +1052,7 @@ mod tests {
         assert_eq!(
             classify_terminal_error(
                 Some("16"),
-                Some(&format!(
-                    "Failed to open the file {over_limit}, cause: nope"
-                )),
+                Some(&format!("Failed to open the file {over_limit}, cause: nope")),
                 "darwin"
             )
             .error_code,
@@ -1071,9 +1061,7 @@ mod tests {
         assert_eq!(
             classify_terminal_error(
                 Some("6"),
-                Some(&format!(
-                    "Failed to open the file {over_limit}, cause: nope"
-                )),
+                Some(&format!("Failed to open the file {over_limit}, cause: nope")),
                 "win32"
             )
             .error_code,

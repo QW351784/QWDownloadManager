@@ -20,8 +20,7 @@ use super::batch_models::{batch_part_name, BatchDownloadTaskInfo, BatchFile, Bat
 use super::batch_retriever::{BatchFileListener, BatchFileRetriever};
 use super::batch_state::{load_batch_state, save_batch_state};
 use super::file_names::{
-    get_extension, get_file_name_without_extension, get_name_from_content_disposition,
-    sanitize_file_name,
+    get_extension, get_file_name_without_extension, get_name_from_content_disposition, sanitize_file_name,
 };
 use super::host::{DownloadHost, FinalInfo, PauseEvent, ProgressInfo};
 use super::mime_types::fix_extension;
@@ -90,8 +89,7 @@ impl ThreadPool {
                 .name(format!("xdm-batch-{index}"))
                 .spawn(move || loop {
                     let job = {
-                        let mut queue =
-                            worker_inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut queue = worker_inner.queue.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
                             if worker_inner.stopped.load(Ordering::SeqCst) {
                                 break None;
@@ -99,10 +97,7 @@ impl ThreadPool {
                             if let Some(job) = queue.pop_front() {
                                 break Some(job);
                             }
-                            queue = worker_inner
-                                .wake
-                                .wait(queue)
-                                .unwrap_or_else(|e| e.into_inner());
+                            queue = worker_inner.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
                         }
                     };
                     match job {
@@ -189,20 +184,14 @@ fn rename_no_replace(src: &Path, dst: &Path) -> Result<(), RenameError> {
     }
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(RenameError::TargetExists)
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(RenameError::TargetExists),
         Err(_) => Err(RenameError::Io),
     }
 }
 
 fn copy_file_contents(src: &Path, dst: &Path) -> std::io::Result<()> {
     let mut input = fs::File::open(src)?;
-    let mut output = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(dst)?;
+    let mut output = OpenOptions::new().create(true).write(true).truncate(true).open(dst)?;
     let mut buffer = vec![0u8; COPY_BUFFER_BYTES];
     loop {
         let n = input.read(&mut buffer)?;
@@ -216,11 +205,7 @@ fn copy_file_contents(src: &Path, dst: &Path) -> std::io::Result<()> {
 fn merge_guarded(task: &Arc<BatchDownloaderTask>, file: &Arc<BatchFile>) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.merge(file)));
     if result.is_err() {
-        task.settle(
-            file,
-            ChunkStatus::Failed,
-            Some(DownloadError::InternalError),
-        );
+        task.settle(file, ChunkStatus::Failed, Some(DownloadError::InternalError));
     }
 }
 
@@ -297,11 +282,7 @@ impl BatchDownloaderTask {
         for file in &context.files {
             let name = file
                 .final_name()
-                .or_else(|| {
-                    task.items
-                        .get(file.index as usize)
-                        .map(|item| item.file_name.clone())
-                })
+                .or_else(|| task.items.get(file.index as usize).map(|item| item.file_name.clone()))
                 .unwrap_or_default();
             taken_names.insert(name.to_lowercase());
         }
@@ -388,11 +369,7 @@ impl BatchDownloaderTask {
             .name(format!("xdm-batch-stop-{}", self.task.id))
             .spawn(move || {
                 this.stop_flag.store(true, Ordering::SeqCst);
-                let muxers: Vec<Arc<dyn Muxer>> = this
-                    .active_muxers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let muxers: Vec<Arc<dyn Muxer>> = this.active_muxers.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 for muxer in muxers {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| muxer.stop()));
                 }
@@ -401,8 +378,7 @@ impl BatchDownloaderTask {
                 this.http.close();
                 this.throttle.disable();
                 this.save_state();
-                this.host
-                    .on_download_paused(this.task.id, PauseEvent::PausedByUser);
+                this.host.on_download_paused(this.task.id, PauseEvent::PausedByUser);
             });
     }
 
@@ -413,11 +389,9 @@ impl BatchDownloaderTask {
     }
 
     fn download(self: &Arc<Self>) {
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.download_inner()));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.download_inner()));
         if result.is_err() && !self.stop_requested.load(Ordering::SeqCst) {
-            self.host
-                .on_download_failed(self.task.id, DownloadError::InternalError);
+            self.host.on_download_failed(self.task.id, DownloadError::InternalError);
         }
         self.executor.shutdown_now();
         self.http.close();
@@ -426,10 +400,7 @@ impl BatchDownloaderTask {
     fn download_inner(self: &Arc<Self>) {
         self.host.on_download_activated(self.task.id);
         if !self.host.prepare_for_writing(&self.folder) {
-            eprintln!(
-                "[xdm] Unable to write in batch folder {}",
-                self.folder.display()
-            );
+            eprintln!("[xdm] Unable to write in batch folder {}", self.folder.display());
             self.host
                 .on_download_failed(self.task.id, DownloadError::OutputWriteError);
             return;
@@ -465,10 +436,8 @@ impl BatchDownloaderTask {
                 }
             }
         }
-        self.finished
-            .store(self.context.finished_count(), Ordering::SeqCst);
-        self.skipped
-            .store(self.context.skipped_count(), Ordering::SeqCst);
+        self.finished.store(self.context.finished_count(), Ordering::SeqCst);
+        self.skipped.store(self.context.skipped_count(), Ordering::SeqCst);
         let downloaded: i64 = self.context.files.iter().map(|file| file.bytes()).sum();
         self.total_downloaded.store(downloaded, Ordering::SeqCst);
         self.save_state();
@@ -551,11 +520,7 @@ impl BatchDownloaderTask {
         });
     }
 
-    fn make_retriever(
-        &self,
-        file: &Arc<BatchFile>,
-        listener: Arc<dyn BatchFileListener>,
-    ) -> BatchFileRetriever {
+    fn make_retriever(&self, file: &Arc<BatchFile>, listener: Arc<dyn BatchFileListener>) -> BatchFileRetriever {
         let item = &self.task.items[file.index as usize];
         let cookie = if item.cookie_group >= 0 {
             self.task.cookies.get(item.cookie_group as usize).cloned()
@@ -589,16 +554,9 @@ impl BatchDownloaderTask {
     // ---- 合并条目 ----
 
     fn track_file(&self, file: &BatchFile, track: &Arc<BatchFile>) -> PathBuf {
-        let is_audio = file
-            .audio()
-            .map(|audio| Arc::ptr_eq(&audio, track))
-            .unwrap_or(false);
+        let is_audio = file.audio().map(|audio| Arc::ptr_eq(&audio, track)).unwrap_or(false);
         let dir = self.track_folder.clone().unwrap_or_default();
-        dir.join(format!(
-            "{}.{}",
-            file.index,
-            if is_audio { "audio" } else { "video" }
-        ))
+        dir.join(format!("{}.{}", file.index, if is_audio { "audio" } else { "video" }))
     }
 
     /// 上游 `startMerged(f)`：下载尚未完成的轨道；两条都已完成时直接合并。
@@ -617,11 +575,7 @@ impl BatchDownloaderTask {
         }
         let left = Arc::new(AtomicI32::new(waiting.len() as i32));
         let Some(item) = self.task.items.get(file.index as usize).cloned() else {
-            self.settle(
-                file,
-                ChunkStatus::Failed,
-                Some(DownloadError::InternalError),
-            );
+            self.settle(file, ChunkStatus::Failed, Some(DownloadError::InternalError));
             return;
         };
         let cookie = if item.cookie_group >= 0 {
@@ -630,10 +584,7 @@ impl BatchDownloaderTask {
             None
         };
         for track in waiting {
-            let is_audio = file
-                .audio()
-                .map(|audio| Arc::ptr_eq(&audio, &track))
-                .unwrap_or(false);
+            let is_audio = file.audio().map(|audio| Arc::ptr_eq(&audio, &track)).unwrap_or(false);
             let url = if is_audio {
                 item.audio_url.clone().unwrap_or_default()
             } else {
@@ -666,24 +617,13 @@ impl BatchDownloaderTask {
             return;
         }
         let Some(factory) = &self.muxer_factory else {
-            eprintln!(
-                "[xdm] Batch {}: no muxer for merged item {}",
-                self.task.id, file.index
-            );
-            self.settle(
-                file,
-                ChunkStatus::Failed,
-                Some(DownloadError::InternalError),
-            );
+            eprintln!("[xdm] Batch {}: no muxer for merged item {}", self.task.id, file.index);
+            self.settle(file, ChunkStatus::Failed, Some(DownloadError::InternalError));
             return;
         };
         let muxer = factory();
         let (Some(video), Some(audio)) = (file.video(), file.audio()) else {
-            self.settle(
-                file,
-                ChunkStatus::Failed,
-                Some(DownloadError::InternalError),
-            );
+            self.settle(file, ChunkStatus::Failed, Some(DownloadError::InternalError));
             return;
         };
         let part = self.folder.join(batch_part_name(file.index));
@@ -721,11 +661,7 @@ impl BatchDownloaderTask {
         if !ok {
             let _ = fs::remove_file(&part);
             if is_out_of_space(muxer.last_error().as_deref()) {
-                self.settle(
-                    file,
-                    ChunkStatus::Failed,
-                    Some(DownloadError::DiskSpaceError),
-                );
+                self.settle(file, ChunkStatus::Failed, Some(DownloadError::DiskSpaceError));
                 return;
             }
             // 不丢数据：视频轨作为条目本身，音频轨放在旁边。
@@ -761,9 +697,7 @@ impl BatchDownloaderTask {
                 self.dirty.store(true, Ordering::SeqCst);
             }
         }
-        let size = fs::metadata(&part)
-            .map(|meta| meta.len() as i64)
-            .unwrap_or(0);
+        let size = fs::metadata(&part).map(|meta| meta.len() as i64).unwrap_or(0);
         if let Some(error) = self.on_complete(file) {
             self.settle(file, ChunkStatus::Failed, Some(error));
             return;
@@ -877,10 +811,7 @@ impl BatchFileListener for BatchDownloaderTask {
                 Ok(()) => {
                     if self.config.speed.get_server_time {
                         if let Some(millis) = file.server_modified() {
-                            let _ = super::host::set_file_mtime_millis(
-                                &self.folder.join(&name),
-                                millis,
-                            );
+                            let _ = super::host::set_file_mtime_millis(&self.folder.join(&name), millis);
                         }
                     }
                     file.set_final_name(Some(name));
@@ -997,8 +928,7 @@ impl BatchDownloaderTask {
             retry_at: 0,
             total_size: None,
         });
-        if self.dirty.load(Ordering::SeqCst)
-            && now_millis() - self.last_save.load(Ordering::SeqCst) > SAVE_INTERVAL_MS
+        if self.dirty.load(Ordering::SeqCst) && now_millis() - self.last_save.load(Ordering::SeqCst) > SAVE_INTERVAL_MS
         {
             self.save_state();
         }
@@ -1048,11 +978,10 @@ impl BatchFileListener for TrackListener {
                 Some(file.error().unwrap_or(DownloadError::InternalError)),
             ),
             // 轨道没有内容就没有可合并的东西。
-            ChunkStatus::Skipped => self.task.settle(
-                &self.item,
-                ChunkStatus::Failed,
-                Some(DownloadError::InvalidResponse),
-            ),
+            ChunkStatus::Skipped => {
+                self.task
+                    .settle(&self.item, ChunkStatus::Failed, Some(DownloadError::InvalidResponse))
+            }
             ChunkStatus::Finished => {
                 if self.left.fetch_sub(1, Ordering::SeqCst) == 1 {
                     merge_guarded(&self.task, &self.item);
@@ -1071,10 +1000,7 @@ pub fn delete_batch_tracks(task: &BatchDownloadTaskInfo) {
 }
 
 fn is_part_file_name(name: &str) -> bool {
-    let Some(middle) = name
-        .strip_prefix('.')
-        .and_then(|value| value.strip_suffix(".xdm-part"))
-    else {
+    let Some(middle) = name.strip_prefix('.').and_then(|value| value.strip_suffix(".xdm-part")) else {
         return false;
     };
     !middle.is_empty() && middle.chars().all(|c| c.is_ascii_digit())
@@ -1137,18 +1063,11 @@ mod tests {
         }
 
         fn add(mut self, url: &str, status: i32, body: &[u8]) -> Self {
-            self.replies
-                .insert(url.to_string(), Ok((status, body.to_vec(), None)));
+            self.replies.insert(url.to_string(), Ok((status, body.to_vec(), None)));
             self
         }
 
-        fn add_disposition(
-            mut self,
-            url: &str,
-            status: i32,
-            body: &[u8],
-            disposition: &str,
-        ) -> Self {
+        fn add_disposition(mut self, url: &str, status: i32, body: &[u8], disposition: &str) -> Self {
             self.replies.insert(
                 url.to_string(),
                 Ok((
@@ -1188,12 +1107,8 @@ mod tests {
         ) -> Result<HttpResponseReader, XdmClientError> {
             let reply = match self.replies.get(url) {
                 Some(Ok((status, body, extra))) => Ok((*status, body.clone(), extra.clone())),
-                Some(Err(XdmClientError::Tls(message))) => {
-                    Err(XdmClientError::Tls(message.clone()))
-                }
-                Some(Err(XdmClientError::Network(message))) => {
-                    Err(XdmClientError::Network(message.clone()))
-                }
+                Some(Err(XdmClientError::Tls(message))) => Err(XdmClientError::Tls(message.clone())),
+                Some(Err(XdmClientError::Network(message))) => Err(XdmClientError::Network(message.clone())),
                 None => panic!("unexpected url {url}"),
             };
             match reply {
@@ -1202,8 +1117,7 @@ mod tests {
                     if let Some((name, value)) = extra {
                         headers.insert(name, value);
                     }
-                    let content_length =
-                        (status == 200 || status == 206).then_some(body.len() as i64);
+                    let content_length = (status == 200 || status == 206).then_some(body.len() as i64);
                     Ok(HttpResponseReader::new(
                         HttpResponseMeta {
                             status_code: status,
@@ -1255,11 +1169,7 @@ mod tests {
                 })
                 .unwrap();
             state = guard;
-            assert!(
-                state.failed.is_none(),
-                "download failed: {:?}",
-                state.failed
-            );
+            assert!(state.failed.is_none(), "download failed: {:?}", state.failed);
             state.success.clone().expect("no success callback")
         }
     }
@@ -1302,12 +1212,7 @@ mod tests {
         fn fills_gaps(&self, _folder: &Path) -> bool {
             false
         }
-        fn commit_output_file(
-            &self,
-            _id: i64,
-            _part: &Path,
-            _download_type: DownloadType,
-        ) -> CommitResult {
+        fn commit_output_file(&self, _id: i64, _part: &Path, _download_type: DownloadType) -> CommitResult {
             CommitResult::Failed(DownloadError::OutputWriteError)
         }
     }
@@ -1390,12 +1295,7 @@ mod tests {
         }
     }
 
-    fn task_info(
-        dir: &Path,
-        items: Vec<BatchItem>,
-        temp: Option<&Path>,
-        max_piece: i32,
-    ) -> BatchDownloadTaskInfo {
+    fn task_info(dir: &Path, items: Vec<BatchItem>, temp: Option<&Path>, max_piece: i32) -> BatchDownloadTaskInfo {
         BatchDownloadTaskInfo {
             id: 77,
             name: "batch".into(),
@@ -1497,10 +1397,7 @@ mod tests {
         assert_eq!(success.file_size, 2);
         assert_eq!(task.context().files[0].status(), ChunkStatus::Finished);
         assert_eq!(task.context().files[1].status(), ChunkStatus::Failed);
-        assert_eq!(
-            task.context().files[1].error(),
-            Some(DownloadError::TlsError)
-        );
+        assert_eq!(task.context().files[1].error(), Some(DownloadError::TlsError));
         assert_eq!(fs::read(dir.join("batch").join("ok.bin")).unwrap(), b"ok");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1519,12 +1416,7 @@ mod tests {
         );
         let client = Arc::new(
             MapClient::new()
-                .add_disposition(
-                    "https://e.com/one",
-                    200,
-                    b"one",
-                    "attachment; filename=\"other.bin\"",
-                )
+                .add_disposition("https://e.com/one", 200, b"one", "attachment; filename=\"other.bin\"")
                 .add("https://e.com/two", 200, b"two"),
         );
         let host = RecordingHost::new();
@@ -1538,14 +1430,8 @@ mod tests {
         ));
         task.start();
         host.wait_success();
-        assert_eq!(
-            fs::read(dir.join("batch").join("other_1.bin")).unwrap(),
-            b"one"
-        );
-        assert_eq!(
-            fs::read(dir.join("batch").join("other.bin")).unwrap(),
-            b"two"
-        );
+        assert_eq!(fs::read(dir.join("batch").join("other_1.bin")).unwrap(), b"one");
+        assert_eq!(fs::read(dir.join("batch").join("other.bin")).unwrap(), b"two");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1555,19 +1441,15 @@ mod tests {
         let temp = dir.join("tmp");
         let info = task_info(
             &dir,
-            vec![item(
-                "https://e.com/v",
-                "movie.mp4",
-                Some("https://e.com/a"),
-            )],
+            vec![item("https://e.com/v", "movie.mp4", Some("https://e.com/a"))],
             Some(&temp),
             2,
         );
-        let client = Arc::new(MapClient::new().add("https://e.com/v", 200, b"VID").add(
-            "https://e.com/a",
-            200,
-            b"AUD",
-        ));
+        let client = Arc::new(
+            MapClient::new()
+                .add("https://e.com/v", 200, b"VID")
+                .add("https://e.com/a", 200, b"AUD"),
+        );
         let host = RecordingHost::new();
         let factory: MuxerFactory = Arc::new(|| Arc::new(ConcatMuxer) as Arc<dyn Muxer>);
         let task = Arc::new(BatchDownloaderTask::new(
@@ -1583,14 +1465,8 @@ mod tests {
         assert_eq!(success.failed_files, 0);
         assert_eq!(success.file_size, 6);
         assert_eq!(task.context().files[0].status(), ChunkStatus::Finished);
-        assert_eq!(
-            task.context().files[0].final_name().as_deref(),
-            Some("movie.mkv")
-        );
-        assert_eq!(
-            fs::read(dir.join("batch").join("movie.mkv")).unwrap(),
-            b"VIDAUD"
-        );
+        assert_eq!(task.context().files[0].final_name().as_deref(), Some("movie.mkv"));
+        assert_eq!(fs::read(dir.join("batch").join("movie.mkv")).unwrap(), b"VIDAUD");
         assert!(!dir.join("batch").join("movie.mp4").exists());
         // 轨道下载到 <tempDir>/batch-77/，合并后轨道文件与空目录都被清理。
         assert!(!temp.join("batch-77").exists());

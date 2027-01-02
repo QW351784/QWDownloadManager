@@ -15,10 +15,10 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::ffmpeg::{
-    check_ffmpeg_exit, codec_to_container, fill_command, flag_supported_in_outputs,
-    is_localhost_command_line, parse_audio_streams, parse_ffmpeg_duration_ms,
-    parse_ffmpeg_progress_time_ms, supported_flags_for_type_from_outputs, FfmpegCommands,
-    FfmpegErrorKind, FfmpegException, FfmpegFlag, FfmpegFlagType,
+    check_ffmpeg_exit, codec_to_container, fill_command, flag_supported_in_outputs, is_localhost_command_line,
+    parse_audio_streams, parse_ffmpeg_duration_ms, parse_ffmpeg_progress_time_ms,
+    supported_flags_for_type_from_outputs, FfmpegCommands, FfmpegErrorKind, FfmpegException, FfmpegFlag,
+    FfmpegFlagType,
 };
 use super::plugin_progress::{FfmpegProgress, PluginProgress};
 use super::unique_alltime_id::UniqueAlltimeID;
@@ -148,9 +148,7 @@ impl FfmpegCommandRunner for SystemFfmpegRunner {
                         last_duration = duration;
                     }
                     if last_duration > 0 {
-                        if let (Some(done), Some(progress)) =
-                            (parse_ffmpeg_progress_time_ms(&line), progress)
-                        {
+                        if let (Some(done), Some(progress)) = (parse_ffmpeg_progress_time_ms(&line), progress) {
                             progress.update_values(done, last_duration);
                         }
                     }
@@ -236,10 +234,9 @@ impl Ffmpeg {
         command_line.extend(flag_type.command_args().iter().map(|arg| arg.to_string()));
         match runner.run_command(None, &command_line) {
             Ok(stdout) => Some((stdout, String::new())),
-            Err(error) if error.stdout.is_some() || error.stderr.is_some() => Some((
-                error.stdout.unwrap_or_default(),
-                error.stderr.unwrap_or_default(),
-            )),
+            Err(error) if error.stdout.is_some() || error.stderr.is_some() => {
+                Some((error.stdout.unwrap_or_default(), error.stderr.unwrap_or_default()))
+            }
             Err(_) => None,
         }
     }
@@ -255,18 +252,12 @@ impl Ffmpeg {
             return None;
         }
         let (stdout, stderr) = self.execute_flag_command(flag_type, runner)?;
-        Some(supported_flags_for_type_from_outputs(
-            flag_type,
-            &[&stdout, &stderr],
-        ))
+        Some(supported_flags_for_type_from_outputs(flag_type, &[&stdout, &stderr]))
     }
 
     /// 对应 `AbstractFFmpegBinary.getSupportedFlags()`：依次收集 LIB/FORMAT/CODEC 三类标志；
     /// 任一类执行失败（上游 `execute` 抛 IOException）时整体返回 None。
-    pub fn get_supported_flags<R: FfmpegCommandRunner>(
-        &self,
-        runner: &mut R,
-    ) -> Option<HashSet<FfmpegFlag>> {
+    pub fn get_supported_flags<R: FfmpegCommandRunner>(&self, runner: &mut R) -> Option<HashSet<FfmpegFlag>> {
         if !self.is_available() {
             return None;
         }
@@ -279,11 +270,7 @@ impl Ffmpeg {
 
     /// 对应 `AbstractFFmpegBinary.isSupported(FLAG)`：路径不存在或执行失败返回 None，
     /// 否则按对应类型的输出判断是否命中标志（返回 Some(true/false)）。
-    pub fn is_supported_flag<R: FfmpegCommandRunner>(
-        &self,
-        flag: FfmpegFlag,
-        runner: &mut R,
-    ) -> Option<bool> {
+    pub fn is_supported_flag<R: FfmpegCommandRunner>(&self, flag: FfmpegFlag, runner: &mut R) -> Option<bool> {
         if !self.is_available() {
             return None;
         }
@@ -298,24 +285,18 @@ impl Ffmpeg {
         let Some(source_mtime) = source_mtime.filter(|value| *value > 0) else {
             return;
         };
-        let _ = filetime::set_file_mtime(
-            out_file,
-            filetime::FileTime::from_unix_time(source_mtime, 0),
-        );
+        let _ = filetime::set_file_mtime(out_file, filetime::FileTime::from_unix_time(source_mtime, 0));
     }
 
     fn throw_ffmpeg_exception(error: FfmpegException) -> Result<(), FfmpegException> {
         match error.error {
-            FfmpegErrorKind::DiskFull | FfmpegErrorKind::TooOld | FfmpegErrorKind::Incompatible => {
-                Err(error)
-            }
+            FfmpegErrorKind::DiskFull | FfmpegErrorKind::TooOld | FfmpegErrorKind::Incompatible => Err(error),
             _ => Ok(()),
         }
     }
 
     fn move_file(dest: &Path, source: &Path) -> Result<(), FfmpegException> {
-        super::ffmpeg::move_file(dest, source)
-            .map_err(|error| FfmpegException::new(error.to_string()))
+        super::ffmpeg::move_file(dest, source).map_err(|error| FfmpegException::new(error.to_string()))
     }
 
     /// 对应 `FFmpeg.demux(FFMpegProgress, String out, String audioIn, String[] demuxCommand)`。
@@ -351,8 +332,7 @@ impl Ffmpeg {
                 Self::throw_ffmpeg_exception(error.clone())?;
                 if error.error == FfmpegErrorKind::PathLength {
                     let parent = out_file.parent().unwrap_or_else(|| Path::new("."));
-                    let tmp_audio_in =
-                        parent.join(format!("ffmpeg_audio_in_{}", unique_alltime_id()));
+                    let tmp_audio_in = parent.join(format!("ffmpeg_audio_in_{}", unique_alltime_id()));
                     let tmp_out = parent.join(format!("ffmpeg_out{}", unique_alltime_id()));
                     log_info(&format!(
                         "Try special char workaround! Replace In:'{audio_in}' with '{}'",
@@ -360,8 +340,7 @@ impl Ffmpeg {
                     ));
                     let mut okay_flag = false;
                     let result = (|| {
-                        std::fs::copy(audio_in, &tmp_audio_in)
-                            .map_err(|e| FfmpegException::new(e.to_string()))?;
+                        std::fs::copy(audio_in, &tmp_audio_in).map_err(|e| FfmpegException::new(e.to_string()))?;
                         let tmp_out_str = tmp_out.to_string_lossy().into_owned();
                         let tmp_audio_str = tmp_audio_in.to_string_lossy().into_owned();
                         let stdout = runner.run_command(
@@ -460,13 +439,7 @@ impl Ffmpeg {
         out: &str,
         audio_in: &str,
     ) -> Result<bool, FfmpegException> {
-        self.demux(
-            runner,
-            progress,
-            out,
-            audio_in,
-            &self.commands.dash2_opus_audio,
-        )
+        self.demux(runner, progress, out, audio_in, &self.commands.dash2_opus_audio)
     }
 
     /// 对应 `FFmpeg.generateOggAudio`。
@@ -477,13 +450,7 @@ impl Ffmpeg {
         out: &str,
         audio_in: &str,
     ) -> Result<bool, FfmpegException> {
-        self.demux(
-            runner,
-            progress,
-            out,
-            audio_in,
-            &self.commands.dash2_ogg_audio,
-        )
+        self.demux(runner, progress, out, audio_in, &self.commands.dash2_ogg_audio)
     }
 
     /// 对应 `FFmpeg.mux(FFMpegProgress, String out, String videoIn, String audioIn, String[] muxCommand)`。
@@ -521,17 +488,13 @@ impl Ffmpeg {
                 Self::throw_ffmpeg_exception(error.clone())?;
                 if error.error == FfmpegErrorKind::PathLength {
                     let parent = out_file.parent().unwrap_or_else(|| Path::new("."));
-                    let tmp_audio_in =
-                        parent.join(format!("ffmpeg_audio_in_{}", unique_alltime_id()));
-                    let tmp_video_in =
-                        parent.join(format!("ffmpeg_video_in_{}", unique_alltime_id()));
+                    let tmp_audio_in = parent.join(format!("ffmpeg_audio_in_{}", unique_alltime_id()));
+                    let tmp_video_in = parent.join(format!("ffmpeg_video_in_{}", unique_alltime_id()));
                     let tmp_out = parent.join(format!("ffmpeg_out{}", unique_alltime_id()));
                     let mut okay_flag = false;
                     let result = (|| {
-                        std::fs::copy(video_in, &tmp_video_in)
-                            .map_err(|e| FfmpegException::new(e.to_string()))?;
-                        std::fs::copy(audio_in, &tmp_audio_in)
-                            .map_err(|e| FfmpegException::new(e.to_string()))?;
+                        std::fs::copy(video_in, &tmp_video_in).map_err(|e| FfmpegException::new(e.to_string()))?;
+                        std::fs::copy(audio_in, &tmp_audio_in).map_err(|e| FfmpegException::new(e.to_string()))?;
                         let tmp_out_str = tmp_out.to_string_lossy().into_owned();
                         let tmp_video_str = tmp_video_in.to_string_lossy().into_owned();
                         let tmp_audio_str = tmp_audio_in.to_string_lossy().into_owned();
@@ -562,10 +525,7 @@ impl Ffmpeg {
             }
         };
         if stdout.is_some() && out_file.is_file() {
-            let last_modified = last_modified_video
-                .into_iter()
-                .chain(last_modified_audio)
-                .max();
+            let last_modified = last_modified_video.into_iter().chain(last_modified_audio).max();
             self.preserve_mtime(out_file, last_modified);
             Ok(true)
         } else {
@@ -582,14 +542,7 @@ impl Ffmpeg {
         video_in: &str,
         audio_in: &str,
     ) -> Result<bool, FfmpegException> {
-        self.mux(
-            runner,
-            progress,
-            out,
-            video_in,
-            audio_in,
-            &self.commands.mux_to_mp4,
-        )
+        self.mux(runner, progress, out, video_in, audio_in, &self.commands.mux_to_mp4)
     }
 
     /// 对应 `FFmpeg.muxToMkv`。
@@ -601,14 +554,7 @@ impl Ffmpeg {
         video_in: &str,
         audio_in: &str,
     ) -> Result<bool, FfmpegException> {
-        self.mux(
-            runner,
-            progress,
-            out,
-            video_in,
-            audio_in,
-            &self.commands.mux_to_mkv,
-        )
+        self.mux(runner, progress, out, video_in, audio_in, &self.commands.mux_to_mkv)
     }
 
     /// 对应 `FFmpeg.muxToWebm`。
@@ -620,14 +566,7 @@ impl Ffmpeg {
         video_in: &str,
         audio_in: &str,
     ) -> Result<bool, FfmpegException> {
-        self.mux(
-            runner,
-            progress,
-            out,
-            video_in,
-            audio_in,
-            &self.commands.mux_to_webm,
-        )
+        self.mux(runner, progress, out, video_in, audio_in, &self.commands.mux_to_webm)
     }
 
     /// 对应 `FFmpeg.demuxAudio(FFMpegProgress progress, String out, String audioIn)`：
@@ -685,13 +624,11 @@ impl Ffmpeg {
                     Self::throw_ffmpeg_exception(error1.clone())?;
                     if error1.error == FfmpegErrorKind::PathLength {
                         let parent = tempout_path.parent().unwrap_or_else(|| Path::new("."));
-                        let tmp_audio_in =
-                            parent.join(format!("ffmpeg_audio_in_{}", unique_alltime_id()));
+                        let tmp_audio_in = parent.join(format!("ffmpeg_audio_in_{}", unique_alltime_id()));
                         let tmp_out = parent.join(format!("ffmpeg_out{}", unique_alltime_id()));
                         let mut okay_flag = false;
                         let result = (|| {
-                            std::fs::copy(audio_in, &tmp_audio_in)
-                                .map_err(|e| FfmpegException::new(e.to_string()))?;
+                            std::fs::copy(audio_in, &tmp_audio_in).map_err(|e| FfmpegException::new(e.to_string()))?;
                             let tmp_out_str = tmp_out.to_string_lossy().into_owned();
                             let tmp_audio_str = tmp_audio_in.to_string_lossy().into_owned();
                             let stdout = runner.run_command(
@@ -806,12 +743,7 @@ mod tests {
         };
         let ffmpeg = Ffmpeg::new("/opt/ffmpeg");
         let ok = ffmpeg
-            .demux_mp3(
-                &mut runner,
-                None,
-                output.to_str().unwrap(),
-                input.to_str().unwrap(),
-            )
+            .demux_mp3(&mut runner, None, output.to_str().unwrap(), input.to_str().unwrap())
             .unwrap();
         assert!(ok);
         assert_eq!(std::fs::read(&output).unwrap(), b"decoded");
@@ -846,10 +778,7 @@ mod tests {
                 input.to_str().unwrap(),
             )
             .unwrap_err();
-        assert_eq!(
-            err.message,
-            "demux failed because input file equals output file!"
-        );
+        assert_eq!(err.message, "demux failed because input file equals output file!");
         crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
@@ -890,12 +819,7 @@ mod tests {
         };
         let ffmpeg = Ffmpeg::new("ffmpeg");
         let ok = ffmpeg
-            .demux_m4a(
-                &mut runner,
-                None,
-                output.to_str().unwrap(),
-                input.to_str().unwrap(),
-            )
+            .demux_m4a(&mut runner, None, output.to_str().unwrap(), input.to_str().unwrap())
             .unwrap();
         assert!(ok);
         assert_eq!(std::fs::read(&output).unwrap(), b"retry-decoded");
@@ -909,9 +833,7 @@ mod tests {
         // 上游 moveFile 复制后保留 tmpOut，仅清理 tmpAudioIn（okayFlag=true 时不删 tmpOut）。
         assert_eq!(leftovers.len(), 1, "leftovers: {leftovers:?}");
         assert!(leftovers[0].starts_with("ffmpeg_out"));
-        assert!(!leftovers
-            .iter()
-            .any(|name| name.starts_with("ffmpeg_audio_in_")));
+        assert!(!leftovers.iter().any(|name| name.starts_with("ffmpeg_audio_in_")));
         crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
@@ -961,12 +883,8 @@ mod tests {
         assert_eq!(calls.len(), 3);
         assert!(calls[1].windows(2).any(|pair| pair == ["-map", "0:0"]));
         assert!(calls[2].windows(2).any(|pair| pair == ["-map", "0:2"]));
-        assert!(calls[1]
-            .windows(2)
-            .any(|pair| pair[0] == "-map" && pair[1] == "0:0"));
-        assert!(calls[2]
-            .windows(2)
-            .any(|pair| pair[0] == "-map" && pair[1] == "0:2"));
+        assert!(calls[1].windows(2).any(|pair| pair[0] == "-map" && pair[1] == "0:0"));
+        assert!(calls[2].windows(2).any(|pair| pair[0] == "-map" && pair[1] == "0:2"));
         crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 
@@ -978,10 +896,8 @@ mod tests {
         let output = dir.join("out.mp4");
         std::fs::write(&video, b"v").unwrap();
         std::fs::write(&audio, b"a").unwrap();
-        filetime::set_file_mtime(&video, filetime::FileTime::from_unix_time(1_600_000_000, 0))
-            .unwrap();
-        filetime::set_file_mtime(&audio, filetime::FileTime::from_unix_time(1_500_000_000, 0))
-            .unwrap();
+        filetime::set_file_mtime(&video, filetime::FileTime::from_unix_time(1_600_000_000, 0)).unwrap();
+        filetime::set_file_mtime(&audio, filetime::FileTime::from_unix_time(1_500_000_000, 0)).unwrap();
         let calls = Rc::new(RefCell::new(Vec::new()));
         let mut attempt = 0;
         let mut runner = FakeRunner {
@@ -1033,11 +949,10 @@ mod tests {
         let command = vec![
             "/bin/sh".to_string(),
             "-c".to_string(),
-            "printf 'Duration: 00:00:10.00, start: 0\\rframe= 1 time=00:00:02.00 speed=1x\\r' >&2; printf 'hello'".to_string(),
+            "printf 'Duration: 00:00:10.00, start: 0\\rframe= 1 time=00:00:02.00 speed=1x\\r' >&2; printf 'hello'"
+                .to_string(),
         ];
-        let stdout = runner
-            .run_command(Some(&progress), &command)
-            .expect("script exits 0");
+        let stdout = runner.run_command(Some(&progress), &command).expect("script exits 0");
         assert_eq!(stdout, "hello");
         assert_eq!(progress.get_current(), 2_000);
         assert_eq!(progress.get_total(), 10_000);
@@ -1061,12 +976,8 @@ mod tests {
         let mut runner = FakeRunner {
             calls: runner_calls,
             func: Box::new(move |command| match command.last().map(String::as_str) {
-                Some("-codecs") => {
-                    Ok(" DEA.L. opus  Opus\n DEA.L. vorbis Vorbis\n DEV.L. av1 AV1\n".to_string())
-                }
-                Some("-formats") => Ok(
-                    " DE dash  DASH\n DE matroska,webm WebM\n D  hls,applehttp HLS\n".to_string(),
-                ),
+                Some("-codecs") => Ok(" DEA.L. opus  Opus\n DEA.L. vorbis Vorbis\n DEV.L. av1 AV1\n".to_string()),
+                Some("-formats") => Ok(" DE dash  DASH\n DE matroska,webm WebM\n D  hls,applehttp HLS\n".to_string()),
                 _ => Ok("configuration: --enable-gpl".to_string()),
             }),
         };
@@ -1081,45 +992,24 @@ mod tests {
         assert_eq!(recorded[0], vec![binary.to_string_lossy().into_owned()]);
         assert_eq!(
             recorded[1],
-            vec![
-                binary.to_string_lossy().into_owned(),
-                "-formats".to_string()
-            ]
+            vec![binary.to_string_lossy().into_owned(), "-formats".to_string()]
         );
         assert_eq!(
             recorded[2],
             vec![binary.to_string_lossy().into_owned(), "-codecs".to_string()]
         );
         drop(recorded);
+        assert_eq!(ffmpeg.is_supported_flag(FfmpegFlag::Opus, &mut runner), Some(true));
+        assert_eq!(ffmpeg.is_supported_flag(FfmpegFlag::Vorbis, &mut runner), Some(true));
+        assert_eq!(ffmpeg.is_supported_flag(FfmpegFlag::Dash, &mut runner), Some(true));
         assert_eq!(
-            ffmpeg.is_supported_flag(FfmpegFlag::Opus, &mut runner),
-            Some(true)
-        );
-        assert_eq!(
-            ffmpeg.is_supported_flag(FfmpegFlag::Vorbis, &mut runner),
-            Some(true)
-        );
-        assert_eq!(
-            ffmpeg.is_supported_flag(FfmpegFlag::Dash, &mut runner),
-            Some(true)
-        );
-        assert_eq!(
-            ffmpeg
-                .get_supported(FfmpegFlagType::Format, &mut runner)
-                .unwrap()
-                .len(),
+            ffmpeg.get_supported(FfmpegFlagType::Format, &mut runner).unwrap().len(),
             3
         );
         let missing = Ffmpeg::new("/no/such/ffmpeg");
         assert_eq!(missing.get_supported_flags(&mut runner), None);
-        assert_eq!(
-            missing.is_supported_flag(FfmpegFlag::Opus, &mut runner),
-            None
-        );
-        assert_eq!(
-            missing.get_supported(FfmpegFlagType::Lib, &mut runner),
-            None
-        );
+        assert_eq!(missing.is_supported_flag(FfmpegFlag::Opus, &mut runner), None);
+        assert_eq!(missing.get_supported(FfmpegFlagType::Lib, &mut runner), None);
         crate::engines::jdownloader::cleanup_test_dir(&dir);
     }
 }

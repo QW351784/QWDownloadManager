@@ -111,11 +111,7 @@ impl SessionManager {
                 t.status = TaskStatus::Paused;
                 clean = false;
             }
-            if t.download_speed != 0
-                || t.upload_speed != 0
-                || t.connections != 0
-                || t.seeding_since != 0
-            {
+            if t.download_speed != 0 || t.upload_speed != 0 || t.connections != 0 || t.seeding_since != 0 {
                 t.download_speed = 0;
                 t.upload_speed = 0;
                 t.connections = 0;
@@ -161,11 +157,7 @@ impl SessionManager {
         struct Persisted<'a>(&'a [DownloadTask]);
         impl Serialize for Persisted<'_> {
             fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.collect_seq(
-                    self.0
-                        .iter()
-                        .filter(|t| !matches!(t.status, TaskStatus::Removed)),
-                )
+                s.collect_seq(self.0.iter().filter(|t| !matches!(t.status, TaskStatus::Removed)))
             }
         }
         #[derive(Serialize)]
@@ -183,8 +175,7 @@ impl SessionManager {
     pub fn write(&self, data: &[u8]) -> Result<(), String> {
         if self.blocked.load(Ordering::Relaxed) {
             return Err(
-                "engine session was unreadable at startup and could not be moved aside; not overwriting it"
-                    .to_string(),
+                "engine session was unreadable at startup and could not be moved aside; not overwriting it".to_string(),
             );
         }
         let new_hash = {
@@ -285,8 +276,7 @@ mod tests {
     fn save_leaves_no_temp_files() {
         let dir = TempDir::new().unwrap();
         let mgr = SessionManager::new(dir.path());
-        mgr.save(&[make_http_task("gid1", TaskStatus::Active)])
-            .unwrap();
+        mgr.save(&[make_http_task("gid1", TaskStatus::Active)]).unwrap();
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .flatten()
@@ -347,8 +337,7 @@ mod tests {
         .unwrap();
 
         let path = dir.path().join(SESSION_FILENAME);
-        let mut session: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let mut session: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         session["tasks"][0]["status"] = serde_json::json!("from-a-newer-build");
         fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
 
@@ -394,8 +383,7 @@ mod tests {
         assert_eq!(fs::metadata(&moved[0]).unwrap().len(), original_len);
         assert!(!path.exists());
 
-        mgr.save(&[make_http_task("second", TaskStatus::Waiting)])
-            .unwrap();
+        mgr.save(&[make_http_task("second", TaskStatus::Waiting)]).unwrap();
         assert!(path.exists());
         assert_eq!(set_aside(dir.path()), moved);
     }

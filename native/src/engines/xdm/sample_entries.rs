@@ -103,11 +103,7 @@ impl SampleEntries {
             return if has_pasp {
                 entry.to_vec()
             } else {
-                Self::append_boxes(
-                    entry,
-                    o,
-                    &Self::pasp_box(entry, display_width, display_height, 1, 1),
-                )
+                Self::append_boxes(entry, o, &Self::pasp_box(entry, display_width, display_height, 1, 1))
             };
         }
         let Some((from, to)) = config else {
@@ -160,13 +156,7 @@ impl SampleEntries {
         Self::append_boxes(entry, o, &add)
     }
 
-    fn pasp_box(
-        entry: &[u8],
-        display_width: i32,
-        display_height: i32,
-        num0: i32,
-        den0: i32,
-    ) -> Vec<u8> {
+    fn pasp_box(entry: &[u8], display_width: i32, display_height: i32, num0: i32, den0: i32) -> Vec<u8> {
         let coded_width = u16be(entry, 32);
         let coded_height = u16be(entry, 34);
         let mut num = num0 as i64;
@@ -290,13 +280,8 @@ impl SampleEntries {
         if p + 8 > e.len() {
             return false;
         }
-        let size = ((e[p] as i64) << 24)
-            | ((e[p + 1] as i64) << 16)
-            | ((e[p + 2] as i64) << 8)
-            | e[p + 3] as i64;
-        size >= 8
-            && p as i64 + size <= e.len() as i64
-            && (4..8).all(|it| (0x20..=0x7E).contains(&e[p + it]))
+        let size = ((e[p] as i64) << 24) | ((e[p + 1] as i64) << 16) | ((e[p + 2] as i64) << 8) | e[p + 3] as i64;
+        size >= 8 && p as i64 + size <= e.len() as i64 && (4..8).all(|it| (0x20..=0x7E).contains(&e[p + it]))
     }
 
     /// `t` 当前配置的完整 sample entry box；编码器无对应 entry 时 None。
@@ -312,13 +297,9 @@ impl SampleEntries {
 
     pub fn write(buf: &mut BoxBuf, t: &Track) {
         match t.codec {
-            Codec::H264 => {
-                Self::visual_sample_entry(buf, "avc1", t, |b, t| CodecBoxes::write_avc_c(b, t))
-            }
+            Codec::H264 => Self::visual_sample_entry(buf, "avc1", t, |b, t| CodecBoxes::write_avc_c(b, t)),
             // hvc1 而非 hev1：AVFoundation 拒绝 hev1；参数集同时保留在带内（同 ffmpeg -tag:v hvc1）。
-            Codec::H265 => {
-                Self::visual_sample_entry(buf, "hvc1", t, |b, t| CodecBoxes::write_hvc_c(b, t))
-            }
+            Codec::H265 => Self::visual_sample_entry(buf, "hvc1", t, |b, t| CodecBoxes::write_hvc_c(b, t)),
             Codec::Aac => Self::audio_sample_entry(buf, "mp4a", t, |b, t| {
                 CodecBoxes::write_esds(b, CodecBoxes::OTI_AAC, t.audio_specific_config.as_deref())
             }),
@@ -340,20 +321,12 @@ impl SampleEntries {
             }),
             Codec::Opus => {
                 if let Some(head) = t.decoder_config_record.as_deref() {
-                    Self::audio_sample_entry(buf, "Opus", t, |b, _t| {
-                        CodecBoxes::write_dops(b, head)
-                    });
+                    Self::audio_sample_entry(buf, "Opus", t, |b, _t| CodecBoxes::write_dops(b, head));
                 }
             }
             // MPEG-1/2 与 MPEG-4 Part 2 视频：mp4v，sequence header / VOL 作 DecoderSpecificInfo。
             Codec::MpegVideo => Self::visual_sample_entry(buf, "mp4v", t, |b, t| {
-                CodecBoxes::write_esds_ex(
-                    b,
-                    t.object_type_indication,
-                    t.decoder_config_record.as_deref(),
-                    true,
-                    0,
-                )
+                CodecBoxes::write_esds_ex(b, t.object_type_indication, t.decoder_config_record.as_deref(), true, 0)
             }),
             Codec::Mpeg4Visual => Self::visual_sample_entry(buf, "mp4v", t, |b, t| {
                 CodecBoxes::write_esds_ex(
@@ -380,12 +353,7 @@ impl SampleEntries {
         b.to_byte_array()
     }
 
-    fn visual_sample_entry<F: FnOnce(&mut BoxBuf, &Track)>(
-        buf: &mut BoxBuf,
-        entry_type: &str,
-        t: &Track,
-        config: F,
-    ) {
+    fn visual_sample_entry<F: FnOnce(&mut BoxBuf, &Track)>(buf: &mut BoxBuf, entry_type: &str, t: &Track, config: F) {
         buf.boxed(entry_type, |b| {
             for _ in 0..6 {
                 b.u8(0); // reserved
@@ -432,12 +400,7 @@ impl SampleEntries {
         });
     }
 
-    fn audio_sample_entry<F: FnOnce(&mut BoxBuf, &Track)>(
-        buf: &mut BoxBuf,
-        entry_type: &str,
-        t: &Track,
-        config: F,
-    ) {
+    fn audio_sample_entry<F: FnOnce(&mut BoxBuf, &Track)>(buf: &mut BoxBuf, entry_type: &str, t: &Track, config: F) {
         buf.boxed(entry_type, |b| {
             for _ in 0..6 {
                 b.u8(0); // reserved
@@ -445,11 +408,7 @@ impl SampleEntries {
             b.u16(1); // data_reference_index
             b.u32(0);
             b.u32(0); // version/revision/vendor
-            b.u16(if t.channel_count > 0 {
-                t.channel_count as u32
-            } else {
-                2
-            });
+            b.u16(if t.channel_count > 0 { t.channel_count as u32 } else { 2 });
             b.u16(16); // samplesize
             b.u16(0);
             b.u16(0); // pre_defined, reserved
@@ -622,10 +581,7 @@ mod tests {
         let track = Track::new(Codec::H264);
         let entry = SampleEntries::visual_entry("avc1", &track, "avcC", &[1, 2, 3]);
         assert_eq!(&entry[4..8], b"avc1");
-        assert_eq!(
-            &entry[86..],
-            &[0, 0, 0, 11, b'a', b'v', b'c', b'C', 1, 2, 3]
-        );
+        assert_eq!(&entry[86..], &[0, 0, 0, 11, b'a', b'v', b'c', b'C', 1, 2, 3]);
     }
 
     #[test]

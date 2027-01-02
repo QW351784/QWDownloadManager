@@ -38,10 +38,7 @@ fn local_name_from_qname(name: &str) -> String {
     name.rsplit(':').next().unwrap_or(name).to_string()
 }
 
-fn element_from_start(
-    event: &BytesStart<'_>,
-    parent_namespaces: &BTreeMap<String, String>,
-) -> Option<TtmlElement> {
+fn element_from_start(event: &BytesStart<'_>, parent_namespaces: &BTreeMap<String, String>) -> Option<TtmlElement> {
     let name = event.name();
     let local = local_name_from_qname(name.as_ref());
     let mut attrs = BTreeMap::new();
@@ -210,9 +207,7 @@ impl Default for TtmlRates {
 
 fn clock_regex() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(r"^(\d+):(\d{2}):(\d{2})(?:\.(\d+)|:(\d+(?:\.\d+)?))?$").unwrap()
-    })
+    PATTERN.get_or_init(|| Regex::new(r"^(\d+):(\d{2}):(\d{2})(?:\.(\d+)|:(\d+(?:\.\d+)?))?$").unwrap())
 }
 
 fn offset_regex() -> &'static Regex {
@@ -240,8 +235,7 @@ pub fn ttml_time(value: Option<&str>, rates: TtmlRates) -> Option<i64> {
             ms += format!("0.{}", fraction.as_str()).parse::<f64>().ok()? * 1000.0;
         }
         if let Some(frames) = captures.get(5) {
-            ms += frames.as_str().parse::<f64>().ok()? * 1000.0
-                / (rates.frame_rate * rates.frame_rate_multiplier);
+            ms += frames.as_str().parse::<f64>().ok()? * 1000.0 / (rates.frame_rate * rates.frame_rate_multiplier);
         }
         return Some(java_round(ms));
     }
@@ -322,12 +316,7 @@ fn append_text(element: &TtmlElement, output: &mut String) {
     }
 }
 
-fn interval(
-    element: &TtmlElement,
-    parent_begin: i64,
-    parent_end: Option<i64>,
-    rates: TtmlRates,
-) -> (i64, Option<i64>) {
+fn interval(element: &TtmlElement, parent_begin: i64, parent_end: Option<i64>, rates: TtmlRates) -> (i64, Option<i64>) {
     let begin = parent_begin + ttml_time(plain_attr(element, "begin"), rates).unwrap_or(0);
     let end = ttml_time(plain_attr(element, "end"), rates)
         .map(|value| parent_begin + value)
@@ -340,13 +329,7 @@ fn interval(
     (begin, end)
 }
 
-fn walk(
-    element: &TtmlElement,
-    parent_begin: i64,
-    parent_end: Option<i64>,
-    rates: TtmlRates,
-    out: &mut Vec<Cue>,
-) {
+fn walk(element: &TtmlElement, parent_begin: i64, parent_end: Option<i64>, rates: TtmlRates, out: &mut Vec<Cue>) {
     let (begin, end) = interval(element, parent_begin, parent_end, rates);
     if element.local == "p" {
         let Some(end) = end else {
@@ -390,10 +373,7 @@ pub fn parse_ttml(text: &str) -> Vec<Cue> {
         .filter(|value| *value > 0.0);
     let multiplier = attr_ns(&root, TTP, "frameRateMultiplier")
         .and_then(|value| {
-            let values: Vec<f64> = value
-                .split(' ')
-                .filter_map(|part| part.parse::<f64>().ok())
-                .collect();
+            let values: Vec<f64> = value.split(' ').filter_map(|part| part.parse::<f64>().ok()).collect();
             (values.len() == 2 && values[0] > 0.0 && values[1] > 0.0).then(|| values[0] / values[1])
         })
         .unwrap_or(1.0);

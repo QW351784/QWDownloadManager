@@ -30,16 +30,11 @@ pub(super) fn fetch_decryption_key(
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Failed to read key body: {e}"))?;
     if bytes.len() > MAX_KEY_BYTES {
-        return Err(format!(
-            "Failed to read key body: body exceeds {MAX_KEY_BYTES} bytes"
-        ));
+        return Err(format!("Failed to read key body: body exceeds {MAX_KEY_BYTES} bytes"));
     }
 
     if bytes.len() != 16 {
-        return Err(format!(
-            "Invalid key length: expected 16 bytes, got {}",
-            bytes.len()
-        ));
+        return Err(format!("Invalid key length: expected 16 bytes, got {}", bytes.len()));
     }
 
     let mut key = [0u8; 16];
@@ -52,20 +47,13 @@ pub fn iv_from_sequence(sequence_number: u64) -> [u8; 16] {
     val.to_be_bytes()
 }
 
-pub fn decrypt_segment(
-    mut data: Vec<u8>,
-    key: &[u8; 16],
-    iv: &[u8; 16],
-) -> Result<Vec<u8>, String> {
+pub fn decrypt_segment(mut data: Vec<u8>, key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<u8>, String> {
     if data.is_empty() {
         return Ok(data);
     }
 
     if !data.len().is_multiple_of(16) {
-        return Err(format!(
-            "Ciphertext length {} is not a multiple of 16",
-            data.len()
-        ));
+        return Err(format!("Ciphertext length {} is not a multiple of 16", data.len()));
     }
 
     let plain_len = Aes128CbcDec::new(key.into(), iv.into())
@@ -87,9 +75,7 @@ mod tests {
         std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
                 let _ = stream.read(&mut [0u8; 4096]);
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
-                );
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&vec![b'x'; len]);
             }

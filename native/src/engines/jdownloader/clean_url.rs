@@ -26,23 +26,20 @@ fn host_ip_pattern1() -> &'static Regex {
 
 fn host_ip_pattern2() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(?is)^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/|/.+|)$").unwrap()
-    })
+    REGEX.get_or_init(|| Regex::new(r"(?is)^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/|/.+|)$").unwrap())
 }
 
 fn host_domain_pattern() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
-        Regex::new(r"(?is)^(?:[a-z0-9]{2,64}://)?[a-z0-9]{2,64}://(?:[^\s@/]+?@)?([a-z0-9\-\.]+?)(/|$|:\d+$|:\d+/)").unwrap()
+        Regex::new(r"(?is)^(?:[a-z0-9]{2,64}://)?[a-z0-9]{2,64}://(?:[^\s@/]+?@)?([a-z0-9\-\.]+?)(/|$|:\d+$|:\d+/)")
+            .unwrap()
     })
 }
 
 fn host_domain_pattern2() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(?is)^(?:[^\s@/]+?@)?([a-z0-9\-\.]+?)(/|$|:\d+$|:\d+/)").unwrap()
-    })
+    REGEX.get_or_init(|| Regex::new(r"(?is)^(?:[^\s@/]+?@)?([a-z0-9\-\.]+?)(/|$|:\d+$|:\d+/)").unwrap())
 }
 
 fn jd_prefix_regex() -> &'static Regex {
@@ -127,9 +124,7 @@ pub fn clean_url(c_url: Option<&str>) -> Option<String> {
     let excluded = ["decrypted", "dummydirect.jdownloader.org"];
     let dummy_cnl = "dummycnl.jdownloader.org";
     let yt_not_allowed = "yt.not.allowed";
-    let blocked = excluded
-        .iter()
-        .any(|needle| contains_ignore_ascii_case(&host, needle))
+    let blocked = excluded.iter().any(|needle| contains_ignore_ascii_case(&host, needle))
         || contains_ignore_ascii_case(&host, dummy_cnl)
         || contains_ignore_ascii_case(&host, yt_not_allowed);
     if !blocked {
@@ -157,9 +152,7 @@ pub fn clean_url(c_url: Option<&str>) -> Option<String> {
 }
 
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    haystack
-        .to_ascii_lowercase()
-        .contains(&needle.to_ascii_lowercase())
+    haystack.to_ascii_lowercase().contains(&needle.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -177,10 +170,7 @@ mod tests {
             clean_url(Some("ftp://cdn.example.com/a.bin")),
             Some("ftp://cdn.example.com/a.bin".to_string())
         );
-        assert_eq!(
-            clean_url(Some("file:/tmp/a.bin")),
-            Some("file:/tmp/a.bin".to_string())
-        );
+        assert_eq!(clean_url(Some("file:/tmp/a.bin")), Some("file:/tmp/a.bin".to_string()));
         // 大小写敏感 startsWith：协议校验通过但分支不匹配。
         assert_eq!(clean_url(Some("HTTPS://cdn.example.com/a.bin")), None);
 
@@ -228,14 +218,8 @@ mod tests {
         assert_eq!(clean_url(Some("directhttp://cdn.example.com/a.bin")), None);
 
         // Browser.getHost 正则回退：直接 IP、无协议域名、无法解析输入。
-        assert_eq!(
-            browser_get_host("http://127.0.0.1:8080/a", true),
-            "127.0.0.1"
-        );
-        assert_eq!(
-            browser_get_host("sub.example.com/a", true),
-            "sub.example.com"
-        );
+        assert_eq!(browser_get_host("http://127.0.0.1:8080/a", true), "127.0.0.1");
+        assert_eq!(browser_get_host("sub.example.com/a", true), "sub.example.com");
         assert_eq!(browser_get_host("not a url", true), "not a url");
     }
 }

@@ -90,16 +90,12 @@ pub struct WholeChecksum {
 
 impl WholeChecksum {
     pub fn parse(s: &str) -> Result<Self, String> {
-        let body = s
-            .trim()
-            .strip_prefix("checksum=")
-            .unwrap_or_else(|| s.trim());
+        let body = s.trim().strip_prefix("checksum=").unwrap_or_else(|| s.trim());
         let (algo_part, hex_part) = body
             .split_once(':')
             .or_else(|| body.split_once('='))
             .ok_or_else(|| "checksum must be `<algo>:<hex>`".to_string())?;
-        let algo = Algo::parse(algo_part)
-            .ok_or_else(|| format!("unknown checksum algorithm: {algo_part}"))?;
+        let algo = Algo::parse(algo_part).ok_or_else(|| format!("unknown checksum algorithm: {algo_part}"))?;
         let hex = hex_part.trim().to_ascii_lowercase();
         if hex.len() != algo.hex_len() {
             return Err(format!(
@@ -128,16 +124,12 @@ pub struct PieceChecksums {
 
 impl PieceChecksums {
     pub fn parse(s: &str) -> Result<Self, String> {
-        let body = s
-            .trim()
-            .strip_prefix("piece-checksums=")
-            .unwrap_or_else(|| s.trim());
+        let body = s.trim().strip_prefix("piece-checksums=").unwrap_or_else(|| s.trim());
         let (algo_part, list_part) = body
             .split_once(':')
             .or_else(|| body.split_once('='))
             .ok_or_else(|| "piece-checksums must be `<algo>:<hex>,...`".to_string())?;
-        let algo = Algo::parse(algo_part)
-            .ok_or_else(|| format!("unknown checksum algorithm: {algo_part}"))?;
+        let algo = Algo::parse(algo_part).ok_or_else(|| format!("unknown checksum algorithm: {algo_part}"))?;
         let hexes: Vec<String> = list_part
             .split(',')
             .map(|h| h.trim().to_ascii_lowercase())
@@ -170,10 +162,8 @@ mod tests {
 
     #[test]
     fn whole_checksum_parse() {
-        let c = WholeChecksum::parse(
-            "sha-256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        )
-        .unwrap();
+        let c =
+            WholeChecksum::parse("sha-256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").unwrap();
         assert_eq!(c.algo, Algo::Sha256);
         assert!(c.matches("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"));
     }
@@ -185,8 +175,10 @@ mod tests {
 
     #[test]
     fn piece_checksums_parse() {
-        let p = PieceChecksums::parse("sha-1:da39a3ee5e6b4b0d3255bfef95601890afd80709,da39a3ee5e6b4b0d3255bfef95601890afd80709")
-            .unwrap();
+        let p = PieceChecksums::parse(
+            "sha-1:da39a3ee5e6b4b0d3255bfef95601890afd80709,da39a3ee5e6b4b0d3255bfef95601890afd80709",
+        )
+        .unwrap();
         assert_eq!(p.algo, Algo::Sha1);
         assert_eq!(p.hexes.len(), 2);
     }

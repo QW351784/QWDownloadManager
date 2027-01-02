@@ -324,8 +324,7 @@ impl DetectedInput {
 // ---------------------------------------------------------------------------
 
 static URL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"https?://[^\s]+").unwrap());
-static URL_NO_QUOTES_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)https?://[^\s<>"']+"#).unwrap());
+static URL_NO_QUOTES_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)https?://[^\s<>"']+"#).unwrap());
 
 const SHARE_TRAILING: &[char] = &['。', '，', ',', '；', ';', ')', ']', '}', '"', '\''];
 const DETECT_TRAILING: &[char] = &[
@@ -333,46 +332,36 @@ const DETECT_TRAILING: &[char] = &[
 ];
 
 // 分享链接（ShareLinkParser.kt）
-static QUARK_SHARE_ID_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)pan\.quark\.cn/s/([A-Za-z0-9]+)").unwrap());
-static UC_SHARE_ID_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)drive\.uc\.cn/s/([A-Za-z0-9]+)").unwrap());
-static XUNLEI_SHARE_ID_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)pan\.xunlei\.com/s/([A-Za-z0-9_-]+)").unwrap());
-static BAIDU_SHARE_ID_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)pan\.baidu\.com/s/(1[A-Za-z0-9_-]+)").unwrap());
+static QUARK_SHARE_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)pan\.quark\.cn/s/([A-Za-z0-9]+)").unwrap());
+static UC_SHARE_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)drive\.uc\.cn/s/([A-Za-z0-9]+)").unwrap());
+static XUNLEI_SHARE_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)pan\.xunlei\.com/s/([A-Za-z0-9_-]+)").unwrap());
+static BAIDU_SHARE_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)pan\.baidu\.com/s/(1[A-Za-z0-9_-]+)").unwrap());
 static C139_SHARE_ID_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)yun\.139\.com/shareweb/.*?/w/i/([A-Za-z0-9_-]+)").unwrap());
 static PAN123_SHARE_ID_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)123(?:865|pan)\.(?:com|cn)/s/([A-Za-z0-9]+-[A-Za-z0-9]+)").unwrap());
 static PAN123_SHARE_SUB_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)share\.123pan\.cn/123pan/([A-Za-z0-9-]+)").unwrap());
-static PAN123_SRR_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)api/srr\?sk=([A-Za-z0-9-]+)").unwrap());
+static PAN123_SRR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)api/srr\?sk=([A-Za-z0-9-]+)").unwrap());
 static PAN115_SHARE_ID_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)115(?:cdn|rc)?\.com/s/(sw[A-Za-z0-9]+)").unwrap());
 static PAN115_COMMAND_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)115(?:cdn|rc)?\.com/(sw[A-Za-z0-9]{8,})-([A-Za-z0-9]{4,8})").unwrap());
-static PAN115_PASSWORD_IN_URL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[?&]password=([A-Za-z0-9]+)").unwrap());
-static GUANGYA_SHARE_ID_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)guangyapan\.com/s/([A-Za-z0-9_-]+)").unwrap());
+static PAN115_PASSWORD_IN_URL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[?&]password=([A-Za-z0-9]+)").unwrap());
+static GUANGYA_SHARE_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)guangyapan\.com/s/([A-Za-z0-9_-]+)").unwrap());
 static ILANZOU_SHARE_ID_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:^|[/.])ilanzou\.(?:com|net|org|cn)/s/([A-Za-z0-9_-]+)").unwrap());
 static LANZOU_SHARE_ID_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(?:^|[/.])(?:lanzou[a-z0-9-]*|lan[zs]o[ux]|lanzn)\.(?:com|net|org|cn)/([A-Za-z0-9]+)")
-        .unwrap()
+    Regex::new(r"(?i)(?:^|[/.])(?:lanzou[a-z0-9-]*|lan[zs]o[ux]|lanzn)\.(?:com|net|org|cn)/([A-Za-z0-9]+)").unwrap()
 });
 static PWD_IN_LANZOU_URL_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)[?&](?:pwd|pass|passcode|password)=([A-Za-z0-9]+)").unwrap());
-static PWD_IN_URL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[?&]pwd=([A-Za-z0-9]+)").unwrap());
+static PWD_IN_URL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[?&]pwd=([A-Za-z0-9]+)").unwrap());
 static PWD_IN_TEXT_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?:提取码|访问码|密码)[：:]\s*([A-Za-z0-9]{4,8})").unwrap());
 
 // 139 口令（C139Kouling.kt）
-static C139_COMMAND_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"/\*([\p{L}\p{N}_-]{1,64}):/").unwrap());
+static C139_COMMAND_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"/\*([\p{L}\p{N}_-]{1,64}):/").unwrap());
 static C139_EXPLICIT_PASSWORD_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:提取码|访问码|密码)\s*[：:]\s*([A-Za-z0-9]{4,8})").unwrap());
 
@@ -383,11 +372,9 @@ fn first_group(re: &Regex, text: &str) -> Option<String> {
 }
 
 fn extract_share_url(text: &str) -> Option<String> {
-    URL_RE.find(text.trim()).map(|m| {
-        m.as_str()
-            .trim_end_matches(|c| SHARE_TRAILING.contains(&c))
-            .to_string()
-    })
+    URL_RE
+        .find(text.trim())
+        .map(|m| m.as_str().trim_end_matches(|c| SHARE_TRAILING.contains(&c)).to_string())
 }
 
 /// 从整段分享文案里取首个 http(s) 链接并去掉尾部标点（LinkInputDetector.extractFirstUrl）。
@@ -458,8 +445,7 @@ pub fn parse_share(text: &str) -> Option<ParsedShare> {
         }
     }
     if let Some(sid) = first_group(&PAN115_SHARE_ID_RE, &url) {
-        let pwd = first_group(&PAN115_PASSWORD_IN_URL_RE, &url)
-            .or_else(|| first_group(&PWD_IN_TEXT_RE, text));
+        let pwd = first_group(&PAN115_PASSWORD_IN_URL_RE, &url).or_else(|| first_group(&PWD_IN_TEXT_RE, text));
         return Some(ParsedShare {
             share_id: sid,
             pwd,
@@ -526,14 +512,16 @@ pub fn parse_c139_kouling(text: &str) -> Option<C139Kouling> {
 
 /// 迅雷口令两侧装饰符号（XunleiKouling.DECORATIONS）。
 const XUNLEI_DECORATIONS: &[char] = &[
-    '「', '」', '『', '』', '【', '】', '《', '》', '〈', '〉', '“', '”', '‘', '’', '"', '\'', '`', '(',
-    ')', '（', '）', '[', ']', '{', '}', '<', '>', '.', ',', '，', '。', ';', '；', ':', '：', '!', '！',
-    '?', '？', '、', '|',
+    '「', '」', '『', '』', '【', '】', '《', '》', '〈', '〉', '“', '”', '‘', '’', '"', '\'', '`', '(', ')', '（',
+    '）', '[', ']', '{', '}', '<', '>', '.', ',', '，', '。', ';', '；', ':', '：', '!', '！', '?', '？', '、', '|',
 ];
 
 /// 迅雷口令规范化（XunleiKouling.normalize）。
 pub fn normalize_xunlei_kouling(text: &str) -> String {
-    text.trim().trim_matches(|c| XUNLEI_DECORATIONS.contains(&c)).trim().to_string()
+    text.trim()
+        .trim_matches(|c| XUNLEI_DECORATIONS.contains(&c))
+        .trim()
+        .to_string()
 }
 
 /// 迅雷中文口令判定（XunleiKouling.looksLikeKouling 1:1）。
@@ -582,41 +570,117 @@ fn video_rules() -> &'static Vec<VideoRule> {
             // ---------- 抖音 ----------
             r(VideoSite::Douyin, "short", r"(?i)v\.douyin\.com/[A-Za-z0-9_\-]+"),
             r(VideoSite::Douyin, "short", r"(?i)jx\.douyin\.com/[A-Za-z0-9_\-]+"),
-            r(VideoSite::Douyin, "video", r"(?i)(?:www\.)?douyin\.com/(video|note)/(\d{10,})"),
-            r(VideoSite::Douyin, "video", r"(?i)douyin\.com/[^\s]*[?&]modal_id=(\d{10,})"),
-            r(VideoSite::Douyin, "video", r"(?i)iesdouyin\.com/share/(?:slides|video|note)/(\d{10,})"),
-            r(VideoSite::Douyin, "video", r"(?i)m\.douyin\.com/share/(?:slides|video|note)/(\d{10,})"),
-            r(VideoSite::Douyin, "video", r"(?i)jingxuan\.douyin\.com/m/(?:slides|video|note)/(\d{10,})"),
+            r(
+                VideoSite::Douyin,
+                "video",
+                r"(?i)(?:www\.)?douyin\.com/(video|note)/(\d{10,})",
+            ),
+            r(
+                VideoSite::Douyin,
+                "video",
+                r"(?i)douyin\.com/[^\s]*[?&]modal_id=(\d{10,})",
+            ),
+            r(
+                VideoSite::Douyin,
+                "video",
+                r"(?i)iesdouyin\.com/share/(?:slides|video|note)/(\d{10,})",
+            ),
+            r(
+                VideoSite::Douyin,
+                "video",
+                r"(?i)m\.douyin\.com/share/(?:slides|video|note)/(\d{10,})",
+            ),
+            r(
+                VideoSite::Douyin,
+                "video",
+                r"(?i)jingxuan\.douyin\.com/m/(?:slides|video|note)/(\d{10,})",
+            ),
             // ---------- 小红书 ----------
-            r(VideoSite::Xhs, "short", r"(?i)xhslink\.(?:com|cn)/[A-Za-z0-9._?%&+=/#@\-]+"),
-            r(VideoSite::Xhs, "note", r"(?i)xiaohongshu\.com/(?:explore|discovery/item|discovery)/([0-9a-zA-Z]{10,})"),
+            r(
+                VideoSite::Xhs,
+                "short",
+                r"(?i)xhslink\.(?:com|cn)/[A-Za-z0-9._?%&+=/#@\-]+",
+            ),
+            r(
+                VideoSite::Xhs,
+                "note",
+                r"(?i)xiaohongshu\.com/(?:explore|discovery/item|discovery)/([0-9a-zA-Z]{10,})",
+            ),
             // ---------- 快手 ----------
-            r(VideoSite::Kuaishou, "short", r"(?i)v\.kuaishou\.com/[A-Za-z\d._?%&+\-=/#]+"),
-            r(VideoSite::Kuaishou, "photo", r"(?i)(?:www\.)?kuaishou\.com/(?:short-video|fw/photo|fw/long-video)/([A-Za-z\d]+)"),
-            r(VideoSite::Kuaishou, "photo", r"(?i)(?:www\.)?kuaishou\.com/f/([A-Za-z\d]+)"),
-            r(VideoSite::Kuaishou, "photo", r"(?i)(?:v\.m\.)?chenzhongtech\.com/fw/(?:photo|long-video)/([A-Za-z\d]+)"),
+            r(
+                VideoSite::Kuaishou,
+                "short",
+                r"(?i)v\.kuaishou\.com/[A-Za-z\d._?%&+\-=/#]+",
+            ),
+            r(
+                VideoSite::Kuaishou,
+                "photo",
+                r"(?i)(?:www\.)?kuaishou\.com/(?:short-video|fw/photo|fw/long-video)/([A-Za-z\d]+)",
+            ),
+            r(
+                VideoSite::Kuaishou,
+                "photo",
+                r"(?i)(?:www\.)?kuaishou\.com/f/([A-Za-z\d]+)",
+            ),
+            r(
+                VideoSite::Kuaishou,
+                "photo",
+                r"(?i)(?:v\.m\.)?chenzhongtech\.com/fw/(?:photo|long-video)/([A-Za-z\d]+)",
+            ),
             // ---------- 微博 ----------
             r(VideoSite::Weibo, "tv", r"(?i)weibo\.com/tv/show/\d{4}:\d+\?mid=(\d+)"),
             r(VideoSite::Weibo, "fid", r"(?i)video\.weibo\.com/show\?fid=(\d+:\d+)"),
-            r(VideoSite::Weibo, "status", r"(?i)weibo\.cn/(?:status|statuses|detail)/([0-9a-zA-Z]+)"),
+            r(
+                VideoSite::Weibo,
+                "status",
+                r"(?i)weibo\.cn/(?:status|statuses|detail)/([0-9a-zA-Z]+)",
+            ),
             r(VideoSite::Weibo, "status", r"(?i)weibo\.com/\d+/([0-9a-zA-Z]{6,})"),
             // ---------- AcFun ----------
             r(VideoSite::Acfun, "ac", r"(?i)acfun\.cn/.*(?:ac=|/ac)(\d+)"),
             // ---------- 哔哩哔哩 ----------
             r(VideoSite::Bilibili, "short", r"(?i)b23\.tv/[A-Za-z\d]+"),
             r(VideoSite::Bilibili, "short", r"(?i)bili2233\.cn/[A-Za-z\d]+"),
-            r(VideoSite::Bilibili, "video", r"(?i)bilibili\.com/(?:[a-z]{2}(?:-[a-z]{2,4})?/)?video/(BV[0-9a-zA-Z]{10}|av\d+)"),
+            r(
+                VideoSite::Bilibili,
+                "video",
+                r"(?i)bilibili\.com/(?:[a-z]{2}(?:-[a-z]{2,4})?/)?video/(BV[0-9a-zA-Z]{10}|av\d+)",
+            ),
             // ---------- Pixiv ----------
-            r(VideoSite::Pixiv, "artwork", r"(?i)pixiv\.net/(?:[a-z]{2}/)?artworks/(\d+)"),
-            r(VideoSite::Pixiv, "artwork", r"(?i)pixiv\.net/member_illust\.php\?[^\s]*illust_id=(\d+)"),
+            r(
+                VideoSite::Pixiv,
+                "artwork",
+                r"(?i)pixiv\.net/(?:[a-z]{2}/)?artworks/(\d+)",
+            ),
+            r(
+                VideoSite::Pixiv,
+                "artwork",
+                r"(?i)pixiv\.net/member_illust\.php\?[^\s]*illust_id=(\d+)",
+            ),
             // ---------- 微信：视频号分享链接 ----------
             r(VideoSite::WechatMp, "sph", r"(?i)weixin\.qq\.com/sph/([A-Za-z0-9_\-]+)"),
-            r(VideoSite::WechatMp, "sph", r"(?i)channels\.weixin\.qq\.com/finder-preview/pages/sph\?[^\s]*\bid=([A-Za-z0-9_\-]+)"),
+            r(
+                VideoSite::WechatMp,
+                "sph",
+                r"(?i)channels\.weixin\.qq\.com/finder-preview/pages/sph\?[^\s]*\bid=([A-Za-z0-9_\-]+)",
+            ),
             // ---------- 微信：公众号文章 ----------
-            r(VideoSite::WechatMp, "article", r"(?i)mp\.weixin\.qq\.com/s/([A-Za-z0-9_\-]{6,})"),
-            r(VideoSite::WechatMp, "article", r"(?i)mp\.weixin\.qq\.com/s\?[^\s]*\b__biz=([^&\s#]+)"),
+            r(
+                VideoSite::WechatMp,
+                "article",
+                r"(?i)mp\.weixin\.qq\.com/s/([A-Za-z0-9_\-]{6,})",
+            ),
+            r(
+                VideoSite::WechatMp,
+                "article",
+                r"(?i)mp\.weixin\.qq\.com/s\?[^\s]*\b__biz=([^&\s#]+)",
+            ),
             // ---------- 微信：媒体直链 ----------
-            r(VideoSite::WechatMp, "direct", r"(?i)finder\.video\.qq\.com/[^\s]*stodownload[^\s]*"),
+            r(
+                VideoSite::WechatMp,
+                "direct",
+                r"(?i)finder\.video\.qq\.com/[^\s]*stodownload[^\s]*",
+            ),
             r(VideoSite::WechatMp, "direct", r#"(?i)mpvideo\.qpic\.cn/[^\s"'<>]+"#),
             r(VideoSite::WechatMp, "direct", r#"(?i)mmbiz\.qpic\.cn/[^\s"'<>]+"#),
         ]
@@ -651,7 +715,11 @@ pub fn parse_video_link(text: &str) -> Option<DetectedVideoLink> {
         };
         return Some(DetectedVideoLink {
             platform: rule.platform,
-            kind: if is_short { "short".to_string() } else { rule.kind.to_string() },
+            kind: if is_short {
+                "short".to_string()
+            } else {
+                rule.kind.to_string()
+            },
             id: if is_short { String::new() } else { id },
             url: final_url,
             is_short_link: is_short,
@@ -872,10 +940,16 @@ mod tests {
             ("https://drive.uc.cn/s/AbCd123?pwd=12ab", CloudPlatform::Uc),
             ("https://pan.xunlei.com/s/VNabc_123-X?pwd=z9y8", CloudPlatform::Xunlei),
             ("https://pan.baidu.com/s/1abcdefGHIJKL?pwd=8888", CloudPlatform::Baidu),
-            ("https://yun.139.com/shareweb/#/w/i/0a5CJ2xYz 提取码: abcd", CloudPlatform::C139),
+            (
+                "https://yun.139.com/shareweb/#/w/i/0a5CJ2xYz 提取码: abcd",
+                CloudPlatform::C139,
+            ),
             ("https://www.123pan.com/s/2785Vv-T4Ded?pwd=abcd", CloudPlatform::Pan123),
             ("https://115.com/s/sws8lxs36jf?password=n307", CloudPlatform::Pan115),
-            ("https://www.guangyapan.com/s/abcDEF_123?pwd=qwer", CloudPlatform::Guangya),
+            (
+                "https://www.guangyapan.com/s/abcDEF_123?pwd=qwer",
+                CloudPlatform::Guangya,
+            ),
             ("https://www.ilanzou.com/s/abc123", CloudPlatform::ILanzou),
             ("https://wwx.lanzoui.com/iAbc123?pwd=1234", CloudPlatform::Lanzou),
         ];
@@ -919,7 +993,12 @@ mod tests {
     fn detects_kouling_direct_and_unrecognized() {
         let c139 = detect("139 盘口令：/*abc123:/ 提取码: abcd 复制打开");
         match &c139 {
-            DetectedInput::C139Kouling { code, password, code_type, .. } => {
+            DetectedInput::C139Kouling {
+                code,
+                password,
+                code_type,
+                ..
+            } => {
                 assert_eq!(code, "abc123");
                 assert_eq!(password, "abcd");
                 assert_eq!(*code_type, 1);
@@ -927,10 +1006,15 @@ mod tests {
             other => panic!("got {other:?}"),
         }
         assert!(matches!(detect("迅雷口令abc123"), DetectedInput::XunleiKouling { .. }));
-        assert!(matches!(detect("星海口令 123456"), DetectedInput::StarSeaCommand { .. }));
+        assert!(matches!(
+            detect("星海口令 123456"),
+            DetectedInput::StarSeaCommand { .. }
+        ));
 
         match detect("https://cdn.example.com/video/演示%20视频.mp4?token=1") {
-            DetectedInput::DirectUrl { file_name, mime, url, .. } => {
+            DetectedInput::DirectUrl {
+                file_name, mime, url, ..
+            } => {
                 assert_eq!(file_name, "演示 视频.mp4");
                 assert_eq!(mime.as_deref(), Some("video/mp4"));
                 assert!(url.contains("演示%20视频.mp4"));
@@ -956,15 +1040,21 @@ mod tests {
         assert_eq!(p.pwd.as_deref(), Some("n307"));
         // 123 两种形态
         assert_eq!(
-            parse_share("https://www.123865.com/s/2785Vv-T4Ded?pwd=ab12").unwrap().platform,
+            parse_share("https://www.123865.com/s/2785Vv-T4Ded?pwd=ab12")
+                .unwrap()
+                .platform,
             CloudPlatform::Pan123
         );
         assert_eq!(
-            parse_share("https://share.123pan.cn/123pan/2785Vv-T4Ded").unwrap().platform,
+            parse_share("https://share.123pan.cn/123pan/2785Vv-T4Ded")
+                .unwrap()
+                .platform,
             CloudPlatform::Pan123
         );
         assert_eq!(
-            parse_share("https://www.123pan.cn/api/srr?sk=2785Vv-T4Ded&st=s").unwrap().platform,
+            parse_share("https://www.123pan.cn/api/srr?sk=2785Vv-T4Ded&st=s")
+                .unwrap()
+                .platform,
             CloudPlatform::Pan123
         );
         // lanzn 新域名族
@@ -1006,7 +1096,11 @@ mod tests {
 
     #[test]
     fn link_text_parser_matches_kotlin() {
-        let url = extract_url_from_candidates(&[None, Some("看看 https://pan.quark.cn/s/xyz 提取码 1234"), Some("https://x.com")]);
+        let url = extract_url_from_candidates(&[
+            None,
+            Some("看看 https://pan.quark.cn/s/xyz 提取码 1234"),
+            Some("https://x.com"),
+        ]);
         assert_eq!(url.as_deref(), Some("https://pan.quark.cn/s/xyz"));
         assert_eq!(platform_of("https://pan.baidu.com/s/1x"), Some(CloudPlatform::Baidu));
         assert_eq!(platform_of("https://www.123pan.cn/s/1"), Some(CloudPlatform::Pan123));

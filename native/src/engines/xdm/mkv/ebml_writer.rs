@@ -243,11 +243,7 @@ mod tests {
         // INFO id (4) + size vint; body must be decoded to confirm.
         assert_eq!(&bytes[0..4], &[0x15, 0x49, 0xA9, 0x66]);
         let mut r = crate::engines::xdm::mkv::ebml_reader::EbmlReader::new({
-            let path = std::env::temp_dir().join(format!(
-                "qw-ebml-buf-{}-{}.bin",
-                std::process::id(),
-                bytes.len()
-            ));
+            let path = std::env::temp_dir().join(format!("qw-ebml-buf-{}-{}.bin", std::process::id(), bytes.len()));
             std::fs::write(&path, &bytes).unwrap();
             let f = std::fs::File::open(&path).unwrap();
             let _ = std::fs::remove_file(&path);

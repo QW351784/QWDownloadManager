@@ -19,8 +19,7 @@ use serde_json::Value;
 
 use crate::engines::risuko::mirror::CancelToken;
 use crate::engines::risuko::p2p::{
-    self, parse_torrent, resolve_magnet_blocking, run_torrent_blocking, BtProgress, BtRunOptions,
-    BtRunResult,
+    self, parse_torrent, resolve_magnet_blocking, run_torrent_blocking, BtProgress, BtRunOptions, BtRunResult,
 };
 
 use super::filesystem::to_safe_filename;
@@ -99,12 +98,11 @@ impl BitTorrentConfig {
     /// 对应上游 `OptionsValidator` / `RangeValidator` 校验。
     pub fn normalized(&self) -> Self {
         let default = Self::default();
-        let encryption_mode =
-            if ["enabled", "forced", "disabled"].contains(&self.encryption_mode.as_str()) {
-                self.encryption_mode.clone()
-            } else {
-                default.encryption_mode
-            };
+        let encryption_mode = if ["enabled", "forced", "disabled"].contains(&self.encryption_mode.as_str()) {
+            self.encryption_mode.clone()
+        } else {
+            default.encryption_mode
+        };
         let storage_mode = if ["sparse", "allocate"].contains(&self.storage_mode.as_str()) {
             self.storage_mode.clone()
         } else {
@@ -194,10 +192,7 @@ pub fn current_bittorrent_config() -> BitTorrentConfig {
 
 pub fn update_bittorrent_config(config: BitTorrentConfig) -> Result<BitTorrentConfig, String> {
     let normalized = config.normalized();
-    let path = bt_config_path_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+    let path = bt_config_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
         write_bittorrent_config_file(&path, &normalized).map_err(|error| error.to_string())?;
     }
@@ -498,15 +493,8 @@ impl BittorrentTask {
             return Ok(());
         }
         self.selection_version += 1;
-        self.file_size = self
-            .files
-            .iter()
-            .filter(|f| f.selected)
-            .map(|f| f.size)
-            .sum();
-        if self.status == TaskStatus::Completed
-            && self.files.iter().any(|f| f.selected && !f.completed)
-        {
+        self.file_size = self.files.iter().filter(|f| f.selected).map(|f| f.size).sum();
+        if self.status == TaskStatus::Completed && self.files.iter().any(|f| f.selected && !f.completed) {
             self.status = TaskStatus::Waiting;
             self.progress = 0.0;
             self.received_bytes = 0;
@@ -600,12 +588,7 @@ pub struct TorrentProgress {
 
 impl TorrentProgress {
     pub fn from_bt(progress: &BtProgress, task: &BittorrentTask) -> Self {
-        let total_wanted: u64 = task
-            .files
-            .iter()
-            .filter(|f| f.selected)
-            .map(|f| f.size)
-            .sum();
+        let total_wanted: u64 = task.files.iter().filter(|f| f.selected).map(|f| f.size).sum();
         let received = if total_wanted > 0 {
             progress.progress_bytes.min(total_wanted)
         } else {
@@ -641,12 +624,7 @@ impl TorrentProgress {
             })
             .collect();
         Self {
-            state_text: if progress.finished {
-                "seeding"
-            } else {
-                "downloading"
-            }
-            .to_string(),
+            state_text: if progress.finished { "seeding" } else { "downloading" }.to_string(),
             peer_count: progress.peers as i32,
             total_peer_count: progress.peers as i32,
             seed_count: 0,
@@ -671,9 +649,7 @@ pub fn apply_bt_progress(task: &mut BittorrentTask, progress: &TorrentProgress) 
         task.file_size = progress.total_wanted;
     }
     let delta = progress.received_bytes.saturating_sub(task.received_bytes);
-    task.speed = progress
-        .download_rate
-        .max(if delta > 0 { task.speed } else { 0 });
+    task.speed = progress.download_rate.max(if delta > 0 { task.speed } else { 0 });
     task.received_bytes = progress.received_bytes;
     task.progress = progress.progress;
     for file in &mut task.files {
@@ -682,11 +658,7 @@ pub fn apply_bt_progress(task: &mut BittorrentTask, progress: &TorrentProgress) 
             file.completed = false;
             continue;
         }
-        let downloaded = progress
-            .file_progress
-            .get(file.index as usize)
-            .copied()
-            .unwrap_or(0);
+        let downloaded = progress.file_progress.get(file.index as usize).copied().unwrap_or(0);
         file.downloaded_bytes = downloaded;
         file.completed = downloaded >= file.size;
     }
@@ -717,11 +689,7 @@ pub fn fetch_tracker_texts(config: &BitTorrentConfig) -> Vec<String> {
         if source.is_empty() {
             continue;
         }
-        let Ok(response) = client
-            .get(source)
-            .header("accept-encoding", "identity")
-            .send()
-        else {
+        let Ok(response) = client.get(source).header("accept-encoding", "identity").send() else {
             continue;
         };
         if !response.status().is_success() {
@@ -764,14 +732,12 @@ where
     }
     if let Some(parent) = task.output_folder.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                TaskError::new("无法创建下载目录：{detail}").with_param("detail", error)
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| TaskError::new("无法创建下载目录：{detail}").with_param("detail", error))?;
         }
     }
-    std::fs::create_dir_all(&task.output_folder).map_err(|error| {
-        TaskError::new("无法创建下载目录：{detail}").with_param("detail", error)
-    })?;
+    std::fs::create_dir_all(&task.output_folder)
+        .map_err(|error| TaskError::new("无法创建下载目录：{detail}").with_param("detail", error))?;
     let trackers = if task.trackers.is_empty() && config.enable_web_trackers {
         merged_trackers(tracker_texts, &config.web_tracker_custom_list)
     } else {
@@ -826,9 +792,7 @@ impl TorrentParser {
     pub fn match_options(&self, options: &TaskOptions) -> bool {
         if options.is_probed() {
             let suffixes: HashSet<String> = [".torrent".to_string()].into_iter().collect();
-            let content_types: HashSet<String> = ["application/x-bittorrent".to_string()]
-                .into_iter()
-                .collect();
+            let content_types: HashSet<String> = ["application/x-bittorrent".to_string()].into_iter().collect();
             return self.config.should_parse_online_torrent
                 && options
                     .file
@@ -847,9 +811,7 @@ impl TorrentParser {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|error| {
-                TaskError::new("读取种子失败：{detail}").with_param("detail", error)
-            })?;
+            .map_err(|error| TaskError::new("读取种子失败：{detail}").with_param("detail", error))?;
         let mut request = client.get(&options.url);
         for (key, value) in &options.headers {
             if key.eq_ignore_ascii_case("accept-encoding") {
@@ -864,9 +826,7 @@ impl TorrentParser {
         let response = request
             .send()
             .and_then(|response| response.error_for_status())
-            .map_err(|error| {
-                TaskError::new("读取种子失败：{detail}").with_param("detail", error)
-            })?;
+            .map_err(|error| TaskError::new("读取种子失败：{detail}").with_param("detail", error))?;
         response
             .bytes()
             .map(|bytes| bytes.to_vec())
@@ -883,21 +843,12 @@ impl TorrentParser {
         };
         let local_path = local_torrent_path(&url);
         let (torrent_bytes, source_type, source_url) = if options.is_probed() {
-            (
-                self.fetch_torrent_bytes(options)?,
-                "torrent".to_string(),
-                url.clone(),
-            )
+            (self.fetch_torrent_bytes(options)?, "torrent".to_string(), url.clone())
         } else if let Some(path) = local_path {
-            let bytes = std::fs::read(&path).map_err(|error| {
-                TaskError::new("读取种子失败：{detail}").with_param("detail", error)
-            })?;
+            let bytes = std::fs::read(&path)
+                .map_err(|error| TaskError::new("读取种子失败：{detail}").with_param("detail", error))?;
             let resolved = std::fs::canonicalize(&path).unwrap_or(path);
-            (
-                bytes,
-                "torrent".to_string(),
-                resolved.to_string_lossy().into_owned(),
-            )
+            (bytes, "torrent".to_string(), resolved.to_string_lossy().into_owned())
         } else if url_scheme(&url) == "magnet" {
             let (bytes, _peers, _tracker_peers) = resolve_magnet_blocking(
                 &url,
@@ -906,9 +857,7 @@ impl TorrentParser {
                 self.config.metadata_timeout.max(5) as u64,
                 CancelToken::new(),
             )
-            .map_err(|error| {
-                TaskError::new("获取磁力元数据失败：{detail}").with_param("detail", error)
-            })?;
+            .map_err(|error| TaskError::new("获取磁力元数据失败：{detail}").with_param("detail", error))?;
             (bytes, "magnet".to_string(), url.clone())
         } else {
             return Err(TaskError::new("无法解析 BitTorrent 来源"));
@@ -916,9 +865,8 @@ impl TorrentParser {
         if torrent_bytes.is_empty() {
             return Err(TaskError::new("种子文件为空"));
         }
-        let summary = parse_torrent(&torrent_bytes).map_err(|error| {
-            TaskError::new("无效的 BitTorrent 种子文件：{detail}").with_param("detail", error)
-        })?;
+        let summary = parse_torrent(&torrent_bytes)
+            .map_err(|error| TaskError::new("无效的 BitTorrent 种子文件：{detail}").with_param("detail", error))?;
         let mut trackers: Vec<String> = Vec::new();
         for tracker in summary.trackers.iter().chain(web_trackers.iter()) {
             let trimmed = tracker.trim();
@@ -944,11 +892,7 @@ impl TorrentParser {
             .next()
             .map(|leaf| to_safe_filename(leaf, "torrent", 200))
             .unwrap_or_else(|| root_name.clone());
-        let name = if files.len() == 1 {
-            leaf_name
-        } else {
-            root_name
-        };
+        let name = if files.len() == 1 { leaf_name } else { root_name };
         let mut task = BittorrentTask::new(
             name,
             source_url,
@@ -958,8 +902,7 @@ impl TorrentParser {
             trackers,
             files,
         );
-        task.save_magnet_file =
-            (source_type == "magnet" || options.is_probed()) && self.config.save_magnet_file;
+        task.save_magnet_file = (source_type == "magnet" || options.is_probed()) && self.config.save_magnet_file;
         task.torrent_data.len();
         Ok(task)
     }
@@ -990,9 +933,8 @@ pub struct TorrentMeta {
 }
 
 pub fn to_torrent_meta(torrent_data: &[u8]) -> Result<TorrentMeta, TaskError> {
-    let summary = parse_torrent(torrent_data).map_err(|error| {
-        TaskError::new("无效的 BitTorrent 种子文件：{detail}").with_param("detail", error)
-    })?;
+    let summary = parse_torrent(torrent_data)
+        .map_err(|error| TaskError::new("无效的 BitTorrent 种子文件：{detail}").with_param("detail", error))?;
     Ok(TorrentMeta {
         info_hash_v1: summary.info_hash,
         info_hash_v2: summary.info_hash_v2.unwrap_or_default(),
@@ -1013,7 +955,9 @@ mod tests {
         let mut raw = Vec::new();
         raw.extend_from_slice(b"d8:announce31:http://tracker.example/announce13:announce-listll");
         raw.extend_from_slice(b"31:http://tracker.example/announceel");
-        raw.extend_from_slice(b"33:udp://tracker2.example:80/annouceee4:infod6:lengthi5e4:name9:hello.bin12:piece lengthi4e6:pieces40:");
+        raw.extend_from_slice(
+            b"33:udp://tracker2.example:80/annouceee4:infod6:lengthi5e4:name9:hello.bin12:piece lengthi4e6:pieces40:",
+        );
         raw.extend_from_slice(&[0x11; 40]);
         raw.extend_from_slice(b"ee");
         raw
@@ -1029,10 +973,7 @@ mod tests {
             to_magnet_url("abcdefghijklmnopqrstuvwxyz234567"),
             "magnet:?xt=urn:btih:abcdefghijklmnopqrstuvwxyz234567"
         );
-        assert_eq!(
-            to_magnet_url("magnet:?xt=urn:btih:abc"),
-            "magnet:?xt=urn:btih:abc"
-        );
+        assert_eq!(to_magnet_url("magnet:?xt=urn:btih:abc"), "magnet:?xt=urn:btih:abc");
         // 非 40 位 hex 或 32 位 base32 不转换。
         assert_eq!(
             to_magnet_url("0123456789abcdef0123456789abcdef0123456z"),
@@ -1042,9 +983,8 @@ mod tests {
 
     #[test]
     fn tracker_parsing_and_merging_dedupes_in_order() {
-        let parsed = parse_trackers(
-            "http://a.example/announce\nudp://b.example:80/announce invalid ftp://x/y ws://c.example",
-        );
+        let parsed =
+            parse_trackers("http://a.example/announce\nudp://b.example:80/announce invalid ftp://x/y ws://c.example");
         assert_eq!(
             parsed,
             vec![
@@ -1055,16 +995,10 @@ mod tests {
         );
         assert!(parse_tracker_list(b"not a tracker").is_err());
         let merged = merged_trackers(
-            &[
-                "http://a/1 udp://b/2".to_string(),
-                "http://a/1 http://c/3".to_string(),
-            ],
+            &["http://a/1 udp://b/2".to_string(), "http://a/1 http://c/3".to_string()],
             "http://d/4",
         );
-        assert_eq!(
-            merged,
-            vec!["http://a/1", "udp://b/2", "http://c/3", "http://d/4"]
-        );
+        assert_eq!(merged, vec!["http://a/1", "udp://b/2", "http://c/3", "http://d/4"]);
     }
 
     #[test]
@@ -1101,9 +1035,7 @@ mod tests {
     fn parser_matches_magnet_local_and_probed_torrent() {
         let parser = TorrentParser::new(BitTorrentConfig::default());
         assert!(parser.match_options(&TaskOptions::new("magnet:?xt=urn:btih:abc")));
-        assert!(parser.match_options(&TaskOptions::new(
-            "0123456789abcdef0123456789abcdef01234567"
-        )));
+        assert!(parser.match_options(&TaskOptions::new("0123456789abcdef0123456789abcdef01234567")));
         assert!(!parser.match_options(&TaskOptions::new("https://example.com/a.torrent")));
 
         let mut probed = TaskOptions::new("https://example.com/file");
@@ -1127,12 +1059,8 @@ mod tests {
         assert_eq!(task.files.len(), 1);
         assert_eq!(task.files[0].size, 5);
         assert_eq!(task.source_type, "torrent");
-        assert!(task
-            .trackers
-            .contains(&"http://tracker.example/announce".to_string()));
-        assert!(task
-            .trackers
-            .contains(&"udp://tracker2.example:80/annouce".to_string()));
+        assert!(task.trackers.contains(&"http://tracker.example/announce".to_string()));
+        assert!(task.trackers.contains(&"udp://tracker2.example:80/annouce".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1149,9 +1077,8 @@ mod tests {
                     .iter()
                     .any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str() == "identity")
                 {
-                    response = response.with_header(
-                        tiny_http::Header::from_bytes(&b"X-Had-Identity"[..], &b"1"[..]).unwrap(),
-                    );
+                    response =
+                        response.with_header(tiny_http::Header::from_bytes(&b"X-Had-Identity"[..], &b"1"[..]).unwrap());
                 }
                 let _ = req.respond(response);
             }
@@ -1181,10 +1108,7 @@ mod tests {
             "magnet",
             sample_torrent_bytes(),
             vec![],
-            vec![
-                BtFile::new(0, "root/a.bin", 100),
-                BtFile::new(1, "root/b.bin", 50),
-            ],
+            vec![BtFile::new(0, "root/a.bin", 100), BtFile::new(1, "root/b.bin", 50)],
         );
         assert_eq!(task.file_size, 150);
         assert_eq!(task.to_relative_path(&task.files[0]), "root/a.bin");

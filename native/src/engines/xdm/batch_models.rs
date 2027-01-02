@@ -187,10 +187,7 @@ impl BatchFile {
     }
 
     pub fn final_name(&self) -> Option<String> {
-        self.final_name
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.final_name.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_final_name(&self, value: Option<String>) {
@@ -373,10 +370,7 @@ mod tests {
         };
         assert_eq!(task.track_folder().as_deref(), Some(expected_tracks));
         assert_eq!(batch_part_name(3), ".3.xdm-part");
-        assert_eq!(
-            batch_part_file("/a/b", 0),
-            Path::new("/a/b").join(".0.xdm-part")
-        );
+        assert_eq!(batch_part_file("/a/b", 0), Path::new("/a/b").join(".0.xdm-part"));
     }
 
     #[test]

@@ -11,8 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::connection::{
-    apply_speed_limiters, AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient,
-    SpeedLimiter,
+    apply_speed_limiters, AbError, Connection, DestWriter, HttpCredentials, HttpDownloaderClient, SpeedLimiter,
 };
 use super::part::{PartDownloadStatus, PartSplitSupport, RangedPart};
 
@@ -104,10 +103,7 @@ impl HttpPartDownloader {
     ///   因为后续会按需再请求；
     /// - 非严格模式同样会抛 `ServerPartIsNotTheSameAsWeExpectException`
     ///   （上游代码两个分支最终都把 `throw` 置为 true）。
-    pub fn connect_and_verify(
-        &mut self,
-        client: &dyn HttpDownloaderClient,
-    ) -> Result<Connection, AbError> {
+    pub fn connect_and_verify(&mut self, client: &dyn HttpDownloaderClient) -> Result<Connection, AbError> {
         let part_copy = self.part.clone();
         let connection = self.establish_connection(client, part_copy.current, part_copy.to)?;
         if self.stop.load(Ordering::SeqCst) {
@@ -123,11 +119,7 @@ impl HttpPartDownloader {
         if content_length != part_copy.remaining_length() {
             let mut should_throw = true;
             if self.strict_mode {
-                if let Some(range) = connection
-                    .response_info
-                    .content_range()
-                    .and_then(|value| value.range)
-                {
+                if let Some(range) = connection.response_info.content_range().and_then(|value| value.range) {
                     if range.0 == part_copy.current {
                         should_throw = false;
                     }
@@ -161,11 +153,7 @@ impl HttpPartDownloader {
     }
 
     /// 上游 `copyDataSync`：每次最多读 `howMuchCanRead` 允许的字节数。
-    pub fn copy_data(
-        &mut self,
-        source: &mut dyn Read,
-        writer: &mut dyn DestWriter,
-    ) -> Result<(), AbError> {
+    pub fn copy_data(&mut self, source: &mut dyn Read, writer: &mut dyn DestWriter) -> Result<(), AbError> {
         let mut buffer = [0u8; COPY_BUFFER_SIZE];
         let mut first_loop = true;
         loop {
@@ -361,14 +349,11 @@ mod tests {
             content_length: 5,
             content_range: Some("bytes 0-4/5".into()),
         };
-        let mut downloader =
-            HttpPartDownloader::new(Arc::new(Credentials), part(0, 4), true, 1, Vec::new());
+        let mut downloader = HttpPartDownloader::new(Arc::new(Credentials), part(0, 4), true, 1, Vec::new());
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let writer_bytes = bytes.clone();
         downloader
-            .download_with_retries(&client, move |_offset| {
-                Ok(Box::new(VecWriter(writer_bytes.clone())))
-            })
+            .download_with_retries(&client, move |_offset| Ok(Box::new(VecWriter(writer_bytes.clone()))))
             .unwrap();
         assert_eq!(&*bytes.lock().unwrap(), b"hello");
         assert!(downloader.part.is_completed());
@@ -382,8 +367,7 @@ mod tests {
             content_length: 10,
             content_range: Some("bytes 0-9/10".into()),
         };
-        let mut downloader =
-            HttpPartDownloader::new(Arc::new(Credentials), part(5, 9), true, 1, Vec::new());
+        let mut downloader = HttpPartDownloader::new(Arc::new(Credentials), part(5, 9), true, 1, Vec::new());
         let error = downloader
             .connect_and_verify(&client)
             .err()
@@ -406,15 +390,13 @@ mod tests {
             content_length: 5,
             content_range: Some("bytes 0-4/10".into()),
         };
-        let mut downloader =
-            HttpPartDownloader::new(Arc::new(Credentials), part(0, 9), true, 1, Vec::new());
+        let mut downloader = HttpPartDownloader::new(Arc::new(Credentials), part(0, 9), true, 1, Vec::new());
         assert!(downloader.connect_and_verify(&client).is_ok());
     }
 
     #[test]
     fn split_moves_part_end_and_returns_right_half() {
-        let mut downloader =
-            HttpPartDownloader::new(Arc::new(Credentials), part(0, 99), true, 10, Vec::new());
+        let mut downloader = HttpPartDownloader::new(Arc::new(Credentials), part(0, 99), true, 10, Vec::new());
         assert!(downloader.can_be_split());
         let right = downloader.split_part().unwrap();
         assert_eq!(downloader.part.to, Some(49));
@@ -424,13 +406,8 @@ mod tests {
 
     #[test]
     fn blind_part_is_pinned_on_finish() {
-        let mut downloader = HttpPartDownloader::new(
-            Arc::new(Credentials),
-            RangedPart::new(0, None),
-            true,
-            1,
-            Vec::new(),
-        );
+        let mut downloader =
+            HttpPartDownloader::new(Arc::new(Credentials), RangedPart::new(0, None), true, 1, Vec::new());
         downloader.part.current = 7;
         downloader.on_finish();
         assert_eq!(downloader.part.to, Some(6));
@@ -450,15 +427,11 @@ mod tests {
                 Err(AbError::Io(io::Error::new(io::ErrorKind::Other, "boom")))
             }
         }
-        let mut downloader =
-            HttpPartDownloader::new(Arc::new(Credentials), part(0, 4), true, 1, Vec::new());
+        let mut downloader = HttpPartDownloader::new(Arc::new(Credentials), part(0, 4), true, 1, Vec::new());
         downloader.retry_delay = Duration::ZERO;
         let result = downloader.download_with_retries(&FailingClient, |_| {
             Ok(Box::new(VecWriter(Arc::new(Mutex::new(Vec::new())))))
         });
-        assert!(matches!(
-            result,
-            Err(AbError::TooManyErrors { tries: 10, .. })
-        ));
+        assert!(matches!(result, Err(AbError::TooManyErrors { tries: 10, .. })));
     }
 }

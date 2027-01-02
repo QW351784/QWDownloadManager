@@ -130,11 +130,7 @@ pub fn probe_size(url: &str, headers: Option<&HashMap<String, String>>) -> i64 {
     if total.is_empty() || total == "*" {
         return 0;
     }
-    total
-        .parse::<i64>()
-        .ok()
-        .filter(|size| *size > 0)
-        .unwrap_or(0)
+    total.parse::<i64>().ok().filter(|size| *size > 0).unwrap_or(0)
 }
 
 /// 对应上游 `stream.py::matchStream`。
@@ -173,11 +169,7 @@ pub fn match_stream(
 }
 
 /// 对应上游 `stream.py::matchAudio`。
-pub fn match_audio(
-    streams: &[Value],
-    quality: i64,
-    alternative_quality: &str,
-) -> Result<Value, TaskError> {
+pub fn match_audio(streams: &[Value], quality: i64, alternative_quality: &str) -> Result<Value, TaskError> {
     let playable: Vec<&Value> = streams
         .iter()
         .filter(|stream| !to_stream_url(stream).is_empty())
@@ -185,10 +177,7 @@ pub fn match_audio(
     if playable.is_empty() {
         return Err(TaskError::new("未找到可用的媒体流"));
     }
-    if let Some(preferred) = playable
-        .iter()
-        .find(|stream| to_i64(stream.get("id")) == quality)
-    {
+    if let Some(preferred) = playable.iter().find(|stream| to_i64(stream.get("id")) == quality) {
         return Ok((*preferred).clone());
     }
     let want_max = alternative_quality == "max";
@@ -212,11 +201,7 @@ pub fn parse_dash(
     audio_qn: i64,
     alternative_quality: &str,
 ) -> Result<(), TaskError> {
-    let video_streams: Vec<Value> = dash
-        .get("video")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let video_streams: Vec<Value> = dash.get("video").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut audio_streams: Vec<Value> = Vec::new();
     if let Some(items) = dash.get("audio").and_then(Value::as_array) {
         audio_streams.extend(items.iter().cloned());
@@ -238,12 +223,7 @@ pub fn parse_dash(
     if video_streams.is_empty() {
         return Err(TaskError::new("Bilibili 返回结果中不存在可用的媒体流"));
     }
-    let video = match_stream(
-        &video_streams,
-        Some(qn),
-        accept_quality,
-        alternative_quality,
-    )?;
+    let video = match_stream(&video_streams, Some(qn), accept_quality, alternative_quality)?;
     let audio = if audio_streams.is_empty() {
         None
     } else {
@@ -306,11 +286,7 @@ fn codec_name(codecid: i64) -> &'static str {
 }
 
 /// 对应上游 `task.py::videoTiers`。
-pub fn video_tiers(
-    page: &BiliPage,
-    accept_qualities: &[i64],
-    quality_labels: &[String],
-) -> Vec<(String, String)> {
+pub fn video_tiers(page: &BiliPage, accept_qualities: &[i64], quality_labels: &[String]) -> Vec<(String, String)> {
     let quality_map: HashMap<i64, &str> = accept_qualities
         .iter()
         .copied()
@@ -329,10 +305,7 @@ pub fn video_tiers(
         let codec = codec_name(codecid);
         let fallback = id.to_string();
         let name = quality_map.get(&id).copied().unwrap_or(fallback.as_str());
-        tiers.push((
-            format!("{id}-{codecid}"),
-            format!("{name} ({codec}, {bitrate})"),
-        ));
+        tiers.push((format!("{id}-{codecid}"), format!("{name} ({codec}, {bitrate})")));
     }
     tiers
 }
@@ -363,13 +336,7 @@ pub fn current_video_tier(page: &BiliPage) -> String {
     page.video_streams
         .iter()
         .find(|stream| to_stream_url(stream) == page.video_url)
-        .map(|stream| {
-            format!(
-                "{}-{}",
-                to_i64(stream.get("id")),
-                to_i64(stream.get("codecid"))
-            )
-        })
+        .map(|stream| format!("{}-{}", to_i64(stream.get("id")), to_i64(stream.get("codecid"))))
         .unwrap_or_default()
 }
 
@@ -388,11 +355,7 @@ pub fn subtitle_choices(pages: &[BiliPage], automatic_label: &str) -> Vec<(Strin
     let mut choices = Vec::new();
     for page in pages {
         for subtitle in &page.subtitles {
-            let lan = subtitle
-                .get("lan")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let lan = subtitle.get("lan").and_then(Value::as_str).unwrap_or("").to_string();
             if lan.is_empty() || !seen.insert(lan.clone()) {
                 continue;
             }
@@ -423,12 +386,7 @@ pub fn parse_segment_base_end_byte(streams: &[Value], url: &str) -> i64 {
         }
         let seg_base = stream
             .get("SegmentBase")
-            .filter(|value| {
-                value
-                    .as_object()
-                    .map(|map| !map.is_empty())
-                    .unwrap_or(false)
-            })
+            .filter(|value| value.as_object().map(|map| !map.is_empty()).unwrap_or(false))
             .or_else(|| stream.get("segment_base"));
         let index_range = seg_base
             .and_then(|base| base.get("indexRange").or_else(|| base.get("index_range")))
@@ -470,9 +428,7 @@ fn player_client_with(referer: &str, cookie: &str) -> Result<reqwest::blocking::
 }
 
 /// 对应上游 `stream.py::openPlayerClient`：附带 referer/cookie，Cookie 缺少 `buvid3` 时补申请。
-pub fn open_player_client(
-    headers: &HashMap<String, String>,
-) -> Result<(reqwest::blocking::Client, String), TaskError> {
+pub fn open_player_client(headers: &HashMap<String, String>) -> Result<(reqwest::blocking::Client, String), TaskError> {
     let mut cookie = extract_header(headers, "cookie", "");
     let referer = extract_header(headers, "referer", DEFAULT_REFERER);
     let client = player_client_with(&referer, &cookie)?;
@@ -520,27 +476,21 @@ pub fn query_subtitles(
         params.insert("bvid".to_string(), bvid.to_string());
     }
     let signed = sign_params(params);
-    let url = format!(
-        "{PLAYER_API}?{}",
-        super::bili_account::params_to_query(&signed)
-    );
-    let response = client.get(&url).send().map_err(|error| {
-        TaskError::new("获取 Bilibili 字幕列表失败").with_param("detail", error)
-    })?;
+    let url = format!("{PLAYER_API}?{}", super::bili_account::params_to_query(&signed));
+    let response = client
+        .get(&url)
+        .send()
+        .map_err(|error| TaskError::new("获取 Bilibili 字幕列表失败").with_param("detail", error))?;
     let status = response.status();
     if status.as_u16() == 412 {
-        return Err(TaskError::new(
-            "Bilibili 拦截了字幕请求（412 风控），请稍后再试",
-        ));
+        return Err(TaskError::new("Bilibili 拦截了字幕请求（412 风控），请稍后再试"));
     }
     if !status.is_success() {
-        return Err(
-            TaskError::new("获取 Bilibili 字幕列表失败").with_param("status", status.as_u16())
-        );
+        return Err(TaskError::new("获取 Bilibili 字幕列表失败").with_param("status", status.as_u16()));
     }
-    let payload: Value = response.json().map_err(|error| {
-        TaskError::new("解析 Bilibili 字幕列表失败").with_param("detail", error)
-    })?;
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("解析 Bilibili 字幕列表失败").with_param("detail", error))?;
     let code = payload.get("code").and_then(Value::as_i64).unwrap_or(0);
     if code != 0 {
         let message = payload
@@ -582,10 +532,7 @@ pub fn query_subtitles(
     let mut subtitles = Vec::new();
     for item in raw_list {
         let lan = item.get("lan").and_then(Value::as_str).unwrap_or("");
-        let url = item
-            .get("subtitle_url")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let url = item.get("subtitle_url").and_then(Value::as_str).unwrap_or("");
         if lan.is_empty() || url.is_empty() {
             continue;
         }
@@ -609,18 +556,13 @@ pub fn fetch_subtitles(
     headers: &HashMap<String, String>,
 ) -> Result<Vec<Value>, TaskError> {
     let key = super::bili_account::fetch_wbi_mixin_key()?;
-    let sign = |params: std::collections::BTreeMap<String, String>| {
-        super::bili_account::sign_wbi_params(&params, &key)
-    };
+    let sign = |params: std::collections::BTreeMap<String, String>| super::bili_account::sign_wbi_params(&params, &key);
     let (client, _) = open_player_client(headers)?;
     query_subtitles(&client, cid, aid, bvid, &sign)
 }
 
 /// 对应上游 `stream.py::fetchSubtitleSrt`。
-pub fn fetch_subtitle_srt(
-    url: &str,
-    headers: Option<&HashMap<String, String>>,
-) -> Result<String, TaskError> {
+pub fn fetch_subtitle_srt(url: &str, headers: Option<&HashMap<String, String>>) -> Result<String, TaskError> {
     let url = to_subtitle_url(url);
     if url.is_empty() {
         return Ok(String::new());
@@ -667,13 +609,11 @@ fn fetch_playurl_with_sign(
         params.insert("bvid".to_string(), page.bvid.clone());
     }
     let signed = sign(params);
-    let api_url = format!(
-        "{PLAYURL_API}?{}",
-        super::bili_account::params_to_query(&signed)
-    );
-    let response = client.get(&api_url).send().map_err(|error| {
-        TaskError::new("获取 Bilibili 音视频流失败").with_param("detail", error)
-    })?;
+    let api_url = format!("{PLAYURL_API}?{}", super::bili_account::params_to_query(&signed));
+    let response = client
+        .get(&api_url)
+        .send()
+        .map_err(|error| TaskError::new("获取 Bilibili 音视频流失败").with_param("detail", error))?;
     let status = response.status();
     if status.as_u16() == 412 {
         return Err(TaskError::new(
@@ -681,13 +621,11 @@ fn fetch_playurl_with_sign(
         ));
     }
     if !status.is_success() {
-        return Err(
-            TaskError::new("获取 Bilibili 音视频流失败").with_param("status", status.as_u16())
-        );
+        return Err(TaskError::new("获取 Bilibili 音视频流失败").with_param("status", status.as_u16()));
     }
-    let payload: Value = response.json().map_err(|error| {
-        TaskError::new("解析 Bilibili 取流响应失败").with_param("detail", error)
-    })?;
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("解析 Bilibili 取流响应失败").with_param("detail", error))?;
     let code = payload.get("code").and_then(Value::as_i64).unwrap_or(0);
     if code != 0 {
         if qn != 80 {
@@ -726,17 +664,9 @@ fn fetch_playurl_with_sign(
         })
         .unwrap_or_default();
     let alternative_quality = super::bili_config::current_bili_config().alternative_quality;
-    parse_dash(
-        page,
-        dash,
-        qn,
-        &accept_quality,
-        audio_qn,
-        &alternative_quality,
-    )?;
+    parse_dash(page, dash, qn, &accept_quality, audio_qn, &alternative_quality)?;
     if page.subtitles.is_empty() {
-        let subtitles =
-            query_subtitles(&client, page.cid, page.aid, &page.bvid, sign).unwrap_or_default();
+        let subtitles = query_subtitles(&client, page.cid, page.aid, &page.bvid, sign).unwrap_or_default();
         page.subtitles = subtitles;
     }
     Ok((accept_quality, accept_description, qn))
@@ -796,10 +726,7 @@ mod tests {
         assert_eq!(build_size(Some(&json!({"bandwidth": 80000})), 10), 100000);
         assert_eq!(build_size(None, 10), 0);
         assert_eq!(build_size(Some(&json!({"bandwidth": 80000})), 0), 0);
-        assert_eq!(
-            to_subtitle_url("//example.com/a.json"),
-            "https://example.com/a.json"
-        );
+        assert_eq!(to_subtitle_url("//example.com/a.json"), "https://example.com/a.json");
         assert_eq!(
             to_subtitle_url("https://example.com/a.json"),
             "https://example.com/a.json"
@@ -897,19 +824,11 @@ mod tests {
             json!({"id": 64, "bandwidth": 4000, "baseUrl": "https://v64"}),
         ];
         assert_eq!(
-            to_i64(
-                match_stream(&streams, Some(126), &[80, 64], "max")
-                    .unwrap()
-                    .get("id")
-            ),
+            to_i64(match_stream(&streams, Some(126), &[80, 64], "max").unwrap().get("id")),
             80
         );
         assert_eq!(
-            to_i64(
-                match_stream(&streams, Some(126), &[80, 64], "min")
-                    .unwrap()
-                    .get("id")
-            ),
+            to_i64(match_stream(&streams, Some(126), &[80, 64], "min").unwrap().get("id")),
             64
         );
     }
@@ -922,22 +841,12 @@ mod tests {
             json!({"id": 80, "codecid": 7, "bandwidth": 450000, "baseUrl": "https://v"}),
         ];
         page.video_url = "https://dv".to_string();
-        let tiers = video_tiers(
-            &page,
-            &[126, 80],
-            &["杜比视界".to_string(), "1080P".to_string()],
-        );
+        let tiers = video_tiers(&page, &[126, 80], &["杜比视界".to_string(), "1080P".to_string()]);
         assert_eq!(
             tiers[0],
-            (
-                "126-12".to_string(),
-                "杜比视界 (H.265, 21.4Mbps)".to_string()
-            )
+            ("126-12".to_string(), "杜比视界 (H.265, 21.4Mbps)".to_string())
         );
-        assert_eq!(
-            tiers[1],
-            ("80-7".to_string(), "1080P (H.264, 450Kbps)".to_string())
-        );
+        assert_eq!(tiers[1], ("80-7".to_string(), "1080P (H.264, 450Kbps)".to_string()));
         assert_eq!(current_video_tier(&page), "126-12");
     }
 
@@ -993,17 +902,9 @@ mod tests {
         let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
         let handle = thread::spawn(move || {
             if let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(5)) {
-                let _ = request.respond(
-                    tiny_http::Response::from_string("x")
-                        .with_status_code(206)
-                        .with_header(
-                            tiny_http::Header::from_bytes(
-                                &b"Content-Range"[..],
-                                &b"bytes 0-0/415000000"[..],
-                            )
-                            .unwrap(),
-                        ),
-                );
+                let _ = request.respond(tiny_http::Response::from_string("x").with_status_code(206).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Range"[..], &b"bytes 0-0/415000000"[..]).unwrap(),
+                ));
             }
         });
         let size = probe_size(&addr, None);
@@ -1017,10 +918,7 @@ mod tests {
                 let _ = request.respond(
                     tiny_http::Response::from_string("x")
                         .with_status_code(200)
-                        .with_header(
-                            tiny_http::Header::from_bytes(&b"Content-Length"[..], &b"1"[..])
-                                .unwrap(),
-                        ),
+                        .with_header(tiny_http::Header::from_bytes(&b"Content-Length"[..], &b"1"[..]).unwrap()),
                 );
             }
         });

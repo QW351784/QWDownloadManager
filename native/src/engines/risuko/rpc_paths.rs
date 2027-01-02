@@ -14,11 +14,9 @@ use super::options::EngineOptions;
 
 pub const ALLOW_ANY_DIR_KEY: &str = "rpc-allow-any-dir";
 const SFTP_KEY_OPTION: &str = "sftp-private-key";
-pub(crate) const FILE_OPTIONS: [&str; 4] =
-    ["load-cookies", "netrc-path", "cookies", SFTP_KEY_OPTION];
+pub(crate) const FILE_OPTIONS: [&str; 4] = ["load-cookies", "netrc-path", "cookies", SFTP_KEY_OPTION];
 pub(crate) const FOLDER_SETTINGS: [&str; 3] = ["dir", "file-category-dirs", "task-routing-rules"];
-const SWITCH_HINT: &str =
-    "Switch on \"Let RPC clients use any local path\" in the advanced settings to allow it.";
+const SWITCH_HINT: &str = "Switch on \"Let RPC clients use any local path\" in the advanced settings to allow it.";
 
 pub(crate) fn allows_any_dir(options: &EngineOptions) -> bool {
     options.get_bool(ALLOW_ANY_DIR_KEY).unwrap_or(false)
@@ -31,10 +29,7 @@ pub(crate) fn download_roots(options: &EngineOptions) -> Vec<PathBuf> {
 pub(crate) fn allowed_roots(options: &EngineOptions) -> Vec<PathBuf> {
     let mut roots = download_roots(options);
     roots.extend(absolute_paths(
-        options
-            .task_routing_rules()
-            .into_iter()
-            .map(|rule| rule.dir),
+        options.task_routing_rules().into_iter().map(|rule| rule.dir),
     ));
     roots
 }
@@ -67,8 +62,7 @@ fn check_out_name_for_platform(out: &str, windows: bool) -> Result<(), String> {
         || starts_at_home(trimmed)
         || [out, trimmed].into_iter().any(|name| {
             let path = Path::new(name);
-            path.has_root()
-                || (windows && matches!(path.components().next(), Some(Component::Prefix(_))))
+            path.has_root() || (windows && matches!(path.components().next(), Some(Component::Prefix(_))))
         });
     if escapes {
         return Err(out_refusal(out));
@@ -86,10 +80,7 @@ fn check_out_name_for_platform(out: &str, windows: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn check_task_options(
-    options: &Map<String, Value>,
-    roots: &[PathBuf],
-) -> Result<(), String> {
+pub(crate) fn check_task_options(options: &Map<String, Value>, roots: &[PathBuf]) -> Result<(), String> {
     if let Some(value) = options.get("dir") {
         match value.as_str() {
             Some(dir) => check_save_dir(dir, roots)?,
@@ -110,11 +101,7 @@ pub(crate) fn check_file_options(options: &Map<String, Value>) -> Result<(), Str
         let shown = match options.get(key) {
             None => continue,
             Some(Value::String(path)) if path.is_empty() => continue,
-            Some(Value::String(key_text))
-                if key == SFTP_KEY_OPTION && is_pasted_private_key(key_text) =>
-            {
-                continue
-            }
+            Some(Value::String(key_text)) if key == SFTP_KEY_OPTION && is_pasted_private_key(key_text) => continue,
             Some(Value::String(path)) => path.clone(),
             Some(value) => value.to_string(),
         };
@@ -130,10 +117,7 @@ pub(crate) fn check_file_options(options: &Map<String, Value>) -> Result<(), Str
     Ok(())
 }
 
-pub(crate) fn check_global_options(
-    options: &Map<String, Value>,
-    allow_any_dir: bool,
-) -> Result<(), String> {
+pub(crate) fn check_global_options(options: &Map<String, Value>, allow_any_dir: bool) -> Result<(), String> {
     if options.contains_key(ALLOW_ANY_DIR_KEY) {
         return Err(format!(
             "{ALLOW_ANY_DIR_KEY} can only be changed in the app's settings or the settings file, not over RPC"
@@ -142,10 +126,7 @@ pub(crate) fn check_global_options(
     if allow_any_dir {
         return Ok(());
     }
-    if let Some(key) = options
-        .keys()
-        .find(|key| FOLDER_SETTINGS.contains(&key.as_str()))
-    {
+    if let Some(key) = options.keys().find(|key| FOLDER_SETTINGS.contains(&key.as_str())) {
         return Err(format!(
             "Changing {key} is not allowed for RPC clients: it sets the download folders. {SWITCH_HINT}"
         ));
@@ -154,21 +135,15 @@ pub(crate) fn check_global_options(
 }
 
 fn dir_refusal(dir: &str) -> String {
-    format!(
-        "Saving to {dir} is not allowed for RPC clients: it is outside the download folders. {SWITCH_HINT}"
-    )
+    format!("Saving to {dir} is not allowed for RPC clients: it is outside the download folders. {SWITCH_HINT}")
 }
 
 fn out_refusal(out: &str) -> String {
-    format!(
-        "Saving as {out} is not allowed for RPC clients: the name leads outside the save folder. {SWITCH_HINT}"
-    )
+    format!("Saving as {out} is not allowed for RPC clients: the name leads outside the save folder. {SWITCH_HINT}")
 }
 
 fn invalid_out_refusal(out: &str) -> String {
-    format!(
-        "Saving as {out} is not allowed for RPC clients: it is not a valid file name. {SWITCH_HINT}"
-    )
+    format!("Saving as {out} is not allowed for RPC clients: it is not a valid file name. {SWITCH_HINT}")
 }
 
 fn absolute_paths(dirs: impl Iterator<Item = String>) -> Vec<PathBuf> {
@@ -295,10 +270,7 @@ fn resolve(path: &Path) -> Option<(PathBuf, PathBuf)> {
         existing = existing.parent()?;
     }
     let real = std::fs::canonicalize(existing).ok()?;
-    let resolved = missing
-        .into_iter()
-        .rev()
-        .fold(real.clone(), |acc, part| acc.join(part));
+    let resolved = missing.into_iter().rev().fold(real.clone(), |acc, part| acc.join(part));
     Some((real, resolved))
 }
 
@@ -535,16 +507,12 @@ mod tests {
     fn a_fifo_outside_the_roots_is_refused_without_opening_it() {
         let (tmp, root) = download_root();
         let fifo = tmp.path().join("fifo");
-        let made = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
         assert!(made.success());
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let roots = vec![root];
-            let refused = [text(&fifo), text(&fifo.join("x"))]
-                .map(|dir| check_save_dir(&dir, &roots).is_err());
+            let refused = [text(&fifo), text(&fifo.join("x"))].map(|dir| check_save_dir(&dir, &roots).is_err());
             let _ = sender.send(refused);
         });
         let refused = receiver
@@ -635,10 +603,7 @@ mod tests {
         assert_eq!(base, ["dl", "video"].map(|name| PathBuf::from(dir(name))));
         let mut all = allowed_roots(&options);
         all.sort();
-        assert_eq!(
-            all,
-            ["dl", "iso", "off", "video"].map(|name| PathBuf::from(dir(name)))
-        );
+        assert_eq!(all, ["dl", "iso", "off", "video"].map(|name| PathBuf::from(dir(name))));
     }
 
     #[test]
@@ -697,8 +662,7 @@ mod tests {
         assert!(error.starts_with("Reading 7 "), "{error}");
     }
 
-    const PASTED_KEY: &str =
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----";
+    const PASTED_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----";
 
     #[test]
     fn an_sftp_key_file_is_refused_but_a_pasted_key_passes_unechoed() {

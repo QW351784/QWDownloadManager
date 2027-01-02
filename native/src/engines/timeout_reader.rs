@@ -123,8 +123,7 @@ mod tests {
 
     #[test]
     fn idle_between_reads_is_not_counted() {
-        let mut reader =
-            TimeoutReader::new(Cursor::new(b"abcdef".to_vec()), Duration::from_millis(50));
+        let mut reader = TimeoutReader::new(Cursor::new(b"abcdef".to_vec()), Duration::from_millis(50));
         let mut buffer = [0u8; 3];
         assert_eq!(reader.read(&mut buffer).unwrap(), 3);
         thread::sleep(Duration::from_millis(120));
@@ -139,8 +138,7 @@ mod tests {
             delay: Duration::from_millis(150),
             data: b"x".to_vec(),
         };
-        let mut reader =
-            TimeoutReader::with_cancel(slow, Duration::from_millis(20), cancel.clone());
+        let mut reader = TimeoutReader::with_cancel(slow, Duration::from_millis(20), cancel.clone());
         let mut buffer = [0u8; 4];
         assert!(reader.read(&mut buffer).is_err());
         assert!(cancel.load(Ordering::SeqCst));

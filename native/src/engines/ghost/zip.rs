@@ -28,10 +28,7 @@ use super::filesystem::{delete_path, delete_placeholder, split_stem_ext, to_safe
 use super::http::{match_range, HttpTaskStep};
 use super::pack::{build_step, probe};
 use super::runner::{RunHooks, RunOutcome};
-use super::task::{
-    to_task_error, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus,
-    TaskStep,
-};
+use super::task::{to_task_error, ResourceTaskOptions, Task, TaskError, TaskFile, TaskOptions, TaskStatus, TaskStep};
 
 pub const TAIL_SIZE: u64 = (64 << 10) + 98;
 pub const MAX_CENTRAL_SIZE: u64 = 4 << 20;
@@ -150,10 +147,7 @@ impl Read for SparseView {
             return Ok(0);
         }
         if position < 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "negative read position",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative read position"));
         }
         let position = position as u64;
         let Some(index) = inner
@@ -277,22 +271,21 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 const CP437_HIGH: [char; 128] = [
-    '\u{00c7}', '\u{00fc}', '\u{00e9}', '\u{00e2}', '\u{00e4}', '\u{00e0}', '\u{00e5}', '\u{00e7}',
-    '\u{00ea}', '\u{00eb}', '\u{00e8}', '\u{00ef}', '\u{00ee}', '\u{00ec}', '\u{00c4}', '\u{00c5}',
-    '\u{00c9}', '\u{00e6}', '\u{00c6}', '\u{00f4}', '\u{00f6}', '\u{00f2}', '\u{00fb}', '\u{00f9}',
-    '\u{00ff}', '\u{00d6}', '\u{00dc}', '\u{00a2}', '\u{00a3}', '\u{00a5}', '\u{20a7}', '\u{0192}',
-    '\u{00e1}', '\u{00ed}', '\u{00f3}', '\u{00fa}', '\u{00f1}', '\u{00d1}', '\u{00aa}', '\u{00ba}',
-    '\u{00bf}', '\u{2310}', '\u{00ac}', '\u{00bd}', '\u{00bc}', '\u{00a1}', '\u{00ab}', '\u{00bb}',
-    '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}', '\u{2562}', '\u{2556}',
-    '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255d}', '\u{255c}', '\u{255b}', '\u{2510}',
-    '\u{2514}', '\u{2534}', '\u{252c}', '\u{251c}', '\u{2500}', '\u{253c}', '\u{255e}', '\u{255f}',
-    '\u{255a}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256c}', '\u{2567}',
-    '\u{2568}', '\u{2564}', '\u{2565}', '\u{2559}', '\u{2558}', '\u{2552}', '\u{2553}', '\u{256b}',
-    '\u{256a}', '\u{2518}', '\u{250c}', '\u{2588}', '\u{2584}', '\u{258c}', '\u{2590}', '\u{2580}',
-    '\u{03b1}', '\u{00df}', '\u{0393}', '\u{03c0}', '\u{03a3}', '\u{03c3}', '\u{00b5}', '\u{03c4}',
-    '\u{03a6}', '\u{0398}', '\u{03a9}', '\u{03b4}', '\u{221e}', '\u{03c6}', '\u{03b5}', '\u{2229}',
-    '\u{2261}', '\u{00b1}', '\u{2265}', '\u{2264}', '\u{2320}', '\u{2321}', '\u{00f7}', '\u{2248}',
-    '\u{00b0}', '\u{2219}', '\u{00b7}', '\u{221a}', '\u{207f}', '\u{00b2}', '\u{25a0}', '\u{00a0}',
+    '\u{00c7}', '\u{00fc}', '\u{00e9}', '\u{00e2}', '\u{00e4}', '\u{00e0}', '\u{00e5}', '\u{00e7}', '\u{00ea}',
+    '\u{00eb}', '\u{00e8}', '\u{00ef}', '\u{00ee}', '\u{00ec}', '\u{00c4}', '\u{00c5}', '\u{00c9}', '\u{00e6}',
+    '\u{00c6}', '\u{00f4}', '\u{00f6}', '\u{00f2}', '\u{00fb}', '\u{00f9}', '\u{00ff}', '\u{00d6}', '\u{00dc}',
+    '\u{00a2}', '\u{00a3}', '\u{00a5}', '\u{20a7}', '\u{0192}', '\u{00e1}', '\u{00ed}', '\u{00f3}', '\u{00fa}',
+    '\u{00f1}', '\u{00d1}', '\u{00aa}', '\u{00ba}', '\u{00bf}', '\u{2310}', '\u{00ac}', '\u{00bd}', '\u{00bc}',
+    '\u{00a1}', '\u{00ab}', '\u{00bb}', '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}',
+    '\u{2562}', '\u{2556}', '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255d}', '\u{255c}', '\u{255b}',
+    '\u{2510}', '\u{2514}', '\u{2534}', '\u{252c}', '\u{251c}', '\u{2500}', '\u{253c}', '\u{255e}', '\u{255f}',
+    '\u{255a}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256c}', '\u{2567}', '\u{2568}',
+    '\u{2564}', '\u{2565}', '\u{2559}', '\u{2558}', '\u{2552}', '\u{2553}', '\u{256b}', '\u{256a}', '\u{2518}',
+    '\u{250c}', '\u{2588}', '\u{2584}', '\u{258c}', '\u{2590}', '\u{2580}', '\u{03b1}', '\u{00df}', '\u{0393}',
+    '\u{03c0}', '\u{03a3}', '\u{03c3}', '\u{00b5}', '\u{03c4}', '\u{03a6}', '\u{0398}', '\u{03a9}', '\u{03b4}',
+    '\u{221e}', '\u{03c6}', '\u{03b5}', '\u{2229}', '\u{2261}', '\u{00b1}', '\u{2265}', '\u{2264}', '\u{2320}',
+    '\u{2321}', '\u{00f7}', '\u{2248}', '\u{00b0}', '\u{2219}', '\u{00b7}', '\u{221a}', '\u{207f}', '\u{00b2}',
+    '\u{25a0}', '\u{00a0}',
 ];
 
 fn decode_cp437(bytes: &[u8]) -> String {
@@ -399,17 +392,13 @@ fn parse_extra_fields(
             }
         } else if field_type == 0x7075 {
             if data.len() < 5 {
-                return Err(InfoError::BadZip(
-                    "Corrupt unicode path extra field (0x7075)".into(),
-                ));
+                return Err(InfoError::BadZip("Corrupt unicode path extra field (0x7075)".into()));
             }
             let version = data[0];
             let name_crc = read_u32_le(&data[1..5]);
             if version == 1 && name_crc == raw_name_crc {
                 let unicode = std::str::from_utf8(&data[5..]).map_err(|_| {
-                    InfoError::BadZip(
-                        "Corrupt unicode path extra field (0x7075): invalid utf-8 bytes".into(),
-                    )
+                    InfoError::BadZip("Corrupt unicode path extra field (0x7075): invalid utf-8 bytes".into())
                 })?;
                 if !unicode.is_empty() {
                     *filename = sanitize_filename(unicode);
@@ -430,9 +419,7 @@ fn parse_infos_bytes(raw: &[u8], encoding: Option<&str>) -> Result<Vec<ZipInfo>,
         }
         let header = &raw[offset..offset + 46];
         if read_u32_le(&header[0..4]) != 0x0201_4b50 {
-            return Err(InfoError::BadZip(
-                "Bad magic number for central directory".into(),
-            ));
+            return Err(InfoError::BadZip("Bad magic number for central directory".into()));
         }
         let flag_bits = read_u16_le(&header[8..10]);
         let compress_type = read_u16_le(&header[10..12]);
@@ -497,8 +484,7 @@ fn parse_infos_bytes(raw: &[u8], encoding: Option<&str>) -> Result<Vec<ZipInfo>,
 
 /// 对应 `pack.py::parseCentralOffset` 的内部布局结果（同时保留 centralSize 供解析目录）。
 fn parse_central_layout(tail: &[u8], tail_offset: u64) -> Result<(u64, u64), TaskError> {
-    let end =
-        rfind_subslice(tail, b"PK\x05\x06").ok_or_else(|| bad_zip("找不到中央目录结束记录"))?;
+    let end = rfind_subslice(tail, b"PK\x05\x06").ok_or_else(|| bad_zip("找不到中央目录结束记录"))?;
     if tail.len() < end + 16 {
         return Err(bad_zip("找不到中央目录结束记录"));
     }
@@ -703,14 +689,9 @@ pub fn fetch_range(options: &TaskOptions, offset: u64, length: u64) -> Result<Ve
         .unwrap_or("")
         .to_string();
     if status != 206 || !match_range(&content_range, offset as i64, end as i64, None) {
-        return Err(
-            TaskError::new("服务器拒绝了范围请求，状态码：{status}").with_param("status", status)
-        );
+        return Err(TaskError::new("服务器拒绝了范围请求，状态码：{status}").with_param("status", status));
     }
-    let data = response
-        .bytes()
-        .map_err(|error| to_task_error(&error))?
-        .to_vec();
+    let data = response.bytes().map_err(|error| to_task_error(&error))?.to_vec();
     if data.len() as u64 != length {
         return Err(TaskError::new("服务器返回的数据不完整"));
     }
@@ -778,8 +759,7 @@ impl ZipTask {
     }
 
     pub fn has_archive(&self) -> bool {
-        self.archive_step.base.status == TaskStatus::Completed
-            || self.archive_step.base.received_bytes > 0
+        self.archive_step.base.status == TaskStatus::Completed || self.archive_step.base.received_bytes > 0
     }
 
     pub fn is_output_folder(&self) -> bool {
@@ -788,9 +768,7 @@ impl ZipTask {
 
     pub fn to_file_path(&self, file_index: Option<i32>) -> PathBuf {
         if !self.is_whole() {
-            if let Some(entry) =
-                file_index.and_then(|index| self.entries.iter().find(|entry| entry.index == index))
-            {
+            if let Some(entry) = file_index.and_then(|index| self.entries.iter().find(|entry| entry.index == index)) {
                 return self.folder_path().join(&entry.relative_path);
             }
         }
@@ -839,22 +817,10 @@ impl ZipTask {
     fn sync_base(&mut self) {
         self.archive_step.base.can_pause = self.archive_step.can_pause();
         self.archive_step.task_output_path = self.output_path();
-        self.archive_step.base.output_path = self
-            .archive_step
-            .output_path()
-            .to_string_lossy()
-            .to_string();
+        self.archive_step.base.output_path = self.archive_step.output_path().to_string_lossy().to_string();
         self.extract_step.base.output_path.clear();
-        self.task.files = Some(
-            self.entries
-                .iter()
-                .map(ZipEntry::to_task_file)
-                .collect::<Vec<_>>(),
-        );
-        self.task.steps = vec![
-            self.archive_step.base.clone(),
-            self.extract_step.base.clone(),
-        ];
+        self.task.files = Some(self.entries.iter().map(ZipEntry::to_task_file).collect::<Vec<_>>());
+        self.task.steps = vec![self.archive_step.base.clone(), self.extract_step.base.clone()];
     }
 
     pub fn current_snapshot(&self) -> (f64, u64, u64) {
@@ -913,9 +879,7 @@ impl ZipTask {
             &mut self.extract_step.base
         };
         if step.status != TaskStatus::Completed {
-            if matches!(status, TaskStatus::Waiting | TaskStatus::Running)
-                && step.status == TaskStatus::Failed
-            {
+            if matches!(status, TaskStatus::Waiting | TaskStatus::Running) && step.status == TaskStatus::Failed {
                 step.status = TaskStatus::Waiting;
                 step.progress = 0.0;
                 step.received_bytes = 0;
@@ -940,8 +904,7 @@ impl ZipTask {
         for entry in &mut self.entries {
             entry.selected = selected.contains(&entry.index);
         }
-        let is_whole =
-            self.entries.iter().filter(|entry| entry.selected).count() == self.entries.len();
+        let is_whole = self.entries.iter().filter(|entry| entry.selected).count() == self.entries.len();
         if is_whole {
             self.task.file_size = self.archive_step.file_size.max(0) as u64;
         } else {
@@ -952,10 +915,7 @@ impl ZipTask {
                 .map(|entry| entry.size)
                 .sum();
             if self.extract_step.base.status == TaskStatus::Completed
-                && self
-                    .entries
-                    .iter()
-                    .any(|entry| entry.selected && !entry.completed)
+                && self.entries.iter().any(|entry| entry.selected && !entry.completed)
             {
                 self.extract_step.base.reset();
             }
@@ -994,18 +954,14 @@ impl ZipTask {
             return Err(TaskError::new("新链接的内容与原任务不同，请重新添加任务"));
         }
         let old_status = self.archive_step.base.status;
-        new_task.archive_step.base.status =
-            if matches!(old_status, TaskStatus::Running | TaskStatus::Failed) {
-                TaskStatus::Paused
-            } else {
-                old_status
-            };
+        new_task.archive_step.base.status = if matches!(old_status, TaskStatus::Running | TaskStatus::Failed) {
+            TaskStatus::Paused
+        } else {
+            old_status
+        };
         new_task.archive_step.base.progress = self.archive_step.base.progress;
         new_task.archive_step.base.received_bytes = self.archive_step.base.received_bytes;
-        if matches!(
-            self.extract_step.base.status,
-            TaskStatus::Running | TaskStatus::Failed
-        ) {
+        if matches!(self.extract_step.base.status, TaskStatus::Running | TaskStatus::Failed) {
             self.extract_step.base.status = TaskStatus::Paused;
             self.extract_step.base.error = None;
         }
@@ -1057,14 +1013,8 @@ impl ZipTask {
     }
 
     pub fn delete_placeholders(&self) {
-        delete_path(&PathBuf::from(format!(
-            "{}.ghd",
-            self.archive_path().display()
-        )));
-        delete_path(&PathBuf::from(format!(
-            "{}.ghd",
-            self.folder_path().display()
-        )));
+        delete_path(&PathBuf::from(format!("{}.ghd", self.archive_path().display())));
+        delete_path(&PathBuf::from(format!("{}.ghd", self.folder_path().display())));
         for path in self.placeholder_paths() {
             delete_placeholder(&path);
         }
@@ -1162,14 +1112,7 @@ fn civil_to_unix(year: i64, month: i64, day: i64, hour: i64, minute: i64, second
     days * 86400 + hour * 3600 + minute * 60 + second
 }
 
-fn date_time_to_unix(
-    year: u16,
-    month: u8,
-    day: u8,
-    hour: u8,
-    minute: u8,
-    second: u8,
-) -> Option<i64> {
+fn date_time_to_unix(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<i64> {
     #[cfg(unix)]
     {
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -1195,11 +1138,7 @@ fn date_time_to_unix(
     ))
 }
 
-fn extract_file(
-    archive: &mut ZipArchive<SparseView>,
-    zip_index: usize,
-    path: &Path,
-) -> Result<(), TaskError> {
+fn extract_file(archive: &mut ZipArchive<SparseView>, zip_index: usize, path: &Path) -> Result<(), TaskError> {
     let (method, size, modified) = {
         let raw = archive.by_index_raw(zip_index).map_err(zip_error)?;
         let modified = raw.last_modified().map(|value| {
@@ -1237,21 +1176,15 @@ fn extract_file(
     drop(target);
     if let Some((year, month, day, hour, minute, second)) = modified {
         if let Some(timestamp) = date_time_to_unix(year, month, day, hour, minute, second) {
-            let _ =
-                filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0));
+            let _ = filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0));
         }
     }
     Ok(())
 }
 
-fn decode_zip_lzma<R: Read>(
-    raw: &mut R,
-    unpacked_size: u64,
-    target: &mut File,
-) -> Result<(), TaskError> {
+fn decode_zip_lzma<R: Read>(raw: &mut R, unpacked_size: u64, target: &mut File) -> Result<(), TaskError> {
     let mut prefix = [0u8; 4];
-    raw.read_exact(&mut prefix)
-        .map_err(|error| to_task_error(&error))?;
+    raw.read_exact(&mut prefix).map_err(|error| to_task_error(&error))?;
     let props_size = u16::from_le_bytes([prefix[2], prefix[3]]) as usize;
     if props_size == 0 || props_size > 64 {
         return Err(TaskError::new("压缩包内的 LZMA 属性无效"));
@@ -1261,9 +1194,8 @@ fn decode_zip_lzma<R: Read>(
         .map_err(|error| to_task_error(&error))?;
     header[props_size..].copy_from_slice(&unpacked_size.to_le_bytes());
     let mut stream = io::BufReader::new(io::Cursor::new(header).chain(raw));
-    lzma_rs::lzma_decompress(&mut stream, target).map_err(|error| {
-        TaskError::new("发生了意外错误：{detail}").with_param("detail", error.to_string())
-    })
+    lzma_rs::lzma_decompress(&mut stream, target)
+        .map_err(|error| TaskError::new("发生了意外错误：{detail}").with_param("detail", error.to_string()))
 }
 
 #[derive(Debug)]
@@ -1316,10 +1248,7 @@ impl Drop for ActiveGuard {
     }
 }
 
-fn supervision_snapshot(
-    entries: &Arc<Mutex<Vec<ZipEntry>>>,
-    spans: &Arc<Mutex<Vec<SpanRuntime>>>,
-) -> (u64, u64, f64) {
+fn supervision_snapshot(entries: &Arc<Mutex<Vec<ZipEntry>>>, spans: &Arc<Mutex<Vec<SpanRuntime>>>) -> (u64, u64, f64) {
     let entries = entries.lock().unwrap();
     let total: u64 = entries
         .iter()
@@ -1344,9 +1273,7 @@ fn supervision_snapshot(
     }
     let active_received: u64 = spans.iter().map(|span| span.received).sum();
     let speed: u64 = spans.iter().map(|span| span.speed).sum();
-    let received = done
-        .saturating_add(active_received)
-        .saturating_sub(extracted);
+    let received = done.saturating_add(active_received).saturating_sub(extracted);
     let progress = if total > 0 {
         received as f64 / total as f64 * 100.0
     } else {
@@ -1385,8 +1312,7 @@ fn run_span(
     let mut span_hooks = hooks.clone();
     let original_cancel = hooks.cancelled.clone();
     let abort_for_hook = abort.clone();
-    span_hooks.cancelled =
-        Arc::new(move || original_cancel() || abort_for_hook.load(Ordering::SeqCst));
+    span_hooks.cancelled = Arc::new(move || original_cancel() || abort_for_hook.load(Ordering::SeqCst));
     let spans_for_progress = spans.clone();
     span_hooks.progress = Arc::new(move |received, speed, _progress| {
         if let Some(item) = spans_for_progress
@@ -1405,12 +1331,7 @@ fn run_span(
             let _permit = semaphore.acquire();
             step.run(span_hooks)?
         };
-        if let Some(item) = spans
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|item| item.id == span_id)
-        {
+        if let Some(item) = spans.lock().unwrap().iter_mut().find(|item| item.id == span_id) {
             item.received = step.base.received_bytes;
             item.speed = 0;
         }
@@ -1440,8 +1361,7 @@ fn run_span(
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(|error| to_task_error(&error))?;
                 }
-                remove_existing_and_rename(&temporary, &target)
-                    .map_err(|error| to_task_error(&error))?;
+                remove_existing_and_rename(&temporary, &target).map_err(|error| to_task_error(&error))?;
                 if let Some(item) = entries
                     .lock()
                     .unwrap()
@@ -1474,9 +1394,9 @@ impl ZipExtractStep {
         fs::create_dir_all(&part_path).map_err(|error| to_task_error(&error))?;
         let tail_path = part_path.join("tail");
         let archive_size = task.archive_step.file_size;
-        let mut tail_step =
-            task.archive_step
-                .range_step(task.tail_offset as i64, archive_size, &tail_path);
+        let mut tail_step = task
+            .archive_step
+            .range_step(task.tail_offset as i64, archive_size, &tail_path);
         match tail_step.run(hooks.clone())? {
             RunOutcome::Completed => {}
             RunOutcome::Cancelled => {
@@ -1492,9 +1412,7 @@ impl ZipExtractStep {
         let archive = Arc::new(Mutex::new(archive));
         let entries = Arc::new(Mutex::new(task.entries.clone()));
         let spans: Arc<Mutex<Vec<SpanRuntime>>> = Arc::new(Mutex::new(Vec::new()));
-        let semaphore = Arc::new(Semaphore::new(
-            task.archive_step.subworker_count.max(1) as usize
-        ));
+        let semaphore = Arc::new(Semaphore::new(task.archive_step.subworker_count.max(1) as usize));
         let extracting = Arc::new(Mutex::new(()));
         let abort = Arc::new(AtomicBool::new(false));
         let next_span_id = Arc::new(AtomicUsize::new(0));
@@ -1549,8 +1467,8 @@ impl ZipExtractStep {
                     let hooks = hooks.clone();
                     handles.push(scope.spawn(move || {
                         run_span(
-                            span, span_id, template, folder, part_path, view, archive, entries,
-                            spans, semaphore, extracting, abort, active, hooks,
+                            span, span_id, template, folder, part_path, view, archive, entries, spans, semaphore,
+                            extracting, abort, active, hooks,
                         )
                     }));
                 }
@@ -1660,13 +1578,7 @@ pub fn build_zip_resource_task(
             .map(|file| file.name.clone())
             .unwrap_or_else(|| "download.zip".to_string())
     };
-    build_zip_task_named(
-        &options.base,
-        &name,
-        entries,
-        tail_offset,
-        metadata_encoding,
-    )
+    build_zip_task_named(&options.base, &name, entries, tail_offset, metadata_encoding)
 }
 
 fn build_zip_task_named(
@@ -1720,10 +1632,7 @@ impl ZipParser {
             return false;
         }
         let suffixes: HashSet<String> = [".zip".to_string()].into_iter().collect();
-        let content_types: HashSet<String> = ZIP_CONTENT_TYPES
-            .iter()
-            .map(|value| value.to_string())
-            .collect();
+        let content_types: HashSet<String> = ZIP_CONTENT_TYPES.iter().map(|value| value.to_string()).collect();
         file.match_type(&suffixes, &content_types)
     }
 
@@ -1759,12 +1668,7 @@ impl ZipParser {
         let central = &tail[central_start_rel..central_end_rel];
         let (metadata_encoding, infos) = parse_infos_from_bytes(central)?;
         let entries = build_entries(&infos, central_offset)?;
-        Ok(build_zip_task(
-            options,
-            entries,
-            tail_offset,
-            metadata_encoding,
-        ))
+        Ok(build_zip_task(options, entries, tail_offset, metadata_encoding))
     }
 }
 
@@ -1784,9 +1688,7 @@ mod tests {
     use zip::{CompressionMethod, ZipWriter};
 
     fn content(len: usize, seed: u8) -> Vec<u8> {
-        (0..len)
-            .map(|index| seed.wrapping_add((index % 251) as u8))
-            .collect()
+        (0..len).map(|index| seed.wrapping_add((index % 251) as u8)).collect()
     }
 
     fn build_archive(files: &[(&str, &[u8])], compression: CompressionMethod) -> Vec<u8> {
@@ -1795,12 +1697,8 @@ mod tests {
             let mut writer = ZipWriter::new(&mut cursor);
             let options = SimpleFileOptions::default()
                 .compression_method(compression)
-                .last_modified_time(
-                    zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap(),
-                );
-            writer
-                .add_directory("bin/", SimpleFileOptions::default())
-                .unwrap();
+                .last_modified_time(zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap());
+            writer.add_directory("bin/", SimpleFileOptions::default()).unwrap();
             for (name, data) in files {
                 writer.start_file(*name, options).unwrap();
                 writer.write_all(data).unwrap();
@@ -1852,9 +1750,7 @@ mod tests {
                         value
                             .strip_prefix("bytes=")
                             .and_then(|value| value.split_once('-'))
-                            .map(|(start, end)| {
-                                (start.parse::<usize>().ok(), end.parse::<usize>().ok())
-                            })
+                            .map(|(start, end)| (start.parse::<usize>().ok(), end.parse::<usize>().ok()))
                     }) {
                         Some((Some(start), end)) => {
                             let end = end.unwrap_or(total - 1).min(total - 1);
@@ -1922,10 +1818,7 @@ mod tests {
             ("readme.txt", b"hello ".repeat(1000)),
             ("empty.txt", Vec::new()),
         ];
-        let refs: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|(name, data)| (*name, data.as_slice()))
-            .collect();
+        let refs: Vec<(&str, &[u8])> = files.iter().map(|(name, data)| (*name, data.as_slice())).collect();
         let archive = build_archive(&refs, CompressionMethod::Stored);
         let server = serve_range(archive);
         let dir = tempfile::tempdir().unwrap();
@@ -1946,10 +1839,7 @@ mod tests {
             vec!["bin/tool.dll", "readme.txt", "empty.txt"]
         );
         assert_eq!(
-            task.entries
-                .iter()
-                .map(|entry| entry.size)
-                .collect::<Vec<_>>(),
+            task.entries.iter().map(|entry| entry.size).collect::<Vec<_>>(),
             vec![300_000, 6000, 0]
         );
         assert!(task.is_whole());
@@ -2021,9 +1911,7 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("a/empty.txt")).unwrap(), b"");
         assert!(!dir.path().join("a/readme.txt").exists());
         assert!(!task.task.part_path().exists());
-        let mtime = filetime::FileTime::from_system_time(
-            fs::metadata(&extracted).unwrap().modified().unwrap(),
-        );
+        let mtime = filetime::FileTime::from_system_time(fs::metadata(&extracted).unwrap().modified().unwrap());
         let dt = time_tuple(mtime.unix_seconds());
         assert_eq!(dt, (2024, 5, 6, 7, 8, 10));
     }
@@ -2062,10 +1950,7 @@ mod tests {
         let options = probed_options(server.port, dir.path());
         let mut task = ZipParser::new().parse(&options).unwrap();
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default()).unwrap(),
-            RunOutcome::Completed
-        );
+        assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
         assert_eq!(fs::read(dir.path().join("a.zip")).unwrap(), archive);
         assert!(!dir.path().join("a").exists());
 
@@ -2080,10 +1965,7 @@ mod tests {
         assert_eq!(task.task.url, options2.url);
         assert_eq!(task.selected_indexes(), [1].into_iter().collect());
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default()).unwrap(),
-            RunOutcome::Completed
-        );
+        assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
         assert_eq!(fs::read(dir.path().join("a/readme.txt")).unwrap(), b"hello");
     }
 
@@ -2102,19 +1984,13 @@ mod tests {
         let mut task = ZipParser::new().parse(&options).unwrap();
         task.set_selection(&[1]);
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default()).unwrap(),
-            RunOutcome::Completed
-        );
+        assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
         assert_eq!(fs::read(dir.path().join("a/readme.txt")).unwrap(), b"hello");
 
         task.set_selection(&[0, 1]);
         assert!(task.is_whole());
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default()).unwrap(),
-            RunOutcome::Completed
-        );
+        assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
         assert_eq!(fs::read(dir.path().join("a.zip")).unwrap(), archive);
         assert!(dir.path().join("a/readme.txt").exists());
     }
@@ -2141,10 +2017,7 @@ mod tests {
         task.set_selection(&[1, 2]);
         assert_eq!(task.extract_step.base.status, TaskStatus::Waiting);
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default()).unwrap(),
-            RunOutcome::Completed
-        );
+        assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
         assert_eq!(fs::read(dir.path().join("a/readme.txt")).unwrap(), b"hello");
         assert_eq!(fs::read(dir.path().join("a/empty.txt")).unwrap(), b"");
         assert!(!dir.path().join("a/bin/tool.dll").exists());
@@ -2197,10 +2070,7 @@ mod tests {
         assert_eq!(task.task.status, TaskStatus::Waiting);
         assert!(task.entries.iter().all(|entry| !entry.completed));
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default()).unwrap(),
-            RunOutcome::Completed
-        );
+        assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
         assert_eq!(fs::read(dir.path().join("a/readme.txt")).unwrap(), b"hello");
     }
 
@@ -2212,10 +2082,7 @@ mod tests {
             CompressionMethod::Bzip2,
         ] {
             let data = content(90_000, 5);
-            let archive = build_archive(
-                &[("data.bin", data.as_slice()), ("other.txt", b"x")],
-                compression,
-            );
+            let archive = build_archive(&[("data.bin", data.as_slice()), ("other.txt", b"x")], compression);
             let server = serve_range(archive);
             let dir = tempfile::tempdir().unwrap();
             let options = probed_options(server.port, dir.path());
@@ -2232,33 +2099,28 @@ mod tests {
 
         // zip 2 的写入端不支持 LZMA，使用 Python zipfile 生成的最小 LZMA 压缩包样本。
         let archive: Vec<u8> = vec![
-            80, 75, 3, 4, 20, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0,
-            0, 0, 98, 105, 110, 47, 80, 75, 3, 4, 63, 0, 2, 0, 14, 0, 0, 0, 33, 0, 190, 230, 155,
-            45, 13, 1, 0, 0, 0, 16, 0, 0, 8, 0, 0, 0, 100, 97, 116, 97, 46, 98, 105, 110, 9, 4, 5,
-            0, 93, 0, 0, 128, 0, 0, 2, 129, 189, 98, 142, 181, 36, 126, 183, 194, 74, 168, 250,
-            137, 53, 225, 244, 146, 121, 243, 35, 166, 42, 95, 9, 17, 103, 99, 184, 124, 93, 250,
-            155, 77, 65, 46, 1, 228, 93, 241, 170, 55, 55, 104, 127, 226, 235, 3, 46, 20, 76, 239,
-            243, 108, 103, 98, 240, 61, 154, 42, 168, 61, 64, 253, 136, 199, 123, 70, 177, 90, 240,
-            175, 1, 230, 128, 182, 206, 131, 231, 37, 44, 64, 11, 223, 140, 58, 253, 113, 108, 169,
-            131, 46, 122, 14, 63, 117, 77, 220, 140, 151, 236, 179, 148, 10, 159, 243, 80, 96, 239,
-            102, 69, 210, 216, 30, 186, 36, 114, 109, 58, 78, 170, 82, 186, 28, 183, 184, 242, 114,
-            251, 34, 127, 134, 204, 254, 224, 227, 84, 191, 175, 250, 189, 145, 131, 74, 123, 19,
-            179, 48, 122, 114, 252, 99, 75, 14, 51, 24, 125, 107, 75, 118, 109, 173, 190, 104, 137,
-            145, 40, 142, 43, 199, 112, 6, 133, 149, 252, 230, 236, 81, 172, 31, 253, 228, 139,
-            241, 112, 153, 143, 68, 200, 206, 67, 153, 237, 13, 148, 52, 177, 81, 238, 100, 79, 31,
-            148, 85, 92, 228, 144, 198, 195, 234, 244, 46, 203, 228, 206, 22, 22, 175, 246, 117,
-            19, 10, 133, 137, 234, 85, 76, 73, 225, 212, 47, 215, 81, 92, 74, 149, 73, 221, 177,
-            246, 203, 253, 220, 112, 153, 93, 198, 195, 196, 51, 184, 5, 97, 255, 255, 216, 211, 0,
-            0, 80, 75, 3, 4, 63, 0, 2, 0, 14, 0, 0, 0, 33, 0, 131, 22, 220, 140, 20, 0, 0, 0, 1, 0,
-            0, 0, 9, 0, 0, 0, 111, 116, 104, 101, 114, 46, 116, 120, 116, 9, 4, 5, 0, 93, 0, 0,
-            128, 0, 0, 60, 65, 251, 255, 255, 255, 224, 0, 0, 0, 80, 75, 1, 2, 20, 3, 20, 0, 0, 0,
-            0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 128, 1, 0, 0, 0, 0, 98, 105, 110, 47, 80, 75, 1, 2, 63, 3, 63, 0, 2, 0, 14, 0, 0, 0,
-            33, 0, 190, 230, 155, 45, 13, 1, 0, 0, 0, 16, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            128, 1, 34, 0, 0, 0, 100, 97, 116, 97, 46, 98, 105, 110, 80, 75, 1, 2, 63, 3, 63, 0, 2,
-            0, 14, 0, 0, 0, 33, 0, 131, 22, 220, 140, 20, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 128, 1, 85, 1, 0, 0, 111, 116, 104, 101, 114, 46, 116, 120, 116, 80, 75,
-            5, 6, 0, 0, 0, 0, 3, 0, 3, 0, 159, 0, 0, 0, 144, 1, 0, 0, 0, 0,
+            80, 75, 3, 4, 20, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 98, 105, 110,
+            47, 80, 75, 3, 4, 63, 0, 2, 0, 14, 0, 0, 0, 33, 0, 190, 230, 155, 45, 13, 1, 0, 0, 0, 16, 0, 0, 8, 0, 0, 0,
+            100, 97, 116, 97, 46, 98, 105, 110, 9, 4, 5, 0, 93, 0, 0, 128, 0, 0, 2, 129, 189, 98, 142, 181, 36, 126,
+            183, 194, 74, 168, 250, 137, 53, 225, 244, 146, 121, 243, 35, 166, 42, 95, 9, 17, 103, 99, 184, 124, 93,
+            250, 155, 77, 65, 46, 1, 228, 93, 241, 170, 55, 55, 104, 127, 226, 235, 3, 46, 20, 76, 239, 243, 108, 103,
+            98, 240, 61, 154, 42, 168, 61, 64, 253, 136, 199, 123, 70, 177, 90, 240, 175, 1, 230, 128, 182, 206, 131,
+            231, 37, 44, 64, 11, 223, 140, 58, 253, 113, 108, 169, 131, 46, 122, 14, 63, 117, 77, 220, 140, 151, 236,
+            179, 148, 10, 159, 243, 80, 96, 239, 102, 69, 210, 216, 30, 186, 36, 114, 109, 58, 78, 170, 82, 186, 28,
+            183, 184, 242, 114, 251, 34, 127, 134, 204, 254, 224, 227, 84, 191, 175, 250, 189, 145, 131, 74, 123, 19,
+            179, 48, 122, 114, 252, 99, 75, 14, 51, 24, 125, 107, 75, 118, 109, 173, 190, 104, 137, 145, 40, 142, 43,
+            199, 112, 6, 133, 149, 252, 230, 236, 81, 172, 31, 253, 228, 139, 241, 112, 153, 143, 68, 200, 206, 67,
+            153, 237, 13, 148, 52, 177, 81, 238, 100, 79, 31, 148, 85, 92, 228, 144, 198, 195, 234, 244, 46, 203, 228,
+            206, 22, 22, 175, 246, 117, 19, 10, 133, 137, 234, 85, 76, 73, 225, 212, 47, 215, 81, 92, 74, 149, 73, 221,
+            177, 246, 203, 253, 220, 112, 153, 93, 198, 195, 196, 51, 184, 5, 97, 255, 255, 216, 211, 0, 0, 80, 75, 3,
+            4, 63, 0, 2, 0, 14, 0, 0, 0, 33, 0, 131, 22, 220, 140, 20, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 111, 116, 104,
+            101, 114, 46, 116, 120, 116, 9, 4, 5, 0, 93, 0, 0, 128, 0, 0, 60, 65, 251, 255, 255, 255, 224, 0, 0, 0, 80,
+            75, 1, 2, 20, 3, 20, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 128, 1, 0, 0, 0, 0, 98, 105, 110, 47, 80, 75, 1, 2, 63, 3, 63, 0, 2, 0, 14, 0, 0, 0, 33, 0,
+            190, 230, 155, 45, 13, 1, 0, 0, 0, 16, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 1, 34, 0, 0, 0, 100,
+            97, 116, 97, 46, 98, 105, 110, 80, 75, 1, 2, 63, 3, 63, 0, 2, 0, 14, 0, 0, 0, 33, 0, 131, 22, 220, 140, 20,
+            0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 1, 85, 1, 0, 0, 111, 116, 104, 101, 114, 46,
+            116, 120, 116, 80, 75, 5, 6, 0, 0, 0, 0, 3, 0, 3, 0, 159, 0, 0, 0, 144, 1, 0, 0, 0, 0,
         ];
         let data = content(4096, 5);
         let server = serve_range(archive);
@@ -2267,10 +2129,7 @@ mod tests {
         let mut task = ZipParser::new().parse(&options).unwrap();
         task.set_selection(&[0]);
         task.set_status(TaskStatus::Running);
-        assert_eq!(
-            task.run(RunHooks::default()).unwrap(),
-            RunOutcome::Completed
-        );
+        assert_eq!(task.run(RunHooks::default()).unwrap(), RunOutcome::Completed);
         assert_eq!(fs::read(dir.path().join("a/data.bin")).unwrap(), data);
     }
 

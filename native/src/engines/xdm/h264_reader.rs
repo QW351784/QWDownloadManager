@@ -197,11 +197,7 @@ pub struct H264Reader {
 impl H264Reader {
     pub fn new(sink: Box<dyn SampleSink>) -> Self {
         Self {
-            core: AnnexBReader::new(
-                Box::new(H264Handler::default()),
-                Track::new(Codec::H264),
-                sink,
-            ),
+            core: AnnexBReader::new(Box::new(H264Handler::default()), Track::new(Codec::H264), sink),
         }
     }
 
@@ -284,16 +280,9 @@ impl H264Reader {
             1
         };
         let sub_height_c = if chroma_format_idc == 1 { 2 } else { 1 };
-        let crop_unit_x = if chroma_format_idc == 0 {
-            1
-        } else {
-            sub_width_c
-        };
-        let crop_unit_y = (if chroma_format_idc == 0 {
-            1
-        } else {
-            sub_height_c
-        }) * (if frame_mbs_only { 1 } else { 2 });
+        let crop_unit_x = if chroma_format_idc == 0 { 1 } else { sub_width_c };
+        let crop_unit_y =
+            (if chroma_format_idc == 0 { 1 } else { sub_height_c }) * (if frame_mbs_only { 1 } else { 2 });
         track.width = width - crop_unit_x * (crop_left + crop_right);
         track.height = height - crop_unit_y * (crop_top + crop_bottom);
         track.chroma_format = chroma_format_idc;
@@ -311,11 +300,7 @@ impl H264Reader {
                 let delta_scale = bit.read_se();
                 next_scale = (last_scale + delta_scale + 256) % 256;
             }
-            last_scale = if next_scale == 0 {
-                last_scale
-            } else {
-                next_scale
-            };
+            last_scale = if next_scale == 0 { last_scale } else { next_scale };
         }
     }
 }

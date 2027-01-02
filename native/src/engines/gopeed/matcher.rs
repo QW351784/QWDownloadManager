@@ -195,8 +195,7 @@ fn has_authority_host(raw: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let hostport = authority.rsplit('@').next().unwrap_or("");
     if let Some(inner) = hostport.strip_prefix('[') {
-        return inner.split(']').next().map(|h| !h.is_empty()).unwrap_or(false)
-            && hostport.contains(']');
+        return inner.split(']').next().map(|h| !h.is_empty()).unwrap_or(false) && hostport.contains(']');
     }
     !hostport.split(':').next().unwrap_or("").is_empty()
 }
@@ -266,7 +265,10 @@ mod tests {
 
     #[test]
     fn normalize_http_match_pattern_matches_upstream() {
-        assert_eq!(normalize_http_match_pattern("example.com").unwrap(), "*://example.com/*");
+        assert_eq!(
+            normalize_http_match_pattern("example.com").unwrap(),
+            "*://example.com/*"
+        );
         assert_eq!(
             normalize_http_match_pattern("*.example.com").unwrap(),
             "*://*.example.com/*"
@@ -311,9 +313,21 @@ mod tests {
             ("https://example.com:8443/*", "https://example.com:9443/file.zip", false),
             ("https://example.com:8443/*", "https://example.com:8443/file.zip", true),
             ("https://example.com/*", "https://example.com:8443/file.zip", true),
-            ("https://example.com:8443/files/*.zip", "https://example.com:8443/files/a.zip", true),
-            ("https://example.com:8443/files/*.zip", "https://example.com:8443/other/a.zip", false),
-            ("https://example.com:8443/files/*.zip", "https://example.com:8443/files/a.txt", false),
+            (
+                "https://example.com:8443/files/*.zip",
+                "https://example.com:8443/files/a.zip",
+                true,
+            ),
+            (
+                "https://example.com:8443/files/*.zip",
+                "https://example.com:8443/other/a.zip",
+                false,
+            ),
+            (
+                "https://example.com:8443/files/*.zip",
+                "https://example.com:8443/files/a.txt",
+                false,
+            ),
             ("*://*.example.com/files/*", "https://cdn.example.com/files/a.zip", true),
             ("*://example.com/*", "ftp://example.com/file.zip", false),
             ("*://*/*", "magnet:?xt=urn:btih:abc", false),
@@ -341,11 +355,23 @@ mod tests {
     #[test]
     fn wildcard_paths_and_path_trailing_slash() {
         for (pattern, url, expected) in [
-            ("https://example.org/files/*.zip", "https://example.org/files/manual.zip", true),
-            ("https://example.org/files/*.zip", "https://example.org/files/manualXzip", false),
+            (
+                "https://example.org/files/*.zip",
+                "https://example.org/files/manual.zip",
+                true,
+            ),
+            (
+                "https://example.org/files/*.zip",
+                "https://example.org/files/manualXzip",
+                false,
+            ),
             ("https://www.google.com/*/b/*", "https://www.google.com/a/b", true),
             ("https://www.google.com/*abc*", "https://www.google.com/123abc456", true),
-            ("https://example.org/foo/bar.html", "https://example.org/foo/bar.html", true),
+            (
+                "https://example.org/foo/bar.html",
+                "https://example.org/foo/bar.html",
+                true,
+            ),
             ("*://www.google.com", "https://www.google.com", true),
             ("*://*.google.com/", "https://www.google.com/", true),
             ("https://*.google.com/*", "https://google.com/foo", true),

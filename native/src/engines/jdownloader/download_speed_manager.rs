@@ -136,8 +136,7 @@ impl SpeedMeterInterface for AverageSpeedMeter {
         let value = inner.total_value;
         drop(inner);
         if time > self.resolution.factor() {
-            let scaled = value as f64
-                * (self.resolution.factor() as f64 / requested_resolution.factor() as f64);
+            let scaled = value as f64 * (self.resolution.factor() as f64 / requested_resolution.factor() as f64);
             (scaled / time as f64) as i64
         } else {
             0
@@ -289,8 +288,7 @@ impl ManagedThrottledConnectionHandler {
             }
         };
         if let Some(removed) = removed {
-            self.traffic
-                .fetch_add(removed.transfered(), Ordering::SeqCst);
+            self.traffic.fetch_add(removed.transfered(), Ordering::SeqCst);
             true
         } else {
             false
@@ -367,10 +365,7 @@ impl DownloadSpeedManager {
     }
 
     /// 对应 `addConnectionHandler(ManagedThrottledConnectionHandler handler)`。
-    pub fn add_connection_handler(
-        self: &Arc<Self>,
-        handler: &Arc<ManagedThrottledConnectionHandler>,
-    ) -> bool {
+    pub fn add_connection_handler(self: &Arc<Self>, handler: &Arc<ManagedThrottledConnectionHandler>) -> bool {
         let handler_key = Arc::as_ptr(handler) as usize;
         let added = {
             let mut handlers = self.connection_handlers.lock().unwrap();
@@ -393,10 +388,7 @@ impl DownloadSpeedManager {
 
     /// 对应 `removeConnectionHandler(ManagedThrottledConnectionHandler handler)`：
     /// 从活跃列表移除后加入待结算列表，由看门狗下一轮结算最后一段流量。
-    pub fn remove_connection_handler(
-        &self,
-        handler: &Arc<ManagedThrottledConnectionHandler>,
-    ) -> bool {
+    pub fn remove_connection_handler(&self, handler: &Arc<ManagedThrottledConnectionHandler>) -> bool {
         let handler_key = Arc::as_ptr(handler) as usize;
         let removed = {
             let mut handlers = self.connection_handlers.lock().unwrap();
@@ -487,8 +479,7 @@ impl DownloadSpeedManager {
             let (traffic_difference, band_width) = match helper_map.remove(&handler_key) {
                 Some(mut helper) => {
                     let latest_timestamp = std::mem::replace(&mut helper.last_timestamp, now_ms);
-                    let latest_traffic =
-                        std::mem::replace(&mut helper.last_traffic, manager_handler.get_traffic());
+                    let latest_traffic = std::mem::replace(&mut helper.last_traffic, manager_handler.get_traffic());
                     let traffic_difference = (helper.last_traffic - latest_traffic).max(0);
                     let time_difference = (helper.last_timestamp - latest_timestamp).max(0);
                     let band_width = if time_difference > 0 {
@@ -529,8 +520,7 @@ impl DownloadSpeedManager {
                 let traffic_difference = (helper.last_traffic - latest_traffic).max(0);
                 let time_difference = (helper.last_timestamp - latest_timestamp).max(0);
                 if time_difference > 0 {
-                    new_bandwidth =
-                        new_bandwidth.wrapping_add(traffic_difference * 1000 / time_difference);
+                    new_bandwidth = new_bandwidth.wrapping_add(traffic_difference * 1000 / time_difference);
                 }
                 self.traffic.fetch_add(traffic_difference, Ordering::SeqCst);
             }
@@ -558,12 +548,8 @@ impl DownloadSpeedManager {
 
         self.bandwidth.store(new_bandwidth as i32, Ordering::SeqCst);
         let traffic_delta = (self.traffic.load(Ordering::SeqCst) - last_round_traffic).max(0);
-        self.speed_meter
-            .lock()
-            .unwrap()
-            .put_bytes(traffic_delta, sleep_time);
-        self.connections
-            .store(current_helpers.len() as i32, Ordering::SeqCst);
+        self.speed_meter.lock().unwrap().put_bytes(traffic_delta, sleep_time);
+        self.connections.store(current_helpers.len() as i32, Ordering::SeqCst);
 
         // 重新计算每个连接的新限速。
         let current_limit = self.limit.load(Ordering::SeqCst);
@@ -612,10 +598,7 @@ impl DownloadSpeedManager {
 
     /// 对应 `getSpeedMeter()` 的当前速度值（秒分辨率）。
     pub fn get_speed_meter_value_seconds(&self) -> i64 {
-        self.speed_meter
-            .lock()
-            .unwrap()
-            .get_value(Resolution::Seconds)
+        self.speed_meter.lock().unwrap().get_value(Resolution::Seconds)
     }
 
     /// 对应 `getTraffic()`：累计流量字节。

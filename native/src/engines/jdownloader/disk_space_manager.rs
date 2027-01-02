@@ -71,9 +71,7 @@ pub struct DiskSpaceRequestor {
 
 impl DiskSpaceRequestor {
     pub fn new() -> Self {
-        Self {
-            identity: Arc::new(()),
-        }
+        Self { identity: Arc::new(()) }
     }
 }
 
@@ -122,9 +120,7 @@ impl DiskSpaceFileSystem for StdDiskSpaceFileSystem {
             use std::path::Component;
             let mut components = path.components();
             match components.next() {
-                Some(Component::Prefix(prefix)) => {
-                    Some(prefix.as_os_str().to_string_lossy().into_owned())
-                }
+                Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_string_lossy().into_owned()),
                 Some(Component::RootDir) => Some("\\".to_string()),
                 _ => {
                     let mut current = path;
@@ -181,9 +177,7 @@ impl DiskSpaceFileSystem for StdDiskSpaceFileSystem {
     fn usable_space(&self, path: &Path) -> i64 {
         let mut current = path.to_path_buf();
         loop {
-            if let Ok(available) =
-                crate::engines::risuko::usenet_pipeline::available_space(&current)
-            {
+            if let Ok(available) = crate::engines::risuko::usenet_pipeline::available_space(&current) {
                 return i64::try_from(available).unwrap_or(i64::MAX);
             }
             if !current.pop() {
@@ -233,11 +227,7 @@ impl DiskSpaceChecker {
     }
 
     fn find_roots(&mut self) {
-        let Some(dest) = self
-            .disk_space_reservation
-            .get_destination()
-            .map(Path::to_path_buf)
-        else {
+        let Some(dest) = self.disk_space_reservation.get_destination().map(Path::to_path_buf) else {
             return;
         };
         if let Some(normal_root) = self.file_system.guess_root(&dest) {
@@ -322,10 +312,7 @@ impl DiskSpaceChecker {
     }
 }
 
-fn requestor_matches(
-    stored: Option<&DiskSpaceRequestor>,
-    requestor: Option<&DiskSpaceRequestor>,
-) -> bool {
+fn requestor_matches(stored: Option<&DiskSpaceRequestor>, requestor: Option<&DiskSpaceRequestor>) -> bool {
     match (stored, requestor) {
         (None, None) => true,
         (Some(stored), Some(requestor)) => stored == requestor,
@@ -436,14 +423,10 @@ impl DiskSpaceManager {
             .max(0)
             .saturating_mul(1024)
             .saturating_mul(1024);
-        let mut requested_disk_space = reservation
-            .get_size()
-            .max(0)
-            .saturating_add(forced_free_space_on_disk);
+        let mut requested_disk_space = reservation.get_size().max(0).saturating_add(forced_free_space_on_disk);
         for reserved_disk_space in &self.reservations {
             if reserved_disk_space.is_same_root_checker(&checker) {
-                requested_disk_space =
-                    requested_disk_space.saturating_add(reserved_disk_space.get_size().max(0));
+                requested_disk_space = requested_disk_space.saturating_add(reserved_disk_space.get_size().max(0));
             }
         }
         let free_disk_space = checker.get_usable_space();
@@ -459,17 +442,9 @@ impl DiskSpaceManager {
 
     /// 对应 `getReservedDiskSpace(File path, Object requestor)`：路径无效返回 -1，
     /// 否则返回同根已有预留大小之和（不包含本次 0 大小占位）。
-    pub fn get_reserved_disk_space(
-        &self,
-        path: &Path,
-        requestor: Option<&DiskSpaceRequestor>,
-    ) -> i64 {
+    pub fn get_reserved_disk_space(&self, path: &Path, requestor: Option<&DiskSpaceRequestor>) -> i64 {
         let reservation = DiskSpaceReservation::new(Some(path.to_path_buf()), 0, None);
-        let checker = DiskSpaceChecker::new(
-            reservation.clone(),
-            requestor.cloned(),
-            Arc::clone(&self.file_system),
-        );
+        let checker = DiskSpaceChecker::new(reservation.clone(), requestor.cloned(), Arc::clone(&self.file_system));
         let Some(best_root_match) = checker.get_root().map(str::to_string) else {
             return -1;
         };
@@ -480,8 +455,7 @@ impl DiskSpaceManager {
         let mut requested_disk_space = reservation.get_size().max(0);
         for reserved_disk_space in &self.reservations {
             if reserved_disk_space.is_same_root_checker(&checker) {
-                requested_disk_space =
-                    requested_disk_space.saturating_add(reserved_disk_space.get_size().max(0));
+                requested_disk_space = requested_disk_space.saturating_add(reserved_disk_space.get_size().max(0));
             }
         }
         requested_disk_space
@@ -489,11 +463,7 @@ impl DiskSpaceManager {
 
     /// 对应 `free(DiskSpaceReservation, Object requestor)`：仅同一 reservation 且同一
     /// requestor 时才移除。
-    pub fn free(
-        &mut self,
-        reservation: &DiskSpaceReservation,
-        requestor: Option<&DiskSpaceRequestor>,
-    ) -> bool {
+    pub fn free(&mut self, reservation: &DiskSpaceReservation, requestor: Option<&DiskSpaceRequestor>) -> bool {
         let Some(index) = self
             .reservations
             .iter()
@@ -509,11 +479,7 @@ impl DiskSpaceManager {
     }
 
     /// 对应 `isReservedBy(DiskSpaceReservation, Object requestor)`。
-    pub fn is_reserved_by(
-        &self,
-        reservation: &DiskSpaceReservation,
-        requestor: Option<&DiskSpaceRequestor>,
-    ) -> bool {
+    pub fn is_reserved_by(&self, reservation: &DiskSpaceReservation, requestor: Option<&DiskSpaceRequestor>) -> bool {
         self.get_disk_space_checker(reservation)
             .is_some_and(|checker| requestor_matches(checker.get_requestor(), requestor))
     }
@@ -531,10 +497,7 @@ impl DiskSpaceManager {
             .retain(|checker| !requestor_matches(checker.get_requestor(), requestor));
     }
 
-    fn get_disk_space_checker(
-        &self,
-        reservation: &DiskSpaceReservation,
-    ) -> Option<&DiskSpaceChecker> {
+    fn get_disk_space_checker(&self, reservation: &DiskSpaceReservation) -> Option<&DiskSpaceChecker> {
         self.reservations
             .iter()
             .find(|checker| checker.get_disk_space_reservation() == reservation)
@@ -666,20 +629,14 @@ mod tests {
             DiskSpaceReservationResult::Ok
         );
         assert_eq!(manager.reservation_count(), 2);
-        assert_eq!(
-            manager.get_reserved_disk_space(Path::new("/data/x"), None),
-            1000
-        );
+        assert_eq!(manager.get_reserved_disk_space(Path::new("/data/x"), None), 1000);
 
         // 错误 requestor 不能释放；新对象相同字段也不是同一 reservation。
         assert!(!manager.free(&first, Some(&requestor_b)));
         assert!(!manager.free(&reservation("/data/a/file.bin", 600), Some(&requestor_a)));
         assert!(manager.free(&first, Some(&requestor_a)));
         assert!(!manager.is_reserved(&first));
-        assert_eq!(
-            manager.get_reserved_disk_space(Path::new("/data/x"), None),
-            400
-        );
+        assert_eq!(manager.get_reserved_disk_space(Path::new("/data/x"), None), 400);
     }
 
     #[test]
@@ -693,10 +650,7 @@ mod tests {
         // 未写入预留，所以第二次仍是 900 <= 1000。
         assert_eq!(manager.check(&second), DiskSpaceReservationResult::Ok);
         assert_eq!(manager.reservation_count(), 0);
-        assert_eq!(
-            manager.get_reserved_disk_space(Path::new("/data/x"), None),
-            0
-        );
+        assert_eq!(manager.get_reserved_disk_space(Path::new("/data/x"), None), 0);
     }
 
     #[test]
@@ -781,10 +735,7 @@ mod tests {
             manager.check_and_reserve(&root_itself, Some(&requestor)),
             DiskSpaceReservationResult::Ok
         );
-        assert_eq!(
-            manager.get_reserved_disk_space(Path::new("/unknown/x"), None),
-            -1
-        );
+        assert_eq!(manager.get_reserved_disk_space(Path::new("/unknown/x"), None), -1);
     }
 
     #[test]
@@ -794,10 +745,7 @@ mod tests {
                 (PathBuf::from("C:\\Downloads"), "C:\\Downloads".to_string()),
                 (PathBuf::from("c:\\downloads"), "c:\\downloads".to_string()),
             ],
-            dirs: HashSet::from([
-                PathBuf::from("C:\\Downloads"),
-                PathBuf::from("c:\\downloads"),
-            ]),
+            dirs: HashSet::from([PathBuf::from("C:\\Downloads"), PathBuf::from("c:\\downloads")]),
             usable_space: 1000,
             canonical: HashMap::new(),
             windows,
@@ -805,10 +753,8 @@ mod tests {
 
         let mut windows_manager = make_manager(build_fs(true));
         let requestor = DiskSpaceRequestor::new();
-        let first =
-            DiskSpaceReservation::new(Some(PathBuf::from("C:\\Downloads\\a.bin")), 600, None);
-        let second =
-            DiskSpaceReservation::new(Some(PathBuf::from("c:\\downloads\\b.bin")), 500, None);
+        let first = DiskSpaceReservation::new(Some(PathBuf::from("C:\\Downloads\\a.bin")), 600, None);
+        let second = DiskSpaceReservation::new(Some(PathBuf::from("c:\\downloads\\b.bin")), 500, None);
         assert_eq!(
             windows_manager.check_and_reserve(&first, Some(&requestor)),
             DiskSpaceReservationResult::Ok
@@ -880,23 +826,14 @@ mod tests {
             manager.check_and_reserve(&third, Some(&requestor_b)),
             DiskSpaceReservationResult::Ok
         );
-        assert_eq!(
-            manager.get_reserved_disk_space(Path::new("/data/x"), None),
-            900
-        );
-        assert_eq!(
-            manager.get_reserved_disk_space(Path::new("/unknown/x"), None),
-            -1
-        );
+        assert_eq!(manager.get_reserved_disk_space(Path::new("/data/x"), None), 900);
+        assert_eq!(manager.get_reserved_disk_space(Path::new("/unknown/x"), None), -1);
 
         manager.free_all_reservations_by(Some(&requestor_a));
         assert!(!manager.is_reserved(&first));
         assert!(!manager.is_reserved(&second));
         assert!(manager.is_reserved_by(&third, Some(&requestor_b)));
-        assert_eq!(
-            manager.get_reserved_disk_space(Path::new("/data/x"), None),
-            300
-        );
+        assert_eq!(manager.get_reserved_disk_space(Path::new("/data/x"), None), 300);
         // requestor 为 null 的对象匹配语义：没有存储 null requestor 的预留，清理无效果。
         manager.free_all_reservations_by(None);
         assert!(manager.is_reserved(&third));
@@ -911,10 +848,7 @@ mod tests {
             ],
             dirs: HashSet::from([PathBuf::from("/data"), PathBuf::from("/alias")]),
             usable_space: 1000,
-            canonical: HashMap::from([(
-                PathBuf::from("/alias/b.bin"),
-                PathBuf::from("/data/b.bin"),
-            )]),
+            canonical: HashMap::from([(PathBuf::from("/alias/b.bin"), PathBuf::from("/data/b.bin"))]),
             windows: false,
         };
         let mut manager = make_manager(fs);

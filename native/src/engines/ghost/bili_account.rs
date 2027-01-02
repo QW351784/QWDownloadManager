@@ -18,8 +18,7 @@ use super::task::TaskError;
 
 pub const LOGIN_INFO_API: &str = "https://api.bilibili.com/x/web-interface/nav";
 pub const LOGOUT_API: &str = "https://passport.bilibili.com/login/exit/v2";
-pub const QR_GENERATE_API: &str =
-    "https://passport.bilibili.com/x/passport-login/web/qrcode/generate";
+pub const QR_GENERATE_API: &str = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate";
 pub const QR_POLL_API: &str = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll";
 pub const ZONE_API: &str = "https://api.bilibili.com/x/web-interface/zone";
 pub const COUNTRY_LIST_API: &str = "https://passport.bilibili.com/web/generic/country/list";
@@ -35,19 +34,13 @@ pub const QR_SCANNED: i64 = 86090;
 pub const QR_EXPIRED: i64 = 86038;
 pub const QR_LOGIN_SUCCESS: i64 = 1;
 pub const QR_LOGIN_FAILED: i64 = -1;
-pub const COOKIE_ORDER: &[&str] = &[
-    "SESSDATA",
-    "bili_jct",
-    "DedeUserID",
-    "DedeUserID__ckMd5",
-    "sid",
-];
+pub const COOKIE_ORDER: &[&str] = &["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"];
 
 /// 上游 `account.py::MIXIN_KEY_ENC_TAB`。
 pub const MIXIN_KEY_ENC_TAB: [usize; 64] = [
-    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29,
-    28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25,
-    54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38,
+    41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36,
+    20, 34, 44, 52,
 ];
 
 static MIXIN_KEY: OnceLock<Mutex<String>> = OnceLock::new();
@@ -155,11 +148,7 @@ fn encode_params(params: &BTreeMap<String, String>) -> String {
 }
 
 /// 对应上游 `account.py::signWbiParams`（wts 由调用方给定以便确定性测试）。
-pub fn sign_wbi_params_at(
-    params: &BTreeMap<String, String>,
-    mixin_key: &str,
-    wts: i64,
-) -> BTreeMap<String, String> {
+pub fn sign_wbi_params_at(params: &BTreeMap<String, String>, mixin_key: &str, wts: i64) -> BTreeMap<String, String> {
     if mixin_key.is_empty() {
         return params.clone();
     }
@@ -179,20 +168,14 @@ pub fn sign_wbi_params_at(
     let mut hasher = Md5::new();
     hasher.update(format!("{query}{mixin_key}").as_bytes());
     let digest = hasher.finalize();
-    let w_rid = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let w_rid = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let mut out = cleaned;
     out.insert("w_rid".to_string(), w_rid);
     out
 }
 
 /// 对应上游 `signWbiParams` 使用当前时间（`round(time.time())`）。
-pub fn sign_wbi_params(
-    params: &BTreeMap<String, String>,
-    mixin_key: &str,
-) -> BTreeMap<String, String> {
+pub fn sign_wbi_params(params: &BTreeMap<String, String>, mixin_key: &str) -> BTreeMap<String, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
@@ -211,28 +194,23 @@ pub fn fetch_wbi_mixin_key() -> Result<String, TaskError> {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|error| {
-            TaskError::new("获取 Bilibili WBI 密钥失败").with_param("detail", error)
-        })?;
-    let response = client.get(LOGIN_INFO_API).send().map_err(|error| {
-        TaskError::new("获取 Bilibili WBI 密钥失败").with_param("detail", error)
-    })?;
+        .map_err(|error| TaskError::new("获取 Bilibili WBI 密钥失败").with_param("detail", error))?;
+    let response = client
+        .get(LOGIN_INFO_API)
+        .send()
+        .map_err(|error| TaskError::new("获取 Bilibili WBI 密钥失败").with_param("detail", error))?;
     if !response.status().is_success() {
-        return Err(TaskError::new("获取 Bilibili WBI 密钥失败")
-            .with_param("status", response.status().as_u16()));
+        return Err(TaskError::new("获取 Bilibili WBI 密钥失败").with_param("status", response.status().as_u16()));
     }
-    let payload: Value = response.json().map_err(|error| {
-        TaskError::new("解析 Bilibili WBI 密钥失败").with_param("detail", error)
-    })?;
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("解析 Bilibili WBI 密钥失败").with_param("detail", error))?;
     Ok(to_mixin_key(payload.get("data").unwrap_or(&Value::Null)))
 }
 
 /// 当前缓存的 WBI mixin key。
 pub fn current_mixin_key() -> String {
-    mixin_key_slot()
-        .lock()
-        .map(|guard| guard.clone())
-        .unwrap_or_default()
+    mixin_key_slot().lock().map(|guard| guard.clone()).unwrap_or_default()
 }
 
 pub fn set_mixin_key(key: &str) {
@@ -324,12 +302,7 @@ pub fn parse_qr_generate_payload(payload: &Value) -> Result<BiliQrCode, TaskErro
         }
     }
     let data = payload.get("data").unwrap_or(&Value::Null);
-    let url = data
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let url = data.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let qrcode_key = data
         .get("qrcode_key")
         .and_then(Value::as_str)
@@ -343,17 +316,10 @@ pub fn parse_qr_generate_payload(payload: &Value) -> Result<BiliQrCode, TaskErro
 }
 
 /// 对应上游 `_pollQrLogin` 单次响应解析（纯函数）。
-pub fn parse_qr_poll_payload(
-    payload: &Value,
-    response_cookie_items: &[(String, String)],
-) -> QrPollOutcome {
+pub fn parse_qr_poll_payload(payload: &Value, response_cookie_items: &[(String, String)]) -> QrPollOutcome {
     let data = payload.get("data").unwrap_or(&Value::Null);
     let status_code = json_int(data.get("code"), -1);
-    let status_message = data
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let status_message = data.get("message").and_then(Value::as_str).unwrap_or("").to_string();
     if status_code == QR_UNSCANNED || status_code == QR_SCANNED {
         return QrPollOutcome::Waiting {
             code: status_code,
@@ -384,12 +350,11 @@ pub fn request_qr_login() -> Result<BiliQrCode, TaskError> {
         .send()
         .map_err(|error| TaskError::new("获取 Bilibili 二维码失败").with_param("detail", error))?;
     if !response.status().is_success() {
-        return Err(TaskError::new("获取 Bilibili 二维码失败")
-            .with_param("status", response.status().as_u16()));
+        return Err(TaskError::new("获取 Bilibili 二维码失败").with_param("status", response.status().as_u16()));
     }
-    let payload: Value = response.json().map_err(|error| {
-        TaskError::new("解析 Bilibili 二维码响应失败").with_param("detail", error)
-    })?;
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("解析 Bilibili 二维码响应失败").with_param("detail", error))?;
     parse_qr_generate_payload(&payload)
 }
 
@@ -400,17 +365,14 @@ pub fn poll_qr_login(qrcode_key: &str) -> Result<QrPollOutcome, TaskError> {
         .get(QR_POLL_API)
         .query(&[("qrcode_key", qrcode_key)])
         .send()
-        .map_err(|error| {
-            TaskError::new("查询 Bilibili 二维码状态失败").with_param("detail", error)
-        })?;
+        .map_err(|error| TaskError::new("查询 Bilibili 二维码状态失败").with_param("detail", error))?;
     if !response.status().is_success() {
-        return Err(TaskError::new("查询 Bilibili 二维码状态失败")
-            .with_param("status", response.status().as_u16()));
+        return Err(TaskError::new("查询 Bilibili 二维码状态失败").with_param("status", response.status().as_u16()));
     }
     let cookie_items = collect_response_cookies(&response);
-    let payload: Value = response.json().map_err(|error| {
-        TaskError::new("解析 Bilibili 二维码状态失败").with_param("detail", error)
-    })?;
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("解析 Bilibili 二维码状态失败").with_param("detail", error))?;
     Ok(parse_qr_poll_payload(&payload, &cookie_items))
 }
 
@@ -478,10 +440,7 @@ pub fn parse_country_list_payload(payload: &Value, default_cid: i64) -> BiliCoun
             countries.push(BiliCountry { cid, label });
         }
     }
-    BiliCountryList {
-        default_cid,
-        countries,
-    }
+    BiliCountryList { default_cid, countries }
 }
 
 /// 对应上游 `sendSmsCode` 的响应解析；返回 `captcha_key`。
@@ -642,19 +601,17 @@ impl BilibiliAccount {
                 headers
             })
             .build()
-            .map_err(|error| {
-                TaskError::new("获取 Bilibili 登录信息失败").with_param("detail", error)
-            })?;
-        let response = client.get(LOGIN_INFO_API).send().map_err(|error| {
-            TaskError::new("获取 Bilibili 登录信息失败").with_param("detail", error)
-        })?;
+            .map_err(|error| TaskError::new("获取 Bilibili 登录信息失败").with_param("detail", error))?;
+        let response = client
+            .get(LOGIN_INFO_API)
+            .send()
+            .map_err(|error| TaskError::new("获取 Bilibili 登录信息失败").with_param("detail", error))?;
         if !response.status().is_success() {
-            return Err(TaskError::new("获取 Bilibili 登录信息失败")
-                .with_param("status", response.status().as_u16()));
+            return Err(TaskError::new("获取 Bilibili 登录信息失败").with_param("status", response.status().as_u16()));
         }
-        let payload: Value = response.json().map_err(|error| {
-            TaskError::new("解析 Bilibili 登录信息失败").with_param("detail", error)
-        })?;
+        let payload: Value = response
+            .json()
+            .map_err(|error| TaskError::new("解析 Bilibili 登录信息失败").with_param("detail", error))?;
         let info = parse_account_info_payload(&payload)?;
         self.apply_account_info(&info);
         Ok(info)
@@ -663,9 +620,9 @@ impl BilibiliAccount {
     fn write_user_cookie(cookie: &str) -> Result<(), TaskError> {
         let mut config = current_bili_config();
         config.user_cookie = cookie.to_string();
-        update_bili_config(config).map(|_| ()).map_err(|error| {
-            TaskError::new("保存 Bilibili Cookie 失败").with_param("detail", error)
-        })
+        update_bili_config(config)
+            .map(|_| ())
+            .map_err(|error| TaskError::new("保存 Bilibili Cookie 失败").with_param("detail", error))
     }
 
     /// 对应上游 `setCookie`：旧 Cookie 不同则先尽力退出，写回配置后再拉取账号信息。
@@ -702,16 +659,13 @@ impl BilibiliAccount {
             .get(CAPTCHA_API)
             .query(&[("source", SMS_SOURCE)])
             .send()
-            .map_err(|error| {
-                TaskError::new("获取 Bilibili 验证码失败").with_param("detail", error)
-            })?;
+            .map_err(|error| TaskError::new("获取 Bilibili 验证码失败").with_param("detail", error))?;
         if !response.status().is_success() {
-            return Err(TaskError::new("获取 Bilibili 验证码失败")
-                .with_param("status", response.status().as_u16()));
+            return Err(TaskError::new("获取 Bilibili 验证码失败").with_param("status", response.status().as_u16()));
         }
-        let payload: Value = response.json().map_err(|error| {
-            TaskError::new("解析 Bilibili 验证码响应失败").with_param("detail", error)
-        })?;
+        let payload: Value = response
+            .json()
+            .map_err(|error| TaskError::new("解析 Bilibili 验证码响应失败").with_param("detail", error))?;
         let (captcha, token) = parse_captcha_payload(&payload)?;
         self.captcha_token = token;
         Ok(captcha)
@@ -733,27 +687,22 @@ impl BilibiliAccount {
     /// 对应上游 `fetchCountries`：合并 common/others 并附带 zone 探测的默认区号。
     pub fn fetch_countries(&mut self) -> Result<BiliCountryList, TaskError> {
         let client = passport_client(None)?;
-        let response = client.get(COUNTRY_LIST_API).send().map_err(|error| {
-            TaskError::new("获取 Bilibili 区号列表失败").with_param("detail", error)
-        })?;
+        let response = client
+            .get(COUNTRY_LIST_API)
+            .send()
+            .map_err(|error| TaskError::new("获取 Bilibili 区号列表失败").with_param("detail", error))?;
         if !response.status().is_success() {
-            return Err(TaskError::new("获取 Bilibili 区号列表失败")
-                .with_param("status", response.status().as_u16()));
+            return Err(TaskError::new("获取 Bilibili 区号列表失败").with_param("status", response.status().as_u16()));
         }
-        let payload: Value = response.json().map_err(|error| {
-            TaskError::new("解析 Bilibili 区号列表失败").with_param("detail", error)
-        })?;
+        let payload: Value = response
+            .json()
+            .map_err(|error| TaskError::new("解析 Bilibili 区号列表失败").with_param("detail", error))?;
         let default_cid = Self::fetch_zone_with_client(&client);
         Ok(parse_country_list_payload(&payload, default_cid))
     }
 
     /// 对应上游 `sendSmsCode`：发送短信验证码并记录返回的 `captcha_key`。
-    pub fn send_sms_code(
-        &mut self,
-        cid: i64,
-        tel: &str,
-        captcha: &CaptchaSolution,
-    ) -> Result<String, TaskError> {
+    pub fn send_sms_code(&mut self, cid: i64, tel: &str, captcha: &CaptchaSolution) -> Result<String, TaskError> {
         let client = passport_client(None)?;
         let response = client
             .post(SMS_SEND_API)
@@ -767,16 +716,13 @@ impl BilibiliAccount {
                 ("seccode", captcha.seccode.clone()),
             ])
             .send()
-            .map_err(|error| {
-                TaskError::new("发送 Bilibili 短信验证码失败").with_param("detail", error)
-            })?;
+            .map_err(|error| TaskError::new("发送 Bilibili 短信验证码失败").with_param("detail", error))?;
         if !response.status().is_success() {
-            return Err(TaskError::new("发送 Bilibili 短信验证码失败")
-                .with_param("status", response.status().as_u16()));
+            return Err(TaskError::new("发送 Bilibili 短信验证码失败").with_param("status", response.status().as_u16()));
         }
-        let payload: Value = response.json().map_err(|error| {
-            TaskError::new("解析 Bilibili 短信验证码响应失败").with_param("detail", error)
-        })?;
+        let payload: Value = response
+            .json()
+            .map_err(|error| TaskError::new("解析 Bilibili 短信验证码响应失败").with_param("detail", error))?;
         let key = parse_sms_send_payload(&payload)?;
         self.sms_captcha_key = key.clone();
         Ok(key)
@@ -798,13 +744,12 @@ impl BilibiliAccount {
             .send()
             .map_err(|error| TaskError::new("Bilibili 短信登录失败").with_param("detail", error))?;
         if !response.status().is_success() {
-            return Err(TaskError::new("Bilibili 短信登录失败")
-                .with_param("status", response.status().as_u16()));
+            return Err(TaskError::new("Bilibili 短信登录失败").with_param("status", response.status().as_u16()));
         }
         let cookie_items = collect_response_cookies(&response);
-        let payload: Value = response.json().map_err(|error| {
-            TaskError::new("解析 Bilibili 短信登录响应失败").with_param("detail", error)
-        })?;
+        let payload: Value = response
+            .json()
+            .map_err(|error| TaskError::new("解析 Bilibili 短信登录响应失败").with_param("detail", error))?;
         parse_sms_login_payload(&payload)?;
         let cookie = cookie_from_items(&cookie_items);
         if cookie.is_empty() {
@@ -818,10 +763,7 @@ impl BilibiliAccount {
 pub fn parse_account_info_payload(payload: &Value) -> Result<BiliAccountInfo, TaskError> {
     let data = payload.get("data").unwrap_or(&Value::Null);
     let code = payload.get("code").and_then(Value::as_i64).unwrap_or(0);
-    let is_login = data
-        .get("isLogin")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let is_login = data.get("isLogin").and_then(Value::as_bool).unwrap_or(false);
     if code == -101 || !is_login {
         return Ok(BiliAccountInfo::default());
     }
@@ -926,10 +868,7 @@ pub fn logout_request(cookie: &str) -> Result<bool, TaskError> {
     let csrf = parts.get("bili_jct").cloned().unwrap_or_default();
     let response = client
         .post(LOGOUT_API)
-        .form(&[
-            ("biliCSRF", csrf.as_str()),
-            ("gourl", "https://www.bilibili.com/"),
-        ])
+        .form(&[("biliCSRF", csrf.as_str()), ("gourl", "https://www.bilibili.com/")])
         .send()
         .map_err(|error| TaskError::new("退出登录失败").with_param("detail", error))?;
     if !response.status().is_success() {
@@ -1028,10 +967,8 @@ mod tests {
         account.apply_account_info(&info);
         assert_eq!(account.mixin_key, "ea1db124af3c7062474693fa704f4ff8");
 
-        let error = parse_account_info_payload(
-            &json!({"code": 1234, "message": "坏了", "data": {"isLogin": true}}),
-        )
-        .unwrap_err();
+        let error = parse_account_info_payload(&json!({"code": 1234, "message": "坏了", "data": {"isLogin": true}}))
+            .unwrap_err();
         assert_eq!(error.to_string(), "坏了");
     }
 
@@ -1057,8 +994,7 @@ mod tests {
             "被限制"
         );
 
-        let waiting =
-            parse_qr_poll_payload(&json!({"data": {"code": 86101, "message": "未扫码"}}), &[]);
+        let waiting = parse_qr_poll_payload(&json!({"data": {"code": 86101, "message": "未扫码"}}), &[]);
         assert_eq!(
             waiting,
             QrPollOutcome::Waiting {
@@ -1140,10 +1076,7 @@ mod tests {
         );
         assert_eq!(parse_zone_payload(&json!({"data": {"country_code": 1}})), 1);
         assert_eq!(parse_zone_payload(&json!({"data": {}})), DEFAULT_ZONE);
-        assert_eq!(
-            parse_zone_payload(&json!({"data": {"country_code": "86"}})),
-            86
-        );
+        assert_eq!(parse_zone_payload(&json!({"data": {"country_code": "86"}})), 86);
 
         let list = parse_country_list_payload(
             &json!({
@@ -1203,9 +1136,7 @@ mod tests {
             "验证码错误"
         );
         assert_eq!(
-            parse_sms_login_payload(&json!({"data": {}}))
-                .unwrap_err()
-                .to_string(),
+            parse_sms_login_payload(&json!({"data": {}})).unwrap_err().to_string(),
             "登录失败"
         );
     }

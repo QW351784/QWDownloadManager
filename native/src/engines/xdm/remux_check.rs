@@ -42,11 +42,7 @@ impl Check {
     pub fn hard(self) -> bool {
         matches!(
             self,
-            Check::DtsBack
-                | Check::DtsRepeat
-                | Check::PtsBeforeDts
-                | Check::CtsRange
-                | Check::PtsRepeat
+            Check::DtsBack | Check::DtsRepeat | Check::PtsBeforeDts | Check::CtsRange | Check::PtsRepeat
         )
     }
 
@@ -58,9 +54,7 @@ impl Check {
             Check::CtsRange => "composition offset outside 32 bits",
             Check::PtsRepeat => "presentation time repeats",
             Check::InputPtsRepeat => "presentation time repeats in the input's own timing",
-            Check::UnmarkedJump => {
-                "small backward jump repaired in a stream not marked discontinuous"
-            }
+            Check::UnmarkedJump => "small backward jump repaired in a stream not marked discontinuous",
             Check::GuessedTimestamps => "many frames with guessed timestamps",
         }
     }
@@ -283,9 +277,7 @@ mod tests {
     fn track(codec: Codec, pts: &[i64], dts: &[i64]) -> Track {
         let track = Track::new(codec);
         for i in 0..pts.len() {
-            track
-                .samples
-                .add(i as i64 * 10, 10, pts[i], dts[i], i == 0, 1);
+            track.samples.add(i as i64 * 10, 10, pts[i], dts[i], i == 0, 1);
         }
         track
     }
@@ -309,10 +301,7 @@ mod tests {
         assert!(checks.contains(&Check::PtsRepeat));
         assert!(findings.iter().all(|f| f.track == 1 && f.hard()));
         // DTS 重复从第 2 个采样开始（dts=3000 两次）
-        let repeat = findings
-            .iter()
-            .find(|f| f.check == Check::DtsRepeat)
-            .unwrap();
+        let repeat = findings.iter().find(|f| f.check == Check::DtsRepeat).unwrap();
         assert_eq!(repeat.first_sample, 2);
         assert_eq!(repeat.count, 1);
     }
@@ -333,10 +322,7 @@ mod tests {
         let mut video = track(Codec::H264, &[0, 2_500_000_000], &[0, 0]);
         video.samples.set_pts(1, 3_000_000_000);
         let findings = RemuxCheck::run(std::slice::from_ref(&video), true);
-        let range = findings
-            .iter()
-            .find(|f| f.check == Check::CtsRange)
-            .unwrap();
+        let range = findings.iter().find(|f| f.check == Check::CtsRange).unwrap();
         assert!(range.hard());
         assert_eq!(range.first_sample, 1);
         assert_eq!(range.count, 1);
@@ -349,16 +335,10 @@ mod tests {
         video.guessed_timestamps = 3; // 3/4 > 0% 且 < n
         let findings = RemuxCheck::run(std::slice::from_ref(&video), false);
         assert_eq!(findings.len(), 2);
-        let jump = findings
-            .iter()
-            .find(|f| f.check == Check::UnmarkedJump)
-            .unwrap();
+        let jump = findings.iter().find(|f| f.check == Check::UnmarkedJump).unwrap();
         assert!(!jump.hard());
         assert_eq!(jump.detail, "0.010 s");
-        let guessed = findings
-            .iter()
-            .find(|f| f.check == Check::GuessedTimestamps)
-            .unwrap();
+        let guessed = findings.iter().find(|f| f.check == Check::GuessedTimestamps).unwrap();
         assert_eq!(guessed.count, 3);
         assert_eq!(guessed.detail, "of 4 frames");
     }
@@ -382,9 +362,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(fallback_calls, 1);
         assert!(error.message.contains("decode time repeats"));
-        assert!(
-            RemuxCheck::review(std::slice::from_ref(&video), false, Some(&mut || false)).is_ok()
-        );
+        assert!(RemuxCheck::review(std::slice::from_ref(&video), false, Some(&mut || false)).is_ok());
         assert!(RemuxCheck::review(std::slice::from_ref(&video), false, None).is_ok());
 
         set_enforce(false);
@@ -412,10 +390,7 @@ mod tests {
         let dts: Vec<i64> = (0..40).map(|i| i * 1000).collect();
         let t = track(Codec::H264, &pts, &dts);
         let findings = RemuxCheck::run(&[t], false);
-        let repeat = findings
-            .iter()
-            .find(|f| f.check == Check::PtsRepeat)
-            .unwrap();
+        let repeat = findings.iter().find(|f| f.check == Check::PtsRepeat).unwrap();
         assert_eq!(repeat.first_sample, 35);
         assert_eq!(repeat.count, 1);
 

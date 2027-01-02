@@ -31,13 +31,9 @@ pub fn html_only_decode(input: &str) -> String {
                 "apos" => Some('\''),
                 "nbsp" => Some('\u{a0}'),
                 _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
+                    u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
                 }
-                _ if entity.starts_with('#') => {
-                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-                }
+                _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
                 _ => None,
             };
             if let Some(ch) = decoded {
@@ -167,10 +163,7 @@ pub fn build_hosts_pattern_part(domains: &[String]) -> String {
 /// 忽略大小写命中任一域名后返回该组首个域名（插件主域名），否则 null。
 pub fn get_mapped_host(plugin_domains: &[Vec<String>], host: &str) -> Option<String> {
     for domains in plugin_domains {
-        if domains
-            .iter()
-            .any(|domain| equals_ignore_case(domain, host))
-        {
+        if domains.iter().any(|domain| equals_ignore_case(domain, host)) {
             return domains.first().cloned();
         }
     }
@@ -190,11 +183,7 @@ pub fn build_annotation_names(plugin_domains: &[Vec<String>]) -> Vec<String> {
 pub fn build_supported_names(plugin_domains: &[Vec<String>], host: &str) -> Option<Vec<String>> {
     plugin_domains
         .iter()
-        .find(|domains| {
-            domains
-                .first()
-                .is_some_and(|first| equals_ignore_case(first, host))
-        })
+        .find(|domains| domains.first().is_some_and(|first| equals_ignore_case(first, host)))
         .cloned()
 }
 
@@ -218,11 +207,7 @@ pub fn extract_file_name_from_url(filename: Option<&str>) -> Option<String> {
         ret = &ret[..anchor_index];
     }
     let decoded = decode_uri_component(ret);
-    let file_index = decoded
-        .rfind('/')
-        .into_iter()
-        .chain(decoded.rfind('\\'))
-        .max();
+    let file_index = decoded.rfind('/').into_iter().chain(decoded.rfind('\\')).max();
     let name = match file_index {
         Some(index) => &decoded[index + 1..],
         None => &decoded[..],
@@ -231,10 +216,7 @@ pub fn extract_file_name_from_url(filename: Option<&str>) -> Option<String> {
 }
 
 /// 对应 `Plugin.getFileNameExtensionFromString(String filename, String failover)`。
-pub fn get_file_name_extension_from_string(
-    filename: Option<&str>,
-    failover: Option<&str>,
-) -> Option<String> {
+pub fn get_file_name_extension_from_string(filename: Option<&str>, failover: Option<&str>) -> Option<String> {
     let ret = filename.and_then(|name| extract_file_name_from_url(Some(name)));
     match ret.as_deref().and_then(|name| name.rfind('.')) {
         Some(last_index) => ret.map(|name| name[last_index..].to_string()),
@@ -248,8 +230,7 @@ fn java_url_path(url: &str) -> Option<&str> {
     let scheme = &url[..scheme_end];
     if scheme.is_empty()
         || !scheme.chars().enumerate().all(|(i, ch)| {
-            ch.is_ascii_alphabetic()
-                || (i > 0 && (ch.is_ascii_digit() || matches!(ch, '+' | '-' | '.')))
+            ch.is_ascii_alphabetic() || (i > 0 && (ch.is_ascii_digit() || matches!(ch, '+' | '-' | '.')))
         })
     {
         return None;
@@ -260,9 +241,7 @@ fn java_url_path(url: &str) -> Option<&str> {
         None => return Some(""),
     };
     let path_tail = &after_scheme[path_start..];
-    let path_end = path_tail
-        .find(|ch| ch == '?' || ch == '#')
-        .unwrap_or(path_tail.len());
+    let path_end = path_tail.find(|ch| ch == '?' || ch == '#').unwrap_or(path_tail.len());
     Some(&path_tail[..path_end])
 }
 
@@ -328,9 +307,7 @@ pub fn get_file_name_extension_from_url(url: &str, failover: Option<&str>) -> Op
 }
 
 fn ends_with_case_insensitive(value: &str, suffix: &str) -> bool {
-    value
-        .to_ascii_lowercase()
-        .ends_with(&suffix.to_ascii_lowercase())
+    value.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase())
 }
 
 /// 对应 `Plugin.allowFileNameExtension(String filenameOrg, CompiledFiletypeExtension filetypeOld, CompiledFiletypeExtension filetypeNew)`。
@@ -412,9 +389,7 @@ pub fn correct_or_apply_filename_extension(
                 Some(filename.to_string())
             }
         }
-        Some(_old) if filetype_new.is_valid_extension(current_file_extension) => {
-            Some(filename.to_string())
-        }
+        Some(_old) if filetype_new.is_valid_extension(current_file_extension) => Some(filename.to_string()),
         Some(old) => {
             if allow_file_name_extension(filename, Some(old), Some(filetype_new)) {
                 Some(format!("{}{new_extension}", &filename[..last_index]))
@@ -426,10 +401,7 @@ pub fn correct_or_apply_filename_extension(
 }
 
 /// 对应 `Plugin.applyFilenameExtension(String filenameOrg, String newExtension)`。
-pub fn apply_filename_extension(
-    filename_org: Option<&str>,
-    new_extension: Option<&str>,
-) -> Option<String> {
+pub fn apply_filename_extension(filename_org: Option<&str>, new_extension: Option<&str>) -> Option<String> {
     let filename = filename_org?;
     let extension = new_extension?;
     if extension.is_empty() {
@@ -487,8 +459,7 @@ pub fn auto_filename_correction(
             }
         }
     }
-    let (file_stem, file_ext) =
-        split_name.unwrap_or_else(|| split_file_name_fallback(original_filename));
+    let (file_stem, file_ext) = split_name.unwrap_or_else(|| split_file_name_fallback(original_filename));
     let filtered_name = plugin.filter_package_id(&file_stem);
     let original_replaces = plugin.filename_replace_map().to_vec();
     let original_md5 = link_hash(download_link, HashType::Md5);
@@ -629,10 +600,7 @@ fn get_fixed_file_name(
     let mut out = String::with_capacity(prototype_name.len());
     for (index, prototype_char) in prototype_name.chars().enumerate() {
         let original_char = original_filename.chars().nth(index)?;
-        if !original_char
-            .to_lowercase()
-            .eq(prototype_char.to_lowercase())
-        {
+        if !original_char.to_lowercase().eq(prototype_char.to_lowercase()) {
             if found_original.contains(&original_char) {
                 out.push(prototype_char);
                 continue;
@@ -655,9 +623,7 @@ mod tests {
     #[test]
     fn extract_file_name_cuts_query_anchor_decodes_and_html_decodes() {
         assert_eq!(
-            extract_file_name_from_url(Some(
-                "https://example.com/a/%E4%B8%AD%E6%96%87%20file.mp4?token=1#frag"
-            )),
+            extract_file_name_from_url(Some("https://example.com/a/%E4%B8%AD%E6%96%87%20file.mp4?token=1#frag")),
             Some("中文 file.mp4".to_string())
         );
         assert_eq!(
@@ -712,10 +678,7 @@ mod tests {
             get_file_name_extension_from_string(None, Some(".bin")),
             Some(".bin".to_string())
         );
-        assert_eq!(
-            get_file_name_extension_from_string(Some("noext"), None),
-            None
-        );
+        assert_eq!(get_file_name_extension_from_string(Some("noext"), None), None);
         assert_eq!(
             file_name_from_url("https://example.com/dir/My%20Video.mp4?x=1#t"),
             Some("My Video.mp4".to_string())
@@ -749,8 +712,7 @@ mod tests {
         );
         // 连接头给出的扩展名覆盖入参（如 Content-Disposition 给 .mkv，预期 .mp4）。
         assert_eq!(
-            correct_or_apply_filename_extension(Some("movie.mp4"), Some(".mp4"), Some(".mkv"))
-                .as_deref(),
+            correct_or_apply_filename_extension(Some("movie.mp4"), Some(".mp4"), Some(".mkv")).as_deref(),
             Some("movie.mkv")
         );
         // 同组替换：video 的 .mp4 → .mkv；already target 保持。
@@ -773,13 +735,11 @@ mod tests {
         );
         // 未知扩展名：追加（仅 Audio/Video/Image 新类型放行）。
         assert_eq!(
-            correct_or_apply_filename_extension(Some("blob.unknown"), Some(".mp4"), None)
-                .as_deref(),
+            correct_or_apply_filename_extension(Some("blob.unknown"), Some(".mp4"), None).as_deref(),
             Some("blob.unknown.mp4")
         );
         assert_eq!(
-            correct_or_apply_filename_extension(Some("blob.unknown"), Some(".pdf"), None)
-                .as_deref(),
+            correct_or_apply_filename_extension(Some("blob.unknown"), Some(".pdf"), None).as_deref(),
             Some("blob.unknown")
         );
         // 未知新类型：不追加也不替换。
@@ -792,10 +752,7 @@ mod tests {
             correct_or_apply_filename_extension(Some("a.txt"), Some(""), None).as_deref(),
             Some("a.txt")
         );
-        assert_eq!(
-            correct_or_apply_filename_extension(None, Some(".mp4"), None),
-            None
-        );
+        assert_eq!(correct_or_apply_filename_extension(None, Some(".mp4"), None), None);
         // 上游 currentFileExtension 带前导点传给 isValidExtension，OGG/OGA 别名匹配不到，
         // 因此走同组替换：sound.ogg → sound.oga。
         assert_eq!(
@@ -910,13 +867,7 @@ mod tests {
         link.set_final_file_name("MOVIE.mkv");
         let other = DownloadLink::new("Movie.mkv", "https://mirror/a", "otherhost");
         assert_eq!(
-            auto_filename_correction(
-                &host,
-                "movie.mkv",
-                &link,
-                &[other.clone(), link.clone()],
-                &registry
-            ),
+            auto_filename_correction(&host, "movie.mkv", &link, &[other.clone(), link.clone()], &registry),
             Some("Movie.mkv".to_string())
         );
 
@@ -927,37 +878,19 @@ mod tests {
         prototype.set_final_file_name("a b.mkv");
         prototype.set_default_plugin_host(Some("mirror".to_string()));
         assert_eq!(
-            auto_filename_correction(
-                &host,
-                "a_b.mkv",
-                &link,
-                &[prototype, link.clone()],
-                &registry
-            ),
+            auto_filename_correction(&host, "a_b.mkv", &link, &[prototype, link.clone()], &registry),
             Some("a b.mkv".to_string())
         );
 
         // 相同摘要命中 100% 镜像：直接采用下一链接的展示文件名。
         let mut link = DownloadLink::new("same.bin", "https://hoster/c", "hoster");
         link.set_hash_info(Some(
-            HashInfo::new_instance_safe(
-                "ABCDEF0123456789ABCDEF0123456789",
-                HashType::Md5,
-                true,
-                false,
-            )
-            .unwrap(),
+            HashInfo::new_instance_safe("ABCDEF0123456789ABCDEF0123456789", HashType::Md5, true, false).unwrap(),
         ));
         let mut mirror = DownloadLink::new("mirror-name.bin", "https://mirror/c", "mirrorhost");
         mirror.set_final_file_name("mirror-name.bin");
         mirror.set_hash_info(Some(
-            HashInfo::new_instance_safe(
-                "abcdef0123456789abcdef0123456789",
-                HashType::Md5,
-                true,
-                false,
-            )
-            .unwrap(),
+            HashInfo::new_instance_safe("abcdef0123456789abcdef0123456789", HashType::Md5, true, false).unwrap(),
         ));
         assert_eq!(
             auto_filename_correction(&host, "same.bin", &link, &[mirror, link.clone()], &registry),
@@ -966,24 +899,19 @@ mod tests {
     }
     #[test]
     fn disposition_header_auto_decode_and_connection_extension_helpers_match_upstream() {
-        let decoded =
-            parse_disposition_header_auto(Some("attachment; filename=\"caf%E9.txt\"")).unwrap();
+        let decoded = parse_disposition_header_auto(Some("attachment; filename=\"caf%E9.txt\"")).unwrap();
         assert_eq!(decoded.filename.as_deref(), Some("cafй.txt"));
         assert_eq!(decoded.encoding.as_deref(), Some("cp1251"));
-        let utf8 =
-            parse_disposition_header_auto(Some("attachment; filename=\"%E4%B8%AD.txt\"")).unwrap();
+        let utf8 = parse_disposition_header_auto(Some("attachment; filename=\"%E4%B8%AD.txt\"")).unwrap();
         assert_eq!(utf8.filename.as_deref(), Some("中.txt"));
         assert_eq!(utf8.encoding.as_deref(), Some("UTF-8"));
         // encoding 已声明（charset）时不自动修编码。
-        let with_encoding = parse_disposition_header_auto(Some(
-            "attachment; filename=\"a%20b.txt\"; charset=UTF-8",
-        ))
-        .unwrap();
+        let with_encoding =
+            parse_disposition_header_auto(Some("attachment; filename=\"a%20b.txt\"; charset=UTF-8")).unwrap();
         assert_eq!(with_encoding.filename.as_deref(), Some("a%20b.txt"));
         assert_eq!(with_encoding.encoding.as_deref(), Some("UTF-8"));
         // 无百分号或无 filename 时保持原对象。
-        let plain =
-            parse_disposition_header_auto(Some("attachment; filename=\"plain.txt\"")).unwrap();
+        let plain = parse_disposition_header_auto(Some("attachment; filename=\"plain.txt\"")).unwrap();
         assert_eq!(plain.filename.as_deref(), Some("plain.txt"));
         assert_eq!(plain.encoding, None);
         let missing_name = parse_disposition_header_auto(Some("attachment")).unwrap();
@@ -997,11 +925,7 @@ mod tests {
 
         // disposition 扩展名优先于 MIME/URL；disposition 无扩展名时回退 MIME，再回退 URL。
         assert_eq!(
-            get_extension_from_connection(
-                Some("movie.mp4"),
-                Some("video/webm"),
-                Some("/path/file.bin")
-            ),
+            get_extension_from_connection(Some("movie.mp4"), Some("video/webm"), Some("/path/file.bin")),
             Some(".mp4".to_string())
         );
         assert_eq!(
@@ -1024,10 +948,7 @@ mod tests {
     }
     #[test]
     fn plugin_static_domain_helpers_and_mime_extension_match_upstream() {
-        let domains = vec![vec![
-            "example.com".to_string(),
-            "www.example.com".to_string(),
-        ]];
+        let domains = vec![vec!["example.com".to_string(), "www.example.com".to_string()]];
         assert_eq!(
             build_hosts_pattern_part(&domains[0]),
             r"(?:example\.com|www\.example\.com)"
@@ -1039,10 +960,7 @@ mod tests {
         );
         assert_eq!(get_mapped_host(&domains, "other.com"), None);
         assert_eq!(build_annotation_names(&domains), vec!["example.com"]);
-        assert_eq!(
-            build_supported_names(&domains, "EXAMPLE.COM"),
-            Some(domains[0].clone())
-        );
+        assert_eq!(build_supported_names(&domains, "EXAMPLE.COM"), Some(domains[0].clone()));
         assert_eq!(build_supported_names(&domains, "other.com"), None);
         assert_eq!(
             get_extension_from_mime_type_static(Some("video/mp4")),

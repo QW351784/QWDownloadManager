@@ -32,9 +32,7 @@ pub enum DiskSpaceReservationResult {
 
 /// 对应 `DownloadLinkDownloadable.checkAndReserve`：`FAILED` → `SKIP_REASON.DISK_FULL`，
 /// `INVALIDDESTINATION` → `SKIP_REASON.INVALID_DESTINATION`，其余返回 `Ok(())`。
-pub fn check_disk_space_reservation_result(
-    result: DiskSpaceReservationResult,
-) -> Result<(), SkipReason> {
+pub fn check_disk_space_reservation_result(result: DiskSpaceReservationResult) -> Result<(), SkipReason> {
     match result {
         DiskSpaceReservationResult::Failed => Err(SkipReason::DiskFull),
         DiskSpaceReservationResult::InvalidDestination => Err(SkipReason::InvalidDestination),
@@ -115,9 +113,7 @@ pub fn select_best_hash_info(infos: Vec<HashInfo>) -> Option<HashInfo> {
         match &best {
             None => best = Some(info),
             Some(current) => {
-                if info.is_stronger_than(Some(current))
-                    && (info.is_trustworthy() || !current.is_trustworthy())
-                {
+                if info.is_stronger_than(Some(current)) && (info.is_trustworthy() || !current.is_trustworthy()) {
                     best = Some(info);
                 } else if info.is_trustworthy() && !current.is_trustworthy() {
                     best = Some(info);
@@ -353,10 +349,7 @@ impl<'a> DownloadLinkDownloadable<'a> {
     /// 对应 `DownloadLinkDownloadable.isHashCheckEnabled()`：`ALLOW_HASHCHECK` 默认 true；
     /// 且（默认实现）`getHashInfo()` 为有效非 NONE 哈希。
     pub fn is_hash_check_enabled(&self) -> bool {
-        if !self
-            .link
-            .get_boolean_property(PROPERTY_ALLOW_HASHCHECK, true)
-        {
+        if !self.link.get_boolean_property(PROPERTY_ALLOW_HASHCHECK, true) {
             return false;
         }
         is_valid_hash_info(self.get_hash_info().as_ref())
@@ -401,12 +394,7 @@ impl<'a> DownloadLinkDownloadable<'a> {
     }
 
     /// 对应 `unlockFiles(File...)`：逐个调用控制器 `unlockFile`，忽略返回值。
-    pub fn unlock_files(
-        &self,
-        manager: &FileAccessManager,
-        files: &[&Path],
-        holder: &FileLockHolder,
-    ) {
+    pub fn unlock_files(&self, manager: &FileAccessManager, files: &[&Path], holder: &FileLockHolder) {
         for file in files {
             manager.unlock(Some(file), Some(holder));
         }
@@ -447,28 +435,23 @@ impl<'a> DownloadLinkDownloadable<'a> {
     pub fn update_final_file_name(&mut self, context: &FinalFileNameContext<'_>) {
         let existing_final_filename = self.get_final_file_name().map(str::to_string);
         if let Some(disposition) = context.disposition_header {
-            if let Some(file_name_from_disposition_header) = disposition
-                .filename
-                .as_deref()
-                .filter(|name| !name.is_empty())
+            if let Some(file_name_from_disposition_header) =
+                disposition.filename.as_deref().filter(|name| !name.is_empty())
             {
                 if existing_final_filename.is_none() {
-                    let new_final_filename = if disposition.encoding.is_none()
-                        && context.fix_wrong_content_disposition_header
-                    {
-                        fix_wrong_encoding(file_name_from_disposition_header)
-                    } else {
-                        file_name_from_disposition_header.to_string()
-                    };
+                    let new_final_filename =
+                        if disposition.encoding.is_none() && context.fix_wrong_content_disposition_header {
+                            fix_wrong_encoding(file_name_from_disposition_header)
+                        } else {
+                            file_name_from_disposition_header.to_string()
+                        };
                     self.set_final_file_name(new_final_filename);
                 }
                 return;
             }
         }
         if existing_final_filename.is_none() && context.allow_filename_from_url {
-            if let Some(file_name_from_url) =
-                context.filename_from_url.filter(|name| !name.is_empty())
-            {
+            if let Some(file_name_from_url) = context.filename_from_url.filter(|name| !name.is_empty()) {
                 let new_final_filename = if context.fix_wrong_content_disposition_header {
                     fix_wrong_encoding(file_name_from_url)
                 } else {
@@ -479,12 +462,9 @@ impl<'a> DownloadLinkDownloadable<'a> {
         }
         let name = self.get_name();
         if !name.is_empty() {
-            let new_final_filename = correct_or_apply_filename_extension(
-                Some(&name),
-                None,
-                context.connection_extension,
-            )
-            .unwrap_or_else(|| name.clone());
+            let new_final_filename =
+                correct_or_apply_filename_extension(Some(&name), None, context.connection_extension)
+                    .unwrap_or_else(|| name.clone());
             if existing_final_filename.as_deref() == Some(new_final_filename.as_str()) {
                 return;
             }
@@ -508,10 +488,8 @@ mod tests {
         let mut dl = DownloadLinkDownloadable::new(&mut link);
         assert!(!dl.is_server_compatible_for_byte_range_request());
         assert_eq!(dl.get_host(), "example.test");
-        dl.get_download_link_mut().set_property(
-            PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE,
-            PropertyValue::Bool(true),
-        );
+        dl.get_download_link_mut()
+            .set_property(PROPERTY_SERVER_COMPATIBLE_BYTE_RANGE, PropertyValue::Bool(true));
         assert!(dl.is_server_compatible_for_byte_range_request());
     }
 
@@ -642,11 +620,7 @@ mod tests {
         assert_eq!(dl.get_final_file_name(), Some("clip.mp4"));
 
         // 允许 URL 文件名且名字为合法视频扩展名时，name 分支保持最终名不变。
-        let mut link = DownloadLink::new(
-            "clip.mp4",
-            "https://example.test/path/clip.mp4",
-            "example.test",
-        );
+        let mut link = DownloadLink::new("clip.mp4", "https://example.test/path/clip.mp4", "example.test");
         let mut dl = DownloadLinkDownloadable::new(&mut link);
         dl.update_final_file_name(&FinalFileNameContext {
             disposition_header: None,
@@ -791,10 +765,7 @@ mod tests {
         assert!(is_checksum_file_name("list.sha256"));
         assert!(!is_checksum_file_name("list.SHA256"));
         assert!(!is_checksum_file_name("list.txt"));
-        let content = format!(
-            "; {} file.bin\n{} *file.bin\n{}  other.bin\n",
-            sha1, sha1, sha256
-        );
+        let content = format!("; {} file.bin\n{} *file.bin\n{}  other.bin\n", sha1, sha1, sha256);
         let parsed = parse_checksum_lines_for_file(&content, "file.bin");
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].hash_type(), HashType::Sha1);
@@ -804,8 +775,7 @@ mod tests {
 
         // isHashCheckEnabled：ALLOW_HASHCHECK 默认 true，链接 HashInfo 优先，NONE 无效。
         let auto_name = format!("clip [{}].mp4", md5);
-        let mut link =
-            DownloadLink::new(&auto_name, "https://example.test/clip.mp4", "example.test");
+        let mut link = DownloadLink::new(&auto_name, "https://example.test/clip.mp4", "example.test");
         let mut dl = DownloadLinkDownloadable::new(&mut link);
         assert!(dl.is_hash_check_enabled());
         dl.get_download_link_mut()

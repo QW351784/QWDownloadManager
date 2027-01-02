@@ -210,11 +210,7 @@ pub fn parse_segment(buf: &[u8]) -> (Vec<DanmakuItem>, bool) {
 }
 
 /// 对应上游 `danmaku.py::buildFilteredItems`：按非零 id 去重、裁剪时间区间、扣减起点并排序。
-pub fn build_filtered_items(
-    items: &[DanmakuItem],
-    start_time: i64,
-    end_time: i64,
-) -> Vec<DanmakuItem> {
+pub fn build_filtered_items(items: &[DanmakuItem], start_time: i64, end_time: i64) -> Vec<DanmakuItem> {
     let mut deduped = Vec::new();
     let mut seen_ids: HashSet<u64> = HashSet::new();
     let start_ms = start_time.max(0) * 1000;
@@ -240,9 +236,7 @@ pub fn build_filtered_items(
 
 pub type SignParams<'a> = &'a dyn Fn(BTreeMap<String, String>) -> BTreeMap<String, String>;
 
-fn build_danmaku_client(
-    headers: &HashMap<String, String>,
-) -> Result<reqwest::blocking::Client, TaskError> {
+fn build_danmaku_client(headers: &HashMap<String, String>) -> Result<reqwest::blocking::Client, TaskError> {
     let referer = extract_header(headers, "referer", "https://www.bilibili.com");
     let cookie = extract_header(headers, "cookie", "");
     let mut builder = configure_ghost_client(reqwest::blocking::Client::builder())
@@ -294,17 +288,13 @@ pub fn fetch_segment(
         .map_err(|error| TaskError::new("Bilibili 弹幕请求失败").with_param("detail", error))?;
     let status = response.status().as_u16();
     if status == 412 {
-        return Err(TaskError::new(
-            "Bilibili 拦截了弹幕请求（412 风控），请稍后再试",
-        ));
+        return Err(TaskError::new("Bilibili 拦截了弹幕请求（412 风控），请稍后再试"));
     }
     if status == 304 {
         return Ok((Vec::new(), false, 0));
     }
     if !response.status().is_success() {
-        return Err(
-            TaskError::new("Bilibili 弹幕请求失败（{status}）").with_param("status", status)
-        );
+        return Err(TaskError::new("Bilibili 弹幕请求失败（{status}）").with_param("status", status));
     }
     let content_type = response
         .headers()
@@ -408,11 +398,7 @@ pub fn fetch_danmaku(
             raw_items.extend(items);
         }
     }
-    Ok(build_filtered_items(
-        &raw_items,
-        options.start_time,
-        options.end_time,
-    ))
+    Ok(build_filtered_items(&raw_items, options.start_time, options.end_time))
 }
 
 fn strip_xml_invalid(text: &str) -> String {
@@ -450,10 +436,7 @@ pub fn to_xml(items: &[DanmakuItem], cid: i64) -> String {
         format!("    <chatid>{cid}</chatid>"),
         "    <mission>0</mission>".to_string(),
         format!("    <maxlimit>{}</maxlimit>", items.len().max(1500)),
-        format!(
-            "    <state>{}</state>",
-            if items.is_empty() { 1 } else { 0 }
-        ),
+        format!("    <state>{}</state>", if items.is_empty() { 1 } else { 0 }),
         "    <real_name>0</real_name>".to_string(),
         "    <source>k-v</source>".to_string(),
     ];
@@ -477,11 +460,7 @@ pub fn to_xml(items: &[DanmakuItem], cid: i64) -> String {
             to_xml_text(&id_text),
             item.weight,
         );
-        lines.push(format!(
-            "    <d p=\"{}\">{}</d>",
-            p_attr,
-            to_xml_text(&item.content)
-        ));
+        lines.push(format!("    <d p=\"{}\">{}</d>", p_attr, to_xml_text(&item.content)));
     }
     lines.push("</i>".to_string());
     format!("{}\n", lines.join("\n"))
@@ -527,10 +506,7 @@ pub fn to_text_width(text: &str, font_px: i64) -> i64 {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut max_units = 0.0_f64;
     for line in normalized.split('\n') {
-        let units: f64 = line
-            .chars()
-            .map(|ch| if (ch as u32) < 128 { 0.55 } else { 1.0 })
-            .sum();
+        let units: f64 = line.chars().map(|ch| if (ch as u32) < 128 { 0.55 } else { 1.0 }).sum();
         if units > max_units {
             max_units = units;
         }
@@ -607,11 +583,7 @@ pub fn to_ass(items: &[DanmakuItem], width: i64, height: i64, rotate: i64, title
             !(code <= 0x09 || (0x0B..=0x1F).contains(&code))
         })
         .collect();
-    let safe_title = title_clean
-        .replace('\r', " ")
-        .replace('\n', " ")
-        .trim()
-        .to_string();
+    let safe_title = title_clean.replace('\r', " ").replace('\n', " ").trim().to_string();
     let safe_title = if safe_title.is_empty() {
         "Danmaku".to_string()
     } else {
@@ -634,9 +606,8 @@ pub fn to_ass(items: &[DanmakuItem], width: i64, height: i64, rotate: i64, title
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text".to_string(),
     ];
 
-    let num_slots = (((play_res_y * 0.75).trunc() as i64 - TRACK_MARGIN_Y as i64)
-        / TRACK_SLOT_HEIGHT as i64)
-        .max(1) as usize;
+    let num_slots =
+        (((play_res_y * 0.75).trunc() as i64 - TRACK_MARGIN_Y as i64) / TRACK_SLOT_HEIGHT as i64).max(1) as usize;
     let mut rtl_tracks: Vec<(f64, f64)> = vec![(0.0, 0.0); num_slots];
     let mut ltr_tracks: Vec<(f64, f64)> = vec![(0.0, 0.0); num_slots];
     let mut top_tracks: Vec<f64> = vec![0.0; num_slots];
@@ -646,15 +617,10 @@ pub fn to_ass(items: &[DanmakuItem], width: i64, height: i64, rotate: i64, title
         if !matches!(item.mode, 1..=6) {
             continue;
         }
-        let raw_font = if item.fontsize == 0 {
-            25
-        } else {
-            item.fontsize
-        };
+        let raw_font = if item.fontsize == 0 { 25 } else { item.fontsize };
         let font_px = 18_i64.max((raw_font as f64 * 1.5).round_ties_even() as i64);
-        let span = 1usize.max(num_slots.min(
-            ((font_px + 6 + TRACK_SLOT_HEIGHT as i64 - 1) / TRACK_SLOT_HEIGHT as i64) as usize,
-        ));
+        let span = 1usize
+            .max(num_slots.min(((font_px + 6 + TRACK_SLOT_HEIGHT as i64 - 1) / TRACK_SLOT_HEIGHT as i64) as usize));
         let text_width = to_text_width(&item.content, font_px) as f64;
         let start_sec = item.progress_ms as f64 / 1000.0;
         let style_tags = build_style_overrides(item.color, font_px);
@@ -684,10 +650,7 @@ pub fn to_ass(items: &[DanmakuItem], width: i64, height: i64, rotate: i64, title
             } else {
                 (play_res_x, -text_width)
             };
-            motion_tag = format!(
-                "\\move({},{},{},{})",
-                x1 as i64, y as i64, x2 as i64, y as i64
-            );
+            motion_tag = format!("\\move({},{},{},{})", x1 as i64, y as i64, x2 as i64, y as i64);
             layer = 0;
         } else {
             end_sec = start_sec + FIXED_DURATION;
@@ -703,10 +666,7 @@ pub fn to_ass(items: &[DanmakuItem], width: i64, height: i64, rotate: i64, title
             let (y, align) = if item.mode == 5 {
                 (TRACK_MARGIN_Y + slot as f64 * TRACK_SLOT_HEIGHT, 8)
             } else {
-                (
-                    play_res_y - TRACK_MARGIN_Y - slot as f64 * TRACK_SLOT_HEIGHT,
-                    2,
-                )
+                (play_res_y - TRACK_MARGIN_Y - slot as f64 * TRACK_SLOT_HEIGHT, 2)
             };
             motion_tag = format!("\\an{align}\\pos({},{})", (play_res_x as i64) / 2, y as i64);
             layer = 1;
@@ -800,14 +760,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn item(
-        id: u64,
-        progress_ms: i64,
-        mode: i64,
-        fontsize: i64,
-        color: u32,
-        content: &str,
-    ) -> DanmakuItem {
+    fn item(id: u64, progress_ms: i64, mode: i64, fontsize: i64, color: u32, content: &str) -> DanmakuItem {
         DanmakuItem {
             id,
             progress_ms,
@@ -867,20 +820,12 @@ mod tests {
 
     #[test]
     fn parses_closed_and_truncated_segments() {
-        let closed_raw = encode_segment(
-            &[encode_elem(1, 0, 1, 25, 0xFFFFFF, "", "hello", 0, 0, 0, "")],
-            1,
-        );
+        let closed_raw = encode_segment(&[encode_elem(1, 0, 1, 25, 0xFFFFFF, "", "hello", 0, 0, 0, "")], 1);
         let (items, is_closed) = parse_segment(&closed_raw);
         assert!(is_closed);
         assert_eq!(items.len(), 1);
 
-        let valid = encode_segment(
-            &[encode_elem(
-                2, 1000, 1, 25, 0xFFFFFF, "", "完整", 0, 0, 0, "",
-            )],
-            0,
-        );
+        let valid = encode_segment(&[encode_elem(2, 1000, 1, 25, 0xFFFFFF, "", "完整", 0, 0, 0, "")], 0);
         let mut truncated = valid.clone();
         let last = encode_elem(3, 0, 1, 25, 0xFFFFFF, "", "截断", 0, 0, 0, "");
         truncated.extend(encode_varint((1 << 3) | 2));
@@ -889,10 +834,7 @@ mod tests {
         let (parsed, closed_flag) = parse_segment(&truncated);
         assert!(!closed_flag);
         assert_eq!(
-            parsed
-                .iter()
-                .map(|x| x.content.as_str())
-                .collect::<Vec<_>>(),
+            parsed.iter().map(|x| x.content.as_str()).collect::<Vec<_>>(),
             vec!["完整"]
         );
     }
@@ -907,9 +849,8 @@ mod tests {
         let xml_text = to_xml(&[entry], 12345);
         assert!(xml_text.contains("<chatid>12345</chatid>"));
         assert!(xml_text.contains("<state>0</state>"));
-        assert!(xml_text.contains(
-            "<d p=\"1.23400,1,25,16777215,1700000000,0,a1b2c3d4,99,6\">A &lt; B &amp; C &quot;D&quot;</d>"
-        ));
+        assert!(xml_text
+            .contains("<d p=\"1.23400,1,25,16777215,1700000000,0,a1b2c3d4,99,6\">A &lt; B &amp; C &quot;D&quot;</d>"));
         let empty = to_xml(&[], 12345);
         assert!(empty.contains("<state>1</state>"));
         assert!(empty.contains("<maxlimit>1500</maxlimit>"));
@@ -943,10 +884,7 @@ mod tests {
         assert!(ass_text.contains("Title: 测试标题 第二行\n"));
         assert!(ass_text.contains("PlayResX: 1920\n"));
         assert!(ass_text.contains("PlayResY: 1080\n"));
-        let dialogues: Vec<&str> = ass_text
-            .lines()
-            .filter(|line| line.starts_with("Dialogue: "))
-            .collect();
+        let dialogues: Vec<&str> = ass_text.lines().filter(|line| line.starts_with("Dialogue: ")).collect();
         assert_eq!(dialogues.len(), 5);
         assert!(!ass_text.contains("高级忽略"));
         assert!(!ass_text.contains("代码忽略"));
@@ -982,9 +920,7 @@ mod tests {
 
     fn spawn_server<F>(handler: F) -> TestServer
     where
-        F: Fn(&tiny_http::Request) -> tiny_http::Response<std::io::Cursor<Vec<u8>>>
-            + Send
-            + 'static,
+        F: Fn(&tiny_http::Request) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> + Send + 'static,
     {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
@@ -1019,25 +955,11 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
         let seen_clone = seen.clone();
         let server = spawn_server(move |request| {
-            let seg: i64 = query_param(request.url(), "segment_index")
-                .parse()
-                .unwrap_or(0);
+            let seg: i64 = query_param(request.url(), "segment_index").parse().unwrap_or(0);
             seen_clone.lock().unwrap().push(seg);
             match seg {
                 1 => tiny_http::Response::from_data(encode_segment(
-                    &[encode_elem(
-                        1,
-                        10000,
-                        1,
-                        25,
-                        0xFFFFFF,
-                        "",
-                        "区间前",
-                        0,
-                        0,
-                        0,
-                        "",
-                    )],
+                    &[encode_elem(1, 10000, 1, 25, 0xFFFFFF, "", "区间前", 0, 0, 0, "")],
                     0,
                 )),
                 2 => tiny_http::Response::from_data(encode_segment(
@@ -1076,10 +998,7 @@ mod tests {
                 .iter()
                 .map(|x| (x.id, x.progress_ms, x.content.clone()))
                 .collect::<Vec<_>>(),
-            vec![
-                (3, 10000, "中段A".to_string()),
-                (4, 110000, "中段B".to_string())
-            ]
+            vec![(3, 10000, "中段A".to_string()), (4, 110000, "中段B".to_string())]
         );
 
         seen.lock().unwrap().clear();
@@ -1095,10 +1014,7 @@ mod tests {
         };
         let probed = fetch_danmaku(&options, None).unwrap();
         assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3, 4]);
-        assert_eq!(
-            probed.iter().map(|x| x.id).collect::<Vec<_>>(),
-            vec![1, 2, 3, 4, 5]
-        );
+        assert_eq!(probed.iter().map(|x| x.id).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -1110,13 +1026,7 @@ mod tests {
                 tiny_http::Response::from_string("blocked").with_status_code(412)
             } else {
                 tiny_http::Response::from_string(r#"{"code":-400,"message":"参数错误"}"#)
-                    .with_header(
-                        tiny_http::Header::from_bytes(
-                            &b"Content-Type"[..],
-                            &b"application/json"[..],
-                        )
-                        .unwrap(),
-                    )
+                    .with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap())
             }
         });
         let headers = HashMap::new();

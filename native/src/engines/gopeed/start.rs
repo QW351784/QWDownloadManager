@@ -237,14 +237,7 @@ pub fn start(
     progress: Arc<Progress>,
     cancelled: Arc<AtomicBool>,
 ) -> Result<StartOutcome, StartError> {
-    start_with_options(
-        outcome,
-        config,
-        target,
-        progress,
-        cancelled,
-        &StartOptions::default(),
-    )
+    start_with_options(outcome, config, target, progress, cancelled, &StartOptions::default())
 }
 
 pub fn start_with_options(
@@ -358,11 +351,7 @@ fn start_inner(
         config.max_retries as u32 + 1
     };
     let stats_connection = progress.register_connection(0);
-    let mut retained = if meta.reuse_resolve_body {
-        response
-    } else {
-        None
-    };
+    let mut retained = if meta.reuse_resolve_body { response } else { None };
     let mut attempt = 0u32;
 
     loop {
@@ -465,8 +454,7 @@ fn request_full(meta: &ResolveMeta, config: &Config) -> Result<HttpResponse, Str
         }
     }
     let client = build_client(&req).map_err(|error| error.message)?;
-    let (_request, response) =
-        send_once(&client, &req, &config.user_agent).map_err(|error| error.message)?;
+    let (_request, response) = send_once(&client, &req, &config.user_agent).map_err(|error| error.message)?;
     let status = response.status().as_u16();
     if status != 200 && status != 206 {
         return Err(format!("http request fail, code:{status}"));
@@ -587,9 +575,8 @@ mod tests {
         let address = format!("http://{}", server.server_addr());
         std::thread::spawn(move || {
             while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(10)) {
-                let response = Response::from_data(body.clone()).with_header(
-                    Header::from_bytes("Content-Type", "application/octet-stream").unwrap(),
-                );
+                let response = Response::from_data(body.clone())
+                    .with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap());
                 let _ = request.respond(response);
             }
         });
@@ -602,8 +589,7 @@ mod tests {
             url,
             ..Request::default()
         };
-        crate::engines::gopeed::resolve::resolve(&req, &Config::default(), &AtomicBool::new(false))
-            .unwrap()
+        crate::engines::gopeed::resolve::resolve(&req, &Config::default(), &AtomicBool::new(false)).unwrap()
     }
 
     fn serve_with_last_modified(body: Vec<u8>, last_modified: &'static str) -> String {
@@ -612,9 +598,7 @@ mod tests {
         std::thread::spawn(move || {
             while let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(10)) {
                 let response = Response::from_data(body.clone())
-                    .with_header(
-                        Header::from_bytes("Content-Type", "application/octet-stream").unwrap(),
-                    )
+                    .with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap())
                     .with_header(Header::from_bytes("Last-Modified", last_modified).unwrap());
                 let _ = request.respond(response);
             }
@@ -636,18 +620,10 @@ mod tests {
             ..Config::default()
         };
         let progress = Arc::new(Progress::default());
-        start(
-            outcome,
-            &config,
-            &target,
-            progress,
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap();
+        start(outcome, &config, &target, progress, Arc::new(AtomicBool::new(false))).unwrap();
         let metadata = std::fs::metadata(&target).unwrap();
         let modified = filetime::FileTime::from_last_modification_time(&metadata);
-        let expected =
-            filetime::FileTime::from_system_time(httpdate::parse_http_date(last_modified).unwrap());
+        let expected = filetime::FileTime::from_system_time(httpdate::parse_http_date(last_modified).unwrap());
         assert_eq!(modified, expected);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -722,10 +698,7 @@ mod tests {
         progress.mark_completed(second);
         progress.finish();
         let stats = progress.stats();
-        assert!(stats
-            .connections
-            .iter()
-            .all(|connection| connection.completed));
+        assert!(stats.connections.iter().all(|connection| connection.completed));
     }
 
     #[test]
@@ -764,8 +737,7 @@ mod tests {
             }
         });
         let outcome = resolve_once(address);
-        let dir =
-            std::env::temp_dir().join(format!("qwget-gopeed-checksum-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("qwget-gopeed-checksum-{}", std::process::id()));
         let target = dir.join("hello.bin");
         let options = StartOptions {
             checksum: Some(ChecksumOption {
@@ -784,9 +756,7 @@ mod tests {
         .unwrap_err();
         assert!(error.checksum_failed, "校验失败要标记，避免同轮自动重试");
         assert!(
-            error
-                .message
-                .starts_with("checksum mismatch: expected deadbeef"),
+            error.message.starts_with("checksum mismatch: expected deadbeef"),
             "{}",
             error.message
         );

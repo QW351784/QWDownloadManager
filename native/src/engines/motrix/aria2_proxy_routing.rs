@@ -7,8 +7,7 @@ use std::net::IpAddr;
 use std::sync::LazyLock;
 use url::Url;
 
-static EXPLICIT_PROXY_SCHEME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z\d+.-]*://").unwrap());
+static EXPLICIT_PROXY_SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z\d+.-]*://").unwrap());
 static RAW_URL_SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\r\n\t ]*([A-Za-z][A-Za-z\d+.-]*)://").unwrap());
 static RAW_URL_AUTHORITY: LazyLock<Regex> =
@@ -40,15 +39,11 @@ pub struct Aria2ProxyCredentials {
 }
 
 fn has_c0_or_del(value: &str) -> bool {
-    value
-        .chars()
-        .any(|c| (c as u32) <= 0x1f || (c as u32) == 0x7f)
+    value.chars().any(|c| (c as u32) <= 0x1f || (c as u32) == 0x7f)
 }
 
 fn has_c0_space_or_del(value: &str) -> bool {
-    value
-        .chars()
-        .any(|c| (c as u32) <= 0x20 || (c as u32) == 0x7f)
+    value.chars().any(|c| (c as u32) <= 0x20 || (c as u32) == 0x7f)
 }
 
 fn raw_url_scheme(input: &str) -> Option<String> {
@@ -94,16 +89,11 @@ fn equivalent_url_hostname(raw: &str, normalized: &str) -> bool {
     if raw.to_lowercase() == normalized.to_lowercase() {
         return true;
     }
-    if raw.parse::<std::net::Ipv6Addr>().is_err()
-        || normalized.parse::<std::net::Ipv6Addr>().is_err()
-    {
+    if raw.parse::<std::net::Ipv6Addr>().is_err() || normalized.parse::<std::net::Ipv6Addr>().is_err() {
         return false;
     }
     Url::parse(&format!("http://[{raw}]/"))
-        .map(|url| {
-            unbracket_hostname(url.host_str().unwrap_or("")).to_lowercase()
-                == normalized.to_lowercase()
-        })
+        .map(|url| unbracket_hostname(url.host_str().unwrap_or("")).to_lowercase() == normalized.to_lowercase())
         .unwrap_or(false)
 }
 
@@ -136,8 +126,7 @@ pub fn normalize_proxy_url(input: &str) -> Option<Url> {
         return None;
     };
     let url_hostname = url.host_str()?;
-    if hostname.is_empty() || !equivalent_url_hostname(&hostname, unbracket_hostname(url_hostname))
-    {
+    if hostname.is_empty() || !equivalent_url_hostname(&hostname, unbracket_hostname(url_hostname)) {
         return None;
     }
     if url.path() != "" && url.path() != "/" {
@@ -181,9 +170,7 @@ fn parse_aria2_proxy_url(input: &str) -> Option<Url> {
     if raw_url_scheme(&candidate).as_deref() != Some(scheme.as_str()) {
         return None;
     }
-    if raw_url_hostname(&candidate)
-        .map(|h| h.is_empty())
-        .unwrap_or(true)
+    if raw_url_hostname(&candidate).map(|h| h.is_empty()).unwrap_or(true)
         || url.host_str().map(|h| h.is_empty()).unwrap_or(true)
     {
         return None;
@@ -201,16 +188,11 @@ fn parse_aria2_proxy_url(input: &str) -> Option<Url> {
 /// 移除 URI userinfo，但不规范化 aria2 接受的权威文本。
 pub fn strip_aria2_proxy_credentials(input: &str) -> Option<String> {
     parse_aria2_proxy_url(input)?;
-    let authority_start = EXPLICIT_PROXY_SCHEME
-        .find(input)
-        .map(|m| m.end())
-        .unwrap_or(0);
+    let authority_start = EXPLICIT_PROXY_SCHEME.find(input).map(|m| m.end()).unwrap_or(0);
     match input.rfind('@') {
-        Some(delimiter) if delimiter >= authority_start => Some(format!(
-            "{}{}",
-            &input[..authority_start],
-            &input[delimiter + 1..]
-        )),
+        Some(delimiter) if delimiter >= authority_start => {
+            Some(format!("{}{}", &input[..authority_start], &input[delimiter + 1..]))
+        }
         _ => Some(input.to_string()),
     }
 }
@@ -221,9 +203,7 @@ fn percent_decode(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) =
-                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
-            {
+            if let Ok(byte) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16) {
                 out.push(byte);
                 i += 3;
                 continue;
@@ -285,20 +265,12 @@ fn in_aria2_cidr_block(network: &str, hostname: &str, bits: u32) -> Option<bool>
     match (network_addr, host_addr) {
         (IpAddr::V4(net), IpAddr::V4(host)) => {
             let prefix = bits.min(32);
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - prefix)
-            };
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
             Some(u32::from(net) & mask == u32::from(host) & mask)
         }
         (IpAddr::V6(net), IpAddr::V6(host)) => {
             let prefix = bits.min(128);
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - prefix)
-            };
+            let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
             Some(u128::from(net) & mask == u128::from(host) & mask)
         }
         _ => Some(false),

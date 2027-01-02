@@ -25,11 +25,7 @@ pub struct TrackerProber;
 impl TrackerProber {
     /// 对应上游 `TrackerProber.probe`：按 hostname 分组、最多 8 组并发、
     /// ws/wss 与代理下的 udp 记为 unknown（不绕过代理直连）。
-    pub async fn probe(
-        &self,
-        urls: &[String],
-        opts: &ProbeOptions,
-    ) -> Result<Vec<TrackerHealth>, String> {
+    pub async fn probe(&self, urls: &[String], opts: &ProbeOptions) -> Result<Vec<TrackerHealth>, String> {
         if urls.is_empty() {
             return Ok(Vec::new());
         }
@@ -65,9 +61,8 @@ impl TrackerProber {
                             evidence: Some("none".into()),
                         };
                         // HTTP 代理无法承载 UDP announce；ws/wss 当前不探测。
-                        let probeable = protocol != "ws"
-                            && protocol != "wss"
-                            && !(protocol == "udp" && opts.proxy.is_some());
+                        let probeable =
+                            protocol != "ws" && protocol != "wss" && !(protocol == "udp" && opts.proxy.is_some());
                         if probeable {
                             match probe_one(&url, &opts, &client).await {
                                 Ok(ms) => {
@@ -80,9 +75,7 @@ impl TrackerProber {
                                     record.last_probe_ms = Some(ms);
                                     record.success_count = 1;
                                     record.success_rate = 1.0;
-                                    record.evidence = Some(
-                                        if protocol == "udp" { "udp" } else { "http" }.into(),
-                                    );
+                                    record.evidence = Some(if protocol == "udp" { "udp" } else { "http" }.into());
                                 }
                                 Err(_) => {
                                     record.status = "unreachable".into();
@@ -120,11 +113,7 @@ impl TrackerProber {
     }
 }
 
-async fn probe_one(
-    url: &str,
-    opts: &ProbeOptions,
-    client: &reqwest::Client,
-) -> Result<f64, String> {
+async fn probe_one(url: &str, opts: &ProbeOptions, client: &reqwest::Client) -> Result<f64, String> {
     if url.starts_with("udp:") {
         return probe_udp(url, opts.timeout_ms).await;
     }
@@ -166,9 +155,7 @@ async fn probe_udp(url: &str, timeout_ms: u64) -> Result<f64, String> {
             .ok_or_else(|| "Invalid tracker address".to_string())?,
     };
     let bind_address = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-    let socket = UdpSocket::bind(bind_address)
-        .await
-        .map_err(|error| error.to_string())?;
+    let socket = UdpSocket::bind(bind_address).await.map_err(|error| error.to_string())?;
     // 已 connect 的 UDP socket 只接受来自该端点的数据报。
     socket.connect(target).await.map_err(|error| error.to_string())?;
     let mut random = [0u8; 4];
@@ -184,10 +171,7 @@ async fn probe_udp(url: &str, timeout_ms: u64) -> Result<f64, String> {
     request[..8].copy_from_slice(&0x0417_2710_1980u64.to_be_bytes());
     request[8..12].copy_from_slice(&0u32.to_be_bytes());
     request[12..16].copy_from_slice(&transaction.to_be_bytes());
-    socket
-        .send(&request)
-        .await
-        .map_err(|error| error.to_string())?;
+    socket.send(&request).await.map_err(|error| error.to_string())?;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms.max(1));
     let mut buffer = [0u8; 2048];
     loop {
@@ -231,9 +215,7 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buffer = [0u8; 2048];
                 let _ = stream.read(&mut buffer);
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
+                let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 let _ = stream.write_all(response.as_bytes());
             }
         });
@@ -270,9 +252,7 @@ mod tests {
     async fn probe_udp_connect_handshake() {
         let server = StdUdpSocket::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
-        server
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let handle = std::thread::spawn(move || {
             let mut request = [0u8; 64];
             let (size, peer) = server.recv_from(&mut request).unwrap();

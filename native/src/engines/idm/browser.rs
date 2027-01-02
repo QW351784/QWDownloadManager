@@ -38,8 +38,7 @@ pub fn decode_native_message(bytes: &[u8]) -> Result<Option<(Value, usize)>, Str
         return Ok(None);
     }
     let payload = &bytes[4..4 + length];
-    let value: Value =
-        serde_json::from_slice(payload).map_err(|error| format!("原生消息 JSON 错误：{error}"))?;
+    let value: Value = serde_json::from_slice(payload).map_err(|error| format!("原生消息 JSON 错误：{error}"))?;
     Ok(Some((value, 4 + length)))
 }
 
@@ -166,12 +165,7 @@ pub fn cookie_header_from_value(value: &Value) -> String {
                         let name = object.get("name").and_then(Value::as_str).unwrap_or("");
                         let val = object
                             .get("value")
-                            .map(|value| {
-                                value
-                                    .as_str()
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| value.to_string())
-                            })
+                            .map(|value| value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()))
                             .unwrap_or_default();
                         if name.is_empty() {
                             None
@@ -192,10 +186,7 @@ pub fn cookie_header_from_value(value: &Value) -> String {
         Value::Object(object) => object
             .iter()
             .filter_map(|(name, value)| {
-                let value = value
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| value.to_string());
+                let value = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
                 if name.is_empty() {
                     None
                 } else {
@@ -209,8 +200,7 @@ pub fn cookie_header_from_value(value: &Value) -> String {
 }
 
 pub fn parse_browser_request(raw: &str) -> Result<BrowserRequest, String> {
-    let value: Value =
-        serde_json::from_str(raw).map_err(|error| format!("JSON 解析失败：{error}"))?;
+    let value: Value = serde_json::from_str(raw).map_err(|error| format!("JSON 解析失败：{error}"))?;
     browser_request_from_value(&value)
 }
 
@@ -255,8 +245,8 @@ pub fn browser_request_from_value(value: &Value) -> Result<BrowserRequest, Strin
             .collect();
         merged.insert("links".into(), Value::Array(normalized));
     }
-    let mut request: BrowserRequest = serde_json::from_value(Value::Object(merged))
-        .map_err(|error| format!("浏览器消息字段错误：{error}"))?;
+    let mut request: BrowserRequest =
+        serde_json::from_value(Value::Object(merged)).map_err(|error| format!("浏览器消息字段错误：{error}"))?;
     // 兼容 `cookie`（单数）字段名。
     if request.cookies.is_null() {
         if let Some(cookie) = object.get("cookie").or_else(|| source.get("cookie")) {
@@ -270,9 +260,7 @@ pub fn browser_request_from_value(value: &Value) -> Result<BrowserRequest, Strin
                     .iter()
                     .filter_map(|item| match item {
                         Value::String(url) => Some(BrowserLink::new(url.clone())),
-                        Value::Object(obj) => {
-                            serde_json::from_value(Value::Object(obj.clone())).ok()
-                        }
+                        Value::Object(obj) => serde_json::from_value(Value::Object(obj.clone())).ok(),
                         _ => None,
                     })
                     .collect();
@@ -321,11 +309,7 @@ fn is_html_like(url: &str, mime: &str) -> bool {
     if mime.starts_with("text/html") || mime.starts_with("application/xhtml") {
         return true;
     }
-    let path = url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase();
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
     let ext = filename_extension(&path);
     matches!(
         ext.as_str(),
@@ -364,11 +348,7 @@ pub fn browser_request_to_spec(request: &BrowserRequest) -> IdmTaskSpec {
     };
     let cookies = cookie_header_from_value(&request.cookies);
     let mut headers = request.headers.clone();
-    if !request.user_agent.trim().is_empty()
-        && !headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case("user-agent"))
-    {
+    if !request.user_agent.trim().is_empty() && !headers.keys().any(|key| key.eq_ignore_ascii_case("user-agent")) {
         headers.insert("User-Agent".into(), request.user_agent.trim().to_string());
     }
     IdmTaskSpec {
@@ -444,8 +424,7 @@ fn resolve_link(base: Option<&url::Url>, href: &str) -> Option<String> {
     {
         return Some(href.to_string());
     }
-    base.and_then(|base| base.join(href).ok())
-        .map(|url| url.to_string())
+    base.and_then(|base| base.join(href).ok()).map(|url| url.to_string())
 }
 
 /// 网页标题（`<title>`）。
@@ -466,9 +445,7 @@ pub fn extract_page_links(html: &str, page_url: &str, config: &IdmConfig) -> Vec
     let base = url::Url::parse(page_url).ok();
     let mut base_url = base.clone();
     // <base href="...">
-    if let Ok(base_re) =
-        Regex::new(r#"(?is)<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
-    {
+    if let Ok(base_re) = Regex::new(r#"(?is)<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#) {
         if let Some(caps) = base_re.captures(html) {
             let href = caps
                 .get(1)
@@ -487,33 +464,32 @@ pub fn extract_page_links(html: &str, page_url: &str, config: &IdmConfig) -> Vec
     let mut result = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    let mut push =
-        |href: Option<String>, filename: String, media_type: &str, description: String| {
-            let Some(url) = href else { return };
-            let url = url.split('#').next().unwrap_or(&url).to_string();
-            if !seen.insert(url.clone()) {
-                return;
-            }
-            let name = if filename.trim().is_empty() {
-                filename_from_url(&url)
-            } else {
-                filename.trim().to_string()
-            };
-            let ext = filename_extension(&name);
-            if config.browser_skip_html && is_html_like(&url, "") && media_type != "page" {
-                // 站点抓取仍保留页面链（由 UI 决定是否隐藏），仅在明确是 HTML 资源时标记。
-            }
-            if !config.browser_capture_enabled(&ext) && !ext.is_empty() {
-                return;
-            }
-            result.push(BrowserLink {
-                url,
-                filename: name,
-                media_type: media_type.to_string(),
-                description,
-                ..BrowserLink::default()
-            });
+    let mut push = |href: Option<String>, filename: String, media_type: &str, description: String| {
+        let Some(url) = href else { return };
+        let url = url.split('#').next().unwrap_or(&url).to_string();
+        if !seen.insert(url.clone()) {
+            return;
+        }
+        let name = if filename.trim().is_empty() {
+            filename_from_url(&url)
+        } else {
+            filename.trim().to_string()
         };
+        let ext = filename_extension(&name);
+        if config.browser_skip_html && is_html_like(&url, "") && media_type != "page" {
+            // 站点抓取仍保留页面链（由 UI 决定是否隐藏），仅在明确是 HTML 资源时标记。
+        }
+        if !config.browser_capture_enabled(&ext) && !ext.is_empty() {
+            return;
+        }
+        result.push(BrowserLink {
+            url,
+            filename: name,
+            media_type: media_type.to_string(),
+            description,
+            ..BrowserLink::default()
+        });
+    };
 
     if let Ok(anchor_re) = Regex::new(r"(?is)<a\b([^>]*)>(.*?)</a>") {
         for caps in anchor_re.captures_iter(html) {
@@ -543,10 +519,7 @@ pub fn extract_page_links(html: &str, page_url: &str, config: &IdmConfig) -> Vec
     }
     if let Ok(media_re) = Regex::new(r"(?is)<(img|source|video|audio|embed|iframe)\b([^>]*)>") {
         for caps in media_re.captures_iter(html) {
-            let tag_name = caps
-                .get(1)
-                .map(|m| m.as_str().to_ascii_lowercase())
-                .unwrap_or_default();
+            let tag_name = caps.get(1).map(|m| m.as_str().to_ascii_lowercase()).unwrap_or_default();
             let tag = caps.get(2).map(|m| m.as_str()).unwrap_or("");
             let media_kind = match tag_name.as_str() {
                 "img" => "image",
@@ -555,13 +528,7 @@ pub fn extract_page_links(html: &str, page_url: &str, config: &IdmConfig) -> Vec
                 "iframe" => "frame",
                 _ => "resource",
             };
-            for attr in [
-                "src",
-                "data-src",
-                "data-original",
-                "data-lazy-src",
-                "poster",
-            ] {
+            for attr in ["src", "data-src", "data-original", "data-lazy-src", "poster"] {
                 if let Some(value) = html_attr(tag, attr) {
                     let href = resolve_link(base_ref, &value);
                     push(href, String::new(), media_kind, String::new());
@@ -588,9 +555,9 @@ pub fn extract_page_links(html: &str, page_url: &str, config: &IdmConfig) -> Vec
             }
         }
     }
-    if let Ok(meta_re) = Regex::new(
-        r#"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']([^"']*)["']"#,
-    ) {
+    if let Ok(meta_re) =
+        Regex::new(r#"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']([^"']*)["']"#)
+    {
         for caps in meta_re.captures_iter(html) {
             let content = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             if let Some((_, target)) = content.split_once('=') {
@@ -601,10 +568,7 @@ pub fn extract_page_links(html: &str, page_url: &str, config: &IdmConfig) -> Vec
     }
     if let Ok(css_re) = Regex::new(r#"(?is)url\(\s*['"]?([^'")]+)['"]?\s*\)"#) {
         for caps in css_re.captures_iter(html) {
-            let value = caps
-                .get(1)
-                .map(|m| m.as_str().trim().to_string())
-                .unwrap_or_default();
+            let value = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
             let href = resolve_link(base_ref, &value);
             push(href, String::new(), "resource", "css".into());
         }
@@ -658,11 +622,7 @@ pub enum BrowserOutcome {
 
 /// 处理一条浏览器请求；`grabPage`/`media` 需要页面 HTML 时返回 `NeedPageFetch`，
 /// 调用方抓取 HTML 后再调用 `complete_page_request`（便于在测试中注入 HTML）。
-pub fn handle_browser_request(
-    request: &BrowserRequest,
-    config: &IdmConfig,
-    default_dir: &str,
-) -> BrowserOutcome {
+pub fn handle_browser_request(request: &BrowserRequest, config: &IdmConfig, default_dir: &str) -> BrowserOutcome {
     match request.normalized_action().as_str() {
         "ping" => BrowserOutcome::Pong(json!({
             "ok": true,
@@ -789,10 +749,7 @@ pub fn handle_browser_request(
                     reason: "页面地址无效".into(),
                 };
             }
-            BrowserOutcome::NeedPageFetch {
-                url,
-                media_only: false,
-            }
+            BrowserOutcome::NeedPageFetch { url, media_only: false }
         }
         "media" => {
             if !config.browser_integration {
@@ -820,10 +777,7 @@ pub fn handle_browser_request(
                     reason: "页面地址无效".into(),
                 };
             }
-            BrowserOutcome::NeedPageFetch {
-                url,
-                media_only: true,
-            }
+            BrowserOutcome::NeedPageFetch { url, media_only: true }
         }
         other => BrowserOutcome::Ignored {
             reason: format!("未知浏览器动作：{other}"),
@@ -927,10 +881,7 @@ mod tests {
         assert_eq!(request.normalized_action(), "batch");
         assert_eq!(request.links.len(), 2);
         assert_eq!(cookie_header_from_value(&request.cookies), "SID=1; lang=zh");
-        assert_eq!(
-            cookie_header_from_value(&json!([["a", "b"], ["c", "d"]])),
-            "a=b; c=d"
-        );
+        assert_eq!(cookie_header_from_value(&json!([["a", "b"], ["c", "d"]])), "a=b; c=d");
         assert_eq!(cookie_header_from_value(&json!({"a":"1"})), "a=1");
     }
 
@@ -949,10 +900,7 @@ mod tests {
         assert_eq!(spec.filename, "clip.mp4");
         assert_eq!(spec.referrer, "https://example.com/");
         assert_eq!(spec.cookies, "SID=x");
-        assert_eq!(
-            spec.headers.get("User-Agent").map(String::as_str),
-            Some("UA/1")
-        );
+        assert_eq!(spec.headers.get("User-Agent").map(String::as_str), Some("UA/1"));
         let html = parse_browser_request(
             r#"{"action":"download","url":"https://example.com/page.html","mimeType":"text/html"}"#,
         )
@@ -960,8 +908,7 @@ mod tests {
         let mut skip = IdmConfig::default();
         skip.browser_skip_html = true;
         assert!(!should_capture(&html, &skip));
-        let js =
-            parse_browser_request(r#"{"action":"download","url":"javascript:alert(1)"}"#).unwrap();
+        let js = parse_browser_request(r#"{"action":"download","url":"javascript:alert(1)"}"#).unwrap();
         assert!(!should_capture(&js, &config));
     }
 
@@ -1025,21 +972,13 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         let page = handle_browser_request(
-            &parse_browser_request(r#"{"action":"grabPage","pageUrl":"https://a.test/page"}"#)
-                .unwrap(),
+            &parse_browser_request(r#"{"action":"grabPage","pageUrl":"https://a.test/page"}"#).unwrap(),
             &config,
             "/downloads",
         );
-        assert!(matches!(
-            page,
-            BrowserOutcome::NeedPageFetch {
-                media_only: false,
-                ..
-            }
-        ));
+        assert!(matches!(page, BrowserOutcome::NeedPageFetch { media_only: false, .. }));
         let done = complete_page_request(
-            &parse_browser_request(r#"{"action":"grabPage","pageUrl":"https://a.test/page"}"#)
-                .unwrap(),
+            &parse_browser_request(r#"{"action":"grabPage","pageUrl":"https://a.test/page"}"#).unwrap(),
             &config,
             r#"<title>P</title><a href="x.zip">x</a><a href="y.html">y</a>"#,
             false,

@@ -13,8 +13,8 @@ use reqwest::Url;
 use sha2::{Digest, Sha256};
 
 use super::upload_sink::{
-    ensure_local_readable, validate_remote_base_path, validate_remote_relative, S3Config,
-    UploadControl, UploadError, UploadFile, UploadSink,
+    ensure_local_readable, validate_remote_base_path, validate_remote_relative, S3Config, UploadControl, UploadError,
+    UploadFile, UploadSink,
 };
 use super::util::{atomic_saturating_sub, now_secs, ERROR_SNIPPET_BYTES, RESPONSE_BODY_LIMIT};
 
@@ -71,10 +71,7 @@ struct SingleProgressReader {
 impl Read for SingleProgressReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.ctl.cancel.is_cancelled() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "cancelled",
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
         let n = self.file.read(buf)?;
         if n > 0 {
@@ -97,10 +94,7 @@ struct PartProgressReader {
 impl Read for PartProgressReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.ctl.cancel.is_cancelled() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "cancelled",
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
         if self.remaining == 0 {
             return Ok(0);
@@ -249,8 +243,7 @@ impl S3Sink {
         let host = self.canonical_host();
 
         let canonical_uri = canonical_uri(url.path());
-        let canonical_headers =
-            format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
+        let canonical_headers = format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
         let signed_headers = "host;x-amz-content-sha256;x-amz-date";
         let canonical_request = format!(
             "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
@@ -260,8 +253,7 @@ impl S3Sink {
         let scope = format!("{datestamp}/{region}/{service}/aws4_request");
         let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{hashed_request}");
 
-        let signing_key =
-            derive_signing_key(&self.cfg.secret_access_key, datestamp, region, service);
+        let signing_key = derive_signing_key(&self.cfg.secret_access_key, datestamp, region, service);
         let signature = hex_encode(&hmac_sha256(&signing_key, string_to_sign.as_bytes()));
 
         format!(
@@ -270,11 +262,7 @@ impl S3Sink {
         )
     }
 
-    fn upload_multipart(
-        &self,
-        file: &UploadFile,
-        ctl: &UploadControl,
-    ) -> Result<String, UploadError> {
+    fn upload_multipart(&self, file: &UploadFile, ctl: &UploadControl) -> Result<String, UploadError> {
         let key = self.object_key(&file.remote_relative);
         let url = self.object_url(&key).map_err(UploadError::fatal)?;
         let part_size = choose_part_size(file.size);
@@ -323,8 +311,7 @@ impl S3Sink {
             if ctl.cancel.is_cancelled() {
                 return Err(UploadError::fatal("cancelled"));
             }
-            let etag =
-                self.upload_part(file, ctl, url, upload_id, pn, off, len, &uploaded, total)?;
+            let etag = self.upload_part(file, ctl, url, upload_id, pn, off, len, &uploaded, total)?;
             parts.push((pn, etag));
         }
         parts.sort_by_key(|(pn, _)| *pn);
@@ -366,9 +353,7 @@ impl S3Sink {
         let body = read_text_limited(resp, RESPONSE_BODY_LIMIT)
             .map_err(|e| UploadError::transient(format!("S3 initiate multipart read body: {e}")))?;
         parse_upload_id(&body).ok_or_else(|| {
-            UploadError::transient(format!(
-                "S3 initiate multipart: missing UploadId in response: {body}"
-            ))
+            UploadError::transient(format!("S3 initiate multipart: missing UploadId in response: {body}"))
         })
     }
 
@@ -435,18 +420,14 @@ impl S3Sink {
         total: u64,
         part_last: &Arc<AtomicU64>,
     ) -> Result<String, (String, bool)> {
-        let query = format!(
-            "partNumber={part_number}&uploadId={}",
-            uri_encode(upload_id, true)
-        );
+        let query = format!("partNumber={part_number}&uploadId={}", uri_encode(upload_id, true));
         let mut part_url = url.clone();
         part_url.set_query(Some(&query));
 
         let now = chrono_now_utc();
         let auth = self.sign_request("PUT", &part_url, &query, UNSIGNED, &now.0, &now.1);
 
-        let mut f = std::fs::File::open(&file.local_path)
-            .map_err(|e| (format!("open local file: {e}"), false))?;
+        let mut f = std::fs::File::open(&file.local_path).map_err(|e| (format!("open local file: {e}"), false))?;
         {
             use std::io::Seek;
             f.seek(std::io::SeekFrom::Start(offset))
@@ -486,20 +467,10 @@ impl S3Sink {
                 is_retryable_response(status.as_u16(), &body),
             ));
         }
-        etag.ok_or_else(|| {
-            (
-                format!("S3 UploadPart {part_number}: missing ETag header"),
-                false,
-            )
-        })
+        etag.ok_or_else(|| (format!("S3 UploadPart {part_number}: missing ETag header"), false))
     }
 
-    fn complete_multipart(
-        &self,
-        url: &Url,
-        upload_id: &str,
-        parts: &[(u32, String)],
-    ) -> Result<(), UploadError> {
+    fn complete_multipart(&self, url: &Url, upload_id: &str, parts: &[(u32, String)]) -> Result<(), UploadError> {
         let body = build_complete_xml(parts);
         let body_bytes = body.into_bytes();
         let payload_hash = hex_encode(&Sha256::digest(&body_bytes));
@@ -569,8 +540,7 @@ impl UploadSink for S3Sink {
         if ctl.cancel.is_cancelled() {
             return Err(UploadError::fatal("cancelled"));
         }
-        let safe_rel =
-            validate_remote_relative(&file.remote_relative).map_err(UploadError::fatal)?;
+        let safe_rel = validate_remote_relative(&file.remote_relative).map_err(UploadError::fatal)?;
         ensure_local_readable(&file.local_path)?;
 
         if file.size > MULTIPART_THRESHOLD {
@@ -588,8 +558,8 @@ impl UploadSink for S3Sink {
 
         let auth = self.sign_put(&url, &amz_date, &datestamp);
         let total = file.size;
-        let f = std::fs::File::open(&file.local_path)
-            .map_err(|e| UploadError::fatal(format!("open local file: {e}")))?;
+        let f =
+            std::fs::File::open(&file.local_path).map_err(|e| UploadError::fatal(format!("open local file: {e}")))?;
         let reader = SingleProgressReader {
             file: f,
             sent: 0,
@@ -621,8 +591,7 @@ impl UploadSink for S3Sink {
             let body = read_snippet(resp, ERROR_SNIPPET_BYTES);
             return Err(UploadError {
                 message: format!("S3 PUT {url} returned {status}{location}: {body}"),
-                retryable: !status.is_redirection()
-                    && is_retryable_response(status.as_u16(), &body),
+                retryable: !status.is_redirection() && is_retryable_response(status.as_u16(), &body),
             });
         }
 
@@ -838,13 +807,7 @@ mod tests {
             s.object_url("foo/bar.bin").unwrap().as_str(),
             "https://s3.amazonaws.com/mybucket/foo/bar.bin"
         );
-        let s = S3Sink::new(cfg(
-            "https://s3.amazonaws.com",
-            "mybucket",
-            "/uploads/",
-            false,
-        ))
-        .unwrap();
+        let s = S3Sink::new(cfg("https://s3.amazonaws.com", "mybucket", "/uploads/", false)).unwrap();
         assert_eq!(s.object_key("dir/file.bin"), "uploads/dir/file.bin");
         assert_eq!(
             s.object_url(&s.object_key("foo/bar.bin")).unwrap().as_str(),
@@ -878,13 +841,15 @@ mod tests {
         assert_eq!(choose_part_size(129 * 1024 * 1024), DEFAULT_PART_SIZE);
         let huge = MAX_PARTS * DEFAULT_PART_SIZE + 1;
         assert!(choose_part_size(huge) > DEFAULT_PART_SIZE);
-        assert_eq!(parse_upload_id("<InitiateMultipartUploadResult><UploadId>abc</UploadId></InitiateMultipartUploadResult>").as_deref(), Some("abc"));
+        assert_eq!(
+            parse_upload_id("<InitiateMultipartUploadResult><UploadId>abc</UploadId></InitiateMultipartUploadResult>")
+                .as_deref(),
+            Some("abc")
+        );
         assert_eq!(build_complete_xml(&[(1, "\"e1\"".into())]), "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>\"e1\"</ETag></Part></CompleteMultipartUpload>");
         assert!(is_retryable_response(503, ""));
         assert!(is_retryable_response(400, "<Code>RequestTimeout</Code>"));
-        assert!(s3_error_is_credential_failure(
-            "<Code>InvalidAccessKeyId</Code>"
-        ));
+        assert!(s3_error_is_credential_failure("<Code>InvalidAccessKeyId</Code>"));
         assert_eq!(uri_encode("a b/c", true), "a%20b%2Fc");
         assert_eq!(uri_encode("a b/c", false), "a%20b/c");
     }

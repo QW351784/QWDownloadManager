@@ -17,9 +17,7 @@ pub struct PartListFileStorage {
 
 impl PartListFileStorage {
     pub fn new(folder: impl Into<PathBuf>) -> Self {
-        Self {
-            folder: folder.into(),
-        }
+        Self { folder: folder.into() }
     }
 
     pub fn file_for_id(&self, id: i64) -> PathBuf {
@@ -33,8 +31,7 @@ impl PartListFileStorage {
 
     pub fn set_parts(&self, id: i64, parts: &Parts) -> io::Result<()> {
         fs::create_dir_all(&self.folder)?;
-        let data = serde_json::to_vec(parts)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let data = serde_json::to_vec(parts).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let target = self.file_for_id(id);
         let temp = self.folder.join(format!("{id}.json.tmp"));
         fs::write(&temp, data)?;
@@ -87,10 +84,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(name: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("qw-ab-parts-{name}-{unique}"))
     }
 
@@ -117,9 +111,7 @@ mod tests {
         let store = PartListFileStorage::new(&dir);
         let mut segment = MediaSegment::new(1, "https://example.com/a.ts", 4.5);
         segment.length = Some(1024);
-        let parts = Parts::MediaSegments {
-            list: vec![segment],
-        };
+        let parts = Parts::MediaSegments { list: vec![segment] };
         store.set_parts(9, &parts).unwrap();
         assert_eq!(store.get_parts(9), Some(parts));
         let raw = fs::read_to_string(store.file_for_id(9)).unwrap();

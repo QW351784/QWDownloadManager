@@ -23,11 +23,7 @@ pub const WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256: [&str; 2] = [
 ];
 
 /// 对应 `FFprobe.isCompatible()` 的哈希判定部分（大小写不敏感，仅 Windows 低于 Win7 生效）。
-pub fn is_ffprobe_hash_compatible(
-    is_windows: bool,
-    at_least_windows_7: bool,
-    sha256: Option<&str>,
-) -> bool {
+pub fn is_ffprobe_hash_compatible(is_windows: bool, at_least_windows_7: bool, sha256: Option<&str>) -> bool {
     if is_windows && !at_least_windows_7 {
         if let Some(sha256) = sha256 {
             if WINDOWS_PRE7_BLOCKED_FFPROBE_SHA256
@@ -42,11 +38,7 @@ pub fn is_ffprobe_hash_compatible(
 }
 
 /// 文件路径版本：仅在 Windows 低于 Win7 时读取并计算 SHA-256。
-pub fn is_ffprobe_binary_compatible(
-    is_windows: bool,
-    at_least_windows_7: bool,
-    binary_path: &Path,
-) -> bool {
+pub fn is_ffprobe_binary_compatible(is_windows: bool, at_least_windows_7: bool, binary_path: &Path) -> bool {
     let sha256 = if is_windows && !at_least_windows_7 {
         super::ffmpeg::sha256_file_hex(binary_path)
     } else {
@@ -82,11 +74,7 @@ impl FfprobeProxy {
 /// 对应 `FFprobe.getStreamInfo(String)` 的完整命令行：
 /// `<fullPath> -loglevel 48 -show_format -show_streams -analyzeduration 15000000 -of json -i <input>`。
 /// `proxy` 仅在对应上游 `server != null && server.isRunning()` 时传入。
-pub fn ffprobe_command_line(
-    full_path: &str,
-    url: &str,
-    proxy: Option<&FfprobeProxy>,
-) -> Vec<String> {
+pub fn ffprobe_command_line(full_path: &str, url: &str, proxy: Option<&FfprobeProxy>) -> Vec<String> {
     let input = match proxy {
         Some(proxy) => proxy.input_url(url),
         None => url.to_string(),
@@ -489,17 +477,9 @@ mod tests {
             server_address: "127.0.0.1:8080".to_string(),
             process_id: 42,
         };
-        let hls = ffprobe_command_line(
-            "/usr/bin/ffprobe",
-            "https://example.com/a/b.M3U8",
-            Some(&proxy),
-        );
+        let hls = ffprobe_command_line("/usr/bin/ffprobe", "https://example.com/a/b.M3U8", Some(&proxy));
         assert_eq!(hls.last().unwrap(), "http://127.0.0.1:8080/m3u8?id=42");
-        let mp4 = ffprobe_command_line(
-            "/usr/bin/ffprobe",
-            "https://example.com/a b.mp4?x=1&y=~",
-            Some(&proxy),
-        );
+        let mp4 = ffprobe_command_line("/usr/bin/ffprobe", "https://example.com/a b.mp4?x=1&y=~", Some(&proxy));
         assert_eq!(
             mp4.last().unwrap(),
             "http://127.0.0.1:8080/download?id=42&url=https%3A%2F%2Fexample.com%2Fa+b.mp4%3Fx%3D1%26y%3D%7E"
@@ -523,9 +503,7 @@ mod tests {
         assert_eq!(video.parse_duration(), 12);
         assert_eq!(video.parse_bitrate(), 5_000_000);
         assert_eq!(
-            video
-                .get_tags()
-                .and_then(|tags| tags.handler_name.as_deref()),
+            video.get_tags().and_then(|tags| tags.handler_name.as_deref()),
             Some("VideoHandler")
         );
         let audio = info.get_audio_streams()[0];
@@ -538,9 +516,7 @@ mod tests {
         assert_eq!(format.parse_size(), 12_345_678);
         assert_eq!(format.parse_bitrate(), 7_901_236);
         assert_eq!(
-            format
-                .get_tags()
-                .and_then(|tags| tags.major_brand.as_deref()),
+            format.get_tags().and_then(|tags| tags.major_brand.as_deref()),
             Some("isom")
         );
     }
@@ -574,18 +550,13 @@ mod tests {
         assert_eq!(format.parse_bitrate(), -1);
         assert_eq!(format.parse_size(), -1);
         assert_eq!(FfprobeStreamInfo::parse("not json"), None);
-        assert_eq!(
-            FfprobeStreamInfo::parse("{}"),
-            Some(FfprobeStreamInfo::default())
-        );
+        assert_eq!(FfprobeStreamInfo::parse("{}"), Some(FfprobeStreamInfo::default()));
     }
 
     #[test]
     fn missing_optional_fields_deserialize_with_defaults() {
-        let info = FfprobeStreamInfo::parse(
-            r#"{"streams":[{"codec_type":"VIDEO"}],"format":{"format_name":"x"}}"#,
-        )
-        .unwrap();
+        let info =
+            FfprobeStreamInfo::parse(r#"{"streams":[{"codec_type":"VIDEO"}],"format":{"format_name":"x"}}"#).unwrap();
         assert_eq!(info.get_video_streams().len(), 1);
         assert_eq!(info.get_audio_streams().len(), 0);
         assert_eq!(info.get_format().unwrap().get_format_name(), Some("x"));
@@ -627,11 +598,7 @@ mod tests {
             seen: Vec::new(),
         };
         let info = probe
-            .get_stream_info(
-                &mut runner,
-                "https://example.com/v.m3u8",
-                Some("127.0.0.1:9"),
-            )
+            .get_stream_info(&mut runner, "https://example.com/v.m3u8", Some("127.0.0.1:9"))
             .unwrap();
         assert_eq!(info.get_streams().len(), 2);
         assert_eq!(runner.seen.len(), 1);
@@ -669,10 +636,7 @@ mod tests {
         assert!(runner.seen.is_empty());
         assert!(!probe.is_available());
         let file = Path::new("/tmp/dummy.mp4");
-        assert_eq!(
-            probe.get_stream_info_file(&mut runner, Some(file), None),
-            None
-        );
+        assert_eq!(probe.get_stream_info_file(&mut runner, Some(file), None), None);
         assert!(runner.seen.is_empty());
     }
 
@@ -696,15 +660,7 @@ mod tests {
         assert!(is_ffprobe_hash_compatible(true, true, Some(blocked)));
         assert!(is_ffprobe_hash_compatible(false, false, Some(blocked)));
         assert!(is_ffprobe_hash_compatible(true, false, None));
-        assert!(is_ffprobe_binary_compatible(
-            true,
-            false,
-            Path::new("/no/such/ffprobe")
-        ));
-        assert!(is_ffprobe_binary_compatible(
-            true,
-            true,
-            Path::new("/no/such/ffprobe")
-        ));
+        assert!(is_ffprobe_binary_compatible(true, false, Path::new("/no/such/ffprobe")));
+        assert!(is_ffprobe_binary_compatible(true, true, Path::new("/no/such/ffprobe")));
     }
 }

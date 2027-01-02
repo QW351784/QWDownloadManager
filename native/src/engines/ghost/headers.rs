@@ -54,9 +54,7 @@ pub fn default_headers_presets() -> Vec<HeadersPreset> {
 
 /// 对应 `HeadersValidator.validate`：对象且所有值都是字符串。
 pub fn is_valid_headers(value: &Value) -> bool {
-    value
-        .as_object()
-        .is_some_and(|map| map.values().all(Value::is_string))
+    value.as_object().is_some_and(|map| map.values().all(Value::is_string))
 }
 
 fn headers_from_value(value: &Value) -> Option<HashMap<String, String>> {
@@ -121,10 +119,7 @@ impl HeadersPresetsConfig {
         };
         let max_index = presets.len().saturating_sub(1) as i64;
         let current_index = self.current_index.clamp(0, max_index);
-        Self {
-            presets,
-            current_index,
-        }
+        Self { presets, current_index }
     }
 
     pub fn current_index(&self) -> usize {
@@ -133,9 +128,7 @@ impl HeadersPresetsConfig {
 
     pub fn current_headers(&self) -> HashMap<String, String> {
         let normalized = self.normalized();
-        normalized.presets[normalized.current_index as usize]
-            .headers
-            .clone()
+        normalized.presets[normalized.current_index as usize].headers.clone()
     }
 }
 
@@ -153,10 +146,7 @@ fn headers_presets_from_value(value: &Value) -> HeadersPresetsConfig {
         };
     }
     let presets_value = value.get("presets").cloned().unwrap_or(Value::Null);
-    let current_index = value
-        .get("currentIndex")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let current_index = value.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
     HeadersPresetsConfig {
         presets: correct_headers_presets(&presets_value),
         current_index,
@@ -165,9 +155,8 @@ fn headers_presets_from_value(value: &Value) -> HeadersPresetsConfig {
 }
 
 pub fn headers_presets_to_json(config: &HeadersPresetsConfig) -> String {
-    serde_json::to_string(&config.normalized()).unwrap_or_else(|_| {
-        "{\"presets\":[{\"name\":\"默认\",\"headers\":{}}],\"currentIndex\":0}".to_string()
-    })
+    serde_json::to_string(&config.normalized())
+        .unwrap_or_else(|_| "{\"presets\":[{\"name\":\"默认\",\"headers\":{}}],\"currentIndex\":0}".to_string())
 }
 
 /// 读取持久化的请求头预设；文件缺失/语法损坏时回落默认预设。
@@ -180,10 +169,7 @@ pub fn read_headers_presets_file(path: &Path) -> HeadersPresetsConfig {
 }
 
 /// 原子写回请求头预设；Windows 上 rename 不能覆盖已有文件，先删旧文件再换入。
-pub fn write_headers_presets_file(
-    path: &Path,
-    config: &HeadersPresetsConfig,
-) -> std::io::Result<()> {
+pub fn write_headers_presets_file(path: &Path, config: &HeadersPresetsConfig) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -220,10 +206,7 @@ pub fn set_headers_presets_store_path(path: PathBuf) {
 }
 
 pub fn current_headers_presets_config() -> HeadersPresetsConfig {
-    config_slot()
-        .lock()
-        .map(|value| value.normalized())
-        .unwrap_or_default()
+    config_slot().lock().map(|value| value.normalized()).unwrap_or_default()
 }
 
 /// 对应上游 `currentHeadersPresetIndex`：钳制到当前预设列表范围。
@@ -236,9 +219,7 @@ pub fn current_headers() -> HashMap<String, String> {
     current_headers_presets_config().current_headers()
 }
 
-pub fn update_headers_presets_config(
-    config: HeadersPresetsConfig,
-) -> Result<HeadersPresetsConfig, String> {
+pub fn update_headers_presets_config(config: HeadersPresetsConfig) -> Result<HeadersPresetsConfig, String> {
     let normalized = config.normalized();
     let path = config_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
@@ -265,10 +246,7 @@ fn curl_value_flag(token: &str) -> Option<&'static str> {
 }
 
 fn to_logical_lines(text: &str) -> Vec<String> {
-    let merged = text
-        .replace("\r\n", "\n")
-        .replace("\\\n", " ")
-        .replace("^\n", " ");
+    let merged = text.replace("\r\n", "\n").replace("\\\n", " ").replace("^\n", " ");
     merged
         .lines()
         .map(str::trim)
@@ -488,20 +466,13 @@ mod tests {
         assert_eq!(presets.len(), 1);
         assert_eq!(presets[0].name, "ok");
         assert_eq!(presets[0].headers["X-A"], "1");
-        assert_eq!(
-            correct_headers_presets(&json!("bad")),
-            default_headers_presets()
-        );
+        assert_eq!(correct_headers_presets(&json!("bad")), default_headers_presets());
         assert_eq!(
             correct_headers_presets(&json!([{"name": "x"}])),
             default_headers_presets()
         );
-        assert!(is_valid_headers_preset(
-            &json!({"name": "a", "headers": {}})
-        ));
-        assert!(is_valid_headers_preset(
-            &json!({"name": "a", "headers": {"k": "v"}})
-        ));
+        assert!(is_valid_headers_preset(&json!({"name": "a", "headers": {}})));
+        assert!(is_valid_headers_preset(&json!({"name": "a", "headers": {"k": "v"}})));
         assert!(!is_valid_headers(&json!({"k": 1})));
     }
 
@@ -526,33 +497,23 @@ mod tests {
 
     #[test]
     fn json_roundtrip_and_corrupt_file_fallback() {
-        let dir =
-            std::env::temp_dir().join(format!("qwget-headers-presets-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("qwget-headers-presets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("ghost_headers_presets.json");
         let config = HeadersPresetsConfig {
             presets: vec![
                 HeadersPreset::new("默认", base_headers()),
-                HeadersPreset::new(
-                    "api",
-                    HashMap::from([("Authorization".into(), "Bearer t".into())]),
-                ),
+                HeadersPreset::new("api", HashMap::from([("Authorization".into(), "Bearer t".into())])),
             ],
             current_index: 1,
         };
         write_headers_presets_file(&path, &config).unwrap();
         assert_eq!(read_headers_presets_file(&path), config.normalized());
         let encoded = headers_presets_to_json(&config);
-        assert_eq!(
-            parse_headers_presets_json(&encoded).unwrap(),
-            config.normalized()
-        );
+        assert_eq!(parse_headers_presets_json(&encoded).unwrap(), config.normalized());
 
         std::fs::write(&path, b"{broken").unwrap();
-        assert_eq!(
-            read_headers_presets_file(&path),
-            HeadersPresetsConfig::default()
-        );
+        assert_eq!(read_headers_presets_file(&path), HeadersPresetsConfig::default());
         let legacy = r#"[{"name":"only","headers":{"x-test":"1"}}]"#;
         let parsed = parse_headers_presets_json(legacy).unwrap();
         assert_eq!(parsed.presets.len(), 1);

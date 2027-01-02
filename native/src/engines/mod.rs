@@ -194,10 +194,7 @@ pub static PROFILES: &[EngineProfile] = &[
 ];
 
 pub fn profile_for(id: &str) -> &'static EngineProfile {
-    PROFILES
-        .iter()
-        .find(|profile| profile.id == id)
-        .unwrap_or(&PROFILES[0])
+    PROFILES.iter().find(|profile| profile.id == id).unwrap_or(&PROFILES[0])
 }
 
 /// 引擎统一能力边界。
@@ -230,10 +227,7 @@ impl EngineStatus {
     }
 
     pub fn is_available(self) -> bool {
-        matches!(
-            self,
-            Self::Ready | Self::Approx | Self::Compat | Self::Translating
-        )
+        matches!(self, Self::Ready | Self::Approx | Self::Compat | Self::Translating)
     }
 }
 

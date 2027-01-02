@@ -62,13 +62,12 @@ pub mod ws;
 
 pub use error_code::{classify_error, ErrorCode};
 pub use stats::{
-    DownloadStatsManager, DownloadStatsMinuteInput, DownloadStatsQuery, DownloadStatsStore,
-    DownloadStatsTaskInput, DownloadStatsView, StatsStorage,
+    DownloadStatsManager, DownloadStatsMinuteInput, DownloadStatsQuery, DownloadStatsStore, DownloadStatsTaskInput,
+    DownloadStatsView, StatsStorage,
 };
 pub use task::{
-    disk_component, generate_gid, is_invisible_format_char, now_ms, ChunkProgress, DownloadFile,
-    DownloadTask, Ed2kKadTaskStatus, FileStamp, FileUri, M3u8StagingMigration, MirrorStat,
-    MirrorState, PeerInfo, RpcKeyMask, TaskFileStamp, TaskKind, TaskPatch, TaskStatus,
-    UpdateTaskOutcome, UsenetRepairFailure, UsenetTaskData, UsenetTaskFile, UsenetTaskOptions,
-    UsenetTaskSegment,
+    disk_component, generate_gid, is_invisible_format_char, now_ms, ChunkProgress, DownloadFile, DownloadTask,
+    Ed2kKadTaskStatus, FileStamp, FileUri, M3u8StagingMigration, MirrorStat, MirrorState, PeerInfo, RpcKeyMask,
+    TaskFileStamp, TaskKind, TaskPatch, TaskStatus, UpdateTaskOutcome, UsenetRepairFailure, UsenetTaskData,
+    UsenetTaskFile, UsenetTaskOptions, UsenetTaskSegment,
 };

@@ -95,11 +95,7 @@ impl FfmpegProvider {
         if !session.enter_once() {
             return FfmpegInstallDecision::AlreadyCheckedInSession;
         }
-        if self
-            .install_thread
-            .as_ref()
-            .is_none_or(|thread| !thread.is_alive())
-        {
+        if self.install_thread.as_ref().is_none_or(|thread| !thread.is_alive()) {
             self.install_thread = Some(FfmpegInstallThreadSlot {
                 alive: true,
                 progress: 0,

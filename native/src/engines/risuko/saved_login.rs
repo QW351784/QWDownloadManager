@@ -53,9 +53,7 @@ fn loaded(mut loading: Receiver<bool>, limit: Duration) {
 }
 
 pub(crate) fn set_sinks(sinks: Option<Arc<UploadSinkManager>>) {
-    *SINKS
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = sinks;
+    *SINKS.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = sinks;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,9 +85,7 @@ pub fn login_for(destination: &SinkConfig, link: &FtpUri) -> Option<SavedLogin> 
     }
     let filled = |text: &str| (!text.is_empty()).then(|| text.to_string());
     let login = match (destination, link.protocol) {
-        (SinkConfig::Sftp(sftp), FtpProtocol::Sftp)
-            if same_host(&sftp.host, &link.host) && sftp.port == link.port =>
-        {
+        (SinkConfig::Sftp(sftp), FtpProtocol::Sftp) if same_host(&sftp.host, &link.host) && sftp.port == link.port => {
             SavedLogin {
                 user: sftp.username.clone(),
                 password: filled(&sftp.password),
@@ -145,21 +141,12 @@ pub fn copy_login(from: &SinkConfig, to: &mut SinkConfig) -> Result<(), String> 
     }
 }
 
-pub(crate) fn for_download(
-    options: &Map<String, Value>,
-    link: &FtpUri,
-) -> Result<Option<SavedLogin>, String> {
-    let chosen = options
-        .get(OPTION)
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
+pub(crate) fn for_download(options: &Map<String, Value>, link: &FtpUri) -> Result<Option<SavedLogin>, String> {
+    let chosen = options.get(OPTION).and_then(Value::as_str).filter(|id| !id.is_empty());
     let Some(id) = chosen else {
         return Ok(None);
     };
-    let sinks = SINKS
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+    let sinks = SINKS.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     let Some(sinks) = sinks else {
         return Err(UNAVAILABLE.into());
     };
@@ -244,10 +231,7 @@ mod tests {
 
         let secure = ftp("files.example", true);
         assert_eq!(offered(&secure, "ftp://files.example/a"), None);
-        assert_eq!(
-            offered(&secure, "ftps://files.example/a").unwrap().user,
-            "bob"
-        );
+        assert_eq!(offered(&secure, "ftps://files.example/a").unwrap().user, "bob");
     }
 
     #[test]
@@ -334,10 +318,7 @@ mod tests {
         let SinkConfig::Sftp(filled) = &fresh else {
             unreachable!()
         };
-        assert_eq!(
-            (filled.username.as_str(), filled.password.as_str()),
-            ("alice", "pw")
-        );
+        assert_eq!((filled.username.as_str(), filled.password.as_str()), ("alice", "pw"));
         assert_eq!(filled.base_path, "/other");
 
         let mut typed = blank("nas.example", 22, "alice");
@@ -345,9 +326,7 @@ mod tests {
             config.password = "mine".into();
         }
         copy_login(&saved, &mut typed).unwrap();
-        let SinkConfig::Sftp(kept) = &typed else {
-            unreachable!()
-        };
+        let SinkConfig::Sftp(kept) = &typed else { unreachable!() };
         assert_eq!(kept.password, "mine");
 
         for mut elsewhere in [

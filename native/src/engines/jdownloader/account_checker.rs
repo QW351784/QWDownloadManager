@@ -141,9 +141,7 @@ impl AccountCheckJob {
         let (mutex, condvar) = &*self.state;
         let mut state = lock(mutex);
         while !state.is_checked {
-            state = condvar
-                .wait(state)
-                .unwrap_or_else(|poison| poison.into_inner());
+            state = condvar.wait(state).unwrap_or_else(|poison| poison.into_inner());
         }
         state.ai.clone()
     }
@@ -228,13 +226,8 @@ impl AccountChecker {
     /// 对应上游单例 `AccountChecker.getInstance().check(...)` 实际调用的
     /// `AccountController.getInstance().updateAccountInfo(account, force)`：
     /// 通过共享控制器与插件工厂创建 `ControllerAccountCheckExecutor` 完成接线。
-    pub fn with_controller(
-        controller: Arc<Mutex<AccountController>>,
-        factory: Arc<dyn AccountPluginFactory>,
-    ) -> Self {
-        Self::new(Arc::new(ControllerAccountCheckExecutor::new(
-            controller, factory,
-        )))
+    pub fn with_controller(controller: Arc<Mutex<AccountController>>, factory: Arc<dyn AccountPluginFactory>) -> Self {
+        Self::new(Arc::new(ControllerAccountCheckExecutor::new(controller, factory)))
     }
 
     pub fn get_event_sender(&self) -> Vec<AccountCheckerEvent> {
@@ -260,11 +253,7 @@ impl AccountChecker {
         let job = AccountCheckJob::new(account_id, hoster.to_string(), force);
         let need_thread = {
             let mut state = lock(&self.inner.state);
-            state
-                .jobs
-                .entry(hoster.to_string())
-                .or_default()
-                .push_back(job.clone());
+            state.jobs.entry(hoster.to_string()).or_default().push_back(job.clone());
             state.account_jobs.push(account_id);
             self.inner.jobs_requested.fetch_add(1, Ordering::SeqCst);
             if !state.check_threads.contains_key(hoster) {
@@ -325,11 +314,7 @@ impl AccountChecker {
         .unwrap_or(None);
         {
             let mut state = lock(&inner.state);
-            if let Some(index) = state
-                .account_jobs
-                .iter()
-                .position(|candidate| *candidate == account_id)
-            {
+            if let Some(index) = state.account_jobs.iter().position(|candidate| *candidate == account_id) {
                 state.account_jobs.remove(index);
             }
         }
@@ -339,8 +324,7 @@ impl AccountChecker {
 
     /// 对应 `isRunning()`：jobsRequested != jobsDone。
     pub fn is_running(&self) -> bool {
-        self.inner.jobs_requested.load(Ordering::SeqCst)
-            != self.inner.jobs_done.load(Ordering::SeqCst)
+        self.inner.jobs_requested.load(Ordering::SeqCst) != self.inner.jobs_done.load(Ordering::SeqCst)
     }
 
     /// 对应 `contains(Account account)`：账号当前是否在 `accountJobs` 中（排队或检查中）。
@@ -366,26 +350,15 @@ pub struct ControllerAccountCheckExecutor {
 }
 
 impl ControllerAccountCheckExecutor {
-    pub fn new(
-        controller: Arc<Mutex<AccountController>>,
-        factory: Arc<dyn AccountPluginFactory>,
-    ) -> Self {
-        Self {
-            controller,
-            factory,
-        }
+    pub fn new(controller: Arc<Mutex<AccountController>>, factory: Arc<dyn AccountPluginFactory>) -> Self {
+        Self { controller, factory }
     }
 }
 
 impl AccountCheckExecutor for ControllerAccountCheckExecutor {
     fn update_account_info(&self, account_id: u64, force: bool) -> Option<AccountInfo> {
         let mut controller = lock(&self.controller);
-        controller.update_account_info_with_factory(
-            account_id,
-            force,
-            current_time_millis(),
-            self.factory.as_ref(),
-        )
+        controller.update_account_info_with_factory(account_id, force, current_time_millis(), self.factory.as_ref())
     }
 }
 
@@ -439,9 +412,7 @@ mod tests {
             let (mutex, condvar) = &*gate;
             let mut released = lock(mutex);
             while !*released {
-                released = condvar
-                    .wait(released)
-                    .unwrap_or_else(|poison| poison.into_inner());
+                released = condvar.wait(released).unwrap_or_else(|poison| poison.into_inner());
             }
             drop(released);
             lock(&self.log).push((account_id, force));
@@ -494,10 +465,7 @@ mod tests {
         assert!(started_rx.try_recv().is_err());
 
         executor.release(1);
-        let info1 = job1
-            .wait_checked_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
+        let info1 = job1.wait_checked_timeout(Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!(info1.get_traffic_left(), 1);
         assert!(!checker.contains(1));
         assert!(checker.contains(2));
@@ -542,10 +510,7 @@ mod tests {
 
         // 先完成一个 hoster 时另一个仍在跑，不应触发 CHECK_STOPPED。
         executor.release(10);
-        assert!(job_a
-            .wait_checked_timeout(Duration::from_secs(2))
-            .unwrap()
-            .is_some());
+        assert!(job_a.wait_checked_timeout(Duration::from_secs(2)).unwrap().is_some());
         wait_until(|| checker.active_threads() == 1);
         assert!(checker.is_running());
         assert_eq!(
@@ -592,19 +557,13 @@ mod tests {
         });
         let checker = AccountChecker::new(executor);
         let job1 = checker.check(1, Some("host-a"), false).unwrap();
-        assert!(job1
-            .wait_checked_timeout(Duration::from_secs(2))
-            .unwrap()
-            .is_none());
+        assert!(job1.wait_checked_timeout(Duration::from_secs(2)).unwrap().is_none());
         assert!(job1.is_checked());
         assert!(!job1.is_checking());
         assert!(!checker.contains(1));
 
         let job2 = checker.check(2, Some("host-a"), false).unwrap();
-        let info = job2
-            .wait_checked_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
+        let info = job2.wait_checked_timeout(Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!(info.get_traffic_left(), 2);
         wait_until(|| !checker.is_running() && checker.active_threads() == 0);
     }
@@ -612,10 +571,7 @@ mod tests {
     struct StaticAccountPlugin;
 
     impl super::super::account_controller::AccountPlugin for StaticAccountPlugin {
-        fn validate_logins(
-            &mut self,
-            account: &mut super::super::account::Account,
-        ) -> Result<(), String> {
+        fn validate_logins(&mut self, account: &mut super::super::account::Account) -> Result<(), String> {
             assert!(account.is_checking());
             Ok(())
         }
@@ -638,8 +594,7 @@ mod tests {
         fn create_plugin(
             &self,
             _account: &super::super::account::Account,
-        ) -> Result<Option<Box<dyn super::super::account_controller::AccountPlugin>>, String>
-        {
+        ) -> Result<Option<Box<dyn super::super::account_controller::AccountPlugin>>, String> {
             self.created.fetch_add(1, Ordering::SeqCst);
             Ok(Some(Box::new(StaticAccountPlugin)))
         }
@@ -655,13 +610,8 @@ mod tests {
             created: std::sync::atomic::AtomicUsize::new(0),
         });
         let checker = AccountChecker::with_controller(controller.clone(), factory.clone());
-        let job = checker
-            .check(account_id, Some("example.com"), true)
-            .unwrap();
-        let info = job
-            .wait_checked_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
+        let job = checker.check(account_id, Some("example.com"), true).unwrap();
+        let info = job.wait_checked_timeout(Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!(info.get_traffic_left(), 88);
         assert_eq!(factory.created.load(Ordering::SeqCst), 1);
         wait_until(|| !checker.is_running() && checker.active_threads() == 0);
@@ -671,7 +621,10 @@ mod tests {
         assert_eq!(account.get_error(), None);
         assert_eq!(account.last_update_time() > 0, true);
         assert_eq!(account.get_account_info().unwrap().get_traffic_left(), 88);
-        assert!(controller.get_events().iter().any(|event| event.event_type
-            == super::super::account_controller::AccountControllerEventType::AccountChecked));
+        assert!(controller
+            .get_events()
+            .iter()
+            .any(|event| event.event_type
+                == super::super::account_controller::AccountControllerEventType::AccountChecked));
     }
 }

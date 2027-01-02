@@ -16,8 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::models::{ChunkStatus, HeaderMap};
 use super::retriever::{XdmClientError, XdmHttpClient};
 use super::retry::{
-    classify, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision, RetryTimings,
-    Trouble,
+    classify, retry_after_ms, DownloadClock, DownloadError, PartRetry, RetryDecision, RetryTimings, Trouble,
 };
 
 /// 字幕分段标签：与视频一起保存，不参与合并。
@@ -148,10 +147,7 @@ impl StreamingChunk {
     }
 
     pub fn content_type(&self) -> Option<String> {
-        self.content_type
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.content_type.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -229,31 +225,19 @@ impl HlsTaskContext {
     }
 
     pub fn mux_output_path(&self) -> Option<String> {
-        self.mux_output_path
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.mux_output_path.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_mux_output_path(&self, path: Option<String>) {
-        *self
-            .mux_output_path
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = path;
+        *self.mux_output_path.lock().unwrap_or_else(|e| e.into_inner()) = path;
     }
 
     pub fn muxed_container(&self) -> Option<String> {
-        self.muxed_container
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.muxed_container.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_muxed_container(&self, container: Option<String>) {
-        *self
-            .muxed_container
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = container;
+        *self.muxed_container.lock().unwrap_or_else(|e| e.into_inner()) = container;
     }
 }
 
@@ -327,31 +311,19 @@ impl DashTaskContext {
     }
 
     pub fn mux_output_path(&self) -> Option<String> {
-        self.mux_output_path
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.mux_output_path.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_mux_output_path(&self, path: Option<String>) {
-        *self
-            .mux_output_path
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = path;
+        *self.mux_output_path.lock().unwrap_or_else(|e| e.into_inner()) = path;
     }
 
     pub fn muxed_container(&self) -> Option<String> {
-        self.muxed_container
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.muxed_container.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_muxed_container(&self, container: Option<String>) {
-        *self
-            .muxed_container
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = container;
+        *self.muxed_container.lock().unwrap_or_else(|e| e.into_inner()) = container;
     }
 }
 
@@ -399,8 +371,7 @@ impl StreamingChunkRetriever {
         temp_dir: impl Into<String>,
     ) -> Self {
         let temp_dir = temp_dir.into();
-        let file_name_callback =
-            Box::new(move |chunk: &StreamingChunk| format!("{}/temp-{}.tmp", temp_dir, chunk.id));
+        let file_name_callback = Box::new(move |chunk: &StreamingChunk| format!("{}/temp-{}.tmp", temp_dir, chunk.id));
         Self {
             piece,
             http_client,
@@ -432,34 +403,22 @@ impl StreamingChunkRetriever {
         self
     }
 
-    pub fn progress_callback(
-        mut self,
-        callback: impl Fn(&StreamingChunk, i64) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn progress_callback(mut self, callback: impl Fn(&StreamingChunk, i64) + Send + Sync + 'static) -> Self {
         self.progress_callback = Box::new(callback);
         self
     }
 
-    pub fn file_name_callback(
-        mut self,
-        callback: impl Fn(&StreamingChunk) -> String + Send + Sync + 'static,
-    ) -> Self {
+    pub fn file_name_callback(mut self, callback: impl Fn(&StreamingChunk) -> String + Send + Sync + 'static) -> Self {
         self.file_name_callback = Box::new(callback);
         self
     }
 
-    pub fn wait_callback(
-        mut self,
-        callback: impl Fn(&StreamingChunk, i64) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn wait_callback(mut self, callback: impl Fn(&StreamingChunk, i64) + Send + Sync + 'static) -> Self {
         self.wait_callback = Box::new(callback);
         self
     }
 
-    pub fn completion_callback(
-        mut self,
-        callback: impl Fn(&StreamingChunk) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn completion_callback(mut self, callback: impl Fn(&StreamingChunk) + Send + Sync + 'static) -> Self {
         self.completion_callback = Box::new(callback);
         self
     }
@@ -521,11 +480,7 @@ impl StreamingChunkRetriever {
         }
         let code = response.meta.status_code;
         if code != 200 && code != 206 {
-            if code == 416
-                && self.piece.byte_range.is_none()
-                && downloaded_before > 0
-                && !*from_start
-            {
+            if code == 416 && self.piece.byte_range.is_none() && downloaded_before > 0 && !*from_start {
                 // 续传请求的剩余部分不存在：整段从头再来。
                 *from_start = true;
                 return Attempt::Retry(RetryDecision::Wait { ms: 0 });
@@ -543,10 +498,7 @@ impl StreamingChunkRetriever {
             return Attempt::Retry(retry.next(trouble, retry_after));
         }
         if self.piece.byte_range.is_some() && code != 206 {
-            self.fail(
-                DownloadError::ResumeNotSupported,
-                "server ignored byte range",
-            );
+            self.fail(DownloadError::ResumeNotSupported, "server ignored byte range");
             return Attempt::Failed;
         }
         let write_from = if *from_start || (code == 200 && downloaded_before > 0) {
@@ -555,24 +507,13 @@ impl StreamingChunkRetriever {
             downloaded_before
         };
         if let Some(content_length) = response.meta.content_length {
-            self.piece
-                .length
-                .store(write_from + content_length, Ordering::SeqCst);
+            self.piece.length.store(write_from + content_length, Ordering::SeqCst);
         }
         if let Some(content_type) = response.meta.content_type.clone() {
-            *self
-                .piece
-                .content_type
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(content_type);
+            *self.piece.content_type.lock().unwrap_or_else(|e| e.into_inner()) = Some(content_type);
         }
         let temp_file = (self.file_name_callback)(&self.piece);
-        let mut file = match OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(&temp_file)
-        {
+        let mut file = match OpenOptions::new().create(true).read(true).write(true).open(&temp_file) {
             Ok(file) => file,
             Err(_) => {
                 self.fail(DownloadError::DiskSpaceError, "open failed");
@@ -586,11 +527,7 @@ impl StreamingChunkRetriever {
         if write_from == 0 {
             let _ = file.set_len(0);
         }
-        *self
-            .piece
-            .file_handle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(file);
+        *self.piece.file_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
         let mut pos = write_from;
         let mut buffer = vec![0u8; BUFFER_SIZE];
         loop {
@@ -615,11 +552,7 @@ impl StreamingChunkRetriever {
                 }
             };
             let write_result = {
-                let mut guard = self
-                    .piece
-                    .file_handle
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut guard = self.piece.file_handle.lock().unwrap_or_else(|e| e.into_inner());
                 match guard.as_mut() {
                     Some(handle) => handle.write_all(&buffer[..read]),
                     None => return Attempt::Finished,
@@ -669,11 +602,7 @@ impl StreamingChunkRetriever {
                 }
             }
         }
-        *self
-            .piece
-            .file_handle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.piece.file_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.piece
             .compare_and_set_status(ChunkStatus::Downloading, ChunkStatus::Ready);
         (self.completion_callback)(&self.piece);
@@ -681,11 +610,7 @@ impl StreamingChunkRetriever {
 
     /// 上游 `stop()`：关闭正在写的分段文件，让阻塞中的写入尽快返回。
     pub fn stop(&self) {
-        *self
-            .piece
-            .file_handle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.piece.file_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -752,12 +677,7 @@ mod tests {
                 url: url.to_string(),
                 range,
             });
-            let reply = self
-                .replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(FakeReply::Network);
+            let reply = self.replies.lock().unwrap().pop_front().unwrap_or(FakeReply::Network);
             match reply {
                 FakeReply::Ok {
                     status,
@@ -791,11 +711,7 @@ mod tests {
     }
 
     fn temp_dir(case: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "xdm-streaming-{case}-{}-{}",
-            std::process::id(),
-            now_millis()
-        ));
+        let dir = std::env::temp_dir().join(format!("xdm-streaming-{case}-{}-{}", std::process::id(), now_millis()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -850,10 +766,7 @@ mod tests {
         assert!(piece.file_handle.lock().unwrap().is_none());
         let calls = client.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(
-            calls[0].range, None,
-            "whole segment from byte 0 sends no Range"
-        );
+        assert_eq!(calls[0].range, None, "whole segment from byte 0 sends no Range");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -862,10 +775,7 @@ mod tests {
         let dir = temp_dir("range");
         let path = dir.join("seg.m4s");
         let path_for_cb = path.clone();
-        let piece = Arc::new(
-            StreamingChunk::new(2, 1, "https://cdn/v.mp4", "VIDEO")
-                .with_byte_range(Some((100, 20))),
-        );
+        let piece = Arc::new(StreamingChunk::new(2, 1, "https://cdn/v.mp4", "VIDEO").with_byte_range(Some((100, 20))));
         let client = FakeClient::new(vec![FakeReply::Ok {
             status: 206,
             body: vec![7u8; 20],
@@ -883,14 +793,9 @@ mod tests {
         retriever.run();
         assert_eq!(piece.status(), ChunkStatus::Finished);
         assert_eq!(std::fs::read(&path).unwrap(), vec![7u8; 20]);
-        assert_eq!(
-            client.calls.lock().unwrap()[0].range,
-            Some((100, Some(119)))
-        );
+        assert_eq!(client.calls.lock().unwrap()[0].range, Some((100, Some(119))));
 
-        let ignored = Arc::new(
-            StreamingChunk::new(3, 2, "https://cdn/v.mp4", "VIDEO").with_byte_range(Some((0, 10))),
-        );
+        let ignored = Arc::new(StreamingChunk::new(3, 2, "https://cdn/v.mp4", "VIDEO").with_byte_range(Some((0, 10))));
         let path2 = dir.join("ignored.m4s");
         let path2_for_cb = path2.clone();
         let client2 = FakeClient::new(vec![FakeReply::Ok {

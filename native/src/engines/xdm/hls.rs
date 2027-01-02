@@ -152,9 +152,7 @@ impl HlsMasterPlaylist {
 
 fn attribute_regex() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(r#"([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))"#).expect("valid HLS attribute regex")
-    })
+    PATTERN.get_or_init(|| Regex::new(r#"([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))"#).expect("valid HLS attribute regex"))
 }
 
 /// 对应上游 `parseAttributes`。
@@ -186,9 +184,7 @@ fn find_sig(manifest: &str) -> bool {
     })
 }
 
-fn split_url_parts(
-    raw: &str,
-) -> Result<(String, String, String, Option<String>, Option<String>), String> {
+fn split_url_parts(raw: &str) -> Result<(String, String, String, Option<String>, Option<String>), String> {
     let parsed = Url::parse(raw).map_err(|_| format!("Not an http(s) URL: {raw}"))?;
     let scheme = parsed.scheme().to_string();
     if scheme != "http" && scheme != "https" {
@@ -204,9 +200,7 @@ fn split_url_parts(
         .ok_or_else(|| format!("Not an http(s) URL: {raw}"))?
         + 3;
     let authority_and_path = &without_query[scheme_end..];
-    let authority_end = authority_and_path
-        .find('/')
-        .unwrap_or(authority_and_path.len());
+    let authority_end = authority_and_path.find('/').unwrap_or(authority_and_path.len());
     let authority = authority_and_path[..authority_end].to_string();
     let mut path = authority_and_path[authority_end..].to_string();
     if path.is_empty() {
@@ -358,8 +352,7 @@ pub fn parse_media_segments(input: &str, playlist_url: &str) -> Result<HlsPlayli
     if !find_sig(input) {
         return Err("Invalid HLS manifest, header signature not found !".to_string());
     }
-    let base_url =
-        Url::parse(playlist_url).map_err(|_| format!("Not an http(s) URL: {playlist_url}"))?;
+    let base_url = Url::parse(playlist_url).map_err(|_| format!("Not an http(s) URL: {playlist_url}"))?;
     if base_url.scheme() != "http" && base_url.scheme() != "https" {
         return Err(format!("Not an http(s) URL: {playlist_url}"));
     }
@@ -442,11 +435,7 @@ pub fn parse_media_segments(input: &str, playlist_url: &str) -> Result<HlsPlayli
         } else if let Some(rest) = line.strip_prefix(EXT_X_BYTERANGE) {
             has_byte_range = true;
             let (offset, length) = parse_byte_range(rest.trim())?;
-            let start = if offset > 0 {
-                offset
-            } else {
-                segment_end_offset
-            };
+            let start = if offset > 0 { offset } else { segment_end_offset };
             segment_end_offset = start.saturating_add(length);
             pending_byte_range = Some((start, length));
         } else if let Some(rest) = line.strip_prefix(EXTINF) {
@@ -462,10 +451,7 @@ pub fn parse_media_segments(input: &str, playlist_url: &str) -> Result<HlsPlayli
         } else if let Some(rest) = line.strip_prefix(EXT_X_KEY) {
             let attributes = parse_attributes(rest);
             if let Some(method) = attributes.get(METHOD) {
-                let key_format = attributes
-                    .get("KEYFORMAT")
-                    .map(String::as_str)
-                    .unwrap_or("identity");
+                let key_format = attributes.get("KEYFORMAT").map(String::as_str).unwrap_or("identity");
                 if method.eq_ignore_ascii_case("NONE") {
                     is_encrypted = false;
                     key_url = None;
@@ -473,9 +459,7 @@ pub fn parse_media_segments(input: &str, playlist_url: &str) -> Result<HlsPlayli
                     missing_iv = true;
                     continue;
                 }
-                if method.eq_ignore_ascii_case("AES-128")
-                    && key_format.eq_ignore_ascii_case("identity")
-                {
+                if method.eq_ignore_ascii_case("AES-128") && key_format.eq_ignore_ascii_case("identity") {
                     let raw_key = attributes
                         .get("URI")
                         .ok_or_else(|| "Unsupported encryption".to_string())?;
@@ -491,10 +475,7 @@ pub fn parse_media_segments(input: &str, playlist_url: &str) -> Result<HlsPlayli
                     continue;
                 }
                 if method.to_ascii_uppercase().starts_with("SAMPLE-AES") {
-                    return Err(
-                        "SAMPLE-AES encryption is not supported (only full-segment AES-128)"
-                            .to_string(),
-                    );
+                    return Err("SAMPLE-AES encryption is not supported (only full-segment AES-128)".to_string());
                 }
                 return Err("Unsupported encryption".to_string());
             } else {
@@ -587,16 +568,12 @@ fn subtitle_group(
 }
 
 /// 对应上游 `HlsParser.parseMasterPlaylist`。
-pub fn parse_master_playlist(
-    input: &str,
-    playlist_url: &str,
-) -> Result<Vec<HlsMasterPlaylist>, String> {
+pub fn parse_master_playlist(input: &str, playlist_url: &str) -> Result<Vec<HlsMasterPlaylist>, String> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     if !find_sig(input) {
         return Err("Invalid HLS manifest, header signature not found !".to_string());
     }
-    let base_url =
-        Url::parse(playlist_url).map_err(|_| format!("Not an http(s) URL: {playlist_url}"))?;
+    let base_url = Url::parse(playlist_url).map_err(|_| format!("Not an http(s) URL: {playlist_url}"))?;
     if base_url.scheme() != "http" && base_url.scheme() != "https" {
         return Err(format!("Not an http(s) URL: {playlist_url}"));
     }
@@ -704,12 +681,7 @@ fn store_file_name(id: i64, suffix: &str) -> String {
     format!("{id}.{suffix}")
 }
 
-fn write_atomic(
-    config_dir: &str,
-    file_name: &str,
-    payload: &[u8],
-    owner_only: bool,
-) -> std::io::Result<()> {
+fn write_atomic(config_dir: &str, file_name: &str, payload: &[u8], owner_only: bool) -> std::io::Result<()> {
     let dir = Path::new(config_dir);
     fs::create_dir_all(dir)?;
     let nonce = SystemTime::now()
@@ -806,11 +778,7 @@ fn delete_store_files(config_dir: &str, file_name: &str) {
 pub struct HlsPlaylistStore;
 
 impl HlsPlaylistStore {
-    pub fn save(
-        id: i64,
-        config_dir: &str,
-        playlists: &BTreeMap<String, Vec<u8>>,
-    ) -> std::io::Result<()> {
+    pub fn save(id: i64, config_dir: &str, playlists: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
         let file_name = store_file_name(id, "playlists");
         write_atomic(config_dir, &file_name, &encode_entries(playlists), false)
     }
@@ -832,11 +800,7 @@ impl HlsPlaylistStore {
 pub struct HlsKeyStore;
 
 impl HlsKeyStore {
-    pub fn save(
-        id: i64,
-        config_dir: &str,
-        keys: &BTreeMap<String, Vec<u8>>,
-    ) -> std::io::Result<()> {
+    pub fn save(id: i64, config_dir: &str, keys: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
         let file_name = store_file_name(id, "keys");
         write_atomic(config_dir, &file_name, &encode_entries(keys), true)
     }
@@ -869,9 +833,8 @@ mod tests {
     }
 
     fn attribute_parser() {
-        let attrs = parse_attributes(
-            r#"BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2",NAME="English""#,
-        );
+        let attrs =
+            parse_attributes(r#"BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2",NAME="English""#);
         assert_eq!(attrs.get("BANDWIDTH").unwrap(), "800000");
         assert_eq!(attrs.get("RESOLUTION").unwrap(), "640x360");
         assert_eq!(attrs.get("CODECS").unwrap(), "avc1.4d401e,mp4a.40.2");
@@ -881,21 +844,14 @@ mod tests {
     #[test]
     fn parse_attributes_and_hex() {
         attribute_parser();
-        assert_eq!(
-            to_big_endian_128_bit_hex(1),
-            "00000000000000000000000000000001"
-        );
-        assert_eq!(
-            to_big_endian_128_bit_hex(255),
-            "000000000000000000000000000000FF"
-        );
+        assert_eq!(to_big_endian_128_bit_hex(1), "00000000000000000000000000000001");
+        assert_eq!(to_big_endian_128_bit_hex(255), "000000000000000000000000000000FF");
     }
 
     #[test]
     fn basic_vod_relative_urls_and_duration() {
-        let p = media(
-            "\u{feff}#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4.5,\nseg0.ts\n#EXTINF:5,\nseg1.ts\n#EXT-X-ENDLIST\n",
-        );
+        let p =
+            media("\u{feff}#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4.5,\nseg0.ts\n#EXTINF:5,\nseg1.ts\n#EXT-X-ENDLIST\n");
         assert_eq!(p.version, 3);
         assert!(p.end_list);
         assert!(!p.is_live());
@@ -907,9 +863,8 @@ mod tests {
 
     #[test]
     fn brackets_and_protocol_relative_urls() {
-        let p = media(
-            "#EXTM3U\n#EXTINF:2,\nShow.[Group].seg0.ts\n#EXTINF:2,\n//cdn.example/a/seg1.ts\n#EXT-X-ENDLIST\n",
-        );
+        let p =
+            media("#EXTM3U\n#EXTINF:2,\nShow.[Group].seg0.ts\n#EXTINF:2,\n//cdn.example/a/seg1.ts\n#EXT-X-ENDLIST\n");
         assert_eq!(
             p.media_segments[0].url,
             "https://host.example/path/Show.[Group].seg0.ts"
@@ -925,18 +880,13 @@ mod tests {
             url,
         )
         .unwrap();
-        assert_eq!(
-            p.media_segments[0].url,
-            "https://host.example/path/seg0.ts?token=abc"
-        );
+        assert_eq!(p.media_segments[0].url, "https://host.example/path/seg0.ts?token=abc");
         assert_eq!(p.media_segments[1].url, "https://cdn.example/seg1.ts");
     }
 
     #[test]
     fn i_frames_and_independent_segments() {
-        let p = media(
-            "#EXTM3U\n#EXT-X-I-FRAMES-ONLY\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n",
-        );
+        let p = media("#EXTM3U\n#EXT-X-I-FRAMES-ONLY\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n");
         assert!(p.key_frame_only);
         assert!(p.independent);
     }
@@ -953,9 +903,7 @@ mod tests {
 
     #[test]
     fn byte_range_not_inherited() {
-        let p = media(
-            "#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@0\na.ts\n#EXTINF:1,\nb.ts\n#EXT-X-ENDLIST\n",
-        );
+        let p = media("#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@0\na.ts\n#EXTINF:1,\nb.ts\n#EXT-X-ENDLIST\n");
         assert_eq!(p.media_segments[0].byte_range, Some((0, 100)));
         assert_eq!(p.media_segments[1].byte_range, None);
     }
@@ -968,14 +916,8 @@ mod tests {
         assert!(p.encrypted);
         let first = &p.media_segments[0];
         assert!(first.encrypted);
-        assert_eq!(
-            first.key_url.as_deref(),
-            Some("https://host.example/path/keys/k.bin")
-        );
-        assert_eq!(
-            first.iv.as_deref(),
-            Some("00000000000000000000000000000007")
-        );
+        assert_eq!(first.key_url.as_deref(), Some("https://host.example/path/keys/k.bin"));
+        assert_eq!(first.iv.as_deref(), Some("00000000000000000000000000000007"));
         assert_eq!(
             p.media_segments[1].iv.as_deref(),
             Some("00000000000000000000000000000008")
@@ -1004,10 +946,7 @@ mod tests {
         );
         assert!(p.media_segments[0].encrypted);
         assert!(p.media_segments[1].encrypted);
-        assert_eq!(
-            p.media_segments[2].key_url, None,
-            "METHOD=NONE clears key state"
-        );
+        assert_eq!(p.media_segments[2].key_url, None, "METHOD=NONE clears key state");
         assert_eq!(p.media_segments[2].iv, None);
         assert!(
             p.media_segments[2].encrypted,
@@ -1048,12 +987,8 @@ mod tests {
             BASE
         )
         .is_err());
-        assert!(
-            parse_media_segments("#EXTM3U\n#EXT-X-VERSION:x\n#EXTINF:1,\na.ts\n", BASE).is_err()
-        );
-        assert!(
-            parse_media_segments("#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:x\na.ts\n", BASE).is_err()
-        );
+        assert!(parse_media_segments("#EXTM3U\n#EXT-X-VERSION:x\n#EXTINF:1,\na.ts\n", BASE).is_err());
+        assert!(parse_media_segments("#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:x\na.ts\n", BASE).is_err());
     }
 
     #[test]
@@ -1078,8 +1013,7 @@ mod tests {
         assert_eq!(list[1].attributes.get("NAME").unwrap(), "English");
         assert_eq!(list[1].attributes.get("BANDWIDTH").unwrap(), "400000");
         assert!(
-            list[1].info_string().unwrap().contains("1280x720")
-                || list[1].info_string().unwrap().contains("390 kbps")
+            list[1].info_string().unwrap().contains("1280x720") || list[1].info_string().unwrap().contains("390 kbps")
         );
     }
 
@@ -1107,10 +1041,7 @@ mod tests {
             subs.iter().map(|s| s.language.as_str()).collect::<Vec<_>>(),
             vec!["en", "es"]
         );
-        assert_eq!(
-            subs[0].playlist_url,
-            "https://host.example/path/subs/en.m3u8"
-        );
+        assert_eq!(subs[0].playlist_url, "https://host.example/path/subs/en.m3u8");
         assert_eq!(subs[1].playlist_url, "https://cdn.example/es.m3u8");
         assert!(subs[0].is_default && !subs[0].forced);
         assert!(subs[1].forced && !subs[1].is_default);
@@ -1135,9 +1066,7 @@ mod tests {
         let ended = media("#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n");
         assert!(!ended.is_live());
         assert!(!is_master_playlist("#EXTM3U\n#EXTINF:4,\na.ts\n"));
-        assert!(is_master_playlist(
-            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n"
-        ));
+        assert!(is_master_playlist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n"));
     }
 
     #[test]
@@ -1153,9 +1082,8 @@ mod tests {
             single.single_file_http_url(),
             Some("https://host.example/path/media.ts")
         );
-        let multi = media(
-            "#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@0\na.ts\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@100\nb.ts\n",
-        );
+        let multi =
+            media("#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@0\na.ts\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@100\nb.ts\n");
         assert_eq!(multi.single_file_http_url(), None);
         let gap = media(
             "#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@0\nmedia.ts\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@200\nmedia.ts\n",
@@ -1165,13 +1093,10 @@ mod tests {
             "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"enc.key\",IV=0x00000000000000000000000000000000\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@0\nmedia.ts\n#EXTINF:1,\n#EXT-X-BYTERANGE:100@100\nmedia.ts\n",
         );
         assert_eq!(encrypted.single_file_http_url(), None);
-        let no_init_range = media(
-            "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@0\nv.mp4\n#EXT-X-ENDLIST\n",
-        );
+        let no_init_range =
+            media("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@0\nv.mp4\n#EXT-X-ENDLIST\n");
         assert_eq!(no_init_range.byte_range_total(), None);
-        let unknown = media(
-            "#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@0\nv.mp4\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n",
-        );
+        let unknown = media("#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@0\nv.mp4\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n");
         assert_eq!(unknown.byte_range_total(), None);
     }
 
@@ -1181,14 +1106,8 @@ mod tests {
             resolve_uri(BASE, "/root/a.ts").unwrap(),
             "https://host.example/root/a.ts"
         );
-        assert_eq!(
-            resolve_uri(BASE, "./a.ts").unwrap(),
-            "https://host.example/path/a.ts"
-        );
-        assert_eq!(
-            resolve_uri(BASE, "../up/a.ts").unwrap(),
-            "https://host.example/up/a.ts"
-        );
+        assert_eq!(resolve_uri(BASE, "./a.ts").unwrap(), "https://host.example/path/a.ts");
+        assert_eq!(resolve_uri(BASE, "../up/a.ts").unwrap(), "https://host.example/up/a.ts");
         assert_eq!(
             resolve_uri(BASE, "https://other.example/x.ts?k=1").unwrap(),
             "https://other.example/x.ts?k=1"
@@ -1203,10 +1122,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert!(HlsPlaylistStore::load(1, &dir_text).is_empty());
         let mut texts = BTreeMap::new();
-        texts.insert(
-            "https://a.example/v.m3u8".to_string(),
-            b"#EXTM3U\nv".to_vec(),
-        );
+        texts.insert("https://a.example/v.m3u8".to_string(), b"#EXTM3U\nv".to_vec());
         texts.insert("https://a.example/a.m3u8".to_string(), Vec::new());
         HlsPlaylistStore::save(1, &dir_text, &texts).unwrap();
         assert_eq!(HlsPlaylistStore::load(1, &dir_text), texts);
@@ -1220,11 +1136,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir.join("2.keys"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
+            let mode = fs::metadata(dir.join("2.keys")).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
         HlsKeyStore::delete(2, &dir_text);

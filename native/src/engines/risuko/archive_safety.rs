@@ -116,10 +116,7 @@ pub fn validate_member_path(path: &str) -> Result<(), ArchiveSafetyError> {
     {
         return Err(ArchiveSafetyError::UnsafePath);
     }
-    if normalized
-        .split('/')
-        .any(|part| part.is_empty() || part == "..")
-    {
+    if normalized.split('/').any(|part| part.is_empty() || part == "..") {
         return Err(ArchiveSafetyError::UnsafePath);
     }
     if Path::new(normalized)
@@ -164,10 +161,7 @@ mod tests {
             "CON .txt",
             "a/\u{7f}b",
         ] {
-            assert_eq!(
-                validate_member_path(path),
-                Err(ArchiveSafetyError::UnsafePath)
-            );
+            assert_eq!(validate_member_path(path), Err(ArchiveSafetyError::UnsafePath));
         }
         assert!(validate_member_path("folder/file.txt").is_ok());
     }

@@ -15,10 +15,7 @@ pub const MAGNET_CLEANUP_ARTIFACT_PATHS_PAYLOAD_KEY: &str = "cleanupArtifactPath
 pub const MAGNET_CLEANUP_RESTORE_GRAPH_PAYLOAD_KEY: &str = "cleanupRestoreGraph";
 
 /// 上游 `isMagnetCleanupQuarantined`：仅对 `magnet_metadata_resolution` 实例生效。
-pub fn is_magnet_cleanup_quarantined(
-    phase: TaskInstancePhase,
-    payload: &BTreeMap<String, Value>,
-) -> bool {
+pub fn is_magnet_cleanup_quarantined(phase: TaskInstancePhase, payload: &BTreeMap<String, Value>) -> bool {
     phase == TaskInstancePhase::MagnetMetadataResolution
         && payload
             .get(MAGNET_CLEANUP_QUARANTINED_PAYLOAD_KEY)
@@ -27,10 +24,7 @@ pub fn is_magnet_cleanup_quarantined(
 }
 
 /// 上游 `isMagnetCleanupTombstoneHidden`：与清理隔离相互独立，表示用户删除隐藏墓碑。
-pub fn is_magnet_cleanup_tombstone_hidden(
-    phase: TaskInstancePhase,
-    payload: &BTreeMap<String, Value>,
-) -> bool {
+pub fn is_magnet_cleanup_tombstone_hidden(phase: TaskInstancePhase, payload: &BTreeMap<String, Value>) -> bool {
     phase == TaskInstancePhase::MagnetMetadataResolution
         && payload
             .get(MAGNET_CLEANUP_TOMBSTONE_HIDDEN_PAYLOAD_KEY)
@@ -69,20 +63,12 @@ pub fn with_magnet_cleanup_artifact_paths(
     let mut next = payload.clone();
     next.insert(
         MAGNET_CLEANUP_ARTIFACT_PATHS_PAYLOAD_KEY.to_string(),
-        Value::Array(
-            artifact_paths
-                .iter()
-                .map(|path| Value::String(path.clone()))
-                .collect(),
-        ),
+        Value::Array(artifact_paths.iter().map(|path| Value::String(path.clone())).collect()),
     );
     next
 }
 
-pub fn get_magnet_cleanup_artifact_paths(
-    phase: TaskInstancePhase,
-    payload: &BTreeMap<String, Value>,
-) -> Vec<String> {
+pub fn get_magnet_cleanup_artifact_paths(phase: TaskInstancePhase, payload: &BTreeMap<String, Value>) -> Vec<String> {
     if phase != TaskInstancePhase::MagnetMetadataResolution {
         return Vec::new();
     }
@@ -99,15 +85,9 @@ pub fn get_magnet_cleanup_artifact_paths(
 }
 
 /// 上游 `withMagnetCleanupRestoreGraph`：把崩溃恢复图写入已持久化实例 payload。
-pub fn with_magnet_cleanup_restore_graph(
-    payload: &BTreeMap<String, Value>,
-    graph: &Value,
-) -> BTreeMap<String, Value> {
+pub fn with_magnet_cleanup_restore_graph(payload: &BTreeMap<String, Value>, graph: &Value) -> BTreeMap<String, Value> {
     let mut next = payload.clone();
-    next.insert(
-        MAGNET_CLEANUP_RESTORE_GRAPH_PAYLOAD_KEY.to_string(),
-        graph.clone(),
-    );
+    next.insert(MAGNET_CLEANUP_RESTORE_GRAPH_PAYLOAD_KEY.to_string(), graph.clone());
     next
 }
 
@@ -162,10 +142,7 @@ pub fn is_task_graph(value: &Value, task_id: &str) -> bool {
     let Some(instances) = value.get("instances").and_then(Value::as_array) else {
         return false;
     };
-    if !instances
-        .iter()
-        .all(|instance| is_task_instance_row(instance, task_id))
-    {
+    if !instances.iter().all(|instance| is_task_instance_row(instance, task_id)) {
         return false;
     }
     let Some(files) = value.get("files").and_then(Value::as_array) else {
@@ -245,9 +222,7 @@ fn is_task_row(value: &Value, task_id: &str) -> bool {
 }
 
 fn is_task_instance_row(value: &Value, task_id: &str) -> bool {
-    if !is_record(value)
-        || string_tag(value, "motrixId") != Some(task_id)
-        || string_tag(value, "instanceId").is_none()
+    if !is_record(value) || string_tag(value, "motrixId") != Some(task_id) || string_tag(value, "instanceId").is_none()
     {
         return false;
     }
@@ -278,8 +253,7 @@ fn is_task_instance_row(value: &Value, task_id: &str) -> bool {
     if !uris.iter().all(Value::is_string) {
         return false;
     }
-    is_nullable_string(value.get("uriHash"))
-        && value.get("payload").map(is_record).unwrap_or(false)
+    is_nullable_string(value.get("uriHash")) && value.get("payload").map(is_record).unwrap_or(false)
 }
 
 fn is_task_file_row(value: &Value) -> bool {
@@ -291,10 +265,7 @@ fn is_task_file_row(value: &Value) -> bool {
 }
 
 /// 仅做 JSON 对象合并辅助，保证 payload 序列化时不会丢失既有键。
-pub fn merge_payload(
-    base: &BTreeMap<String, Value>,
-    patch: Map<String, Value>,
-) -> BTreeMap<String, Value> {
+pub fn merge_payload(base: &BTreeMap<String, Value>, patch: Map<String, Value>) -> BTreeMap<String, Value> {
     let mut next = base.clone();
     for (key, value) in patch {
         next.insert(key, value);
@@ -368,10 +339,7 @@ mod tests {
             TaskInstancePhase::MagnetMetadataResolution,
             &payload
         ));
-        assert!(!is_magnet_cleanup_quarantined(
-            TaskInstancePhase::BtDownload,
-            &payload
-        ));
+        assert!(!is_magnet_cleanup_quarantined(TaskInstancePhase::BtDownload, &payload));
     }
 
     #[test]
@@ -395,10 +363,7 @@ mod tests {
             json!(["/tmp/a", 7, "/tmp/b"]),
         );
         assert_eq!(
-            get_magnet_cleanup_artifact_paths(
-                TaskInstancePhase::MagnetMetadataResolution,
-                &payload
-            ),
+            get_magnet_cleanup_artifact_paths(TaskInstancePhase::MagnetMetadataResolution, &payload),
             vec!["/tmp/a".to_string(), "/tmp/b".to_string()]
         );
         assert!(get_magnet_cleanup_artifact_paths(TaskInstancePhase::BtDownload, &payload).is_empty());
@@ -411,18 +376,10 @@ mod tests {
         assert!(!is_task_graph(&graph, "task-2"));
 
         let payload = with_magnet_cleanup_restore_graph(&BTreeMap::new(), &graph);
-        assert!(get_magnet_cleanup_restore_graph(
-            TaskInstancePhase::MagnetMetadataResolution,
-            &payload,
-            "task-1"
-        )
-        .is_some());
-        assert!(get_magnet_cleanup_restore_graph(
-            TaskInstancePhase::BtDownload,
-            &payload,
-            "task-1"
-        )
-        .is_none());
+        assert!(
+            get_magnet_cleanup_restore_graph(TaskInstancePhase::MagnetMetadataResolution, &payload, "task-1").is_some()
+        );
+        assert!(get_magnet_cleanup_restore_graph(TaskInstancePhase::BtDownload, &payload, "task-1").is_none());
     }
 
     #[test]

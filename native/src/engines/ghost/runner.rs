@@ -20,9 +20,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, Response};
 
-use super::http::{
-    is_cloudflare_mitigated, is_permanent_status, match_range, HttpSubworker, HttpTaskStep, UNKNOWN,
-};
+use super::http::{is_cloudflare_mitigated, is_permanent_status, match_range, HttpSubworker, HttpTaskStep, UNKNOWN};
 use super::task::{TaskError, TaskStatus};
 use crate::engines::timeout_reader::TimeoutReader;
 
@@ -83,14 +81,8 @@ impl GhostWriter {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(path)?;
-        Ok(Self {
-            file: Mutex::new(file),
-        })
+        let file = OpenOptions::new().create(true).read(true).write(true).open(path)?;
+        Ok(Self { file: Mutex::new(file) })
     }
 
     fn write(&self, offset: i64, data: &[u8]) -> std::io::Result<()> {
@@ -296,38 +288,19 @@ struct Ctx {
 
 impl Ctx {
     fn snapshot(&self) -> Vec<HttpSubworker> {
-        self.subs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|cell| cell.snapshot())
-            .collect()
+        self.subs.lock().unwrap().iter().map(|cell| cell.snapshot()).collect()
     }
 
     fn received(&self) -> i64 {
-        self.subs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|cell| cell.received())
-            .sum()
+        self.subs.lock().unwrap().iter().map(|cell| cell.received()).sum()
     }
 
     fn active_workers(&self) -> usize {
-        self.subs
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|cell| cell.is_active())
-            .count()
+        self.subs.lock().unwrap().iter().filter(|cell| cell.is_active()).count()
     }
 
     fn contains(&self, cell: &Arc<Cell>) -> bool {
-        self.subs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|item| Arc::ptr_eq(item, cell))
+        self.subs.lock().unwrap().iter().any(|item| Arc::ptr_eq(item, cell))
     }
 
     fn empty_right_of(&self, cell: &Arc<Cell>) -> Option<Arc<Cell>> {
@@ -366,10 +339,7 @@ impl Ctx {
     }
 
     fn remove(&self, cell: &Arc<Cell>) {
-        self.subs
-            .lock()
-            .unwrap()
-            .retain(|item| !Arc::ptr_eq(item, cell));
+        self.subs.lock().unwrap().retain(|item| !Arc::ptr_eq(item, cell));
     }
 
     fn request(&self, extra: &HashMap<String, String>) -> Result<Response, reqwest::Error> {
@@ -384,10 +354,7 @@ impl Ctx {
             }
             // 与上游 buildClient 一致：每次请求附带的 Accept-Encoding/Range 等
             // 会覆盖预设里的同名头（不区分大小写），避免发出重复请求头。
-            if extra
-                .keys()
-                .any(|extra_key| extra_key.eq_ignore_ascii_case(key))
-            {
+            if extra.keys().any(|extra_key| extra_key.eq_ignore_ascii_case(key)) {
                 continue;
             }
             builder = builder.header(key, value);
@@ -401,20 +368,18 @@ impl Ctx {
     fn spawn(self: &Arc<Self>, cell: Arc<Cell>) {
         self.active.fetch_add(1, Ordering::SeqCst);
         let ctx = self.clone();
-        let handle = thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let _guard = ActiveGuard(ctx.clone());
-                let result = run_subworker(&ctx, &cell);
-                if let Err(failure) = result {
-                    if !matches!(failure, Failure::Cancelled) {
-                        // 一个分片判定 Range 不可用/永久错误时，其余分片应立即收手，
-                        // 否则它们会在 200 响应里无限重试，控制器永远等不到结束。
-                        ctx.abort.store(true, Ordering::SeqCst);
-                        ctx.failures.lock().unwrap().push(failure);
-                    }
+        let handle = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+            let _guard = ActiveGuard(ctx.clone());
+            let result = run_subworker(&ctx, &cell);
+            if let Err(failure) = result {
+                if !matches!(failure, Failure::Cancelled) {
+                    // 一个分片判定 Range 不可用/永久错误时，其余分片应立即收手，
+                    // 否则它们会在 200 响应里无限重试，控制器永远等不到结束。
+                    ctx.abort.store(true, Ordering::SeqCst);
+                    ctx.failures.lock().unwrap().push(failure);
                 }
-            });
+            }
+        });
         if let Ok(handle) = handle {
             self.handles.lock().unwrap().push(handle);
         } else {
@@ -616,8 +581,7 @@ fn run_stream(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
         if let Some(detail) = interrupted {
             if received > 0 {
                 return Err(Failure::Task(
-                    TaskError::new("连接已中断，已下载的内容已保留（{detail}）")
-                        .with_param("detail", detail),
+                    TaskError::new("连接已中断，已下载的内容已保留（{detail}）").with_param("detail", detail),
                 ));
             }
             thread::sleep(RETRY_DELAY);
@@ -655,10 +619,7 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>, token: u64) -> Result<(), Failure
         let mut headers = HashMap::new();
         headers.insert("accept-encoding".to_string(), "identity".to_string());
         if !sole {
-            headers.insert(
-                "range".to_string(),
-                format!("bytes={http_position}-{http_end}"),
-            );
+            headers.insert("range".to_string(), format!("bytes={http_position}-{http_end}"));
         }
 
         let response = match ctx.request(&headers) {
@@ -714,13 +675,8 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>, token: u64) -> Result<(), Failure
             }
         } else {
             // 与上游一致：只有顶层 HttpTask 才校验总长度；rangeStep 子区间不知道远端总长度。
-            let total = if ctx.is_range_step {
-                None
-            } else {
-                Some(file_size)
-            };
-            let confirmed = status == 206
-                && match_range(&content_range(&response), http_position, http_end, total);
+            let total = if ctx.is_range_step { None } else { Some(file_size) };
+            let confirmed = status == 206 && match_range(&content_range(&response), http_position, http_end, total);
             if status == 206 && confirmed {
                 ctx.range_confirmed.store(true, Ordering::SeqCst);
             } else if status == 200 || status == 206 {
@@ -733,10 +689,7 @@ fn run_range(ctx: &Arc<Ctx>, cell: &Arc<Cell>, token: u64) -> Result<(), Failure
                     // 未收到数据的非首分片留待左侧并入。
                     return Ok(());
                 }
-                if ctx.range_confirmed.load(Ordering::SeqCst)
-                    || ctx.offset > 0
-                    || (status == 200 && any_received)
-                {
+                if ctx.range_confirmed.load(Ordering::SeqCst) || ctx.offset > 0 || (status == 200 && any_received) {
                     bad_range += 1;
                     if bad_range >= MAX_BAD_RANGE_RESPONSES {
                         return Err(Failure::Task(TaskError::new("服务器返回了异常的范围响应")));
@@ -886,11 +839,7 @@ fn run_subworker(ctx: &Arc<Ctx>, cell: &Arc<Cell>) -> Result<(), Failure> {
             if cell.received() > initial {
                 let speed = cell.speed();
                 let delta = (cell.received() - initial) as f64;
-                caller_speed = if speed > 0.0 {
-                    speed
-                } else {
-                    caller_speed.max(delta)
-                };
+                caller_speed = if speed > 0.0 { speed } else { caller_speed.max(delta) };
             }
             current = reassign_subworker(ctx, token, caller_speed);
         }
@@ -921,19 +870,14 @@ fn split_slowest_with_min(ctx: &Arc<Ctx>, count: usize, min_size: i64) -> Vec<Ar
         let speed = cell.speed();
         let key = (
             cell.stalled_seconds() >= 2,
-            if speed > 0.0 {
-                remaining as f64 / speed
-            } else {
-                0.0
-            },
+            if speed > 0.0 { remaining as f64 / speed } else { 0.0 },
             remaining,
         );
         let better = slowest_index.is_none()
             || key.0 > slowest_key.0
             || (key.0 == slowest_key.0
                 && (key.1.total_cmp(&slowest_key.1) == std::cmp::Ordering::Greater
-                    || (key.1.total_cmp(&slowest_key.1) == std::cmp::Ordering::Equal
-                        && key.2 > slowest_key.2)));
+                    || (key.1.total_cmp(&slowest_key.1) == std::cmp::Ordering::Equal && key.2 > slowest_key.2)));
         if better {
             slowest_index = Some(index);
             slowest_key = key;
@@ -961,16 +905,8 @@ fn split_slowest_with_min(ctx: &Arc<Ctx>, count: usize, min_size: i64) -> Vec<Ar
     let mut created = Vec::new();
     let mut start = first_end + 1;
     for index in 0..count - 1 {
-        let end = if index == count - 2 {
-            old_end
-        } else {
-            start + base - 1
-        };
-        let cell = Arc::new(Cell::new(HttpSubworker::new(
-            list.len() + index,
-            start,
-            end,
-        )));
+        let end = if index == count - 2 { old_end } else { start + base - 1 };
+        let cell = Arc::new(Cell::new(HttpSubworker::new(list.len() + index, start, end)));
         created.push(cell);
         start += base;
     }
@@ -983,11 +919,7 @@ fn split_slowest_with_min(ctx: &Arc<Ctx>, count: usize, min_size: i64) -> Vec<Ar
 
 /// 上游 4.7.3 `_reassignSubworker`：分片剩余足够大时先拆最慢分片并把新分片
 /// 交给当前 worker 接着下；否则在未限速时从停滞/过慢分片中挑选 victim 接管。
-fn reassign_subworker(
-    ctx: &Arc<Ctx>,
-    token: u64,
-    caller_speed: f64,
-) -> Option<Arc<Cell>> {
+fn reassign_subworker(ctx: &Arc<Ctx>, token: u64, caller_speed: f64) -> Option<Arc<Cell>> {
     if ctx.file_size.load(Ordering::SeqCst) <= 0 {
         return None;
     }
@@ -1030,8 +962,7 @@ fn reassign_subworker(
             None => true,
             Some((_, best_stalled, best_score)) => {
                 stalled > *best_stalled
-                    || (stalled == *best_stalled
-                        && score.total_cmp(best_score) == std::cmp::Ordering::Greater)
+                    || (stalled == *best_stalled && score.total_cmp(best_score) == std::cmp::Ordering::Greater)
             }
         };
         if better {
@@ -1088,8 +1019,7 @@ fn auto_speed_up(ctx: &Arc<Ctx>) {
             drop(start);
             let min_size = ctx.max_reassign_size_kb * 1024;
             for _ in 0..4 {
-                if let Some(new_cell) = split_slowest_with_min(ctx, 2, min_size).into_iter().next()
-                {
+                if let Some(new_cell) = split_slowest_with_min(ctx, 2, min_size).into_iter().next() {
                     ctx.spawn(new_cell);
                 }
             }
@@ -1225,16 +1155,13 @@ impl HttpTaskStep {
             .connect_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::limited(10))
             .build()
-            .map_err(|error| {
-                TaskError::new("创建 HTTP 客户端失败：{detail}").with_param("detail", error)
-            })?;
+            .map_err(|error| TaskError::new("创建 HTTP 客户端失败：{detail}").with_param("detail", error))?;
 
         loop {
             let (client_headers, client_user_agent) = self.client_identity();
             let path = self.output_path();
-            let writer = GhostWriter::open(&path).map_err(|error| {
-                TaskError::new("无法打开下载文件：{detail}").with_param("detail", error)
-            })?;
+            let writer = GhostWriter::open(&path)
+                .map_err(|error| TaskError::new("无法打开下载文件：{detail}").with_param("detail", error))?;
             if !is_resuming && self.file_size > 0 {
                 let _ = writer.truncate(self.file_size);
             }
@@ -1277,8 +1204,7 @@ impl HttpTaskStep {
                 offset: self.http_byte_offset,
                 is_range_step: self.is_range_step,
                 subworker_count: self.subworker_count,
-                max_reassign_size_kb: crate::engines::ghost::current_general_config()
-                    .max_reassign_size,
+                max_reassign_size_kb: crate::engines::ghost::current_general_config().max_reassign_size,
                 record_path: self.record_path(),
             });
 
@@ -1310,10 +1236,8 @@ impl HttpTaskStep {
             }
 
             let failures = std::mem::take(&mut *ctx.failures.lock().unwrap());
-            let cancelled = (ctx.hooks.cancelled)()
-                || failures
-                    .iter()
-                    .any(|failure| matches!(failure, Failure::Cancelled));
+            let cancelled =
+                (ctx.hooks.cancelled)() || failures.iter().any(|failure| matches!(failure, Failure::Cancelled));
 
             // 同步运行态回模型层。
             self.subworkers = ctx.snapshot();
@@ -1366,28 +1290,19 @@ impl HttpTaskStep {
                 continue;
             }
 
-            if let Some(Failure::Permanent(status)) = failures
-                .iter()
-                .find(|failure| matches!(failure, Failure::Permanent(_)))
+            if let Some(Failure::Permanent(status)) =
+                failures.iter().find(|failure| matches!(failure, Failure::Permanent(_)))
             {
                 self.delete_record();
-                return Err(
-                    TaskError::new("服务器返回了错误（{status}）").with_param("status", status)
-                );
+                return Err(TaskError::new("服务器返回了错误（{status}）").with_param("status", status));
             }
-            if let Some(Failure::Task(error)) = failures
-                .iter()
-                .find(|failure| matches!(failure, Failure::Task(_)))
-            {
+            if let Some(Failure::Task(error)) = failures.iter().find(|failure| matches!(failure, Failure::Task(_))) {
                 if self.can_use_range_requests {
                     let _ = self.save_record();
                 }
                 return Err(error.clone());
             }
-            if let Some(Failure::Io(error)) = failures
-                .iter()
-                .find(|failure| matches!(failure, Failure::Io(_)))
-            {
+            if let Some(Failure::Io(error)) = failures.iter().find(|failure| matches!(failure, Failure::Io(_))) {
                 let fatal = is_fatal_io(&error);
                 self.delete_record();
                 return Err(if fatal {
@@ -1542,37 +1457,23 @@ mod tests {
                             position: 0,
                         });
                         let length = end - start + 1;
-                        let mut response = Response::new(
-                            tiny_http::StatusCode(200),
-                            Vec::new(),
-                            reader,
-                            Some(length),
-                            None,
-                        )
-                        .with_chunked_threshold(8 * 1024 * 1024);
+                        let mut response =
+                            Response::new(tiny_http::StatusCode(200), Vec::new(), reader, Some(length), None)
+                                .with_chunked_threshold(8 * 1024 * 1024);
                         response.add_header(Header::from_bytes("Accept-Ranges", "bytes").unwrap());
-                        response.add_header(
-                            Header::from_bytes("Content-Length", length.to_string()).unwrap(),
-                        );
+                        response.add_header(Header::from_bytes("Content-Length", length.to_string()).unwrap());
                         let _ = request.respond(response);
                         return;
                     }
                     let body = payload[start..=end].to_vec();
                     let length = body.len();
-                    let mut response =
-                        Response::from_data(body).with_chunked_threshold(8 * 1024 * 1024);
+                    let mut response = Response::from_data(body).with_chunked_threshold(8 * 1024 * 1024);
                     response = response.with_status_code(tiny_http::StatusCode(206));
                     response.add_header(
-                        Header::from_bytes(
-                            "Content-Range",
-                            format!("bytes {}-{}/{}", start, end, total),
-                        )
-                        .unwrap(),
+                        Header::from_bytes("Content-Range", format!("bytes {}-{}/{}", start, end, total)).unwrap(),
                     );
                     response.add_header(Header::from_bytes("Accept-Ranges", "bytes").unwrap());
-                    response.add_header(
-                        Header::from_bytes("Content-Length", length.to_string()).unwrap(),
-                    );
+                    response.add_header(Header::from_bytes("Content-Length", length.to_string()).unwrap());
                     let _ = request.respond(response);
                 });
             }
@@ -1622,12 +1523,9 @@ mod tests {
                 let payload = payload.clone();
                 let _ = thread::spawn(move || {
                     // 故意忽略 Range，总是 200 全量响应，验证降级单流。
-                    let mut response = Response::from_data(payload.to_vec())
-                        .with_chunked_threshold(8 * 1024 * 1024);
+                    let mut response = Response::from_data(payload.to_vec()).with_chunked_threshold(8 * 1024 * 1024);
                     response.add_header(Header::from_bytes("Accept-Ranges", "none").unwrap());
-                    response.add_header(
-                        Header::from_bytes("Content-Length", total.to_string()).unwrap(),
-                    );
+                    response.add_header(Header::from_bytes("Content-Length", total.to_string()).unwrap());
                     let _ = request.respond(response);
                 });
             }
@@ -1663,26 +1561,14 @@ mod tests {
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
         let expected = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
         assert_eq!(
-            mtime
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-            expected
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
+            mtime.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+            expected.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
         );
         apply_last_modified_time(&path, "not-a-date");
         let unchanged = std::fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(
-            unchanged
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-            expected
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
+            unchanged.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+            expected.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

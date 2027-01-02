@@ -73,9 +73,7 @@ fn image_ref_regex() -> &'static Regex {
 
 fn vtt_language_regex() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(r"(?im)^\s*Language\s*:\s*([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*)\s*$").unwrap()
-    })
+    PATTERN.get_or_init(|| Regex::new(r"(?im)^\s*Language\s*:\s*([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*)\s*$").unwrap())
 }
 
 /// 上游 `Subtitles.decode`：按 UTF-16 BOM 或 UTF-8 解码并去掉 BOM。
@@ -119,9 +117,7 @@ pub fn detect_subtitle_format(text: &str) -> Option<SubtitleFormat> {
 /// 上游 `Subtitles.cues`：按格式读取字幕 cue（保持文件自身时间轴）。
 pub fn subtitle_cues(text: &str, format: SubtitleFormat) -> Vec<Cue> {
     match format {
-        SubtitleFormat::Vtt | SubtitleFormat::Srt => {
-            parse_segments(&[text.to_string()], None, false)
-        }
+        SubtitleFormat::Vtt | SubtitleFormat::Srt => parse_segments(&[text.to_string()], None, false),
         SubtitleFormat::Ttml => parse_ttml(text),
     }
 }
@@ -152,11 +148,9 @@ pub fn summarize_subtitle(text: &str) -> Option<SubtitleSummary> {
     let header = before_first_dash(&header_chars);
     let last_end_ms = cues.iter().map(|cue| cue.end_ms).max().unwrap_or(0);
     let image_track = !cues.is_empty()
-        && cues.iter().all(|cue| {
-            cue.text
-                .lines()
-                .all(|line| image_ref_regex().is_match(line.trim()))
-        });
+        && cues
+            .iter()
+            .all(|cue| cue.text.lines().all(|line| image_ref_regex().is_match(line.trim())));
     Some(SubtitleSummary {
         format,
         cues: cues.len(),
@@ -217,9 +211,7 @@ line"#
             Some(SubtitleFormat::Vtt)
         );
         assert_eq!(
-            detect_subtitle_format(
-                "<?xml version=\"1.0\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\"></tt>"
-            ),
+            detect_subtitle_format("<?xml version=\"1.0\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\"></tt>"),
             Some(SubtitleFormat::Ttml)
         );
         assert_eq!(
@@ -230,10 +222,7 @@ line"#
             detect_subtitle_format("1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n"),
             Some(SubtitleFormat::Srt)
         );
-        assert_eq!(
-            detect_subtitle_format("<html><body>not found</body></html>"),
-            None
-        );
+        assert_eq!(detect_subtitle_format("<html><body>not found</body></html>"), None);
         assert_eq!(detect_subtitle_format("{\"events\":[]}"), None);
     }
 
@@ -287,10 +276,7 @@ line"#
        normal</p>
   </div></body>
 </tt>"#;
-        assert_eq!(
-            summarize_subtitle(ttml).unwrap().language.as_deref(),
-            Some("de")
-        );
+        assert_eq!(summarize_subtitle(ttml).unwrap().language.as_deref(), Some("de"));
         assert_eq!(
             subtitle_to_srt(ttml).unwrap(),
             "1\r\n00:00:01,500 --> 00:00:03,000\r\nErste\r\nZeile\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n<i>kursiv</i> und normal\r\n\r\n"

@@ -25,8 +25,7 @@ use super::pack::{build_task, probe};
 use super::runner::{RunHooks, RunOutcome};
 use super::task::{RemoteFile, Task, TaskError, TaskOptions};
 
-pub const PROBE_TARGET: &str =
-    "https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz";
+pub const PROBE_TARGET: &str = "https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz";
 pub const PROBE_UNAVAILABLE: i32 = -1;
 pub const PROBE_TIMEOUT: i32 = -2;
 
@@ -166,10 +165,7 @@ pub fn is_github_file_url(url: &str) -> bool {
 
 /// 上游 `probeUrls`：并发探测候选 URL，首个成功且 `matchFile` 的胜出，
 /// 返回 `(winner, file, remaining_fallback_urls)`。
-pub fn probe_urls(
-    options: &TaskOptions,
-    urls: &[String],
-) -> Result<(String, RemoteFile, Vec<String>), TaskError> {
+pub fn probe_urls(options: &TaskOptions, urls: &[String]) -> Result<(String, RemoteFile, Vec<String>), TaskError> {
     let original_url = options.url.clone();
     let (tx, rx) = mpsc::channel::<(String, Result<RemoteFile, TaskError>)>();
     for url in urls {
@@ -240,9 +236,7 @@ pub fn probe_proxy_latencies(custom_site: Option<&str>) -> Vec<(String, i32)> {
             let mut options = TaskOptions::new(format!("{site_owned}/{PROBE_TARGET}"));
             options.headers.clear();
             let code = match probe(&options) {
-                Ok(file) if match_file(PROBE_TARGET, &file) => {
-                    start.elapsed().as_millis().min(i32::MAX as u128) as i32
-                }
+                Ok(file) if match_file(PROBE_TARGET, &file) => start.elapsed().as_millis().min(i32::MAX as u128) as i32,
                 _ => PROBE_UNAVAILABLE,
             };
             let _ = tx.send((site_owned, code));
@@ -301,10 +295,7 @@ pub struct GitHubHttpTaskStep {
 
 impl GitHubHttpTaskStep {
     pub fn new(step: HttpTaskStep, fallback_urls: Vec<String>) -> Self {
-        Self {
-            step,
-            fallback_urls,
-        }
+        Self { step, fallback_urls }
     }
 
     /// 对应上游 `run`：普通异常切换下一个候选；取消直接返回；致命 IO、
@@ -422,11 +413,7 @@ impl GitHubParser {
     }
 
     /// 与 `parse` 等价，直接指定候选 URL，供本地测试绕过真实代理站。
-    pub(crate) fn parse_with_urls(
-        &self,
-        options: &TaskOptions,
-        urls: &[String],
-    ) -> Result<GitHubTask, TaskError> {
+    pub(crate) fn parse_with_urls(&self, options: &TaskOptions, urls: &[String]) -> Result<GitHubTask, TaskError> {
         let (winner, file, fallback_urls) = probe_urls(options, urls)?;
         self.build_from_probe(options, winner, file, fallback_urls)
     }
@@ -505,12 +492,8 @@ mod tests {
         assert!(is_github_file_url(
             "https://www.github.com/a/b/archive/refs/heads/main.zip"
         ));
-        assert!(is_github_file_url(
-            "https://raw.githubusercontent.com/a/b/c.txt"
-        ));
-        assert!(is_github_file_url(
-            "https://release-assets.githubusercontent.com/x"
-        ));
+        assert!(is_github_file_url("https://raw.githubusercontent.com/a/b/c.txt"));
+        assert!(is_github_file_url("https://release-assets.githubusercontent.com/x"));
         assert!(!is_github_file_url("https://github.com/a/b"));
         assert!(!is_github_file_url("https://example.com/a.zip"));
         assert!(!is_github_file_url("ftp://github.com/a/raw/x"));
@@ -522,14 +505,8 @@ mod tests {
         assert!(!validate_proxy_site("ftp://a.example"));
         assert!(!validate_proxy_site(""));
         assert_eq!(selected_proxy_site(AUTO_SITE_KEY, "x"), "");
-        assert_eq!(
-            selected_proxy_site("https://gh-proxy.com", ""),
-            "https://gh-proxy.com"
-        );
-        assert_eq!(
-            selected_proxy_site(CUSTOM_SITE_KEY, "a.example/"),
-            "https://a.example"
-        );
+        assert_eq!(selected_proxy_site("https://gh-proxy.com", ""), "https://gh-proxy.com");
+        assert_eq!(selected_proxy_site(CUSTOM_SITE_KEY, "a.example/"), "https://a.example");
         assert!(!default_config()["enabled"].as_bool().unwrap());
     }
 
@@ -560,8 +537,7 @@ mod tests {
 
     #[test]
     fn probe_urls_skips_bad_candidate_and_parser_builds_task() {
-        let bad =
-            serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let bad = serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let good_body = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-1/321\r\nContent-Disposition: attachment; filename=app.bin\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n";
         // 让失败候选先返回错误，避免并行探测下成功返回更早导致 fallback 列表非确定性。
         let good = serve_once_delayed(good_body, Duration::from_millis(300));
@@ -584,8 +560,7 @@ mod tests {
 
     #[test]
     fn github_step_falls_back_to_next_url_after_permanent_error() {
-        let bad_port =
-            serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let bad_port = serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         // 一个支持 Range 的 5 字节响应服务器，可处理多次连接。
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let good_port = listener.local_addr().unwrap().port();
@@ -614,8 +589,7 @@ mod tests {
                     payload.extend_from_slice(body);
                     payload
                 } else {
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
-                        .to_vec()
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec()
                 };
                 let _ = stream.write_all(&response);
                 let _ = stream.flush();
@@ -634,10 +608,7 @@ mod tests {
         assert_eq!(outcome, RunOutcome::Completed);
         assert_eq!(github_step.step.url, good_url);
         assert!(github_step.fallback_urls.is_empty());
-        assert_eq!(
-            std::fs::read(dir.path().join("file.bin")).unwrap(),
-            b"hello"
-        );
+        assert_eq!(std::fs::read(dir.path().join("file.bin")).unwrap(), b"hello");
     }
 
     #[test]
@@ -647,8 +618,6 @@ mod tests {
         )));
         let quota = TaskError::new("write failed").with_param("detail", "Disk quota exceeded");
         assert!(is_fatal_io_error(&quota));
-        assert!(!is_fatal_io_error(&TaskError::new(
-            "connection reset by peer"
-        )));
+        assert!(!is_fatal_io_error(&TaskError::new("connection reset by peer")));
     }
 }

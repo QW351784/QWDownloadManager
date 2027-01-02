@@ -102,11 +102,9 @@ pub fn xfilesharing_verify_downloadable_content(
             .get(..6)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("inline"));
         if inline_flag {
-            if let Some(file_name) =
-                crate::engines::jdownloader::plugin::get_file_name_from_disposition_header(Some(
-                    content_disposition_header,
-                ))
-            {
+            if let Some(file_name) = crate::engines::jdownloader::plugin::get_file_name_from_disposition_header(Some(
+                content_disposition_header,
+            )) {
                 let lower = file_name.to_ascii_lowercase();
                 if lower.ends_with(".html") || lower.ends_with(".htm") {
                     return Some(false);
@@ -252,10 +250,7 @@ mod tests {
         let mut verifier = XFileSharingProBasicVerifier::new("hoster-filejoker");
         let mut plugins = HashSet::new();
         let headers = vec![
-            (
-                "Content-Type".to_string(),
-                "application/octet-stream".to_string(),
-            ),
+            ("Content-Type".to_string(), "application/octet-stream".to_string()),
             ("Content-Length".to_string(), "7".to_string()),
         ];
         let connection = ConnectionVerificationInfo {
@@ -279,10 +274,7 @@ mod tests {
             status: Some(200),
             headers: &ok_headers,
         };
-        assert_eq!(
-            verifier.verify_downloadable_content(&mut plugins, &ok_connection),
-            None
-        );
+        assert_eq!(verifier.verify_downloadable_content(&mut plugins, &ok_connection), None);
     }
 
     #[test]

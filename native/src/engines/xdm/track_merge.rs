@@ -67,10 +67,7 @@ impl TrackMerge {
             let entry_map = match entry_maps.get(&run_identity) {
                 Some(map) => map.clone(),
                 None => {
-                    let source = source_of
-                        .get(&target_identity)
-                        .expect("merge target source")
-                        .clone();
+                    let source = source_of.get(&target_identity).expect("merge target source").clone();
                     let map = entry_map(&mut out[target_idx].1, &source, &run.track);
                     entry_maps.insert(run_identity, map.clone());
                     map
@@ -99,9 +96,7 @@ impl TrackMerge {
                 );
             }
             if run.to == s.size() && run.to > run.from && s.last_duration() > 0 {
-                target
-                    .samples
-                    .set_last_duration(rescale(s.last_duration(), from, to));
+                target.samples.set_last_duration(rescale(s.last_duration(), from, to));
             }
         }
         out.into_iter().map(|(_, track)| track).collect()
@@ -115,14 +110,8 @@ fn entry_map(target: &mut Track, source: &Track, track: &Track) -> Vec<i32> {
             .map(|i| i as i32)
             .collect();
     }
-    let mut entries: Vec<Option<Vec<u8>>> =
-        Vec::with_capacity(1 + track.additional_sample_entries.len());
-    entries.push(
-        track
-            .sample_entry_box
-            .clone()
-            .or_else(|| SampleEntries::build(track)),
-    );
+    let mut entries: Vec<Option<Vec<u8>>> = Vec::with_capacity(1 + track.additional_sample_entries.len());
+    entries.push(track.sample_entry_box.clone().or_else(|| SampleEntries::build(track)));
     entries.extend(track.additional_sample_entries.iter().cloned().map(Some));
     // The output track becomes a list of explicit entries: its own config frozen as the first.
     if target.sample_entry_box.is_none() && target.matroska_codec_id.is_none() {

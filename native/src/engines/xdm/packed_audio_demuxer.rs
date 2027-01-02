@@ -84,10 +84,7 @@ impl PackedAudioDemuxer {
             self.reader = Some(reader);
         }
         let length = len - pos;
-        self.reader
-            .as_mut()
-            .unwrap()
-            .consume(&data, pos, length, pts, pts);
+        self.reader.as_mut().unwrap().consume(&data, pos, length, pts, pts);
     }
 
     pub fn finish(&mut self) {
@@ -108,16 +105,11 @@ impl PackedAudioDemuxer {
             Box::new(AdtsReader::new(Box::new(SharedSink(Rc::clone(&self.sink)))))
         } else if b0 == 0xFF && (b1 & 0xE0) == 0xE0 && (b1 & 0x06) != 0 {
             // MPEG audio: 0xFFE sync + non-zero layer bits.
-            Box::new(MpegAudioReader::new(Box::new(SharedSink(Rc::clone(
-                &self.sink,
-            )))))
+            Box::new(MpegAudioReader::new(Box::new(SharedSink(Rc::clone(&self.sink)))))
         } else if b0 == 0x0B && b1 == 0x77 {
             // AC-3 / E-AC-3 share the 0x0B77 syncword; bsid (byte 5, top 5 bits) > 10 is E-AC-3.
             let eac3 = ((data[pos + 5] as u32 & 0xFF) >> 3) > 10;
-            Box::new(Ac3Reader::new(
-                Box::new(SharedSink(Rc::clone(&self.sink))),
-                eac3,
-            ))
+            Box::new(Ac3Reader::new(Box::new(SharedSink(Rc::clone(&self.sink))), eac3))
         } else {
             return None;
         };
@@ -136,10 +128,7 @@ impl PackedAudioDemuxer {
 
 /// Whether an ID3v2 tag starts at `pos`.
 pub fn is_id3(data: &[u8], pos: usize) -> bool {
-    pos + ID3_HEADER_SIZE <= data.len()
-        && data[pos] == b'I'
-        && data[pos + 1] == b'D'
-        && data[pos + 2] == b'3'
+    pos + ID3_HEADER_SIZE <= data.len() && data[pos] == b'I' && data[pos + 1] == b'D' && data[pos + 2] == b'3'
 }
 
 /// Total ID3v2 tag length: header + syncsafe body size + optional footer.
@@ -180,16 +169,13 @@ mod tests {
     impl SampleSink for Capture {
         fn write_sample_data(&mut self, data: &[u8], offset: usize, length: usize) -> i64 {
             let at = self.0.borrow().len() as i64;
-            self.0
-                .borrow_mut()
-                .extend_from_slice(&data[offset..offset + length]);
+            self.0.borrow_mut().extend_from_slice(&data[offset..offset + length]);
             at
         }
     }
 
     fn temp_file(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("qw-packed-audio-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!("qw-packed-audio-{}-{}", std::process::id(), name));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("segment.aac")
@@ -280,8 +266,7 @@ mod tests {
         let path = temp_file("bad");
         fs::write(&path, vec![0x12u8; 32]).unwrap();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut demuxer =
-                PackedAudioDemuxer::new(Box::new(Capture(Rc::new(RefCell::new(Vec::new())))));
+            let mut demuxer = PackedAudioDemuxer::new(Box::new(Capture(Rc::new(RefCell::new(Vec::new())))));
             demuxer.parse_segment(&path, 0);
         }));
         assert!(result.is_err());

@@ -4,17 +4,14 @@
 //! 上游：<https://github.com/agalwood/Motrix>，MIT License，
 //! Copyright (c) 2018-present Dr_rOot。保留上游版权与模块对应关系。
 
-use crate::engines::motrix::aria2_adapter::{
-    Aria2Adapter, BtTrackerPolicyInput, BtTrackerPolicyOutput,
-};
-use crate::engines::motrix::types::TaskStatus as AdapterTaskStatus;
+use crate::engines::motrix::aria2_adapter::{Aria2Adapter, BtTrackerPolicyInput, BtTrackerPolicyOutput};
 use crate::engines::motrix::task_tracker::{
-    build_plan, edit_task_trackers, prepare_creation, reconcile_pending, same_urls, unique_urls,
-    ParsedTrackerTorrent, PrepareCreationInput, TaskTrackerLastError, TaskTrackerOwnership,
-    TaskTrackerPending, TaskTrackerPlan, TaskTrackerRepository, TaskTrackerState, TrackerTaskStatus,
-    TrackerTaskView,
+    build_plan, edit_task_trackers, prepare_creation, reconcile_pending, same_urls, unique_urls, ParsedTrackerTorrent,
+    PrepareCreationInput, TaskTrackerLastError, TaskTrackerOwnership, TaskTrackerPending, TaskTrackerPlan,
+    TaskTrackerRepository, TaskTrackerState, TrackerTaskStatus, TrackerTaskView,
 };
 use crate::engines::motrix::tracker_host;
+use crate::engines::motrix::types::TaskStatus as AdapterTaskStatus;
 use crate::Engine;
 use crate::Task;
 use serde_json::Value;
@@ -54,30 +51,21 @@ fn now_ms() -> f64 {
 }
 
 fn repo_get(engine: &Engine, task_id: &str) -> Result<Option<TaskTrackerState>, String> {
-    let db = engine
-        .db
-        .lock()
-        .map_err(|_| "任务数据库不可用".to_string())?;
+    let db = engine.db.lock().map_err(|_| "任务数据库不可用".to_string())?;
     let repository = TaskTrackerRepository::new(&db);
     repository.ensure_schema()?;
     repository.get(task_id)
 }
 
 fn repo_save(engine: &Engine, task_id: &str, state: &TaskTrackerState) -> Result<(), String> {
-    let db = engine
-        .db
-        .lock()
-        .map_err(|_| "任务数据库不可用".to_string())?;
+    let db = engine.db.lock().map_err(|_| "任务数据库不可用".to_string())?;
     let repository = TaskTrackerRepository::new(&db);
     repository.ensure_schema()?;
     repository.save(task_id, state)
 }
 
 fn repo_pending_ids(engine: &Engine) -> Result<Vec<String>, String> {
-    let db = engine
-        .db
-        .lock()
-        .map_err(|_| "任务数据库不可用".to_string())?;
+    let db = engine.db.lock().map_err(|_| "任务数据库不可用".to_string())?;
     let repository = TaskTrackerRepository::new(&db);
     repository.ensure_schema()?;
     repository.pending_task_ids()
@@ -85,11 +73,7 @@ fn repo_pending_ids(engine: &Engine) -> Result<Vec<String>, String> {
 
 /// 宿主暂停/恢复任务时同步记录控制意图；对应上游 `TaskTrackerService.noteTaskControl`。
 pub fn note_task_control(engine: &Engine, task_id: i64, paused: bool) {
-    let task = engine
-        .tasks
-        .lock()
-        .ok()
-        .and_then(|tasks| tasks.get(&task_id).cloned());
+    let task = engine.tasks.lock().ok().and_then(|tasks| tasks.get(&task_id).cloned());
     let Some(task) = task else {
         return;
     };
@@ -161,8 +145,7 @@ fn task_is_bt(task: &Task) -> bool {
         return true;
     }
     let path = lower.split(['?', '#']).next().unwrap_or(&lower);
-    path.ends_with(".torrent")
-        || task_option_string(task, &["torrentMetaPath", "torrent_meta_path"]).is_some()
+    path.ends_with(".torrent") || task_option_string(task, &["torrentMetaPath", "torrent_meta_path"]).is_some()
 }
 
 fn parse_torrent_summary(bytes: &[u8]) -> Result<ParsedTrackerTorrent, String> {
@@ -216,12 +199,7 @@ fn adapter_status(status: AdapterTaskStatus) -> TrackerTaskStatus {
 
 fn view_for_task(task: &Task, gid: Option<String>) -> TrackerTaskView {
     let engine_task_id = gid
-        .or_else(|| {
-            task.engine_task_id
-                .lock()
-                .ok()
-                .and_then(|guard| guard.clone())
-        })
+        .or_else(|| task.engine_task_id.lock().ok().and_then(|guard| guard.clone()))
         .unwrap_or_default();
     TrackerTaskView {
         id: task.id.to_string(),
@@ -237,21 +215,13 @@ fn view_for_task(task: &Task, gid: Option<String>) -> TrackerTaskView {
 
 fn find_task(engine: &Arc<Engine>, task_id: &str) -> Option<Arc<Task>> {
     let id = task_id.parse::<i64>().ok()?;
-    engine
-        .tasks
-        .lock()
-        .ok()
-        .and_then(|tasks| tasks.get(&id).cloned())
+    engine.tasks.lock().ok().and_then(|tasks| tasks.get(&id).cloned())
 }
 
 fn find_task_by_gid(engine: &Arc<Engine>, gid: &str) -> Option<Arc<Task>> {
     let tasks = engine.tasks.lock().ok()?;
     tasks.values().find_map(|task| {
-        let value = task
-            .engine_task_id
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
+        let value = task.engine_task_id.lock().ok().and_then(|guard| guard.clone());
         if value.as_deref() == Some(gid) {
             Some(task.clone())
         } else {
@@ -335,10 +305,7 @@ impl TaskTrackerService {
         let effective = unique_urls(&self.adapter.get_task_bt_tracker(gid).await?);
         let task_view = self.current(task_id, gid)?;
         let saved = repo_get(&self.engine, task_id)?;
-        let matching = saved
-            .as_ref()
-            .filter(|state| state.engine_gid == gid)
-            .cloned();
+        let matching = saved.as_ref().filter(|state| state.engine_gid == gid).cloned();
         let mut original = matching
             .as_ref()
             .map(|state| state.original.clone())
@@ -366,10 +333,7 @@ impl TaskTrackerService {
             original: original.clone(),
             manual: effective.clone(),
             managed: Vec::new(),
-            excluded: saved
-                .as_ref()
-                .map(|state| state.excluded.clone())
-                .unwrap_or_default(),
+            excluded: saved.as_ref().map(|state| state.excluded.clone()).unwrap_or_default(),
             is_private: privacy,
             last_error: None,
             pending: None,
@@ -385,12 +349,7 @@ impl TaskTrackerService {
                 .iter()
                 .filter(|url| effective.contains(url))
                 .cloned()
-                .chain(
-                    effective
-                        .iter()
-                        .filter(|url| !state.managed.contains(url))
-                        .cloned(),
-                )
+                .chain(effective.iter().filter(|url| !state.managed.contains(url)).cloned())
                 .collect::<Vec<_>>(),
         );
         let mut updated = state;
@@ -419,8 +378,7 @@ impl TaskTrackerService {
             return Err("Tracker update awaits recovery; retry shortly".into());
         }
         let selected = (self.selected)();
-        let (plan, next, after) =
-            build_plan(task_id, &task_view, gid, &state, &effective, &selected)?;
+        let (plan, next, after) = build_plan(task_id, &task_view, gid, &state, &effective, &selected)?;
         Ok((plan, state, next, effective, after))
     }
 
@@ -441,8 +399,7 @@ impl TaskTrackerService {
         if plan.fingerprint != fingerprint {
             return Err("Tracker preview is stale; refresh and try again".into());
         }
-        self.write_task(task_id, gid, &state, &next, &effective, &after)
-            .await
+        self.write_task(task_id, gid, &state, &next, &effective, &after).await
     }
 
     pub async fn edit(&self, task_id: &str, gid: &str, urls: &[String]) -> Result<(), String> {
@@ -452,8 +409,7 @@ impl TaskTrackerService {
         self.recover_task_inner(task_id).await?;
         let (_, effective, state) = self.read_task(task_id, gid).await?;
         let (next, after) = edit_task_trackers(&state, &effective, urls)?;
-        self.write_task(task_id, gid, &state, &next, &effective, &after)
-            .await
+        self.write_task(task_id, gid, &state, &next, &effective, &after).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -489,8 +445,7 @@ impl TaskTrackerService {
                 before: before.to_vec(),
                 after: after.to_vec(),
                 next: next.clone(),
-                resume_required: control_intent(task_id) != Some(true)
-                    && engine_status.active(),
+                resume_required: control_intent(task_id) != Some(true) && engine_status.active(),
             }),
             ..state.clone()
         };
@@ -544,10 +499,7 @@ impl TaskTrackerService {
         }
     }
 
-    async fn reconcile_pending_inner(
-        &self,
-        task_id: &str,
-    ) -> Result<Option<()>, String> {
+    async fn reconcile_pending_inner(&self, task_id: &str) -> Result<Option<()>, String> {
         let Some(state) = repo_get(&self.engine, task_id)? else {
             return Ok(None);
         };
@@ -558,10 +510,7 @@ impl TaskTrackerService {
             return Ok(None);
         };
         let task_view = view_for_task(&task, None);
-        if task_view.legacy_import
-            || task_view.engine_task_id != state.engine_gid
-            || task_view.status.terminal()
-        {
+        if task_view.legacy_import || task_view.engine_task_id != state.engine_gid || task_view.status.terminal() {
             return Ok(None);
         }
         let gid = state.engine_gid.clone();
@@ -584,8 +533,7 @@ impl TaskTrackerService {
             return Ok(None);
         };
         if outcome.resume
-            && (task_view.status == TrackerTaskStatus::Paused
-                || engine_status == TrackerTaskStatus::Paused)
+            && (task_view.status == TrackerTaskStatus::Paused || engine_status == TrackerTaskStatus::Paused)
         {
             if let Err(error) = self.adapter.resume_task(&gid).await {
                 self.record_failure(task_id, "resume");
@@ -645,10 +593,7 @@ impl TaskTrackerService {
                     .filter(|task| task.engine == "motrix" && task_is_bt(task))
                     .filter_map(|task| {
                         let view = view_for_task(task, None);
-                        if view.legacy_import
-                            || view.status.terminal()
-                            || view.engine_task_id.is_empty()
-                        {
+                        if view.legacy_import || view.status.terminal() || view.engine_task_id.is_empty() {
                             None
                         } else {
                             Some((view.id, Some(view.engine_task_id)))
@@ -757,10 +702,7 @@ impl TaskTrackerService {
             metadata_present: input.metadata.is_some(),
             manual: input.manual.clone(),
             is_private: input.is_private,
-            parsed_torrent: input
-                .metadata
-                .as_deref()
-                .map(parse_torrent_summary),
+            parsed_torrent: input.metadata.as_deref().map(parse_torrent_summary),
         };
         let selected = (self.selected)();
         match prepare_creation(view.as_ref(), saved.as_ref(), &selected, &prepared) {

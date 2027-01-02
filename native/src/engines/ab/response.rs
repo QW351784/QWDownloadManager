@@ -93,10 +93,7 @@ impl HttpResponseInfo {
     pub fn resume_support(&self) -> bool {
         self.is_partial()
             && self.content_length().is_some()
-            && self
-                .content_range()
-                .and_then(|value| value.full_size)
-                .is_some()
+            && self.content_range().and_then(|value| value.full_size).is_some()
     }
 
     pub fn is_web_page(&self) -> bool {
@@ -220,10 +217,7 @@ mod tests {
     fn total_length_uses_content_range_for_partial() {
         let partial = info(
             206,
-            &[
-                ("Content-Length", "100"),
-                ("Content-Range", "bytes 900-999/1000"),
-            ],
+            &[("Content-Length", "100"), ("Content-Range", "bytes 900-999/1000")],
         );
         assert_eq!(partial.total_length(), Some(1000));
 
@@ -236,20 +230,9 @@ mod tests {
 
     #[test]
     fn resume_support_needs_partial_length_and_total() {
-        assert!(info(
-            206,
-            &[
-                ("Content-Length", "100"),
-                ("Content-Range", "bytes 0-99/1000")
-            ]
-        )
-        .resume_support());
+        assert!(info(206, &[("Content-Length", "100"), ("Content-Range", "bytes 0-99/1000")]).resume_support());
         assert!(!info(200, &[("Content-Length", "1000")]).resume_support());
-        assert!(!info(
-            206,
-            &[("Content-Length", "100"), ("Content-Range", "bytes 0-99/*")]
-        )
-        .resume_support());
+        assert!(!info(206, &[("Content-Length", "100"), ("Content-Range", "bytes 0-99/*")]).resume_support());
         assert!(!info(206, &[("Content-Range", "bytes 0-99/1000")]).resume_support());
     }
 
@@ -264,15 +247,9 @@ mod tests {
 
         let validators = info(
             200,
-            &[
-                ("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT"),
-                ("ETag", "\"v1\""),
-            ],
+            &[("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT"), ("ETag", "\"v1\"")],
         );
-        assert_eq!(
-            validators.last_modified(),
-            Some("Wed, 21 Oct 2015 07:28:00 GMT")
-        );
+        assert_eq!(validators.last_modified(), Some("Wed, 21 Oct 2015 07:28:00 GMT"));
         assert_eq!(validators.etag(), Some("\"v1\""));
     }
 }

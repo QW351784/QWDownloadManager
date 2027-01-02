@@ -201,18 +201,9 @@ mod tests {
         assert_eq!(pose[0], 180.0);
         assert!(pose[1].abs() < 1e-9);
         // 投影或奇异矩阵返回 None
-        assert_eq!(
-            DisplayMatrix::to_pose(&[ONE, 0, 1, 0, ONE, 0, 0, 0, 0x4000_0000]),
-            None
-        );
-        assert_eq!(
-            DisplayMatrix::to_pose(&[0, 0, 0, 0, ONE, 0, 0, 0, 0x4000_0000]),
-            None
-        );
+        assert_eq!(DisplayMatrix::to_pose(&[ONE, 0, 1, 0, ONE, 0, 0, 0, 0x4000_0000]), None);
+        assert_eq!(DisplayMatrix::to_pose(&[0, 0, 0, 0, ONE, 0, 0, 0, 0x4000_0000]), None);
         // 切变矩阵返回 None
-        assert_eq!(
-            DisplayMatrix::to_pose(&[ONE, 0, 0, 1, ONE, 0, 0, 0, 0x4000_0000]),
-            None
-        );
+        assert_eq!(DisplayMatrix::to_pose(&[ONE, 0, 0, 1, ONE, 0, 0, 0, 0x4000_0000]), None);
     }
 }

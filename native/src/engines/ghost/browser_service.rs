@@ -224,9 +224,7 @@ fn headers_object(resource: &Map<String, Value>) -> HashMap<String, String> {
         .and_then(Value::as_object)
         .map(|map| {
             map.iter()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|text| (key.clone(), text.to_string()))
-                })
+                .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_string())))
                 .collect()
         })
         .unwrap_or_default()
@@ -337,10 +335,7 @@ pub fn to_task_options(
             let video = to_resource(0);
             let audio = to_resource(1);
             Ok(BrowserTaskOptions::Merge(MergeTaskOptions {
-                url: video
-                    .as_ref()
-                    .map(|item| item.url.clone())
-                    .unwrap_or_default(),
+                url: video.as_ref().map(|item| item.url.clone()).unwrap_or_default(),
                 output_folder,
                 video,
                 audio,
@@ -411,8 +406,7 @@ fn round2(value: f64) -> f64 {
 
 /// 对应 `toTaskSummary(task)`。
 pub fn to_task_summary(task: &TaskSummaryInput) -> Value {
-    let can_open_file =
-        task.output_path.exists() || std::fs::symlink_metadata(&task.output_path).is_ok();
+    let can_open_file = task.output_path.exists() || std::fs::symlink_metadata(&task.output_path).is_ok();
     let can_open_folder = task
         .output_path
         .parent()
@@ -565,20 +559,14 @@ impl BrowserService {
     pub fn connection_summary(&self) -> (String, String) {
         for session in self.sessions.values() {
             if session.is_authenticated {
-                return (
-                    session.install_type.clone(),
-                    session.extension_version.clone(),
-                );
+                return (session.install_type.clone(), session.extension_version.clone());
             }
         }
         (String::new(), String::new())
     }
 
     fn send(&self, session_id: u64, payload: Value, events: &mut Vec<BrowserEvent>) {
-        events.push(BrowserEvent::Send {
-            session_id,
-            payload,
-        });
+        events.push(BrowserEvent::Send { session_id, payload });
     }
 
     fn close(&self, session_id: u64, events: &mut Vec<BrowserEvent>) {
@@ -666,10 +654,7 @@ impl BrowserService {
     pub fn regenerate_token(&mut self) -> (String, Vec<BrowserEvent>) {
         let token = generate_pair_token();
         self.pair_token = token.clone();
-        let had_authenticated = self
-            .sessions
-            .values()
-            .any(|session| session.is_authenticated);
+        let had_authenticated = self.sessions.values().any(|session| session.is_authenticated);
         let mut events = Vec::new();
         for session in self.sessions.values_mut() {
             session.is_authenticated = false;
@@ -722,11 +707,7 @@ impl BrowserService {
         events
     }
 
-    fn take_pair_session(
-        &mut self,
-        request_id: &str,
-        events: &mut Vec<BrowserEvent>,
-    ) -> Option<u64> {
+    fn take_pair_session(&mut self, request_id: &str, events: &mut Vec<BrowserEvent>) -> Option<u64> {
         let pending = self.pair_request.as_ref()?;
         if pending.request_id != request_id {
             return None;
@@ -737,11 +718,7 @@ impl BrowserService {
     }
 
     /// 对应 `_onPairRequested`。
-    pub fn handle_pair_request(
-        &mut self,
-        session_id: u64,
-        data: &Map<String, Value>,
-    ) -> Vec<BrowserEvent> {
+    pub fn handle_pair_request(&mut self, session_id: u64, data: &Map<String, Value>) -> Vec<BrowserEvent> {
         let mut events = Vec::new();
         let Some(session) = self.sessions.get(&session_id).cloned() else {
             return events;
@@ -771,18 +748,10 @@ impl BrowserService {
     }
 
     /// 对应 `_onHello`。
-    pub fn handle_hello(
-        &mut self,
-        session_id: u64,
-        data: &Map<String, Value>,
-    ) -> Vec<BrowserEvent> {
+    pub fn handle_hello(&mut self, session_id: u64, data: &Map<String, Value>) -> Vec<BrowserEvent> {
         let mut events = Vec::new();
         let request_id = to_str(data, "requestId", "");
-        let request_id = if request_id.is_empty() {
-            None
-        } else {
-            Some(request_id)
-        };
+        let request_id = if request_id.is_empty() { None } else { Some(request_id) };
         if to_int(data, "protocolVersion", 0) != PROTOCOL_VERSION {
             self.send_error(
                 session_id,
@@ -845,14 +814,8 @@ impl BrowserService {
             return events;
         }
         self.is_updating_extension = false;
-        self.send(
-            session_id,
-            json!({"type": MessageType::Reload.as_str()}),
-            &mut events,
-        );
-        events.push(BrowserEvent::ExtensionUpdated(
-            LATEST_EXTENSION_VERSION.to_string(),
-        ));
+        self.send(session_id, json!({"type": MessageType::Reload.as_str()}), &mut events);
+        events.push(BrowserEvent::ExtensionUpdated(LATEST_EXTENSION_VERSION.to_string()));
         events
     }
 
@@ -910,11 +873,7 @@ impl BrowserService {
     }
 
     /// 对应 `_onCreateTask` 的协议校验与命令派发。
-    pub fn handle_create_task(
-        &mut self,
-        session_id: u64,
-        data: &Map<String, Value>,
-    ) -> BrowserHandleResult {
+    pub fn handle_create_task(&mut self, session_id: u64, data: &Map<String, Value>) -> BrowserHandleResult {
         let mut events = Vec::new();
         let mut command = None;
         let request_id = to_str(data, "requestId", "");
@@ -923,29 +882,16 @@ impl BrowserService {
         let title = to_str(data, "title", "");
         let draft = data.get("draft").and_then(Value::as_bool);
         if request_id.is_empty() || payload.is_none() {
-            self.send_error(
-                session_id,
-                "无效的请求",
-                None,
-                ErrorCode::BadRequest,
-                &mut events,
-            );
+            self.send_error(session_id, "无效的请求", None, ErrorCode::BadRequest, &mut events);
             return BrowserHandleResult { events, command };
         }
         let Some(source) = TaskSource::parse(&raw_source) else {
-            self.send_error(
-                session_id,
-                "未知的任务来源",
-                None,
-                ErrorCode::BadRequest,
-                &mut events,
-            );
+            self.send_error(session_id, "未知的任务来源", None, ErrorCode::BadRequest, &mut events);
             return BrowserHandleResult { events, command };
         };
         let general = super::general::current_general_config();
         let default_output_folder = {
-            let folder = if general.use_last_folder && !general.last_output_folder.trim().is_empty()
-            {
+            let folder = if general.use_last_folder && !general.last_output_folder.trim().is_empty() {
                 PathBuf::from(&general.last_output_folder)
             } else {
                 dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -953,12 +899,7 @@ impl BrowserService {
             folder
         };
         let payload = payload.unwrap();
-        let options = match to_task_options(
-            source,
-            payload,
-            &default_output_folder,
-            general.pre_block_num,
-        ) {
+        let options = match to_task_options(source, payload, &default_output_folder, general.pre_block_num) {
             Ok(options) => options,
             Err(error) => {
                 self.send_create_task_result(
@@ -991,24 +932,14 @@ impl BrowserService {
 
     /// 对应 `_onTaskAction` 的协议校验与命令派发；不含任务查找，由宿主处理
     /// `BrowserCommand::TaskAction` 后通过 `send_result` 回执。
-    pub fn handle_task_action(
-        &mut self,
-        session_id: u64,
-        data: &Map<String, Value>,
-    ) -> BrowserHandleResult {
+    pub fn handle_task_action(&mut self, session_id: u64, data: &Map<String, Value>) -> BrowserHandleResult {
         let mut events = Vec::new();
         let mut command = None;
         let request_id = to_str(data, "requestId", "");
         let task_id = to_str(data, "taskId", "");
         let raw_action = to_str(data, "action", "");
         if request_id.is_empty() {
-            self.send_error(
-                session_id,
-                "缺少 requestId",
-                None,
-                ErrorCode::BadRequest,
-                &mut events,
-            );
+            self.send_error(session_id, "缺少 requestId", None, ErrorCode::BadRequest, &mut events);
             return BrowserHandleResult { events, command };
         }
         let Some(action) = TaskAction::parse(&raw_action) else {
@@ -1042,35 +973,17 @@ impl BrowserService {
         let parsed: Value = match serde_json::from_str(message) {
             Ok(value) => value,
             Err(_) => {
-                self.send_error(
-                    session_id,
-                    "无效的消息格式",
-                    None,
-                    ErrorCode::BadRequest,
-                    &mut events,
-                );
+                self.send_error(session_id, "无效的消息格式", None, ErrorCode::BadRequest, &mut events);
                 return BrowserHandleResult { events, command };
             }
         };
         let Value::Object(data) = parsed else {
-            self.send_error(
-                session_id,
-                "无效的消息结构",
-                None,
-                ErrorCode::BadRequest,
-                &mut events,
-            );
+            self.send_error(session_id, "无效的消息结构", None, ErrorCode::BadRequest, &mut events);
             return BrowserHandleResult { events, command };
         };
         let raw_type = to_str(&data, "type", "");
         let Some(message_type) = MessageType::parse(&raw_type) else {
-            self.send_error(
-                session_id,
-                "未知的消息类型",
-                None,
-                ErrorCode::BadRequest,
-                &mut events,
-            );
+            self.send_error(session_id, "未知的消息类型", None, ErrorCode::BadRequest, &mut events);
             return BrowserHandleResult { events, command };
         };
         if message_type == MessageType::PairRequest {
@@ -1127,11 +1040,7 @@ impl BrowserService {
 
 /// 对应上游 `_onTaskParsed` 中对标题/后缀与解密密钥的处理：
 /// 返回 `(新任务名, 需写回的选项 JSON 补丁)`。
-pub fn apply_parsed_task_fields(
-    task_name: &str,
-    title: &str,
-    decryption_keys: &[Value],
-) -> (String, Option<Value>) {
+pub fn apply_parsed_task_fields(task_name: &str, title: &str, decryption_keys: &[Value]) -> (String, Option<Value>) {
     let options_patch = if decryption_keys.is_empty() {
         None
     } else {
@@ -1144,11 +1053,7 @@ pub fn apply_parsed_task_fields(
         .extension()
         .map(|ext| format!(".{}", ext.to_string_lossy()))
         .unwrap_or_default();
-    let new_name = if !existing_suffix.is_empty()
-        && !title
-            .to_lowercase()
-            .ends_with(&existing_suffix.to_lowercase())
-    {
+    let new_name = if !existing_suffix.is_empty() && !title.to_lowercase().ends_with(&existing_suffix.to_lowercase()) {
         format!("{title}{existing_suffix}")
     } else {
         title.to_string()
@@ -1181,11 +1086,7 @@ pub fn create_task_status_for_parse(
     default_should_draft: bool,
     added_ok: bool,
 ) -> CreateTaskStatus {
-    let draft = if should_draft {
-        true
-    } else {
-        default_should_draft
-    };
+    let draft = if should_draft { true } else { default_should_draft };
     if draft {
         return CreateTaskStatus::Drafted;
     }
@@ -1236,10 +1137,9 @@ pub fn extract_crx(crx: &[u8], extension_folder: &Path) -> Result<PathBuf, Strin
     if start > crx.len() {
         return Err("CRX 头长度超出文件".to_string());
     }
-    let mut archive = zip::ZipArchive::new(Cursor::new(&crx[start..]))
-        .map_err(|error| format!("CRX ZIP 解析失败：{error}"))?;
-    std::fs::create_dir_all(extension_folder)
-        .map_err(|error| format!("无法创建扩展目录：{error}"))?;
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(&crx[start..])).map_err(|error| format!("CRX ZIP 解析失败：{error}"))?;
+    std::fs::create_dir_all(extension_folder).map_err(|error| format!("无法创建扩展目录：{error}"))?;
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -1249,13 +1149,11 @@ pub fn extract_crx(crx: &[u8], extension_folder: &Path) -> Result<PathBuf, Strin
         };
         let target = extension_folder.join(&relative);
         if entry.is_dir() {
-            std::fs::create_dir_all(&target)
-                .map_err(|error| format!("创建扩展子目录失败：{error}"))?;
+            std::fs::create_dir_all(&target).map_err(|error| format!("创建扩展子目录失败：{error}"))?;
             continue;
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("创建扩展子目录失败：{error}"))?;
+            std::fs::create_dir_all(parent).map_err(|error| format!("创建扩展子目录失败：{error}"))?;
         }
         let mut data = Vec::new();
         entry
@@ -1292,10 +1190,7 @@ mod tests {
             MessageType::TaskActionResult,
             MessageType::Reload,
         ] {
-            assert_eq!(
-                MessageType::parse(message_type.as_str()),
-                Some(message_type)
-            );
+            assert_eq!(MessageType::parse(message_type.as_str()), Some(message_type));
         }
         for action in TaskAction::ALL {
             assert_eq!(TaskAction::parse(action.as_str()), Some(*action));
@@ -1353,13 +1248,9 @@ mod tests {
         assert_eq!(download.resource.name, "v.mp4");
         let mut no_pre_block = payload.clone();
         no_pre_block.remove("preBlockNum");
-        let BrowserTaskOptions::Resource(default) = to_task_options(
-            TaskSource::Resource,
-            &no_pre_block,
-            Path::new("/fallback"),
-            8,
-        )
-        .unwrap() else {
+        let BrowserTaskOptions::Resource(default) =
+            to_task_options(TaskSource::Resource, &no_pre_block, Path::new("/fallback"), 8).unwrap()
+        else {
             panic!("unexpected variant");
         };
         assert_eq!(default.output_folder, PathBuf::from("/tmp/out"));
@@ -1453,7 +1344,8 @@ mod tests {
         let s2 = service.on_connected("127.0.0.1:1001");
         let events = service.handle_message(
             s1,
-            &json!({"type":"pair_request","requestId":"r1","extensionVersion":"3.0.3","clientKind":"chrome"}).to_string(),
+            &json!({"type":"pair_request","requestId":"r1","extensionVersion":"3.0.3","clientKind":"chrome"})
+                .to_string(),
         );
         assert!(matches!(
             events.events.last(),
@@ -1475,10 +1367,7 @@ mod tests {
         assert!(service.approve_pair("r1").is_empty());
 
         let s3 = service.on_connected("p");
-        service.handle_message(
-            s3,
-            &json!({"type":"pair_request","requestId":"r3"}).to_string(),
-        );
+        service.handle_message(s3, &json!({"type":"pair_request","requestId":"r3"}).to_string());
         let events = service.reject_pair("r3");
         assert!(matches!(
             &events[1],
@@ -1728,8 +1617,7 @@ mod tests {
         service.handle_hello(s, &object(json!({"protocolVersion":2,"token":"token"})));
         let result = service.handle_message(
             s,
-            &json!({"type":"task_action","requestId":"","taskId":"t","action":"cancel"})
-                .to_string(),
+            &json!({"type":"task_action","requestId":"","taskId":"t","action":"cancel"}).to_string(),
         );
         assert!(matches!(
             &result.events[0],
@@ -1737,8 +1625,7 @@ mod tests {
         ));
         let result = service.handle_message(
             s,
-            &json!({"type":"task_action","requestId":"r1","taskId":"t","action":"explode"})
-                .to_string(),
+            &json!({"type":"task_action","requestId":"r1","taskId":"t","action":"explode"}).to_string(),
         );
         assert!(matches!(
             &result.events[0],
@@ -1748,8 +1635,7 @@ mod tests {
         ));
         let result = service.handle_message(
             s,
-            &json!({"type":"task_action","requestId":"r2","taskId":"t","action":"toggle_pause"})
-                .to_string(),
+            &json!({"type":"task_action","requestId":"r2","taskId":"t","action":"toggle_pause"}).to_string(),
         );
         assert!(matches!(
             result.command,
@@ -1759,15 +1645,7 @@ mod tests {
             })
         ));
         let mut events = Vec::new();
-        service.send_result(
-            s,
-            MessageType::TaskActionResult,
-            "r2",
-            true,
-            "",
-            "",
-            &mut events,
-        );
+        service.send_result(s, MessageType::TaskActionResult, "r2", true, "", "", &mut events);
         assert!(matches!(
             &events[0],
             BrowserEvent::Send { payload, .. } if payload["ok"] == true && !payload.as_object().unwrap().contains_key("message")

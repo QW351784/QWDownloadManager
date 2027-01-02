@@ -31,8 +31,7 @@ pub struct UsenetCredentials {
     pub password: Option<String>,
 }
 
-pub type ResolveFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<UsenetCredentials>, String>> + Send + 'a>>;
+pub type ResolveFuture<'a> = Pin<Box<dyn Future<Output = Result<Option<UsenetCredentials>, String>> + Send + 'a>>;
 
 pub trait UsenetCredentialResolver: Send + Sync {
     fn resolve<'a>(&'a self, profile_id: &'a str) -> ResolveFuture<'a>;
@@ -45,10 +44,7 @@ pub fn validate_provider_profile(profile: &UsenetProviderProfile) -> Result<(), 
     if profile.port == 0 {
         return Err("Usenet provider port must be between 1 and 65535".into());
     }
-    if !matches!(
-        profile.security_mode.as_str(),
-        "implicit-tls" | "starttls" | "plain"
-    ) {
+    if !matches!(profile.security_mode.as_str(), "implicit-tls" | "starttls" | "plain") {
         return Err("Unsupported Usenet security mode".into());
     }
     if profile.security_mode == "plain" && !profile.allow_plain {
@@ -157,17 +153,14 @@ fn xml_unescape(raw: &str) -> Result<String, String> {
             "quot" => out.push('"'),
             "apos" => out.push('\''),
             s if s.starts_with('#') => {
-                let code = if let Some(hex) = s.strip_prefix("#x").or_else(|| s.strip_prefix("#X"))
-                {
-                    u32::from_str_radix(hex, 16)
-                        .map_err(|_| format!("invalid XML hex entity &{entity};"))?
+                let code = if let Some(hex) = s.strip_prefix("#x").or_else(|| s.strip_prefix("#X")) {
+                    u32::from_str_radix(hex, 16).map_err(|_| format!("invalid XML hex entity &{entity};"))?
                 } else {
                     s[1..]
                         .parse::<u32>()
                         .map_err(|_| format!("invalid XML numeric entity &{entity};"))?
                 };
-                let ch = char::from_u32(code)
-                    .ok_or_else(|| format!("invalid Unicode scalar in entity &{entity};"))?;
+                let ch = char::from_u32(code).ok_or_else(|| format!("invalid Unicode scalar in entity &{entity};"))?;
                 out.push(ch);
             }
             _ => return Err(format!("unsupported XML entity &{entity};")),
@@ -292,11 +285,7 @@ fn tokenize_xml(input: &str) -> Result<Vec<XmlEvent>, String> {
 
         i += 1;
         let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'>'
-            && bytes[i] != b'/'
-        {
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
             i += 1;
         }
         if i == name_start {
@@ -362,10 +351,7 @@ fn tokenize_xml(input: &str) -> Result<Vec<XmlEvent>, String> {
             }
             let val = xml_unescape(&input[val_start..i])?;
             i += 1;
-            attrs.push(XmlAttr {
-                name: key,
-                value: val,
-            });
+            attrs.push(XmlAttr { name: key, value: val });
         }
 
         if !self_closing {
@@ -385,10 +371,7 @@ fn tokenize_xml(input: &str) -> Result<Vec<XmlEvent>, String> {
 }
 
 fn find_attr<'a>(attrs: &'a [XmlAttr], key: &str) -> Option<&'a str> {
-    attrs
-        .iter()
-        .find(|a| a.name == key)
-        .map(|a| a.value.as_str())
+    attrs.iter().find(|a| a.name == key).map(|a| a.value.as_str())
 }
 
 fn parse_raw_nzb(xml: &str) -> Result<RawNzb, String> {
@@ -432,9 +415,7 @@ fn parse_raw_nzb(xml: &str) -> Result<RawNzb, String> {
                             let file = RawFile {
                                 poster: find_attr(&attrs, "poster").map(str::to_string),
                                 date: find_attr(&attrs, "date").map(str::to_string),
-                                subject: find_attr(&attrs, "subject")
-                                    .unwrap_or_default()
-                                    .to_string(),
+                                subject: find_attr(&attrs, "subject").unwrap_or_default().to_string(),
                                 groups: None,
                                 segments: None,
                             };
@@ -467,9 +448,7 @@ fn parse_raw_nzb(xml: &str) -> Result<RawNzb, String> {
                                 }
                             }
                             "segments" => {
-                                file.segments.get_or_insert(RawSegments {
-                                    segments: Vec::new(),
-                                });
+                                file.segments.get_or_insert(RawSegments { segments: Vec::new() });
                                 if !self_closing {
                                     in_segments = true;
                                 }
@@ -480,8 +459,7 @@ fn parse_raw_nzb(xml: &str) -> Result<RawNzb, String> {
                 } else if depth == 3 {
                     if in_groups && name == "group" {
                         if self_closing {
-                            if let Some(groups) = cur_file.as_mut().and_then(|f| f.groups.as_mut())
-                            {
+                            if let Some(groups) = cur_file.as_mut().and_then(|f| f.groups.as_mut()) {
                                 groups.groups.push(String::new());
                             }
                         } else {
@@ -499,8 +477,7 @@ fn parse_raw_nzb(xml: &str) -> Result<RawNzb, String> {
                             .parse::<u32>()
                             .map_err(|_| "invalid @number on <segment>".to_string())?;
                         if self_closing {
-                            if let Some(segs) = cur_file.as_mut().and_then(|f| f.segments.as_mut())
-                            {
+                            if let Some(segs) = cur_file.as_mut().and_then(|f| f.segments.as_mut()) {
                                 segs.segments.push(RawSegment {
                                     bytes,
                                     number,
@@ -530,15 +507,13 @@ fn parse_raw_nzb(xml: &str) -> Result<RawNzb, String> {
                 if depth == 3 {
                     if name == "group" {
                         if let Some(val) = cur_group.take() {
-                            if let Some(groups) = cur_file.as_mut().and_then(|f| f.groups.as_mut())
-                            {
+                            if let Some(groups) = cur_file.as_mut().and_then(|f| f.groups.as_mut()) {
                                 groups.groups.push(val);
                             }
                         }
                     } else if name == "segment" {
                         if let Some((bytes, number, val)) = cur_segment.take() {
-                            if let Some(segs) = cur_file.as_mut().and_then(|f| f.segments.as_mut())
-                            {
+                            if let Some(segs) = cur_file.as_mut().and_then(|f| f.segments.as_mut()) {
                                 segs.segments.push(RawSegment {
                                     bytes,
                                     number,
@@ -599,32 +574,27 @@ pub fn parse(bytes: &[u8]) -> Result<NzbDocument, String> {
     let (title, category) = raw
         .head
         .map(|head| {
-            head.meta
-                .into_iter()
-                .fold((None, None), |(title, category), meta| {
-                    let kind = meta.kind.unwrap_or_default();
-                    let value = meta.value.unwrap_or_default().trim().to_string();
-                    if value.is_empty() {
-                        return (title, category);
-                    }
-                    if (kind.eq_ignore_ascii_case("title") || kind.eq_ignore_ascii_case("name"))
-                        && title.is_none()
-                    {
-                        (Some(value), category)
-                    } else if kind.eq_ignore_ascii_case("category") && category.is_none() {
-                        (title, Some(value))
-                    } else {
-                        (title, category)
-                    }
-                })
+            head.meta.into_iter().fold((None, None), |(title, category), meta| {
+                let kind = meta.kind.unwrap_or_default();
+                let value = meta.value.unwrap_or_default().trim().to_string();
+                if value.is_empty() {
+                    return (title, category);
+                }
+                if (kind.eq_ignore_ascii_case("title") || kind.eq_ignore_ascii_case("name")) && title.is_none() {
+                    (Some(value), category)
+                } else if kind.eq_ignore_ascii_case("category") && category.is_none() {
+                    (title, Some(value))
+                } else {
+                    (title, category)
+                }
+            })
         })
         .unwrap_or((None, None));
 
     let mut files = Vec::with_capacity(raw.files.len());
     for raw_file in raw.files {
         let subject = raw_file.subject.trim().to_string();
-        let name = subject_filename(&subject)
-            .ok_or_else(|| "NZB file has no usable filename".to_string())?;
+        let name = subject_filename(&subject).ok_or_else(|| "NZB file has no usable filename".to_string())?;
         let groups = raw_file
             .groups
             .map(|groups| {
@@ -657,9 +627,7 @@ pub fn parse(bytes: &[u8]) -> Result<NzbDocument, String> {
                     return Err(format!("NZB file {name:?} has segment number 0"));
                 }
                 if segment.bytes == 0 {
-                    return Err(format!(
-                        "NZB file {name:?} has a segment with no byte count"
-                    ));
+                    return Err(format!("NZB file {name:?} has a segment with no byte count"));
                 }
                 Ok(NzbSegment {
                     number: segment.number,
@@ -675,10 +643,7 @@ pub fn parse(bytes: &[u8]) -> Result<NzbDocument, String> {
             return Err(format!("NZB file {name:?} has too many segments"));
         }
         segments.sort_by_key(|segment| segment.number);
-        if segments
-            .windows(2)
-            .any(|window| window[0].number == window[1].number)
-        {
+        if segments.windows(2).any(|window| window[0].number == window[1].number) {
             return Err(format!("NZB file {name:?} has duplicate segment numbers"));
         }
         files.push(NzbFile {
@@ -694,11 +659,7 @@ pub fn parse(bytes: &[u8]) -> Result<NzbDocument, String> {
         });
     }
 
-    Ok(NzbDocument {
-        title,
-        category,
-        files,
-    })
+    Ok(NzbDocument { title, category, files })
 }
 
 fn last_quoted(subject: &str) -> Option<&str> {
@@ -728,9 +689,7 @@ fn has_extension(name: &str) -> bool {
     name.trim_matches(['"', '\''])
         .rsplit_once('.')
         .is_some_and(|(stem, ext)| {
-            !stem.is_empty()
-                && (1..=8).contains(&ext.len())
-                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            !stem.is_empty() && (1..=8).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
         })
 }
 
@@ -741,11 +700,7 @@ fn subject_filename(subject: &str) -> Option<String> {
         _ => tail,
     };
     value = value.trim_matches(['"', '\'']);
-    let value = value
-        .replace("[1/1]", "")
-        .replace("[1/", "")
-        .trim()
-        .to_string();
+    let value = value.replace("[1/1]", "").replace("[1/", "").trim().to_string();
     let base = Path::new(&value)
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -833,10 +788,7 @@ mod tests {
             file_role("movie.mkv.vol00+01.PAR2"),
             FileRole::Par2Volume { blocks: Some(1) }
         );
-        assert_eq!(
-            file_role("movie.vol1.par2"),
-            FileRole::Par2Volume { blocks: None }
-        );
+        assert_eq!(file_role("movie.vol1.par2"), FileRole::Par2Volume { blocks: None });
         assert_eq!(file_role("movie.volume.par2"), FileRole::Par2Index);
         assert_eq!(file_role("movie.par2.txt"), FileRole::Data);
     }
@@ -866,7 +818,8 @@ mod tests {
 
     #[test]
     fn rejects_missing_group_and_duplicate_numbers() {
-        let missing_group = br#"<nzb><file subject="x.bin"><segments><segment number="1">a</segment></segments></file></nzb>"#;
+        let missing_group =
+            br#"<nzb><file subject="x.bin"><segments><segment number="1">a</segment></segments></file></nzb>"#;
         assert!(parse(missing_group).is_err());
         let duplicate = br#"<nzb><file subject="x.bin"><groups><group>a</group></groups><segments><segment number="1">a</segment><segment number="1">b</segment></segments></file></nzb>"#;
         assert!(parse(duplicate).is_err());
@@ -878,10 +831,7 @@ mod tests {
     #[test]
     fn extracts_quoted_filename_after_a_multipart_subject_prefix() {
         assert_eq!(
-            subject_filename(
-                r#"reftestnzb 100MB [01/13] - "rar-files.part01.rar" yEnc (1/37) 26214400"#,
-            )
-            .as_deref(),
+            subject_filename(r#"reftestnzb 100MB [01/13] - "rar-files.part01.rar" yEnc (1/37) 26214400"#,).as_deref(),
             Some("rar-files.part01.rar")
         );
         assert_eq!(
@@ -901,8 +851,7 @@ mod tests {
             Some("movie.part01.rar")
         );
         assert_eq!(
-            subject_filename(r#""Release Name" [01/10] - "movie.part01.rar" yEnc (1/9)"#)
-                .as_deref(),
+            subject_filename(r#""Release Name" [01/10] - "movie.part01.rar" yEnc (1/9)"#).as_deref(),
             Some("movie.part01.rar")
         );
         assert_eq!(

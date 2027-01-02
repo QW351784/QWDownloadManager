@@ -12,16 +12,15 @@ use std::time::{Duration, Instant};
 
 use super::authentication::AuthenticationController;
 use super::connection_verifier::{
-    verification_host, ConnectionVerificationInfo, DownloadConnectionVerifier,
-    DownloadConnectionVerifierResolver, SharedConnectionVerifierResolver,
+    verification_host, ConnectionVerificationInfo, DownloadConnectionVerifier, DownloadConnectionVerifierResolver,
+    SharedConnectionVerifierResolver,
 };
 use super::contract::{
-    link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin,
-    HostPluginDescriptor, PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
+    link_status, AccountView, AvailableStatus, DownloadLink, Feature, HostPlugin, HostPluginDescriptor,
+    PluginException, PropertyValue, HOST_PLUGIN_INTERFACE_VERSION,
 };
 use super::link_crawler_rule::{
-    get_link_crawler_rule, update_registered_rule_cookies_from_headers, LinkCrawlerRule, RuleKind,
-    PROPERTY_LCR_ID,
+    get_link_crawler_rule, update_registered_rule_cookies_from_headers, LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID,
 };
 
 pub const ENDINGS: &str = "\\.(jdeatme|3gp|7zip|7z|abr|ac3|ace|aiff|aifc|aif|ai|au|avi|avif|appimage|apk|azw3|azw|adf|asc|ape|bin|ass|bmp|bat|bz2|cbr|csv|cab|cbz|ccf|chm|cr2|cso|cue|cpio|cvd|c\\d{2,4}|chd|dta|deb|diz|divx|djvu|dlc|dmg|dms|doc|docx|dot|dx2|eps|epub|exe|ff|flv|flac|f4v|gsd|gif|gpg|gz|hqx|iwd|idx|iso|ipa|ipsw|java|jar|jpe?g|jp2|load|lha|lzh|m2ts|m4v|m4a|md5|midi?|mkv|mp2|mo3|mp3|mp4|mobi|mov|movie|mpeg|mpe|mpg|mpq|msi|msu|msp|mv|mws|nfo|npk|nfs|oga|ogg|ogm|ogv|otrkey|par2|pak|pkg|png|pdf|pptx?|ppsx?|ppz|pdb|pot|psd|ps|qt|rmvb|rm|rar|ra|rev|rnd|rpm|run|rsdf|reg|rtf|shnf|sh(?!tml)|ssa|smi|sig|sub|srt|snd|sfv|sfx|swf|swc|sid|sit|tar\\.(gz|bz2|xz)|tar|tgz|tiff?|ts|txt|viv|vivo|vob|vtt|webm|webp|wav|wad|wmv|wma|wpt|xla|xls|xpi|xtm|zeno|zip|[r-z]\\d{2}|_?[_a-z]{2}|\\d{1,4}(?=\\?|$|#|\"|\r|\n|;))";
@@ -73,8 +72,7 @@ fn find_urls_pattern() -> &'static str {
     FIND_URLS_PATTERN
 }
 
-const FIND_URLS_PATTERN: &str =
-    "((https?|ftp):((//)|(\\\\\\\\))+[\\w\\d:#@%/;$()~_?\\+-=\\\\\\.&]*)(\n|\r|$|<|\")";
+const FIND_URLS_PATTERN: &str = "((https?|ftp):((//)|(\\\\\\\\))+[\\w\\d:#@%/;$()~_?\\+-=\\\\\\.&]*)(\n|\r|$|<|\")";
 
 /// 对应 `applyRateLimits` 写入 Browser 全局请求间隔的规则。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,11 +157,7 @@ pub struct DigestChallenge {
 
 impl DigestChallenge {
     pub fn uses_auth_qop(&self) -> bool {
-        self.qop.is_empty()
-            || self
-                .qop
-                .iter()
-                .any(|value| value.eq_ignore_ascii_case("auth"))
+        self.qop.is_empty() || self.qop.iter().any(|value| value.eq_ignore_ascii_case("auth"))
     }
 }
 
@@ -216,9 +210,7 @@ fn parse_digest_params(input: &str) -> HashMap<String, String> {
             break;
         }
         let name_start = index;
-        while index < bytes.len()
-            && !matches!(bytes[index], b'=' | b',' | b' ' | b'\t' | b'\r' | b'\n')
-        {
+        while index < bytes.len() && !matches!(bytes[index], b'=' | b',' | b' ' | b'\t' | b'\r' | b'\n') {
             index += 1;
         }
         if index == name_start {
@@ -258,8 +250,7 @@ fn parse_digest_params(input: &str) -> HashMap<String, String> {
             out
         } else {
             let value_start = index;
-            while index < bytes.len() && bytes[index] != b',' && !bytes[index].is_ascii_whitespace()
-            {
+            while index < bytes.len() && bytes[index] != b',' && !bytes[index].is_ascii_whitespace() {
                 index += 1;
             }
             input[value_start..index].to_string()
@@ -276,9 +267,7 @@ pub fn current_nano_time() -> u128 {
 }
 
 fn header_key(map: &HashMap<String, String>, name: &str) -> Option<String> {
-    map.keys()
-        .find(|key| key.eq_ignore_ascii_case(name))
-        .cloned()
+    map.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned()
 }
 
 fn header_has(map: &HashMap<String, String>, name: &str) -> bool {
@@ -305,10 +294,7 @@ impl DirectHttp {
         Self {
             descriptor: HostPluginDescriptor {
                 names: vec!["DirectHTTP".to_string(), "http links".to_string()],
-                urls: vec![
-                    DIRECTHTTP_URL_PATTERN.to_string(),
-                    HTTP_LINKS_URL_PATTERN.to_string(),
-                ],
+                urls: vec![DIRECTHTTP_URL_PATTERN.to_string(), HTTP_LINKS_URL_PATTERN.to_string()],
                 interface_version: HOST_PLUGIN_INTERFACE_VERSION,
                 revision: "$Revision$".to_string(),
             },
@@ -320,10 +306,7 @@ impl DirectHttp {
     }
 
     /// 注入插件查找器（对应上游 `PluginFinder` 与插件实例创建）。
-    pub fn set_connection_verifier_resolver(
-        &mut self,
-        resolver: Option<Box<dyn DownloadConnectionVerifierResolver>>,
-    ) {
+    pub fn set_connection_verifier_resolver(&mut self, resolver: Option<Box<dyn DownloadConnectionVerifierResolver>>) {
         self.connection_verifier_resolver = resolver.map(SharedConnectionVerifierResolver::new);
     }
 
@@ -357,28 +340,16 @@ impl DirectHttp {
     }
 
     /// 对应 `setDownloadURL(String, DownloadLink)`。
-    pub fn set_download_url(
-        &mut self,
-        new_url: &str,
-        link: Option<&mut DownloadLink>,
-    ) -> Result<(), PluginException> {
+    pub fn set_download_url(&mut self, new_url: &str, link: Option<&mut DownloadLink>) -> Result<(), PluginException> {
         if let Some(link) = link {
             if link.get_download_url() != new_url {
                 let parsed = url::Url::parse(new_url).map_err(|_| {
-                    PluginException::with_message(
-                        link_status::ERROR_FATAL,
-                        format!("invalid url:{new_url}"),
-                    )
+                    PluginException::with_message(link_status::ERROR_FATAL, format!("invalid url:{new_url}"))
                 })?;
                 // 对应 `new URL(newURL).getFile()` 为空判断：`scheme://host` 无路径/查询（忽略 fragment）时无效；
                 // 末尾 `/` 在 Java URL.getFile() 中为 "/"（非空），视为有效。
-                let after_authority = new_url
-                    .split_once("://")
-                    .map(|(_, rest)| rest)
-                    .unwrap_or(new_url);
-                let has_file = after_authority
-                    .find(['/', '?'])
-                    .is_some_and(|index| index > 0);
+                let after_authority = new_url.split_once("://").map(|(_, rest)| rest).unwrap_or(new_url);
+                let has_file = after_authority.find(['/', '?']).is_some_and(|index| index > 0);
                 if !has_file {
                     return Err(PluginException::with_message(
                         link_status::ERROR_FATAL,
@@ -406,10 +377,7 @@ impl DirectHttp {
             .unwrap_or_else(|| link.get_download_url().to_string());
         if link.get_property(BYPASS_CLOUDFLARE_BGJ).is_some() {
             let mut parsed = url::Url::parse(&url).map_err(|error| {
-                PluginException::with_message(
-                    link_status::ERROR_FATAL,
-                    format!("invalid url:{url}: {error}"),
-                )
+                PluginException::with_message(link_status::ERROR_FATAL, format!("invalid url:{url}: {error}"))
             })?;
             parsed
                 .query_pairs_mut()
@@ -420,22 +388,12 @@ impl DirectHttp {
     }
 
     /// 对应 `getMaxChunks(DownloadLink, Set<String>, int)`。
-    pub fn get_max_chunks(
-        &self,
-        _link: &DownloadLink,
-        _option_set: Option<&HashSet<String>>,
-        chunks: i32,
-    ) -> i32 {
+    pub fn get_max_chunks(&self, _link: &DownloadLink, _option_set: Option<&HashSet<String>>, chunks: i32) -> i32 {
         chunks
     }
 
     /// 对应 `isResumable(DownloadLink, Set<String>, boolean)`。
-    pub fn is_resumable(
-        &self,
-        _link: &DownloadLink,
-        _option_set: Option<&HashSet<String>>,
-        resume: bool,
-    ) -> bool {
+    pub fn is_resumable(&self, _link: &DownloadLink, _option_set: Option<&HashSet<String>>, resume: bool) -> bool {
         resume
     }
 
@@ -541,11 +499,7 @@ impl DirectHttp {
 
     /// 对应 `Browser.setRequestIntervalLimitGlobal(host, includeSubdomain, interval)`：
     /// 记录全局请求间隔，供后续请求查询或测试校验。
-    pub fn set_request_interval_limit_global(
-        host: &str,
-        include_subdomain: bool,
-        interval_ms: i32,
-    ) {
+    pub fn set_request_interval_limit_global(host: &str, include_subdomain: bool, interval_ms: i32) {
         if let Ok(mut map) = global_request_intervals().lock() {
             map.insert((host.to_ascii_lowercase(), include_subdomain), interval_ms);
         }
@@ -564,8 +518,7 @@ impl DirectHttp {
         global_request_intervals().lock().ok().and_then(|map| {
             map.iter()
                 .filter(|((rule_host, include_subdomain), _)| {
-                    host == *rule_host
-                        || (*include_subdomain && host.ends_with(&format!(".{rule_host}")))
+                    host == *rule_host || (*include_subdomain && host.ends_with(&format!(".{rule_host}")))
                 })
                 .max_by_key(|(_, interval_ms)| **interval_ms)
                 .map(|(key, interval_ms)| (key.clone(), *interval_ms))
@@ -590,9 +543,7 @@ impl DirectHttp {
     /// 对应 `Browser.setRequestIntervalLimitGlobal` 对后续请求的实际节流：按命中的全局规则
     /// 原子预留下一次可发送时刻，返回当前请求需要等待的时长（并发/子域请求共享同一时间槽）。
     pub fn reserve_global_request_slot(host: &str) -> Duration {
-        let Some(((rule_host, include_subdomain), interval_ms)) =
-            Self::matching_global_interval_rule(host)
-        else {
+        let Some(((rule_host, include_subdomain), interval_ms)) = Self::matching_global_interval_rule(host) else {
             return Duration::ZERO;
         };
         let interval = Duration::from_millis(interval_ms as u64);
@@ -634,10 +585,7 @@ impl DirectHttp {
     /// `waitSeconds = max(1, 纯数字 ? parseInt(trim) : -1)`，
     /// `requestInterval = min(waitSeconds * 1000, 3000) + 1000`，
     /// `waitSeconds < 5` 或 `SingleDownloadController && waitSeconds < 60` 时休眠重试。
-    pub fn retry_after_decision(
-        retry_after: Option<&str>,
-        single_download_controller: bool,
-    ) -> RateLimitDecision {
+    pub fn retry_after_decision(retry_after: Option<&str>, single_download_controller: bool) -> RateLimitDecision {
         let wait_seconds = match retry_after.map(str::trim) {
             Some(text) if !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit()) => text
                 .parse::<i64>()
@@ -646,10 +594,7 @@ impl DirectHttp {
                 .unwrap_or(1),
             _ => 1,
         };
-        let request_interval_ms = wait_seconds
-            .saturating_mul(1000)
-            .min(3000)
-            .saturating_add(1000);
+        let request_interval_ms = wait_seconds.saturating_mul(1000).min(3000).saturating_add(1000);
         let sleep_allowed = wait_seconds < 5 || (single_download_controller && wait_seconds < 60);
         RateLimitDecision {
             wait_seconds,
@@ -687,12 +632,7 @@ impl DirectHttp {
 
     /// 对应 LinkCrawler 处理完 DirectHTTP 请求后的 `rule.updateCookies(br, url, false, true)`：
     /// 仅当链接绑定了启用的 DIRECTHTTP 规则时，把响应 `Set-Cookie` 合并回注册表中的规则。
-    pub fn apply_response_cookie_updates(
-        &self,
-        link: &DownloadLink,
-        url: &str,
-        headers: &[(String, String)],
-    ) -> bool {
+    pub fn apply_response_cookie_updates(&self, link: &DownloadLink, url: &str, headers: &[(String, String)]) -> bool {
         let id = match link.get_property(PROPERTY_LCR_ID) {
             Some(PropertyValue::Int(value)) => *value,
             Some(PropertyValue::Str(value)) => match value.trim().parse::<i64>() {
@@ -815,12 +755,7 @@ impl DirectHttp {
     /// 按上游 `DirectHTTP.requestFileInformation` 的顺序解析凭据：
     /// URL userinfo 优先，其次 `AuthenticationController.getSortedAuthenticationFactories(url, realm)`，
     /// 最后回退到无头环境下替代 `requestLogins` 回调的 `HTTP_USERNAME`/`HTTP_PASSWORD` 属性。
-    pub fn resolve_credentials(
-        &self,
-        link: &DownloadLink,
-        url: &str,
-        realm: Option<&str>,
-    ) -> Option<(String, String)> {
+    pub fn resolve_credentials(&self, link: &DownloadLink, url: &str, realm: Option<&str>) -> Option<(String, String)> {
         if let Some(credentials) = Self::url_userinfo(url) {
             return Some(credentials);
         }
@@ -838,19 +773,14 @@ impl DirectHttp {
     }
 
     /// 无头 `requestLogins` 等价实现：URL userinfo 优先，其次全局认证表，再其次链接属性。
-    pub fn resolve_basic_credentials(
-        &self,
-        link: &DownloadLink,
-        url: &str,
-    ) -> Option<(String, String)> {
+    pub fn resolve_basic_credentials(&self, link: &DownloadLink, url: &str) -> Option<(String, String)> {
         self.resolve_credentials(link, url, None)
     }
 
     /// 构造 `Authorization: Basic <base64(user:pass)>` 请求头值。
     pub fn basic_authorization(username: &str, password: &str) -> String {
         use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD
-            .encode(format!("{username}:{password}").as_bytes());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}").as_bytes());
         format!("Basic {encoded}")
     }
 
@@ -958,10 +888,7 @@ impl DirectHttp {
         let response = if challenge.qop.is_empty() {
             algorithm.hash_hex(&format!("{ha1}:{}:{ha2}", challenge.nonce))
         } else {
-            algorithm.hash_hex(&format!(
-                "{ha1}:{}:{nc}:{cnonce}:auth:{ha2}",
-                challenge.nonce
-            ))
+            algorithm.hash_hex(&format!("{ha1}:{}:{nc}:{cnonce}:auth:{ha2}", challenge.nonce))
         };
         let mut header = format!(
             "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{}\", response=\"{}\", algorithm={}",
@@ -1020,19 +947,15 @@ impl DirectHttp {
             if rule.is_enabled() {
                 let cookies = rule.apply_cookies(&effective_url, false);
                 if !cookies.is_empty() {
-                    let merged = Self::merge_cookie_header(
-                        header_get(&headers, "Cookie").as_deref(),
-                        &cookies,
-                    );
+                    let merged = Self::merge_cookie_header(header_get(&headers, "Cookie").as_deref(), &cookies);
                     set_header(&mut headers, "Cookie", merged);
                 }
             }
         }
         let mut referer = Self::get_referer_url(link);
         if referer.is_none() {
-            let disabled = option_set.is_some_and(|set| {
-                set.contains(&format!("{PROPERTY_DISABLE_PREFIX}{PROPERTY_AUTO_REFERER}"))
-            });
+            let disabled = option_set
+                .is_some_and(|set| set.contains(&format!("{PROPERTY_DISABLE_PREFIX}{PROPERTY_AUTO_REFERER}")));
             if !disabled {
                 let auto = link.get_string_property(PROPERTY_AUTO_REFERER, None);
                 if Self::is_valid_referer(auto.as_deref()) {
@@ -1040,8 +963,7 @@ impl DirectHttp {
                 }
             }
         }
-        let self_referer = option_set
-            .is_some_and(|set| set.contains(&format!("{PROPERTY_ENABLE_PREFIX}selfReferer")));
+        let self_referer = option_set.is_some_and(|set| set.contains(&format!("{PROPERTY_ENABLE_PREFIX}selfReferer")));
         if self_referer {
             referer = Some(effective_url.clone());
         }
@@ -1054,10 +976,7 @@ impl DirectHttp {
         if link.get_property("allowOrigin").is_some() {
             let origin = header_get(&headers, "Referer")
                 .and_then(|referer| url::Url::parse(&referer).ok())
-                .and_then(|url| {
-                    url.host_str()
-                        .map(|host| format!("{}://{}", url.scheme(), host))
-                })
+                .and_then(|url| url.host_str().map(|host| format!("{}://{}", url.scheme(), host)))
                 .unwrap_or_else(|| "*".to_string());
             set_header(&mut headers, "Origin", origin);
         }
@@ -1082,12 +1001,7 @@ impl DirectHttp {
     }
 
     /// 对应 `putSessionValue(DownloadLink, String, Object)`；key 为 None 时清空该 host。
-    pub fn put_session_value(
-        &self,
-        link: &DownloadLink,
-        key: Option<&str>,
-        value: Option<PropertyValue>,
-    ) {
+    pub fn put_session_value(&self, link: &DownloadLink, key: Option<&str>, value: Option<PropertyValue>) {
         let host = self.get_host(link, None, true);
         if let Ok(mut map) = session_map().lock() {
             match key {
@@ -1278,12 +1192,7 @@ impl DirectHttp {
 
     /// 对应 `PluginForHost.getHost(DownloadLink, Account, includeSubdomain)` 的 DirectHTTP 实现；
     /// 独立为固有方法，供 `handleRateLimit` 等非 trait 流程复用。
-    pub fn resolve_host(
-        &self,
-        link: &DownloadLink,
-        account: Option<&AccountView>,
-        include_subdomain: bool,
-    ) -> String {
+    pub fn resolve_host(&self, link: &DownloadLink, account: Option<&AccountView>, include_subdomain: bool) -> String {
         if let Some(custom_host) = link.get_string_property(PROPERTY_CUSTOM_HOST, None) {
             if !custom_host.is_empty() {
                 return custom_host;
@@ -1301,9 +1210,7 @@ impl DirectHttp {
         if !link.get_host().is_empty() {
             link.get_host().to_string()
         } else {
-            account
-                .map(|account| account.hoster.clone())
-                .unwrap_or_default()
+            account.map(|account| account.hoster.clone()).unwrap_or_default()
         }
     }
 }
@@ -1329,10 +1236,7 @@ impl HostPlugin for DirectHttp {
         true
     }
 
-    fn request_file_information(
-        &self,
-        _link: &mut DownloadLink,
-    ) -> Result<AvailableStatus, PluginException> {
+    fn request_file_information(&self, _link: &mut DownloadLink) -> Result<AvailableStatus, PluginException> {
         // 完整 HEAD/Range 探测依赖网络层（上游 prepareConnection），此处先保留契约入口。
         Err(PluginException::with_message(
             link_status::ERROR_PLUGIN_DEFECT,
@@ -1378,9 +1282,7 @@ impl HostPlugin for DirectHttp {
     }
 
     fn is_resumeable(&self, link: &DownloadLink, _account: Option<&AccountView>) -> bool {
-        if link.get_boolean_property(NORESUME, false)
-            || link.get_boolean_property(FORCE_NORESUME, false)
-        {
+        if link.get_boolean_property(NORESUME, false) || link.get_boolean_property(FORCE_NORESUME, false) {
             false
         } else {
             link.get_boolean_property("PROPERTY_RESUMEABLE", true)
@@ -1395,12 +1297,7 @@ impl HostPlugin for DirectHttp {
         link.get_string_property("mirrorID", None)
     }
 
-    fn get_host(
-        &self,
-        link: &DownloadLink,
-        account: Option<&AccountView>,
-        include_subdomain: bool,
-    ) -> String {
+    fn get_host(&self, link: &DownloadLink, account: Option<&AccountView>, include_subdomain: bool) -> String {
         self.resolve_host(link, account, include_subdomain)
     }
 
@@ -1408,11 +1305,7 @@ impl HostPlugin for DirectHttp {
         -1
     }
 
-    fn max_simultan_download_override(
-        &self,
-        link: &DownloadLink,
-        _account: Option<&AccountView>,
-    ) -> Option<i32> {
+    fn max_simultan_download_override(&self, link: &DownloadLink, _account: Option<&AccountView>) -> Option<i32> {
         let max = link.get_integer_property(PROPERTY_MAX_CONCURRENT, -1);
         (max > 0).then_some(max)
     }
@@ -1449,9 +1342,7 @@ impl HostPlugin for DirectHttp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::jdownloader::contract::{
-        Feature, HostPlugin, HostPluginRegistry, PropertyValue,
-    };
+    use crate::engines::jdownloader::contract::{Feature, HostPlugin, HostPluginRegistry, PropertyValue};
 
     #[test]
     fn direct_http_descriptor_and_url_matching() {
@@ -1466,9 +1357,7 @@ mod tests {
         assert!(!plugin.matches_url("https://example.com/file.unknown-extension-xyz"));
         let mut registry = HostPluginRegistry::new();
         registry.register(Box::new(plugin));
-        assert!(registry
-            .find_by_url("https://cdn.example.com/a.zip")
-            .is_some());
+        assert!(registry.find_by_url("https://cdn.example.com/a.zip").is_some());
         assert!(registry.find_by_host("directhttp").is_some());
     }
 
@@ -1476,18 +1365,14 @@ mod tests {
     fn direct_http_url_validation_and_normalization() {
         assert!(DirectHttp::is_valid_url(Some("directhttp://x")));
         assert!(!DirectHttp::is_valid_url(None));
-        assert!(!DirectHttp::is_valid_url(Some(
-            "https://www.facebook.com/l.php?u=x"
-        )));
+        assert!(!DirectHttp::is_valid_url(Some("https://www.facebook.com/l.php?u=x")));
         assert!(!DirectHttp::is_valid_url(Some(
             "https://www.facebook.com/ajax/sharer/?u=x"
         )));
         assert!(!DirectHttp::is_valid_url(Some(
             "https://www.youtube.com/videoplayback?id=1"
         )));
-        assert!(DirectHttp::is_valid_url(Some(
-            "https://example.com/video.mp4"
-        )));
+        assert!(DirectHttp::is_valid_url(Some("https://example.com/video.mp4")));
 
         assert_eq!(
             DirectHttp::create_url_for_this_plugin(Some("https://e/x")),
@@ -1600,18 +1485,11 @@ mod tests {
         assert_eq!(plugin.get_host(&link, None, false), "example.com");
         link.set_content_url(Some("https://sub.example.com/dir/a.zip"));
         assert_eq!(plugin.get_host(&link, None, true), "sub.example.com");
-        link.set_property(
-            PROPERTY_CUSTOM_HOST,
-            PropertyValue::Str("custom.example".to_string()),
-        );
+        link.set_property(PROPERTY_CUSTOM_HOST, PropertyValue::Str("custom.example".to_string()));
         assert_eq!(plugin.get_host(&link, None, true), "custom.example");
         let empty = DownloadLink::new("x", "", "");
         assert_eq!(
-            plugin.get_host(
-                &empty,
-                Some(&AccountView::new("acct.example", "user")),
-                true
-            ),
+            plugin.get_host(&empty, Some(&AccountView::new("acct.example", "user")), true),
             "acct.example"
         );
 
@@ -1630,10 +1508,7 @@ mod tests {
 
         link.set_property("Referer", PropertyValue::Str("bad-ref".to_string()));
         link.set_referrer_url("https://plugin-ref.example/");
-        link.set_property(
-            PROPERTY_LAST_REFERER,
-            PropertyValue::Str("not a url".to_string()),
-        );
+        link.set_property(PROPERTY_LAST_REFERER, PropertyValue::Str("not a url".to_string()));
         assert_eq!(
             DirectHttp::get_referer_url(&link),
             Some("https://plugin-ref.example/".to_string())
@@ -1665,10 +1540,7 @@ mod tests {
             assert!(link.get_property(key).is_none(), "{key} should be removed");
         }
         assert_eq!(link.get_final_file_name(), Some("fixed.bin"));
-        assert_eq!(
-            plugin.get_mirror_id(&link),
-            link.get_string_property("mirrorID", None)
-        );
+        assert_eq!(plugin.get_mirror_id(&link), link.get_string_property("mirrorID", None));
     }
 }
 
@@ -1676,9 +1548,7 @@ mod tests {
 mod runtime_behavior_tests {
     use super::*;
     use crate::engines::jdownloader::authentication::AuthenticationInfo;
-    use crate::engines::jdownloader::link_crawler_rule::{
-        register_link_crawler_rule, remove_link_crawler_rule,
-    };
+    use crate::engines::jdownloader::link_crawler_rule::{register_link_crawler_rule, remove_link_crawler_rule};
 
     #[test]
     fn direct_http_correct_link_and_plugin_url_overrides() {
@@ -1697,15 +1567,9 @@ mod runtime_behavior_tests {
         plugin
             .set_download_url("https://cdn.example/redirect/b.zip", Some(&mut link))
             .unwrap();
-        assert_eq!(
-            link.get_download_url(),
-            "https://cdn.example/redirect/b.zip"
-        );
+        assert_eq!(link.get_download_url(), "https://cdn.example/redirect/b.zip");
         assert!(!plugin.has_custom_download_url());
-        assert_eq!(
-            plugin.get_download_url(&other).unwrap(),
-            "https://e.example/b.zip"
-        );
+        assert_eq!(plugin.get_download_url(&other).unwrap(), "https://e.example/b.zip");
 
         plugin
             .set_download_url("https://cdn.example/redirect/b.zip", Some(&mut link))
@@ -1725,9 +1589,7 @@ mod runtime_behavior_tests {
         let err = plugin
             .set_download_url("https://files.example", Some(&mut link))
             .unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("invalid url:https://files.example"));
+        assert!(err.to_string().contains("invalid url:https://files.example"));
         plugin.reset_direct_http();
         assert!(!plugin.has_custom_download_url());
 
@@ -1756,12 +1618,7 @@ mod runtime_behavior_tests {
         link.set_string_set_property(PROPERTY_OPTION_SET, options);
 
         assert!(DirectHttp::retry_connection(&link, 200, true, Some(false)));
-        assert!(!DirectHttp::retry_connection(
-            &link,
-            200,
-            false,
-            Some(false)
-        ));
+        assert!(!DirectHttp::retry_connection(&link, 200, false, Some(false)));
         assert!(!DirectHttp::retry_connection(&link, 200, true, Some(true)));
         for status in [400, 401, 403, 404, 410, 470] {
             assert!(DirectHttp::retry_connection(&link, status, true, None));
@@ -1778,11 +1635,7 @@ mod runtime_behavior_tests {
     #[test]
     fn direct_http_rate_limits_and_session_values() {
         let plugin = DirectHttp::new();
-        let mut link = DownloadLink::new(
-            "a",
-            "https://www.sub.example.com/path/a.bin",
-            "www.sub.example.com",
-        );
+        let mut link = DownloadLink::new("a", "https://www.sub.example.com/path/a.bin", "www.sub.example.com");
         link.set_property(PROPERTY_RATE_LIMIT_TLD, PropertyValue::Int(1500));
         link.set_property(PROPERTY_RATE_LIMIT, PropertyValue::Int(500));
         let rules = plugin.apply_rate_limits(&link);
@@ -1803,11 +1656,7 @@ mod runtime_behavior_tests {
         );
 
         assert!(plugin.get_session_value(&link, "trust").is_none());
-        plugin.put_session_value(
-            &link,
-            Some("trust"),
-            Some(PropertyValue::Str("head".to_string())),
-        );
+        plugin.put_session_value(&link, Some("trust"), Some(PropertyValue::Str("head".to_string())));
         assert_eq!(
             plugin.get_session_value(&link, "trust"),
             Some(PropertyValue::Str("head".to_string()))
@@ -1827,16 +1676,10 @@ mod runtime_behavior_tests {
             vec![
                 ("User-Agent".to_string(), "DirectHTTP-test".to_string()),
                 ("X-Test".to_string(), "ok".to_string()),
-                (
-                    "referer".to_string(),
-                    "https://custom.example/page".to_string(),
-                ),
+                ("referer".to_string(), "https://custom.example/page".to_string()),
             ],
         );
-        link.set_property(
-            PROPERTY_COOKIES,
-            PropertyValue::Str("sid=abc; theme=dark".to_string()),
-        );
+        link.set_property(PROPERTY_COOKIES, PropertyValue::Str("sid=abc; theme=dark".to_string()));
         link.set_property(PROPERTY_LAST_REFERER, PropertyValue::Str("bad".to_string()));
         link.set_property(
             PROPERTY_AUTO_REFERER,
@@ -1864,11 +1707,7 @@ mod runtime_behavior_tests {
         assert_eq!(headers.get("Referer").unwrap(), "https://cdn.example/a.bin");
         assert_eq!(headers.get("Origin").unwrap(), "https://cdn.example");
 
-        let mut google = DownloadLink::new(
-            "g",
-            "https://sites.google.com/view/page/a.bin",
-            "sites.google.com",
-        );
+        let mut google = DownloadLink::new("g", "https://sites.google.com/view/page/a.bin", "sites.google.com");
         let headers = plugin.build_request_headers(&google, None);
         assert_eq!(headers.get("Referer").unwrap(), "https://sites.google.com");
         google.set_pairs_property(PROPERTY_HEADERS, Vec::new());
@@ -1877,27 +1716,18 @@ mod runtime_behavior_tests {
     }
     #[test]
     fn direct_http_basic_auth_helpers_and_challenge_parsing() {
-        assert!(DirectHttp::www_authenticate_offers_basic(
-            "Basic realm=\"Restricted\""
-        ));
+        assert!(DirectHttp::www_authenticate_offers_basic("Basic realm=\"Restricted\""));
         assert!(DirectHttp::www_authenticate_offers_basic("basic"));
         assert!(DirectHttp::www_authenticate_offers_basic(
             "Digest realm=\"x\", Basic realm=\"y\""
         ));
-        assert!(!DirectHttp::www_authenticate_offers_basic(
-            "Digest realm=\"x\""
-        ));
-        assert!(!DirectHttp::www_authenticate_offers_basic(
-            "BasicX realm=\"x\""
-        ));
+        assert!(!DirectHttp::www_authenticate_offers_basic("Digest realm=\"x\""));
+        assert!(!DirectHttp::www_authenticate_offers_basic("BasicX realm=\"x\""));
         assert_eq!(
             DirectHttp::url_userinfo("https://u%40x:p%3A1@auth.example.com/a.bin"),
             Some(("u@x".to_string(), "p:1".to_string()))
         );
-        assert_eq!(
-            DirectHttp::url_userinfo("https://auth.example.com/a.bin"),
-            None
-        );
+        assert_eq!(DirectHttp::url_userinfo("https://auth.example.com/a.bin"), None);
         assert_eq!(DirectHttp::basic_authorization("u", "p"), "Basic dTpw");
     }
 
@@ -1926,10 +1756,7 @@ mod runtime_behavior_tests {
             "rule-cookie.example.com",
         );
         link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(710_001));
-        link.set_property(
-            PROPERTY_COOKIES,
-            PropertyValue::Str("existing=1; sid=old".to_string()),
-        );
+        link.set_property(PROPERTY_COOKIES, PropertyValue::Str("existing=1; sid=old".to_string()));
         let headers = plugin.build_request_headers(&link, None);
         assert_eq!(
             headers.get("Cookie").map(String::as_str),
@@ -1942,10 +1769,7 @@ mod runtime_behavior_tests {
             register_link_crawler_rule(rule);
         }
         let headers = plugin.build_request_headers(&link, None);
-        assert_eq!(
-            headers.get("Cookie").map(String::as_str),
-            Some("existing=1; sid=old")
-        );
+        assert_eq!(headers.get("Cookie").map(String::as_str), Some("existing=1; sid=old"));
         assert!(remove_link_crawler_rule(710_001).is_some());
     }
 
@@ -1955,16 +1779,10 @@ mod runtime_behavior_tests {
         let mut rewrite = LinkCrawlerRule::new(710_002, RuleKind::Rewrite);
         rewrite.set_cookies(Some(vec![vec!["x".to_string(), "1".to_string()]]));
         register_link_crawler_rule(rewrite);
-        let mut link = DownloadLink::new(
-            "a",
-            "https://rule-type.example.com/a",
-            "rule-type.example.com",
-        );
+        let mut link = DownloadLink::new("a", "https://rule-type.example.com/a", "rule-type.example.com");
         link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(710_002));
         assert!(plugin.get_direct_http_rule(&link).is_none());
-        assert!(!plugin
-            .build_request_headers(&link, None)
-            .contains_key("Cookie"));
+        assert!(!plugin.build_request_headers(&link, None).contains_key("Cookie"));
         link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(-1));
         assert!(plugin.get_direct_http_rule(&link).is_none());
         link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(710_099));
@@ -1977,10 +1795,7 @@ mod runtime_behavior_tests {
         assert_eq!(
             DirectHttp::merge_cookie_header(
                 Some("a=1; b=2; a=3"),
-                &[
-                    ("b".to_string(), "20".to_string()),
-                    ("c".to_string(), String::new()),
-                ]
+                &[("b".to_string(), "20".to_string()), ("c".to_string(), String::new()),]
             ),
             "a=3; b=20; c="
         );
@@ -2047,10 +1862,7 @@ mod runtime_behavior_tests {
             DirectHttp::request_interval_limit_global("exact-rule.example.com"),
             1800
         );
-        assert_eq!(
-            DirectHttp::request_interval_limit_global("other.example.com"),
-            0
-        );
+        assert_eq!(DirectHttp::request_interval_limit_global("other.example.com"), 0);
         DirectHttp::remove_request_interval_limit_global("global-rule.example.com", true);
         DirectHttp::remove_request_interval_limit_global("exact-rule.example.com", false);
         assert_eq!(
@@ -2096,10 +1908,7 @@ mod runtime_behavior_tests {
         assert_eq!(challenge.nonce, "n123");
         assert_eq!(challenge.opaque.as_deref(), Some("op\\aque"));
         assert_eq!(challenge.algorithm, DigestAlgorithm::Sha256);
-        assert_eq!(
-            challenge.qop,
-            vec!["auth".to_string(), "auth-int".to_string()]
-        );
+        assert_eq!(challenge.qop, vec!["auth".to_string(), "auth-int".to_string()]);
         assert!(challenge.stale);
         assert!(challenge.uses_auth_qop());
     }
@@ -2108,18 +1917,9 @@ mod runtime_behavior_tests {
     fn parse_digest_challenge_rejects_unsupported_or_incomplete_challenges() {
         assert!(DirectHttp::parse_digest_challenge("Basic realm=\"x\"").is_none());
         assert!(DirectHttp::parse_digest_challenge("Digest realm=\"x\"").is_none());
-        assert!(DirectHttp::parse_digest_challenge(
-            "Digest realm=\"x\", nonce=\"n\", algorithm=SHA-512-256"
-        )
-        .is_none());
-        assert!(DirectHttp::parse_digest_challenge(
-            "Digest realm=\"x\", nonce=\"n\", qop=\"auth-int\""
-        )
-        .is_none());
-        assert!(DirectHttp::parse_digest_challenge(
-            "Digest realm=\"x\", nonce=\"\", algorithm=MD5"
-        )
-        .is_none());
+        assert!(DirectHttp::parse_digest_challenge("Digest realm=\"x\", nonce=\"n\", algorithm=SHA-512-256").is_none());
+        assert!(DirectHttp::parse_digest_challenge("Digest realm=\"x\", nonce=\"n\", qop=\"auth-int\"").is_none());
+        assert!(DirectHttp::parse_digest_challenge("Digest realm=\"x\", nonce=\"\", algorithm=MD5").is_none());
     }
 
     #[test]
@@ -2162,9 +1962,7 @@ mod runtime_behavior_tests {
             1,
         )
         .unwrap();
-        assert!(auth.contains(
-            "response=\"753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1\""
-        ));
+        assert!(auth.contains("response=\"753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1\""));
         assert!(auth.contains("algorithm=SHA-256"));
     }
 
@@ -2174,14 +1972,8 @@ mod runtime_behavior_tests {
         let host = "credentials-order-auth.test";
         let url = format!("https://{host}/a.bin");
         let mut link = DownloadLink::new("a", &url, host);
-        link.set_property(
-            PROPERTY_HTTP_USERNAME,
-            PropertyValue::Str("link-user".to_string()),
-        );
-        link.set_property(
-            PROPERTY_HTTP_PASSWORD,
-            PropertyValue::Str("link-pass".to_string()),
-        );
+        link.set_property(PROPERTY_HTTP_USERNAME, PropertyValue::Str("link-user".to_string()));
+        link.set_property(PROPERTY_HTTP_PASSWORD, PropertyValue::Str("link-pass".to_string()));
 
         let mut info = AuthenticationInfo::new();
         info.set_hostmask(Some(host.to_string()));
@@ -2198,10 +1990,7 @@ mod runtime_behavior_tests {
             Some(("link-user".to_string(), "link-pass".to_string()))
         );
         assert_eq!(
-            plugin.resolve_basic_credentials(
-                &link,
-                &format!("https://url-user:url-pass@{host}/a.bin")
-            ),
+            plugin.resolve_basic_credentials(&link, &format!("https://url-user:url-pass@{host}/a.bin")),
             Some(("url-user".to_string(), "url-pass".to_string()))
         );
         assert!(AuthenticationController::remove(&info));
@@ -2271,17 +2060,13 @@ mod runtime_behavior_tests {
             plugins: &mut std::collections::HashSet<String>,
             connection: &ConnectionVerificationInfo<'_>,
         ) -> Option<bool> {
-            self.calls
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut sorted: Vec<String> = plugins.iter().cloned().collect();
             sorted.sort();
             self.seen_plugins.lock().unwrap().push(sorted);
             assert_eq!(connection.status, Some(200));
             assert_eq!(connection.content_type(), Some("text/html"));
-            assert_eq!(
-                verification_host(connection.url).as_deref(),
-                Some("example.com")
-            );
+            assert_eq!(verification_host(connection.url).as_deref(), Some("example.com"));
             self.result
         }
     }
@@ -2327,28 +2112,18 @@ mod runtime_behavior_tests {
             headers: &headers,
         };
         let mut plugins = std::collections::HashSet::new();
-        assert_eq!(
-            plugin.verify_downloadable_content(&mut plugins, &info),
-            Some(false)
-        );
+        assert_eq!(plugin.verify_downloadable_content(&mut plugins, &info), Some(false));
         assert!(plugins.contains("DirectHTTP"));
         assert!(plugins.contains("ExampleVerifier"));
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(
             *seen_plugins.lock().unwrap(),
-            vec![vec![
-                "DirectHTTP".to_string(),
-                "ExampleVerifier".to_string()
-            ]]
+            vec![vec!["DirectHTTP".to_string(), "ExampleVerifier".to_string()]]
         );
 
         // 插件集合已包含该 host 插件：不再递归实例化，返回 None（上游 plugins.add 返回 false）。
-        let mut visited: std::collections::HashSet<String> =
-            ["ExampleVerifier".to_string()].into_iter().collect();
-        assert_eq!(
-            plugin.verify_downloadable_content(&mut visited, &info),
-            None
-        );
+        let mut visited: std::collections::HashSet<String> = ["ExampleVerifier".to_string()].into_iter().collect();
+        assert_eq!(plugin.verify_downloadable_content(&mut visited, &info), None);
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(visited.contains("DirectHTTP"));
 
@@ -2360,10 +2135,7 @@ mod runtime_behavior_tests {
             status: Some(200),
             headers: &other_headers,
         };
-        assert_eq!(
-            plugin.verify_downloadable_content(&mut unknown, &other),
-            None
-        );
+        assert_eq!(plugin.verify_downloadable_content(&mut unknown, &other), None);
         assert!(unknown.contains("DirectHTTP"));
         assert_eq!(unknown.len(), 1);
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
@@ -2371,10 +2143,7 @@ mod runtime_behavior_tests {
         // 未注入查找器：直接返回 None。
         let plain = DirectHttp::default();
         let mut none_plugins = std::collections::HashSet::new();
-        assert_eq!(
-            plain.verify_downloadable_content(&mut none_plugins, &info),
-            None
-        );
+        assert_eq!(plain.verify_downloadable_content(&mut none_plugins, &info), None);
         assert!(none_plugins.contains("DirectHTTP"));
     }
 }

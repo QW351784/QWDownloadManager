@@ -5,12 +5,13 @@
 //! 错误文案与上游保持一致，后续 Fetcher 直接复用这些类型。
 
 use crate::engines::gopeed::base::Request;
-use reqwest::header::{REFERER, HeaderMap, HeaderName, HeaderValue, HOST, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, HOST, REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// 与上游 `DefaultUserAgent` 完全一致。
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36";
+pub const DEFAULT_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36";
 
 /// 上游 `config` 结构，JSON 字段名保持驼峰。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -179,11 +180,7 @@ impl std::error::Error for RequestError {}
 
 /// 上游 `extractIfRangeValidator`：ETag 优先，弱/畸形 ETag 直接阻断日期回退。
 pub fn extract_if_range_validator(header: &HeaderMap) -> String {
-    let etag = header
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .trim();
+    let etag = header.get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
     if !etag.is_empty() {
         if is_strong_etag(etag) {
             return etag.to_string();
@@ -196,11 +193,7 @@ pub fn extract_if_range_validator(header: &HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .trim();
-    let date = header
-        .get("date")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .trim();
+    let date = header.get("date").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
     if last_modified.is_empty() || date.is_empty() {
         return String::new();
     }
@@ -211,9 +204,7 @@ pub fn extract_if_range_validator(header: &HeaderMap) -> String {
         return String::new();
     };
     // Go 的 time.Sub 返回有符号时长；负数同样小于 1s，直接回退。
-    let delta = response_at
-        .duration_since(modified_at)
-        .unwrap_or(Duration::ZERO);
+    let delta = response_at.duration_since(modified_at).unwrap_or(Duration::ZERO);
     if response_at < modified_at || delta < Duration::from_secs(1) {
         return String::new();
     }
@@ -278,13 +269,10 @@ pub fn build_request_parts_full(
         headers.remove(REFERER);
     }
     if !headers.contains_key(USER_AGENT) {
-        let value = HeaderValue::from_str(user_agent.trim())
-            .map_err(|error| format!("invalid user agent: {error}"))?;
+        let value = HeaderValue::from_str(user_agent.trim()).map_err(|error| format!("invalid user agent: {error}"))?;
         headers.insert(USER_AGENT, value);
     }
-    let body = extra
-        .map(|extra| extra.body.clone())
-        .filter(|body| !body.is_empty());
+    let body = extra.map(|extra| extra.body.clone()).filter(|body| !body.is_empty());
     let host = headers
         .get(HOST)
         .and_then(|value| value.to_str().ok())
@@ -443,10 +431,7 @@ mod tests {
 
         let mut weak = HeaderMap::new();
         weak.insert("etag", "W/\"v1\"".parse().unwrap());
-        weak.insert(
-            "last-modified",
-            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
-        );
+        weak.insert("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap());
         weak.insert("date", "Wed, 21 Oct 2015 07:28:02 GMT".parse().unwrap());
         assert_eq!(extract_if_range_validator(&weak), "");
 
@@ -458,29 +443,17 @@ mod tests {
     #[test]
     fn if_range_falls_back_to_last_modified_only_when_older_than_one_second() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            "last-modified",
-            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
-        );
+        headers.insert("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap());
         headers.insert("date", "Wed, 21 Oct 2015 07:28:02 GMT".parse().unwrap());
-        assert_eq!(
-            extract_if_range_validator(&headers),
-            "Wed, 21 Oct 2015 07:28:00 GMT"
-        );
+        assert_eq!(extract_if_range_validator(&headers), "Wed, 21 Oct 2015 07:28:00 GMT");
 
         let mut same_second = HeaderMap::new();
-        same_second.insert(
-            "last-modified",
-            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
-        );
+        same_second.insert("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap());
         same_second.insert("date", "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap());
         assert_eq!(extract_if_range_validator(&same_second), "");
 
         let mut no_date = HeaderMap::new();
-        no_date.insert(
-            "last-modified",
-            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
-        );
+        no_date.insert("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap());
         assert_eq!(extract_if_range_validator(&no_date), "");
     }
 
@@ -499,8 +472,7 @@ mod tests {
             header: [("X-Test".to_string(), "  v  ".to_string())].into(),
             body: "payload".into(),
         });
-        let parts =
-            build_request_parts(&req, Some("https://cdn.example/a.bin"), " UA/1.0 ").unwrap();
+        let parts = build_request_parts(&req, Some("https://cdn.example/a.bin"), " UA/1.0 ").unwrap();
         assert_eq!(parts.method, "POST");
         assert_eq!(parts.url, "https://cdn.example/a.bin");
         assert_eq!(parts.headers.get("x-test").unwrap(), "v");

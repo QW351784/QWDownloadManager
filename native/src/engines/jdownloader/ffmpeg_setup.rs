@@ -22,11 +22,10 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use super::ffmpeg::{
-    FfmpegCommands, DEFAULT_DASH2_AAC_COMMAND, DEFAULT_DASH2_M4A_COMMAND,
-    DEFAULT_DASH2_OGG_AUDIO_COMMAND, DEFAULT_DASH2_OPUS_AUDIO_COMMAND, DEFAULT_DEMUX2_AAC_COMMAND,
-    DEFAULT_DEMUX2_M4A_COMMAND, DEFAULT_DEMUX2_MP3_COMMAND, DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND,
-    DEFAULT_DEMUX_GENERIC_COMMAND, DEFAULT_MUX_TO_MKV_COMMAND, DEFAULT_MUX_TO_MP4_COMMAND,
-    DEFAULT_MUX_TO_WEBM_COMMAND,
+    FfmpegCommands, DEFAULT_DASH2_AAC_COMMAND, DEFAULT_DASH2_M4A_COMMAND, DEFAULT_DASH2_OGG_AUDIO_COMMAND,
+    DEFAULT_DASH2_OPUS_AUDIO_COMMAND, DEFAULT_DEMUX2_AAC_COMMAND, DEFAULT_DEMUX2_M4A_COMMAND,
+    DEFAULT_DEMUX2_MP3_COMMAND, DEFAULT_DEMUX_AND_CONVERT2_OGG_COMMAND, DEFAULT_DEMUX_GENERIC_COMMAND,
+    DEFAULT_MUX_TO_MKV_COMMAND, DEFAULT_MUX_TO_MP4_COMMAND, DEFAULT_MUX_TO_WEBM_COMMAND,
 };
 
 /// Linux/macOS 默认候选目录顺序与上游 `DefaultFFMpegBinary`/`DefaultFFProbeBinary` 一致。
@@ -87,10 +86,7 @@ pub fn validate_binary_path(binary_path: &str) -> Result<(), FfmpegSetupError> {
     }
     #[cfg(windows)]
     {
-        let name = file
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
+        let name = file.file_name().and_then(|value| value.to_str()).unwrap_or_default();
         if !name.to_ascii_lowercase().ends_with(".exe") {
             return Err(FfmpegSetupError::NotExecutable(binary_path.into()));
         }
@@ -133,10 +129,7 @@ pub fn default_ffprobe_binary_path() -> Option<String> {
 }
 
 /// 对应 `FFmpegSetup.setBinaryPath`/`setBinaryPathProbe` 的校验入口（上游先校验再落配置）。
-pub fn set_binary_path(
-    current: Option<String>,
-    binary_path: &str,
-) -> Result<Option<String>, FfmpegSetupError> {
+pub fn set_binary_path(current: Option<String>, binary_path: &str) -> Result<Option<String>, FfmpegSetupError> {
     validate_binary_path(binary_path)?;
     Ok(if binary_path.is_empty() {
         None
@@ -197,8 +190,7 @@ impl Default for FfmpegSetupConfig {
 
 impl FfmpegSetupConfig {
     pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(self)
-            .map_err(|error| format!("序列化 FFmpegSetup 失败: {error}"))
+        serde_json::to_string_pretty(self).map_err(|error| format!("序列化 FFmpegSetup 失败: {error}"))
     }
 
     pub fn from_json(json: &str) -> Result<Self, String> {
@@ -212,9 +204,7 @@ impl FfmpegSetupConfig {
 
     /// 对应 `getBinaryPathProbe()`：已配置值优先，否则 `DefaultFFProbeBinary` 默认工厂。
     pub fn get_binary_path_probe(&self) -> Option<String> {
-        self.binary_path_probe
-            .clone()
-            .or_else(default_ffprobe_binary_path)
+        self.binary_path_probe.clone().or_else(default_ffprobe_binary_path)
     }
 
     /// 对应 `setBinaryPath(String)`：先走 `BinayPathValidator`，再落配置；空路径映射 None。
@@ -225,14 +215,8 @@ impl FfmpegSetupConfig {
     }
 
     /// 对应 `setBinaryPathProbe(String)`。
-    pub fn set_binary_path_probe(
-        &mut self,
-        binary_path_probe: Option<&str>,
-    ) -> Result<(), FfmpegSetupError> {
-        let validated = set_binary_path(
-            self.binary_path_probe.clone(),
-            binary_path_probe.unwrap_or(""),
-        )?;
+    pub fn set_binary_path_probe(&mut self, binary_path_probe: Option<&str>) -> Result<(), FfmpegSetupError> {
+        let validated = set_binary_path(self.binary_path_probe.clone(), binary_path_probe.unwrap_or(""))?;
         self.binary_path_probe = validated;
         Ok(())
     }
@@ -292,8 +276,7 @@ impl FfmpegSetupStore {
         let config_path = config_path.into();
         if let Some(parent) = config_path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("创建 FFmpegSetup 目录失败: {error}"))?;
+                fs::create_dir_all(parent).map_err(|error| format!("创建 FFmpegSetup 目录失败: {error}"))?;
             }
         }
         let lock_path = config_path.with_extension(format!(
@@ -305,8 +288,7 @@ impl FfmpegSetupStore {
                 .unwrap_or_default()
         ));
         let config = if config_path.exists() {
-            let text = fs::read_to_string(&config_path)
-                .map_err(|error| format!("读取 FFmpegSetup 失败: {error}"))?;
+            let text = fs::read_to_string(&config_path).map_err(|error| format!("读取 FFmpegSetup 失败: {error}"))?;
             if text.trim().is_empty() {
                 FfmpegSetupConfig::default()
             } else {
@@ -389,8 +371,8 @@ impl FfmpegSetupStore {
         let _lock = self.acquire_file_lock()?;
         let tmp_path = self.config_path.with_extension("tmp");
         {
-            let mut file = fs::File::create(&tmp_path)
-                .map_err(|error| format!("写入 FFmpegSetup 临时文件失败: {error}"))?;
+            let mut file =
+                fs::File::create(&tmp_path).map_err(|error| format!("写入 FFmpegSetup 临时文件失败: {error}"))?;
             file.write_all(json.as_bytes())
                 .map_err(|error| format!("写入 FFmpegSetup 失败: {error}"))?;
             file.sync_all().ok();
@@ -398,8 +380,7 @@ impl FfmpegSetupStore {
         if self.config_path.exists() {
             let _ = fs::remove_file(&self.config_path);
         }
-        fs::rename(&tmp_path, &self.config_path)
-            .map_err(|error| format!("替换 FFmpegSetup 配置失败: {error}"))?;
+        fs::rename(&tmp_path, &self.config_path).map_err(|error| format!("替换 FFmpegSetup 配置失败: {error}"))?;
         *self.config.lock().unwrap() = config;
         *self.last_disk_signature.lock().unwrap() = self.disk_signature();
         Ok(())
@@ -415,10 +396,7 @@ impl FfmpegSetupStore {
         Ok(())
     }
 
-    pub fn set_binary_path_probe(
-        &self,
-        binary_path_probe: Option<&str>,
-    ) -> Result<(), FfmpegSetupError> {
+    pub fn set_binary_path_probe(&self, binary_path_probe: Option<&str>) -> Result<(), FfmpegSetupError> {
         let mut config = self.get_config();
         config.set_binary_path_probe(binary_path_probe)?;
         let value = config.binary_path_probe.clone();
@@ -438,8 +416,8 @@ impl FfmpegSetupStore {
         let Some(_) = current else {
             return Ok(false);
         };
-        let text = fs::read_to_string(&self.config_path)
-            .map_err(|error| format!("重新加载 FFmpegSetup 失败: {error}"))?;
+        let text =
+            fs::read_to_string(&self.config_path).map_err(|error| format!("重新加载 FFmpegSetup 失败: {error}"))?;
         let config = if text.trim().is_empty() {
             FfmpegSetupConfig::default()
         } else {
@@ -462,19 +440,14 @@ impl FfmpegSetupStore {
     }
 
     fn fire_event(&self, event: &FfmpegSetupEvent) {
-        let listeners: Vec<FfmpegSetupListener> =
-            self.listeners.lock().unwrap().values().cloned().collect();
+        let listeners: Vec<FfmpegSetupListener> = self.listeners.lock().unwrap().values().cloned().collect();
         for listener in listeners {
             listener(event);
         }
     }
 
     /// 对应 JsonConfig 热监听线程；`stop` 置 true 后线程在下一次轮询退出。
-    pub fn start_watching(
-        self: &Arc<Self>,
-        interval: Duration,
-        stop: Arc<AtomicBool>,
-    ) -> JoinHandle<()> {
+    pub fn start_watching(self: &Arc<Self>, interval: Duration, stop: Arc<AtomicBool>) -> JoinHandle<()> {
         let store = Arc::clone(self);
         thread::Builder::new()
             .name("FFmpegSetupWatcher".to_string())
@@ -510,8 +483,7 @@ pub fn resolve_binary_full_path(binary_path: &str, resource_dir: Option<&Path>) 
         if let Ok(metadata) = std::fs::metadata(&file) {
             let mode = metadata.permissions().mode();
             if mode & 0o100 == 0 {
-                let _ =
-                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode | 0o100));
+                let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode | 0o100));
             }
         }
     }
@@ -530,10 +502,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "qw_ffmpeg_setup_{tag}_{}_{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -544,11 +513,7 @@ mod tests {
         assert_eq!(validate_binary_path(""), Ok(()));
         assert_eq!(set_binary_path(None, ""), Ok(None));
         let dir = temp_dir("valid");
-        let binary = dir.join(if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        });
+        let binary = dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
         fs::write(&binary, b"").unwrap();
         #[cfg(unix)]
         {
@@ -588,9 +553,7 @@ mod tests {
             fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
             assert_eq!(
                 validate_binary_path(plain.to_str().unwrap()),
-                Err(FfmpegSetupError::NotExecutable(
-                    plain.to_str().unwrap().into()
-                ))
+                Err(FfmpegSetupError::NotExecutable(plain.to_str().unwrap().into()))
             );
             assert_eq!(
                 FfmpegSetupError::NotExecutable(plain.to_str().unwrap().into()).to_string(),
@@ -617,11 +580,7 @@ mod tests {
         assert_eq!(result.as_deref(), Some("/valid-dir/ffmpeg"));
         assert_eq!(
             seen.into_inner(),
-            vec![
-                "/nonexistent-a/ffmpeg",
-                "/nonexistent-b/ffmpeg",
-                "/valid-dir/ffmpeg"
-            ]
+            vec!["/nonexistent-a/ffmpeg", "/nonexistent-b/ffmpeg", "/valid-dir/ffmpeg"]
         );
     }
 
@@ -639,10 +598,7 @@ mod tests {
     #[test]
     fn setup_config_defaults_and_partial_json_match_ffmpeg_setup_contract() {
         let config = FfmpegSetupConfig::default();
-        assert_eq!(
-            config.mux_to_mp4_command,
-            command_defaults(DEFAULT_MUX_TO_MP4_COMMAND)
-        );
+        assert_eq!(config.mux_to_mp4_command, command_defaults(DEFAULT_MUX_TO_MP4_COMMAND));
         assert_eq!(
             config.dash2_ogg_audio_command,
             command_defaults(DEFAULT_DASH2_OGG_AUDIO_COMMAND)
@@ -653,29 +609,16 @@ mod tests {
         );
         assert_eq!(config.extension_to_format_map, HashMap::new());
         let commands = config.to_commands();
-        assert_eq!(
-            commands.mux_to_mp4,
-            command_defaults(DEFAULT_MUX_TO_MP4_COMMAND)
-        );
-        assert_eq!(
-            commands.binary_path,
-            config.get_binary_path().unwrap_or_default()
-        );
+        assert_eq!(commands.mux_to_mp4, command_defaults(DEFAULT_MUX_TO_MP4_COMMAND));
+        assert_eq!(commands.binary_path, config.get_binary_path().unwrap_or_default());
 
-        let partial = FfmpegSetupConfig::from_json(
-            r#"{"muxToMp4Command":["-i","%video"],"extensionToFormatMap":{"m4a":"mp4"}}"#,
-        )
-        .unwrap();
+        let partial =
+            FfmpegSetupConfig::from_json(r#"{"muxToMp4Command":["-i","%video"],"extensionToFormatMap":{"m4a":"mp4"}}"#)
+                .unwrap();
         assert_eq!(partial.mux_to_mp4_command, vec!["-i", "%video"]);
+        assert_eq!(partial.mux_to_mkv_command, command_defaults(DEFAULT_MUX_TO_MKV_COMMAND));
         assert_eq!(
-            partial.mux_to_mkv_command,
-            command_defaults(DEFAULT_MUX_TO_MKV_COMMAND)
-        );
-        assert_eq!(
-            partial
-                .extension_to_format_map
-                .get("m4a")
-                .map(String::as_str),
+            partial.extension_to_format_map.get("m4a").map(String::as_str),
             Some("mp4")
         );
         assert_eq!(partial.binary_path, None);
@@ -713,11 +656,7 @@ mod tests {
         );
         assert_eq!(resolve_binary_full_path(dir.to_str().unwrap(), None), None);
 
-        let binary = dir.join(if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        });
+        let binary = dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
         fs::write(&binary, b"bin").unwrap();
         #[cfg(unix)]
         {
@@ -725,18 +664,14 @@ mod tests {
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o644)).unwrap();
         }
         let resolved = resolve_binary_full_path(binary.to_str().unwrap(), None).unwrap();
-        assert_eq!(
-            resolved,
-            fs::canonicalize(&binary).unwrap().to_string_lossy()
-        );
+        assert_eq!(resolved, fs::canonicalize(&binary).unwrap().to_string_lossy());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&binary).unwrap().permissions().mode();
             assert_ne!(mode & 0o100, 0);
         }
-        let relative =
-            resolve_binary_full_path(binary.file_name().unwrap().to_str().unwrap(), Some(&dir));
+        let relative = resolve_binary_full_path(binary.file_name().unwrap().to_str().unwrap(), Some(&dir));
         assert_eq!(relative, Some(resolved));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -760,9 +695,7 @@ mod tests {
             sink.lock().unwrap().push(event.clone());
         }));
         // 无效路径拒绝且不落盘。
-        assert!(store
-            .set_binary_path(Some("/definitely/missing/ffmpeg"))
-            .is_err());
+        assert!(store.set_binary_path(Some("/definitely/missing/ffmpeg")).is_err());
         assert!(!config_path.exists());
         // 空路径清除配置并落盘/广播。
         store.set_binary_path(None).unwrap();
@@ -811,10 +744,7 @@ mod tests {
         }
         stop.store(true, Ordering::SeqCst);
         handle.join().unwrap();
-        assert_eq!(
-            store.get_config().binary_path.as_deref(),
-            Some("/usr/bin/ffmpeg")
-        );
+        assert_eq!(store.get_config().binary_path.as_deref(), Some("/usr/bin/ffmpeg"));
         assert!(events
             .lock()
             .unwrap()

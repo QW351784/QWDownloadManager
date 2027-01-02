@@ -59,9 +59,7 @@ fn random_bytes(len: usize) -> Vec<u8> {
         .map(|d| d.as_nanos())
         .unwrap_or(0)
         ^ ((std::process::id() as u128) << 32);
-    (0..len)
-        .map(|i| ((seed >> ((i % 16) * 8)) & 0xff) as u8)
-        .collect()
+    (0..len).map(|i| ((seed >> ((i % 16) * 8)) & 0xff) as u8).collect()
 }
 
 fn expected_accept(key: &str) -> String {
@@ -132,18 +130,10 @@ async fn read_frame(stream: &mut OwnedReadHalf) -> Result<Frame, String> {
             *byte ^= mask[i % 4];
         }
     }
-    Ok(Frame {
-        fin,
-        opcode,
-        payload,
-    })
+    Ok(Frame { fin, opcode, payload })
 }
 
-async fn write_frame(
-    stream: &mut OwnedWriteHalf,
-    opcode: u8,
-    payload: &[u8],
-) -> Result<(), String> {
+async fn write_frame(stream: &mut OwnedWriteHalf, opcode: u8, payload: &[u8]) -> Result<(), String> {
     let mut frame = Vec::with_capacity(payload.len() + 14);
     frame.push(0x80 | (opcode & 0x0f));
     let length = payload.len();
@@ -279,8 +269,7 @@ impl WebSocketTransport {
         if self.is_connected() {
             return Err(TransportError::new(None, "WebSocket is already connected"));
         }
-        let parsed = Url::parse(url)
-            .map_err(|e| TransportError::new(None, format!("Invalid WebSocket URL: {e}")))?;
+        let parsed = Url::parse(url).map_err(|e| TransportError::new(None, format!("Invalid WebSocket URL: {e}")))?;
         if parsed.scheme() != "ws" {
             return Err(TransportError::new(
                 None,
@@ -296,11 +285,7 @@ impl WebSocketTransport {
             Some(query) => format!("{}?{query}", parsed.path()),
             None => parsed.path().to_string(),
         };
-        let path = if path.is_empty() {
-            "/".to_string()
-        } else {
-            path
-        };
+        let path = if path.is_empty() { "/".to_string() } else { path };
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let address = format!("{host}:{port}");
 
@@ -344,10 +329,7 @@ impl WebSocketTransport {
                 break pos + 4;
             }
             if buffer.len() > MAX_HEADER_BYTES {
-                return Err(TransportError::new(
-                    None,
-                    "WebSocket handshake header too large",
-                ));
+                return Err(TransportError::new(None, "WebSocket handshake header too large"));
             }
             let mut chunk = [0u8; 512];
             let read = tokio::select! {
@@ -357,10 +339,7 @@ impl WebSocketTransport {
                 }
             };
             if read == 0 {
-                return Err(TransportError::new(
-                    None,
-                    "WebSocket closed during handshake",
-                ));
+                return Err(TransportError::new(None, "WebSocket closed during handshake"));
             }
             buffer.extend_from_slice(&chunk[..read]);
         };
@@ -434,10 +413,7 @@ impl WebSocketTransport {
                 match frame.opcode {
                     0x1 => {
                         if frame.fin {
-                            inner.deliver_message(
-                                generation,
-                                String::from_utf8_lossy(&frame.payload).into_owned(),
-                            );
+                            inner.deliver_message(generation, String::from_utf8_lossy(&frame.payload).into_owned());
                         } else {
                             pending_text = frame.payload;
                         }
@@ -446,10 +422,7 @@ impl WebSocketTransport {
                         pending_text.extend_from_slice(&frame.payload);
                         if frame.fin {
                             let text = std::mem::take(&mut pending_text);
-                            inner.deliver_message(
-                                generation,
-                                String::from_utf8_lossy(&text).into_owned(),
-                            );
+                            inner.deliver_message(generation, String::from_utf8_lossy(&text).into_owned());
                         }
                     }
                     0x8 => {
@@ -548,17 +521,10 @@ fn parse_buffered_frame(buffer: &mut Vec<u8>) -> Option<Result<Frame, String>> {
     }
     let payload = buffer[offset..offset + length].to_vec();
     buffer.drain(..offset + length);
-    Some(Ok(Frame {
-        fin,
-        opcode,
-        payload,
-    }))
+    Some(Ok(Frame { fin, opcode, payload }))
 }
 
-async fn read_more_frame(
-    stream: &mut OwnedReadHalf,
-    buffer: &mut Vec<u8>,
-) -> Result<Frame, String> {
+async fn read_more_frame(stream: &mut OwnedReadHalf, buffer: &mut Vec<u8>) -> Result<Frame, String> {
     loop {
         if let Some(result) = parse_buffered_frame(buffer) {
             return result;
@@ -650,17 +616,13 @@ mod tests {
             assert_eq!(frame.opcode, 0x1);
             assert_eq!(String::from_utf8(frame.payload).unwrap(), "hello");
             // 发送文本 + ping + close
-            write_frame(&mut write, 0x1, br#"{"ok":true}"#)
-                .await
-                .unwrap();
+            write_frame(&mut write, 0x1, br#"{"ok":true}"#).await.unwrap();
             write_frame(&mut write, 0x9, b"pi").await.unwrap();
             // 读取客户端 pong（opcode 10）与 close
             let pong = read_frame(&mut read).await.unwrap();
             assert_eq!(pong.opcode, 0xA);
             assert_eq!(pong.payload, b"pi");
-            write_frame(&mut write, 0x8, &1000u16.to_be_bytes())
-                .await
-                .unwrap();
+            write_frame(&mut write, 0x8, &1000u16.to_be_bytes()).await.unwrap();
             let close = read_frame(&mut read).await.unwrap();
             assert_eq!(close.opcode, 0x8);
         });

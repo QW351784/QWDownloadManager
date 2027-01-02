@@ -73,9 +73,7 @@ pub(crate) fn normalized_path_key(path: &Path) -> PathBuf {
         };
         existing = parent;
     }
-    let mut full = existing
-        .canonicalize()
-        .unwrap_or_else(|_| existing.to_path_buf());
+    let mut full = existing.canonicalize().unwrap_or_else(|_| existing.to_path_buf());
     for part in missing.into_iter().rev() {
         full.push(part);
     }
@@ -89,14 +87,9 @@ fn claim_key(path: &Path) -> PathBuf {
 impl PartClaim {
     pub(crate) fn acquire(path: &Path) -> Result<Self, String> {
         let key = claim_key(path);
-        let mut active = ACTIVE_PARTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = ACTIVE_PARTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !active.insert(key.clone()) {
-            return Err(format!(
-                "Another active download is already writing {}",
-                path.display()
-            ));
+            return Err(format!("Another active download is already writing {}", path.display()));
         }
         Ok(Self(key))
     }
@@ -139,9 +132,7 @@ fn claim_part(part_path: &Path, cancel_token: &CancelToken) -> Result<PartClaim,
                 if std::time::Instant::now() >= deadline {
                     return Err(e);
                 }
-                if cancel_token.is_cancelled()
-                    || !super::http::cancellable_sleep(cancel_token, PART_CLAIM_POLL)
-                {
+                if cancel_token.is_cancelled() || !super::http::cancellable_sleep(cancel_token, PART_CLAIM_POLL) {
                     return Err(e);
                 }
             }
@@ -316,12 +307,10 @@ mod tests {
         let cancel = CancelToken::new();
         let none = Map::new();
 
-        let (claim, renamed) =
-            claim_or_rename(dir_path, "file.bin", &part, &none, true, &cancel).unwrap();
+        let (claim, renamed) = claim_or_rename(dir_path, "file.bin", &part, &none, true, &cancel).unwrap();
         assert!(renamed.is_none());
 
-        let (_second, renamed) =
-            claim_or_rename(dir_path, "file.bin", &part, &none, true, &cancel).unwrap();
+        let (_second, renamed) = claim_or_rename(dir_path, "file.bin", &part, &none, true, &cancel).unwrap();
         assert_eq!(renamed.unwrap().filename, "file.1.bin");
         assert!(claim_or_rename(dir_path, "file.bin", &part, &none, false, &cancel).is_err());
         drop(claim);
@@ -332,8 +321,7 @@ mod tests {
             RESERVED_PARTS_OPTION.into(),
             serde_json::json!([part.to_string_lossy()]),
         );
-        let (_third, renamed) =
-            claim_or_rename(dir_path, "file.bin", &part, &reserved, true, &cancel).unwrap();
+        let (_third, renamed) = claim_or_rename(dir_path, "file.bin", &part, &reserved, true, &cancel).unwrap();
         assert_eq!(renamed.unwrap().filename, "file.2.bin");
         assert!(claim_or_rename(dir_path, "file.bin", &part, &reserved, false, &cancel).is_err());
         let _ = std::fs::remove_dir_all(&dir);

@@ -17,9 +17,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::engines::risuko::mirror::CancelToken;
-use crate::engines::risuko::p2p::{
-    parse_ed2k, run_ed2k_blocking_with_progress, Ed2kProgress, Ed2kRunOptions,
-};
+use crate::engines::risuko::p2p::{parse_ed2k, run_ed2k_blocking_with_progress, Ed2kProgress, Ed2kRunOptions};
 
 use super::filesystem::to_safe_filename;
 use super::task::{TaskError, TaskOptions, TaskStatus};
@@ -151,10 +149,7 @@ pub fn current_ed2k_config() -> Ed2kConfig {
 
 pub fn update_ed2k_config(config: Ed2kConfig) -> Result<Ed2kConfig, String> {
     let normalized = config.normalized();
-    let path = ed2k_config_path_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+    let path = ed2k_config_path_slot().lock().ok().and_then(|slot| slot.clone());
     if let Some(path) = path {
         write_ed2k_config_file(&path, &normalized).map_err(|error| error.to_string())?;
     }
@@ -215,14 +210,8 @@ pub fn parse_server_list(data: &[u8]) -> Result<Vec<[u8; 6]>, TaskError> {
                 offset += (tag_type - 0x10) as usize;
             } else if tag_type == 0x02 || tag_type == 0x07 || tag_type == 0x0A {
                 let (size, len_len) = match tag_type {
-                    0x02 => (
-                        read_u16_le(data, offset).ok_or_else(incomplete)? as usize,
-                        2,
-                    ),
-                    0x07 => (
-                        read_u32_le(data, offset).ok_or_else(incomplete)? as usize,
-                        4,
-                    ),
+                    0x02 => (read_u16_le(data, offset).ok_or_else(incomplete)? as usize, 2),
+                    0x07 => (read_u32_le(data, offset).ok_or_else(incomplete)? as usize, 4),
                     _ => (*data.get(offset).ok_or_else(incomplete)? as usize, 1),
                 };
                 offset += len_len + size;
@@ -230,9 +219,7 @@ pub fn parse_server_list(data: &[u8]) -> Result<Vec<[u8; 6]>, TaskError> {
                 let bit_len = read_u16_le(data, offset).ok_or_else(incomplete)? as usize;
                 offset += 3 + bit_len / 8;
             } else {
-                return Err(TaskError::new(format!(
-                    "server.met 中有未知的标签类型 {tag_type:#x}"
-                )));
+                return Err(TaskError::new(format!("server.met 中有未知的标签类型 {tag_type:#x}")));
             }
             if offset > data.len() {
                 return Err(incomplete());
@@ -327,11 +314,7 @@ pub fn load_or_fetch_server_endpoints(config: &Ed2kConfig, cache_dir: &Path) -> 
         if source.is_empty() {
             continue;
         }
-        let Ok(response) = client
-            .get(source)
-            .header("accept-encoding", "identity")
-            .send()
-        else {
+        let Ok(response) = client.get(source).header("accept-encoding", "identity").send() else {
             continue;
         };
         if !response.status().is_success() {
@@ -352,12 +335,7 @@ pub fn load_or_fetch_server_endpoints(config: &Ed2kConfig, cache_dir: &Path) -> 
     Vec::new()
 }
 
-pub fn is_seeding_limit_reached(
-    elapsed_seconds: u64,
-    uploaded: u64,
-    size: u64,
-    config: &Ed2kConfig,
-) -> bool {
+pub fn is_seeding_limit_reached(elapsed_seconds: u64, uploaded: u64, size: u64, config: &Ed2kConfig) -> bool {
     let ratio_limit = config.seeding_ratio_limit;
     if ratio_limit > 0 && size > 0 && uploaded.saturating_mul(100) >= ratio_limit as u64 * size {
         return true;
@@ -382,12 +360,7 @@ pub struct Ed2kTask {
 }
 
 impl Ed2kTask {
-    pub fn new(
-        name: impl Into<String>,
-        url: impl Into<String>,
-        file_size: u64,
-        output_folder: PathBuf,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, url: impl Into<String>, file_size: u64, output_folder: PathBuf) -> Self {
         Self {
             name: to_safe_filename(&name.into(), "ed2k_download", 200),
             url: url.into(),
@@ -441,18 +414,13 @@ impl Ed2kParser {
     }
 
     pub fn match_options(&self, options: &TaskOptions) -> bool {
-        options
-            .url
-            .trim()
-            .to_ascii_lowercase()
-            .starts_with("ed2k://")
+        options.url.trim().to_ascii_lowercase().starts_with("ed2k://")
     }
 
     pub fn parse(&self, options: &TaskOptions) -> Result<Ed2kTask, TaskError> {
         let url = options.url.trim().to_string();
-        let summary = parse_ed2k(&url).map_err(|error| {
-            TaskError::new("无效的 eD2k 链接：{detail}").with_param("detail", error)
-        })?;
+        let summary = parse_ed2k(&url)
+            .map_err(|error| TaskError::new("无效的 eD2k 链接：{detail}").with_param("detail", error))?;
         Ok(Ed2kTask::new(
             summary.file_name,
             url,
@@ -516,8 +484,7 @@ where
         let _ = poll.join();
         result
     });
-    let path = result
-        .map_err(|error| TaskError::new("eD2k 下载失败：{detail}").with_param("detail", error))?;
+    let path = result.map_err(|error| TaskError::new("eD2k 下载失败：{detail}").with_param("detail", error))?;
     task.file_size = task.file_size.max(progress.total.load(Ordering::Relaxed));
     task.received_bytes = progress.completed.load(Ordering::Relaxed);
     task.progress = 100.0;
@@ -603,10 +570,7 @@ mod tests {
         let endpoints = parse_server_list(&sample_server_met()).unwrap();
         assert_eq!(endpoints.len(), 1);
         assert_eq!(endpoints[0], [10, 0, 0, 1, 0x18, 0xE0]);
-        assert_eq!(
-            server_endpoints(&sample_server_met()).unwrap(),
-            vec!["10.0.0.1:6368"]
-        );
+        assert_eq!(server_endpoints(&sample_server_met()).unwrap(), vec!["10.0.0.1:6368"]);
         assert!(parse_server_list(b"nope").is_err());
         assert!(parse_server_list(&[0xE0, 0, 0, 0, 0]).is_err());
 

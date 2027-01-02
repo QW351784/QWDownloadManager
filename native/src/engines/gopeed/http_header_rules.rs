@@ -60,8 +60,7 @@ fn is_http_header_field_name(name: &str) -> bool {
         b.is_ascii_alphanumeric()
             || matches!(
                 b,
-                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
-                    | b'`' | b'|' | b'~'
+                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
             )
     })
 }
@@ -73,10 +72,7 @@ fn is_http_header_field_value(value: &str) -> bool {
 
 /// 上游 `HTTPHeaderRulesForURL`：仅 http/https 匹配；无效规则忽略；按列表顺序合并，
 /// 后规则覆盖先前规则的同名头（大小写不敏感），最终键为规范头名。
-pub fn http_header_rules_for_url(
-    rules: &[HttpHeaderRule],
-    raw_url: &str,
-) -> Option<BTreeMap<String, String>> {
+pub fn http_header_rules_for_url(rules: &[HttpHeaderRule], raw_url: &str) -> Option<BTreeMap<String, String>> {
     if rules.is_empty() {
         return None;
     }
@@ -131,11 +127,8 @@ pub fn apply_http_header_rules(req: &mut Request, rules: &[HttpHeaderRule]) {
         return;
     };
     let extra = req.extra.get_or_insert_with(ReqExtra::default);
-    let existing: std::collections::BTreeSet<String> = extra
-        .header
-        .keys()
-        .map(|key| key.to_ascii_lowercase())
-        .collect();
+    let existing: std::collections::BTreeSet<String> =
+        extra.header.keys().map(|key| key.to_ascii_lowercase()).collect();
     for (key, value) in headers {
         if existing.contains(&key.to_ascii_lowercase()) {
             continue;
@@ -151,10 +144,7 @@ mod tests {
     fn rule(pattern: &str, headers: &[(&str, &str)]) -> HttpHeaderRule {
         HttpHeaderRule {
             pattern: pattern.to_string(),
-            headers: headers
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         }
     }
 
@@ -236,10 +226,7 @@ mod tests {
             raw_url: "https://example.com/private/file.zip".into(),
             ..Request::default()
         };
-        let rules = vec![rule(
-            "*.example.com",
-            &[("X-Rule", "from-rule"), ("x-keep", "rule")],
-        )];
+        let rules = vec![rule("*.example.com", &[("X-Rule", "from-rule"), ("x-keep", "rule")])];
         apply_http_header_rules(&mut req, &rules);
         let extra = req.extra.clone().unwrap();
         assert_eq!(extra.header.get("X-Rule").map(String::as_str), Some("from-rule"));
@@ -249,9 +236,7 @@ mod tests {
             url: "https://example.com/private/file.zip".into(),
             raw_url: "https://example.com/private/file.zip".into(),
             extra: Some(ReqExtra {
-                header: [("x-rule".to_string(), "from-task".to_string())]
-                    .into_iter()
-                    .collect(),
+                header: [("x-rule".to_string(), "from-task".to_string())].into_iter().collect(),
                 ..ReqExtra::default()
             }),
             ..Request::default()

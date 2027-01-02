@@ -31,9 +31,8 @@ use super::options::{json_bool, EngineOptions};
 use super::routing::{resolve_routing, TaskRoutingRule};
 use super::session::SessionManager;
 use super::task::{
-    generate_gid, now_ms, DownloadFile, DownloadTask, FileUri, RpcKeyMask, TaskKind, TaskPatch,
-    TaskStatus, UpdateTaskOutcome, UsenetTaskData, UsenetTaskFile, UsenetTaskOptions,
-    UsenetTaskSegment,
+    generate_gid, now_ms, DownloadFile, DownloadTask, FileUri, RpcKeyMask, TaskKind, TaskPatch, TaskStatus,
+    UpdateTaskOutcome, UsenetTaskData, UsenetTaskFile, UsenetTaskOptions, UsenetTaskSegment,
 };
 use super::usenet;
 
@@ -120,9 +119,7 @@ pub(crate) fn uri_kind(uri: &str, options: &Map<String, Value>) -> UriKind {
         UriKind::Ftp
     } else if media::is_media_uri(uri) || media::is_force_ytdlp(options) {
         UriKind::Media
-    } else if uri.to_ascii_lowercase().starts_with("adc://")
-        || uri.to_ascii_lowercase().starts_with("adcs://")
-    {
+    } else if uri.to_ascii_lowercase().starts_with("adc://") || uri.to_ascii_lowercase().starts_with("adcs://") {
         UriKind::LegacyP2p(TaskKind::Adc)
     } else if uri.to_ascii_lowercase().starts_with("gnutella://")
         || uri.to_ascii_lowercase().starts_with("gnutella2://")
@@ -221,9 +218,7 @@ fn decode_thunder_uri(uri: &str) -> Option<String> {
 fn decode_thunder_http_uris(uris: Vec<String>) -> Result<Vec<String>, String> {
     uris.into_iter()
         .map(|uri| match decode_thunder_uri(&uri) {
-            Some(decoded) if decoded.contains(['\r', '\n']) => {
-                Err("URIs must not contain line breaks".to_string())
-            }
+            Some(decoded) if decoded.contains(['\r', '\n']) => Err("URIs must not contain line breaks".to_string()),
             Some(decoded)
                 if is_magnet_uri(&decoded)
                     || url::Url::parse(&decoded)
@@ -283,10 +278,7 @@ fn infer_m3u8_output_name(uri: &str) -> String {
     let path = uri.split('?').next().unwrap_or(uri);
     let path = path.split('#').next().unwrap_or(path);
     let name = path.rsplit('/').next().unwrap_or("download");
-    if let Some(stem) = name
-        .strip_suffix(".m3u8")
-        .or_else(|| name.strip_suffix(".m3u"))
-    {
+    if let Some(stem) = name.strip_suffix(".m3u8").or_else(|| name.strip_suffix(".m3u")) {
         format!("{stem}.ts")
     } else if name.is_empty() {
         "download.ts".to_string()
@@ -299,13 +291,7 @@ fn header_contains_cookie(value: &Value) -> bool {
     let text = value.as_str().map(str::to_string).unwrap_or_else(|| {
         value
             .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"))
             .unwrap_or_default()
     });
     text.lines().any(|line| {
@@ -341,9 +327,7 @@ fn refresh_persisted_file_paths(task: &mut DownloadTask) {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let from_path = current_name
-            .strip_suffix(".part")
-            .unwrap_or(current_name.as_str());
+        let from_path = current_name.strip_suffix(".part").unwrap_or(current_name.as_str());
         let display_out = if file_count == 1 && !task_out.is_empty() {
             task_out.strip_suffix(".part").unwrap_or(task_out.as_str())
         } else {
@@ -406,10 +390,7 @@ fn apply_select_file(files: &mut [DownloadFile], options: &Map<String, Value>) {
         parse_select_file(raw, files.len())
     };
     for (i, f) in files.iter_mut().enumerate() {
-        f.selected = wanted
-            .as_ref()
-            .is_none_or(|set| set.contains(&i))
-            .to_string();
+        f.selected = wanted.as_ref().is_none_or(|set| set.contains(&i)).to_string();
     }
 }
 
@@ -514,11 +495,9 @@ fn apply_task_patch(
     }
     if path_changed {
         refresh_persisted_file_paths(task);
-        task.options
-            .insert("dir".into(), Value::String(task.dir.clone()));
+        task.options.insert("dir".into(), Value::String(task.dir.clone()));
         if !task.out.is_empty() {
-            task.options
-                .insert("out".into(), Value::String(task.out.clone()));
+            task.options.insert("out".into(), Value::String(task.out.clone()));
         }
     }
 
@@ -526,8 +505,7 @@ fn apply_task_patch(
     if let Some(opts) = patch_options {
         for (k, v) in opts {
             if v.is_null() {
-                if UPDATE_RESTART_OPTION_KEYS.contains(&k.as_str()) && task.options.contains_key(&k)
-                {
+                if UPDATE_RESTART_OPTION_KEYS.contains(&k.as_str()) && task.options.contains_key(&k) {
                     options_need_restart = true;
                 }
                 task.options.remove(&k);
@@ -624,8 +602,7 @@ impl WorkerCompletion {
     }
 }
 
-pub(crate) type WorkerLauncher =
-    Arc<dyn Fn(TaskManager, DownloadTask, u64, CancelToken) + Send + Sync>;
+pub(crate) type WorkerLauncher = Arc<dyn Fn(TaskManager, DownloadTask, u64, CancelToken) + Send + Sync>;
 
 struct Inner {
     config_dir: PathBuf,
@@ -655,11 +632,7 @@ pub(crate) struct TaskManager {
 }
 
 impl TaskManager {
-    pub(crate) fn new(
-        config_dir: &Path,
-        options: EngineOptions,
-        events: EventBroadcaster,
-    ) -> Result<Self, String> {
+    pub(crate) fn new(config_dir: &Path, options: EngineOptions, events: EventBroadcaster) -> Result<Self, String> {
         let session = SessionManager::new(config_dir);
         let (mut tasks, clean_session) = session.load_with_clean_flag();
         // 上游去重 GID：重复 GID 的任务生成不冲突后缀，避免 RPC/GID 索引歧义。
@@ -690,19 +663,12 @@ impl TaskManager {
             save_gate: Mutex::new(()),
             shutting_down: AtomicBool::new(false),
             epoch_seq: AtomicU64::new(0),
-            saved_rev: AtomicU64::new(if clean_session && !repaired {
-                u64::MAX
-            } else {
-                0
-            }),
+            saved_rev: AtomicU64::new(if clean_session && !repaired { u64::MAX } else { 0 }),
             rev: AtomicU64::new(1),
             changed: Condvar::new(),
             cookie_store: Arc::new(CookieStore::new(config_dir)),
         });
-        let manager = Self {
-            inner,
-            worker: None,
-        };
+        let manager = Self { inner, worker: None };
         if !clean_session || repaired {
             let _ = manager.save_session();
         }
@@ -763,10 +729,7 @@ impl TaskManager {
         let scheduled = task
             .options
             .get("risuko-start-at")
-            .and_then(|v| {
-                v.as_u64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-            })
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())))
             .filter(|&ts| ts > now);
         if let Some(ts) = scheduled {
             task.start_at = Some(ts);
@@ -789,18 +752,10 @@ impl TaskManager {
         Ok(gid)
     }
 
-    fn resolve_routing_for_task(
-        &self,
-        options: &Map<String, Value>,
-        filename_hint: &str,
-    ) -> (String, Option<String>) {
+    fn resolve_routing_for_task(&self, options: &Map<String, Value>, filename_hint: &str) -> (String, Option<String>) {
         let opts = self.options();
         let merged = opts.merge_task_options(options);
-        let raw_dir = merged
-            .get("dir")
-            .and_then(Value::as_str)
-            .unwrap_or(".")
-            .to_string();
+        let raw_dir = merged.get("dir").and_then(Value::as_str).unwrap_or(".").to_string();
         let picked = picks_own_dir(options, &opts.dir());
         let decision = resolve_routing(
             &opts.task_routing_rules(),
@@ -814,11 +769,7 @@ impl TaskManager {
         (decision.dir, decision.tag)
     }
 
-    pub(crate) fn add_http_task(
-        &self,
-        uris: Vec<String>,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_http_task(&self, uris: Vec<String>, options: Map<String, Value>) -> Result<String, String> {
         let uris = decode_thunder_http_uris(uris)?;
         if let Some(magnet) = uris.iter().find(|u| is_magnet_uri(u)) {
             return self.add_magnet_task(magnet, options);
@@ -843,35 +794,17 @@ impl TaskManager {
         self.enqueue(DownloadTask::new_http(gid, uris, dir, tag, options))
     }
 
-    pub(crate) fn add_media_task(
-        &self,
-        uri: &str,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_media_task(&self, uri: &str, options: Map<String, Value>) -> Result<String, String> {
         if !media_downloads_supported() {
             return Err("task.media-unsupported-android".to_string());
         }
         let gid = generate_gid();
-        let out = options
-            .get("out")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let out = options.get("out").and_then(Value::as_str).unwrap_or("").to_string();
         let (dir, tag) = self.resolve_routing_for_task(&options, strip_part_suffix(&out));
-        self.enqueue(DownloadTask::new_media(
-            gid,
-            uri.to_string(),
-            dir,
-            tag,
-            options,
-        ))
+        self.enqueue(DownloadTask::new_media(gid, uri.to_string(), dir, tag, options))
     }
 
-    pub(crate) fn add_m3u8_task(
-        &self,
-        uri: &str,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_m3u8_task(&self, uri: &str, options: Map<String, Value>) -> Result<String, String> {
         let gid = generate_gid();
         let out = options
             .get("out")
@@ -892,37 +825,19 @@ impl TaskManager {
         ))
     }
 
-    pub(crate) fn add_ftp_task(
-        &self,
-        uri: &str,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_ftp_task(&self, uri: &str, options: Map<String, Value>) -> Result<String, String> {
         let gid = generate_gid();
-        let out = options
-            .get("out")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let out = options.get("out").and_then(Value::as_str).unwrap_or("").to_string();
         let filename_hint = if out.is_empty() {
             extract_filename_from_uri(&[uri.to_string()])
         } else {
             out
         };
         let (dir, tag) = self.resolve_routing_for_task(&options, strip_part_suffix(&filename_hint));
-        self.enqueue(DownloadTask::new_ftp(
-            gid,
-            uri.to_string(),
-            dir,
-            tag,
-            options,
-        ))
+        self.enqueue(DownloadTask::new_ftp(gid, uri.to_string(), dir, tag, options))
     }
 
-    pub(crate) fn add_metalink_task(
-        &self,
-        meta4: Vec<u8>,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_metalink_task(&self, meta4: Vec<u8>, options: Map<String, Value>) -> Result<String, String> {
         let xml = String::from_utf8(meta4).map_err(|e| format!("metalink is not UTF-8: {e}"))?;
         let files = metalink::parse(&xml)?;
         let gid = generate_gid();
@@ -956,20 +871,10 @@ impl TaskManager {
         let mut options = options;
         apply_select_file(&mut download_files, &options);
         options.insert("metalink-checksums".to_string(), Value::Array(checksums));
-        self.enqueue(DownloadTask::new_metalink(
-            gid,
-            dir,
-            tag,
-            options,
-            download_files,
-        ))
+        self.enqueue(DownloadTask::new_metalink(gid, dir, tag, options, download_files))
     }
 
-    pub(crate) fn add_nzb_task(
-        &self,
-        nzb: Vec<u8>,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_nzb_task(&self, nzb: Vec<u8>, options: Map<String, Value>) -> Result<String, String> {
         let document = usenet::parse(&nzb)?;
         let filename_hint = document
             .title
@@ -1012,17 +917,10 @@ impl TaskManager {
         ] {
             options.remove(key);
         }
-        options.insert(
-            "usenet-nzb-bytes".to_string(),
-            Value::Number((nzb.len() as u64).into()),
-        );
+        options.insert("usenet-nzb-bytes".to_string(), Value::Number((nzb.len() as u64).into()));
         options.insert(
             "usenet-title".to_string(),
-            document
-                .title
-                .clone()
-                .map(Value::String)
-                .unwrap_or(Value::Null),
+            document.title.clone().map(Value::String).unwrap_or(Value::Null),
         );
         options.insert(
             "usenet-segment-count".to_string(),
@@ -1080,23 +978,15 @@ impl TaskManager {
             .filter(|(index, _)| !deferred.contains(index))
             .flat_map(|(_, file)| file.segments.iter())
             .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes));
-        let mut task = DownloadTask::new_usenet(gid, dir, tag, document.title, options, files)
-            .with_usenet_data(metadata);
+        let mut task =
+            DownloadTask::new_usenet(gid, dir, tag, document.title, options, files).with_usenet_data(metadata);
         task.total_length = initial_bytes;
         self.enqueue(task)
     }
 
-    pub(crate) fn add_magnet_task(
-        &self,
-        uri: &str,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_magnet_task(&self, uri: &str, options: Map<String, Value>) -> Result<String, String> {
         let gid = generate_gid();
-        let out = options
-            .get("out")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let out = options.get("out").and_then(Value::as_str).unwrap_or("").to_string();
         let (dir, tag) = self.resolve_routing_for_task(&options, &out);
         let mut task = DownloadTask::new_torrent(gid, dir, tag, options);
         task.uris = vec![uri.to_string()];
@@ -1110,11 +1000,7 @@ impl TaskManager {
     ) -> Result<String, String> {
         use base64::Engine as _;
         let gid = generate_gid();
-        let out = options
-            .get("out")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let out = options.get("out").and_then(Value::as_str).unwrap_or("").to_string();
         let (dir, tag) = self.resolve_routing_for_task(&options, &out);
         let mut options = options;
         options.insert(
@@ -1126,11 +1012,7 @@ impl TaskManager {
         self.enqueue(task)
     }
 
-    pub(crate) fn add_ed2k_task(
-        &self,
-        uri: &str,
-        options: Map<String, Value>,
-    ) -> Result<String, String> {
+    pub(crate) fn add_ed2k_task(&self, uri: &str, options: Map<String, Value>) -> Result<String, String> {
         let gid = generate_gid();
         let out_hint = uri
             .split('|')
@@ -1175,18 +1057,14 @@ impl TaskManager {
         self.options().task_routing_rules()
     }
 
-    pub(crate) fn add_routing_rule(
-        &self,
-        mut rule: TaskRoutingRule,
-    ) -> Result<TaskRoutingRule, String> {
+    pub(crate) fn add_routing_rule(&self, mut rule: TaskRoutingRule) -> Result<TaskRoutingRule, String> {
         if rule.id.is_empty() {
             rule.id = uuid::Uuid::new_v4().to_string();
         }
         let mut opts = lock(&self.inner.options);
         let mut rules = opts.task_routing_rules();
         rules.push(rule.clone());
-        let value = serde_json::to_value(rules)
-            .map_err(|e| format!("Failed to serialize routing rules: {e}"))?;
+        let value = serde_json::to_value(rules).map_err(|e| format!("Failed to serialize routing rules: {e}"))?;
         opts.set("task-routing-rules".to_string(), value);
         Ok(rule)
     }
@@ -1198,8 +1076,8 @@ impl TaskManager {
         match pos {
             Some(idx) => {
                 rules[idx] = rule;
-                let value = serde_json::to_value(rules)
-                    .map_err(|e| format!("Failed to serialize routing rules: {e}"))?;
+                let value =
+                    serde_json::to_value(rules).map_err(|e| format!("Failed to serialize routing rules: {e}"))?;
                 opts.set("task-routing-rules".to_string(), value);
                 Ok(())
             }
@@ -1214,8 +1092,8 @@ impl TaskManager {
         match pos {
             Some(idx) => {
                 rules.remove(idx);
-                let value = serde_json::to_value(rules)
-                    .map_err(|e| format!("Failed to serialize routing rules: {e}"))?;
+                let value =
+                    serde_json::to_value(rules).map_err(|e| format!("Failed to serialize routing rules: {e}"))?;
                 opts.set("task-routing-rules".to_string(), value);
                 Ok(())
             }
@@ -1237,16 +1115,8 @@ impl TaskManager {
         Self::apply_stored_cookies_from(&self.inner.cookie_store, uris, merged);
     }
 
-    fn apply_stored_cookies_from(
-        store: &CookieStore,
-        uris: &[String],
-        merged: &mut Map<String, Value>,
-    ) {
-        if merged
-            .get("risuko-rpc-untrusted")
-            .and_then(json_bool)
-            .unwrap_or(false)
-        {
+    fn apply_stored_cookies_from(store: &CookieStore, uris: &[String], merged: &mut Map<String, Value>) {
+        if merged.get("risuko-rpc-untrusted").and_then(json_bool).unwrap_or(false) {
             return;
         }
         let Some(primary) = uris.first() else {
@@ -1256,10 +1126,7 @@ impl TaskManager {
             .get("cookie")
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.is_empty())
-            || merged
-                .get("header")
-                .map(header_contains_cookie)
-                .unwrap_or(false);
+            || merged.get("header").map(header_contains_cookie).unwrap_or(false);
 
         let mut matched_hosts: Vec<String> = Vec::new();
         let mut primary_entry: Option<super::cookie_store::CookieEntry> = None;
@@ -1275,8 +1142,7 @@ impl TaskManager {
                     let is_https = uri
                         .split_once("://")
                         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
-                    let header =
-                        super::cookie_store::cookies_to_header_for(&entry.cookies, is_https);
+                    let header = super::cookie_store::cookies_to_header_for(&entry.cookies, is_https);
                     if !header.is_empty() {
                         any_uri_cookie = true;
                     }
@@ -1294,22 +1160,16 @@ impl TaskManager {
                 let is_https = primary
                     .split_once("://")
                     .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
-                let cookie_header =
-                    super::cookie_store::cookies_to_header_for(&entry.cookies, is_https);
+                let cookie_header = super::cookie_store::cookies_to_header_for(&entry.cookies, is_https);
                 if !cookie_header.is_empty() {
                     if is_https {
-                        let plain =
-                            super::cookie_store::cookies_to_header_for(&entry.cookies, false);
+                        let plain = super::cookie_store::cookies_to_header_for(&entry.cookies, false);
                         if plain != cookie_header {
-                            merged
-                                .insert(http::COOKIE_HTTP_OPTION.to_string(), Value::String(plain));
+                            merged.insert(http::COOKIE_HTTP_OPTION.to_string(), Value::String(plain));
                         }
                     }
                     merged.insert("cookie".to_string(), Value::String(cookie_header));
-                    merged.insert(
-                        http::COOKIE_HOST_OPTION.to_string(),
-                        Value::String(entry.host.clone()),
-                    );
+                    merged.insert(http::COOKIE_HOST_OPTION.to_string(), Value::String(entry.host.clone()));
                 }
             }
             let has_ua = merged
@@ -1317,19 +1177,13 @@ impl TaskManager {
                 .and_then(|v| v.as_str())
                 .is_some_and(|s| !s.is_empty());
             if !has_ua && !entry.user_agent.is_empty() {
-                merged.insert(
-                    "user-agent".to_string(),
-                    Value::String(entry.user_agent.clone()),
-                );
+                merged.insert("user-agent".to_string(), Value::String(entry.user_agent.clone()));
             }
         } else if !any_uri_cookie {
             return;
         }
         if !has_cookie && uris.len() > 1 && any_uri_cookie {
-            merged.insert(
-                http::COOKIE_MIRRORS_OPTION.to_string(),
-                Value::Object(per_uri),
-            );
+            merged.insert(http::COOKIE_MIRRORS_OPTION.to_string(), Value::Object(per_uri));
         }
         for host in matched_hosts {
             store.touch(&host);
@@ -1359,11 +1213,7 @@ impl TaskManager {
                     worker(manager, task_for_thread, epoch, token)
                 }));
                 if result.is_err() {
-                    panic_manager.complete_worker(
-                        &panic_gid,
-                        epoch,
-                        Err("worker panicked".to_string()),
-                    );
+                    panic_manager.complete_worker(&panic_gid, epoch, Err("worker panicked".to_string()));
                 }
             });
         if let Err(err) = spawned {
@@ -1380,8 +1230,7 @@ impl TaskManager {
             return;
         }
         let max_concurrent = self.options().max_concurrent_downloads();
-        let busy_gids: HashSet<String> =
-            lock(&self.inner.active_downloads).keys().cloned().collect();
+        let busy_gids: HashSet<String> = lock(&self.inner.active_downloads).keys().cloned().collect();
         {
             let tasks = lock(&self.inner.tasks);
             let busy_seeders = tasks
@@ -1399,8 +1248,7 @@ impl TaskManager {
             }
         }
         let max_concurrent = lock(&self.inner.options).max_concurrent_downloads();
-        let busy_gids: HashSet<String> =
-            lock(&self.inner.active_downloads).keys().cloned().collect();
+        let busy_gids: HashSet<String> = lock(&self.inner.active_downloads).keys().cloned().collect();
         let active_count = {
             let tasks = lock(&self.inner.tasks);
             let busy_seeders = tasks
@@ -1447,9 +1295,9 @@ impl TaskManager {
                     },
                 );
                 to_spawn.push((task.clone(), epoch, token));
-                self.inner.events.send(EngineEvent::DownloadStart {
-                    gid: task.gid.clone(),
-                });
+                self.inner
+                    .events
+                    .send(EngineEvent::DownloadStart { gid: task.gid.clone() });
                 if holds_slot && task.status == TaskStatus::Active {
                     started += 1;
                 }
@@ -1500,9 +1348,9 @@ impl TaskManager {
                     task.status = TaskStatus::Waiting;
                     task.download_speed = 0;
                     task.upload_speed = 0;
-                    self.inner.events.send(EngineEvent::DownloadPause {
-                        gid: gid.to_string(),
-                    });
+                    self.inner
+                        .events
+                        .send(EngineEvent::DownloadPause { gid: gid.to_string() });
                     self.bump_rev();
                     true
                 }
@@ -1548,12 +1396,7 @@ impl TaskManager {
         }
     }
 
-    pub(crate) fn complete_worker(
-        &self,
-        gid: &str,
-        epoch: u64,
-        result: Result<WorkerCompletion, String>,
-    ) {
+    pub(crate) fn complete_worker(&self, gid: &str, epoch: u64, result: Result<WorkerCompletion, String>) {
         let removed = {
             let mut active = lock(&self.inner.active_downloads);
             match active.get(gid) {
@@ -1606,9 +1449,9 @@ impl TaskManager {
                 seeded: false,
             });
         } else if task_failed {
-            self.inner.events.send(EngineEvent::DownloadError {
-                gid: gid.to_string(),
-            });
+            self.inner
+                .events
+                .send(EngineEvent::DownloadError { gid: gid.to_string() });
         }
         self.request_save();
         self.try_start_next();
@@ -1623,15 +1466,13 @@ impl TaskManager {
         }
         let mut tasks = lock(&self.inner.tasks);
         match tasks.iter_mut().find(|t| t.gid == gid) {
-            Some(task)
-                if task.status == TaskStatus::Active || task.status == TaskStatus::Waiting =>
-            {
+            Some(task) if task.status == TaskStatus::Active || task.status == TaskStatus::Waiting => {
                 task.status = TaskStatus::Paused;
                 task.download_speed = 0;
                 task.upload_speed = 0;
-                self.inner.events.send(EngineEvent::DownloadPause {
-                    gid: gid.to_string(),
-                });
+                self.inner
+                    .events
+                    .send(EngineEvent::DownloadPause { gid: gid.to_string() });
                 self.bump_rev();
                 drop(tasks);
                 self.request_save();
@@ -1646,9 +1487,7 @@ impl TaskManager {
             let mut tasks = lock(&self.inner.tasks);
             let task = tasks
                 .iter_mut()
-                .find(|t| {
-                    t.gid == gid && matches!(t.status, TaskStatus::Paused | TaskStatus::Error)
-                })
+                .find(|t| t.gid == gid && matches!(t.status, TaskStatus::Paused | TaskStatus::Error))
                 .ok_or_else(|| format!("Task {gid} not found or not paused"))?;
             task.error_code = None;
             task.error_message = None;
@@ -1675,9 +1514,7 @@ impl TaskManager {
             TaskStatus::Error => return self.unpause(gid),
             TaskStatus::Removed => {}
             TaskStatus::Complete => {
-                return Err(format!(
-                    "Task {gid} is complete; add it again to download another copy"
-                ))
+                return Err(format!("Task {gid} is complete; add it again to download another copy"))
             }
             _ => return Err(format!("Task {gid} is not stopped")),
         }
@@ -1785,12 +1622,7 @@ impl TaskManager {
         Ok(())
     }
 
-    pub(crate) fn move_tasks(
-        &self,
-        gids: &[String],
-        target_gid: &str,
-        after: bool,
-    ) -> Result<(), String> {
+    pub(crate) fn move_tasks(&self, gids: &[String], target_gid: &str, after: bool) -> Result<(), String> {
         fn reorder_group(status: TaskStatus) -> Option<u8> {
             match status {
                 TaskStatus::Active => Some(0),
@@ -1858,11 +1690,7 @@ impl TaskManager {
         self.retry_http_task(gid, Some(cookie), false, user_agent)
     }
 
-    pub(crate) fn retry_with_stored_cookies(
-        &self,
-        gid: &str,
-        user_agent: Option<String>,
-    ) -> Result<(), String> {
+    pub(crate) fn retry_with_stored_cookies(&self, gid: &str, user_agent: Option<String>) -> Result<(), String> {
         self.retry_http_task(gid, None, true, user_agent)
     }
 
@@ -1896,8 +1724,7 @@ impl TaskManager {
             }
             if let Some(ua) = user_agent {
                 if !ua.is_empty() {
-                    task.options
-                        .insert("user-agent".to_string(), Value::String(ua));
+                    task.options.insert("user-agent".to_string(), Value::String(ua));
                 }
             }
             task.error_code = None;
@@ -1942,9 +1769,9 @@ impl TaskManager {
         }
         self.bump_rev();
         self.request_save();
-        self.inner.events.send(EngineEvent::DownloadStop {
-            gid: gid.to_string(),
-        });
+        self.inner
+            .events
+            .send(EngineEvent::DownloadStop { gid: gid.to_string() });
         self.try_start_next();
         Ok(())
     }
@@ -1997,45 +1824,22 @@ impl TaskManager {
             .iter()
             .filter(|t| matches!(t.status, TaskStatus::Waiting | TaskStatus::Paused))
             .collect();
-        Value::Array(Self::paginate_newest_first(
-            &waiting,
-            offset,
-            num.min(10_000),
-            keys,
-        ))
+        Value::Array(Self::paginate_newest_first(&waiting, offset, num.min(10_000), keys))
     }
 
     pub(crate) fn tell_stopped(&self, offset: i64, num: usize, keys: &[String]) -> Value {
         let tasks = lock(&self.inner.tasks);
         let stopped: Vec<&DownloadTask> = tasks.iter().filter(|t| t.status.is_stopped()).collect();
-        Value::Array(Self::paginate_newest_first(
-            &stopped,
-            offset,
-            num.min(10_000),
-            keys,
-        ))
+        Value::Array(Self::paginate_newest_first(&stopped, offset, num.min(10_000), keys))
     }
 
     pub(crate) fn tell_scheduled(&self, offset: i64, num: usize, keys: &[String]) -> Value {
         let tasks = lock(&self.inner.tasks);
-        let scheduled: Vec<&DownloadTask> = tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Scheduled)
-            .collect();
-        Value::Array(Self::paginate_newest_first(
-            &scheduled,
-            offset,
-            num.min(10_000),
-            keys,
-        ))
+        let scheduled: Vec<&DownloadTask> = tasks.iter().filter(|t| t.status == TaskStatus::Scheduled).collect();
+        Value::Array(Self::paginate_newest_first(&scheduled, offset, num.min(10_000), keys))
     }
 
-    fn paginate_newest_first(
-        items: &[&DownloadTask],
-        offset: i64,
-        num: usize,
-        keys: &[String],
-    ) -> Vec<Value> {
+    fn paginate_newest_first(items: &[&DownloadTask], offset: i64, num: usize, keys: &[String]) -> Vec<Value> {
         let mask = RpcKeyMask::from_keys(keys);
         let len = items.len();
         let (start, end) = if offset >= 0 {
@@ -2048,10 +1852,7 @@ impl TaskManager {
             let end = start.saturating_add(num).min(len);
             (start, end)
         };
-        items[start..end]
-            .iter()
-            .map(|t| t.to_rpc_status_masked(mask))
-            .collect()
+        items[start..end].iter().map(|t| t.to_rpc_status_masked(mask)).collect()
     }
 
     pub(crate) fn get_global_stat(&self) -> Value {
@@ -2145,16 +1946,10 @@ impl TaskManager {
             self.bump_rev();
             self.request_save();
         }
-        Ok(Value::Number(serde_json::Number::from(
-            target_waiting_pos as u64,
-        )))
+        Ok(Value::Number(serde_json::Number::from(target_waiting_pos as u64)))
     }
 
-    pub(crate) fn update_task(
-        &self,
-        gid: &str,
-        patch: TaskPatch,
-    ) -> Result<UpdateTaskOutcome, String> {
+    pub(crate) fn update_task(&self, gid: &str, patch: TaskPatch) -> Result<UpdateTaskOutcome, String> {
         let has_uris = patch.uris.is_some();
         let has_dir = patch.dir.is_some();
         let has_out = patch.out.is_some();
@@ -2169,9 +1964,7 @@ impl TaskManager {
         if let Some(opts) = patch.options.as_ref() {
             for key in opts.keys() {
                 if is_startup_only(key) {
-                    return Err(format!(
-                        "Option '{key}' can only be changed by restarting the engine"
-                    ));
+                    return Err(format!("Option '{key}' can only be changed by restarting the engine"));
                 }
             }
         }
@@ -2233,9 +2026,7 @@ impl TaskManager {
                 if uris != &task.uris {
                     match task.kind {
                         TaskKind::Http | TaskKind::M3u8 | TaskKind::Media => {
-                            if let Some(bad) =
-                                uris.iter().find(|uri| !is_supported_http_task_uri(uri))
-                            {
+                            if let Some(bad) = uris.iter().find(|uri| !is_supported_http_task_uri(uri)) {
                                 return Err(format!("Unsupported URI scheme: {bad}"));
                             }
                         }
@@ -2250,9 +2041,7 @@ impl TaskManager {
                             }
                         }
                         TaskKind::Ed2k => {
-                            if let Some(bad) = uris
-                                .iter()
-                                .find(|uri| !uri.to_ascii_lowercase().starts_with("ed2k://"))
+                            if let Some(bad) = uris.iter().find(|uri| !uri.to_ascii_lowercase().starts_with("ed2k://"))
                             {
                                 return Err(format!("Unsupported URI scheme: {bad}"));
                             }
@@ -2297,9 +2086,9 @@ impl TaskManager {
                 task.status = TaskStatus::Waiting;
                 task.download_speed = 0;
                 task.upload_speed = 0;
-                self.inner.events.send(EngineEvent::DownloadPause {
-                    gid: gid.to_string(),
-                });
+                self.inner
+                    .events
+                    .send(EngineEvent::DownloadPause { gid: gid.to_string() });
             }
             (
                 kind,
@@ -2343,9 +2132,7 @@ impl TaskManager {
                 new_out.clone()
             };
             if !relocate_old_out.is_empty() && !relocate_new_out.is_empty() {
-                if let Err(e) =
-                    http::relocate_partial(&old_dir, &relocate_old_out, &new_dir, &relocate_new_out)
-                {
+                if let Err(e) = http::relocate_partial(&old_dir, &relocate_old_out, &new_dir, &relocate_new_out) {
                     eprintln!("[task:{gid}] relocate_partial failed: {e}");
                 }
             }
@@ -2426,8 +2213,7 @@ impl TaskManager {
                 .filter_map(|p| match serde_json::to_value(p) {
                     Ok(mut v) => {
                         if let Some(obj) = v.as_object_mut() {
-                            let hex: String =
-                                p.raw_bitfield.iter().map(|b| format!("{b:02x}")).collect();
+                            let hex: String = p.raw_bitfield.iter().map(|b| format!("{b:02x}")).collect();
                             obj.insert("bitfield".into(), Value::String(hex));
                         }
                         Some(v)
@@ -2478,11 +2264,7 @@ impl TaskManager {
             .iter()
             .find(|t| t.gid == gid)
             .ok_or_else(|| format!("GID {gid} not found"))?;
-        let files: Vec<Value> = task
-            .files
-            .iter()
-            .filter_map(|f| serde_json::to_value(f).ok())
-            .collect();
+        let files: Vec<Value> = task.files.iter().filter_map(|f| serde_json::to_value(f).ok()).collect();
         Ok(Value::Array(files))
     }
 
@@ -2586,9 +2368,9 @@ impl TaskManager {
                     task.status = TaskStatus::Paused;
                     task.download_speed = 0;
                     task.upload_speed = 0;
-                    self.inner.events.send(EngineEvent::DownloadPause {
-                        gid: task.gid.clone(),
-                    });
+                    self.inner
+                        .events
+                        .send(EngineEvent::DownloadPause { gid: task.gid.clone() });
                 }
             }
             self.bump_rev();
@@ -2673,10 +2455,7 @@ impl TaskManager {
 
     #[cfg(test)]
     fn task_snapshot(&self, gid: &str) -> Option<DownloadTask> {
-        lock(&self.inner.tasks)
-            .iter()
-            .find(|t| t.gid == gid)
-            .cloned()
+        lock(&self.inner.tasks).iter().find(|t| t.gid == gid).cloned()
     }
 
     #[cfg(test)]
@@ -2722,10 +2501,7 @@ mod tests {
     fn options(max_concurrent: usize) -> EngineOptions {
         let mut map = Map::new();
         map.insert("dir".into(), json!("."));
-        map.insert(
-            "max-concurrent-downloads".into(),
-            json!(max_concurrent.to_string()),
-        );
+        map.insert("max-concurrent-downloads".into(), json!(max_concurrent.to_string()));
         EngineOptions { global: map }
     }
 
@@ -2755,10 +2531,7 @@ mod tests {
 
         let mut scheduled = Map::new();
         scheduled.insert("out".into(), json!("later.bin"));
-        scheduled.insert(
-            "risuko-start-at".into(),
-            json!((now_secs() + 60).to_string()),
-        );
+        scheduled.insert("risuko-start-at".into(), json!((now_secs() + 60).to_string()));
         let gid = mgr
             .add_http_task(vec!["https://example.com/later".into()], scheduled)
             .unwrap();
@@ -2791,16 +2564,11 @@ mod tests {
         mgr.complete_worker(
             &first.0,
             first.1,
-            Ok(WorkerCompletion::from_task(
-                &mgr.task_snapshot(&first.0).unwrap(),
-            )),
+            Ok(WorkerCompletion::from_task(&mgr.task_snapshot(&first.0).unwrap())),
         );
         let third = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(third.0, c);
-        assert_eq!(
-            mgr.task_snapshot(&first.0).unwrap().status,
-            TaskStatus::Complete
-        );
+        assert_eq!(mgr.task_snapshot(&first.0).unwrap().status, TaskStatus::Complete);
         let still_active = if first.0 == a {
             &b
         } else {
@@ -2808,10 +2576,7 @@ mod tests {
             &a
         };
         assert_eq!(second.0, *still_active);
-        assert_eq!(
-            mgr.task_snapshot(still_active).unwrap().status,
-            TaskStatus::Active
-        );
+        assert_eq!(mgr.task_snapshot(still_active).unwrap().status, TaskStatus::Active);
         assert!(mgr.task_snapshot(&c).is_some());
     }
 
@@ -2902,9 +2667,7 @@ mod tests {
         let a = http_task(&mgr, "a.bin");
         let b = http_task(&mgr, "b.bin");
         mgr.pause(&b).unwrap();
-        let status = mgr
-            .tell_status(&a, &["gid".into(), "status".into()])
-            .unwrap();
+        let status = mgr.tell_status(&a, &["gid".into(), "status".into()]).unwrap();
         assert_eq!(status["gid"], json!(a));
         assert_eq!(status["status"], json!("waiting"));
         assert!(status.get("totalLength").is_none());
@@ -2960,10 +2723,7 @@ mod tests {
         let mut opts = Map::new();
         opts.insert("header".into(), json!(["X-Test: 1"]));
         mgr.change_option(&gid, opts).unwrap();
-        assert_eq!(
-            mgr.get_option(&gid).unwrap().get("header"),
-            Some(&json!(["X-Test: 1"]))
-        );
+        assert_eq!(mgr.get_option(&gid).unwrap().get("header"), Some(&json!(["X-Test: 1"])));
         let mut global = Map::new();
         global.insert("max-concurrent-downloads".into(), json!("5"));
         mgr.change_global_option(global);

@@ -15,9 +15,7 @@ use serde_json::Value;
 
 use super::bili_config::current_bili_config;
 use super::bili_danmaku::{fetch_danmaku, to_ass, to_xml, DanmakuFetchOptions, DANMAKU_SEG_API};
-use super::bili_stream::{
-    fetch_playurl, fetch_subtitle_srt, fetch_subtitles, parse_segment_base_end_byte, probe_size,
-};
+use super::bili_stream::{fetch_playurl, fetch_subtitle_srt, fetch_subtitles, parse_segment_base_end_byte, probe_size};
 use super::bili_task::{BiliStep, BiliStepKind, BilibiliTask};
 use super::ffmpeg::{FFmpegResourceStep, FFmpegRuntime, FFmpegStep};
 use super::filesystem::{delete_placeholder, split_stem_ext};
@@ -28,9 +26,8 @@ use super::task::{TaskError, TaskStatus};
 fn ensure_parent(path: &Path) -> Result<(), TaskError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| {
-                TaskError::new("无法创建下载目录：{detail}").with_param("detail", error)
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|error| TaskError::new("无法创建下载目录：{detail}").with_param("detail", error))?;
         }
     }
     Ok(())
@@ -38,15 +35,12 @@ fn ensure_parent(path: &Path) -> Result<(), TaskError> {
 
 fn write_text(path: &Path, text: &str, context: &str) -> Result<(), TaskError> {
     ensure_parent(path)?;
-    fs::write(path, text.as_bytes()).map_err(|error| {
-        TaskError::new(format!("{context}写入失败：{{detail}}")).with_param("detail", error)
-    })
+    fs::write(path, text.as_bytes())
+        .map_err(|error| TaskError::new(format!("{context}写入失败：{{detail}}")).with_param("detail", error))
 }
 
 fn step_selected(step: &BiliStep, selected: &HashSet<usize>) -> bool {
-    step.file_index
-        .map(|index| selected.contains(&index))
-        .unwrap_or(true)
+    step.file_index.map(|index| selected.contains(&index)).unwrap_or(true)
 }
 
 fn make_step_hooks(hooks: RunHooks, base_bytes: u64, total_size: u64) -> RunHooks {
@@ -105,19 +99,10 @@ fn run_cover(task: &BilibiliTask, step: &BiliStep, hooks: RunHooks) -> Result<St
     http.file_path = path_text;
     http.task_output_path = task.output_path();
     let outcome = http.run(hooks)?;
-    Ok(StepExec::simple(
-        outcome,
-        http.base.received_bytes,
-        http.base.progress,
-    ))
+    Ok(StepExec::simple(outcome, http.base.received_bytes, http.base.progress))
 }
 
-fn run_resource(
-    task: &mut BilibiliTask,
-    step: &BiliStep,
-    role: &str,
-    hooks: RunHooks,
-) -> Result<StepExec, TaskError> {
+fn run_resource(task: &mut BilibiliTask, step: &BiliStep, role: &str, hooks: RunHooks) -> Result<StepExec, TaskError> {
     let Some(file_index) = step.file_index else {
         if role == "video" {
             return Err(TaskError::new("未获取到视频流地址"));
@@ -275,18 +260,13 @@ fn run_merge(
         if output_path.exists() {
             let _ = fs::remove_file(&output_path);
         }
-        fs::rename(source, &output_path).map_err(|error| {
-            TaskError::new("合并媒体文件失败（{detail}）").with_param("detail", error)
-        })?;
+        fs::rename(source, &output_path)
+            .map_err(|error| TaskError::new("合并媒体文件失败（{detail}）").with_param("detail", error))?;
         Ok(RunOutcome::Completed)
     }
 }
 
-fn run_subtitle(
-    task: &mut BilibiliTask,
-    step: &BiliStep,
-    language: &str,
-) -> Result<RunOutcome, TaskError> {
+fn run_subtitle(task: &mut BilibiliTask, step: &BiliStep, language: &str) -> Result<RunOutcome, TaskError> {
     let output_path = task.step_output_path(step);
     let Some(file_index) = step.file_index else {
         delete_placeholder(&output_path);
@@ -330,12 +310,7 @@ fn run_subtitle(
     Ok(RunOutcome::Completed)
 }
 
-fn run_danmaku(
-    task: &BilibiliTask,
-    step: &BiliStep,
-    format: &str,
-    hooks: RunHooks,
-) -> Result<StepExec, TaskError> {
+fn run_danmaku(task: &BilibiliTask, step: &BiliStep, format: &str, hooks: RunHooks) -> Result<StepExec, TaskError> {
     let output_path = task.step_output_path(step);
     let page = step.file_index.and_then(|index| task.page_by_index(index));
     let Some(page) = page else {
@@ -424,9 +399,10 @@ pub fn run_bilibili_task(
             .filter(|file| file.selected)
             .map(|file| file.index)
             .collect();
-        let pending = task.steps.iter().position(|step| {
-            step_selected(step, &selected) && step.status != TaskStatus::Completed
-        });
+        let pending = task
+            .steps
+            .iter()
+            .position(|step| step_selected(step, &selected) && step.status != TaskStatus::Completed);
         let Some(position) = pending else {
             task.update_status();
             break;
@@ -449,8 +425,9 @@ pub fn run_bilibili_task(
             BiliStepKind::Audio => run_resource(task, &snapshot, "audio", step_hooks),
             BiliStepKind::Merge => run_merge(task, &snapshot, &resources, step_hooks, runtime)
                 .map(|outcome| StepExec::simple(outcome, snapshot.file_size.max(0) as u64, 100.0)),
-            BiliStepKind::Subtitle { language } => run_subtitle(task, &snapshot, language)
-                .map(|outcome| StepExec::simple(outcome, 0, 100.0)),
+            BiliStepKind::Subtitle { language } => {
+                run_subtitle(task, &snapshot, language).map(|outcome| StepExec::simple(outcome, 0, 100.0))
+            }
             BiliStepKind::Danmaku { format } => run_danmaku(task, &snapshot, format, step_hooks),
         };
 
@@ -464,16 +441,10 @@ pub fn run_bilibili_task(
                     } else {
                         snapshot.file_size.max(0)
                     };
-                    step.progress = if exec.progress > 0.0 {
-                        exec.progress
-                    } else {
-                        100.0
-                    };
+                    step.progress = if exec.progress > 0.0 { exec.progress } else { 100.0 };
                     step.speed = 0;
                     if let Some(resource) = exec.resource {
-                        if let (Some(file_index), Some(role)) =
-                            (snapshot.file_index, exec.resource_role.clone())
-                        {
+                        if let (Some(file_index), Some(role)) = (snapshot.file_index, exec.resource_role.clone()) {
                             resources.insert((file_index, role), resource);
                         }
                     }
@@ -529,13 +500,7 @@ mod tests {
         }
     }
 
-    fn serve_range_once(
-        content: Vec<u8>,
-    ) -> (
-        String,
-        Arc<std::sync::atomic::AtomicBool>,
-        thread::JoinHandle<()>,
-    ) {
+    fn serve_range_once(content: Vec<u8>) -> (String, Arc<std::sync::atomic::AtomicBool>, thread::JoinHandle<()>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
         let total = content.len();
@@ -563,36 +528,30 @@ mod tests {
                     let end = end.min(total.saturating_sub(1));
                     if start > end || start >= total {
                         let _ = request.respond(
-                            tiny_http::Response::from_string("")
-                                .with_status_code(416)
-                                .with_header(
-                                    tiny_http::Header::from_bytes(
-                                        &b"Content-Range"[..],
-                                        format!("bytes */{total}").as_bytes(),
-                                    )
-                                    .unwrap(),
-                                ),
+                            tiny_http::Response::from_string("").with_status_code(416).with_header(
+                                tiny_http::Header::from_bytes(
+                                    &b"Content-Range"[..],
+                                    format!("bytes */{total}").as_bytes(),
+                                )
+                                .unwrap(),
+                            ),
                         );
                         continue;
                     }
                     let slice = content[start..=end].to_vec();
                     let _ = request.respond(
-                        tiny_http::Response::from_data(slice)
-                            .with_status_code(206)
-                            .with_header(
-                                tiny_http::Header::from_bytes(
-                                    &b"Content-Range"[..],
-                                    format!("bytes {start}-{end}/{total}").as_bytes(),
-                                )
-                                .unwrap(),
-                            ),
+                        tiny_http::Response::from_data(slice).with_status_code(206).with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Range"[..],
+                                format!("bytes {start}-{end}/{total}").as_bytes(),
+                            )
+                            .unwrap(),
+                        ),
                     );
                 } else {
                     let _ = request.respond(
-                        tiny_http::Response::from_data(content.clone()).with_header(
-                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
-                                .unwrap(),
-                        ),
+                        tiny_http::Response::from_data(content.clone())
+                            .with_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap()),
                     );
                 }
             }

@@ -15,8 +15,8 @@ use super::upload_ftp::FtpSink;
 use super::upload_rules::{select_rule_sink, RuleInput, UploadRule};
 use super::upload_s3::S3Sink;
 use super::upload_sink::{
-    validate_remote_relative, BoxedSink, PostUploadAction, SinkConfig, UploadControl, UploadFile,
-    UploadProgress, UploadSinkRecord,
+    validate_remote_relative, BoxedSink, PostUploadAction, SinkConfig, UploadControl, UploadFile, UploadProgress,
+    UploadSinkRecord,
 };
 use super::upload_webdav::WebdavSink;
 use super::util::{is_cross_device_error, now_secs};
@@ -167,9 +167,7 @@ impl UploadSinkManager {
             jobs: Arc::new(RisukoMutex::new(HashMap::new())),
             active: Arc::new(RisukoMutex::new(HashMap::new())),
             cancels: Arc::new(RisukoMutex::new(HashMap::new())),
-            semaphore: Arc::new(RisukoMutex::new(Arc::new(Semaphore::new(
-                default_concurrency(),
-            )))),
+            semaphore: Arc::new(RisukoMutex::new(Arc::new(Semaphore::new(default_concurrency())))),
             sink_runtimes: RisukoMutex::new(HashMap::new()),
         }
     }
@@ -375,10 +373,7 @@ impl UploadSinkManager {
     pub fn cancel_job(&self, id: &str) -> Result<(), String> {
         let token = {
             let cancels = self.cancels.lock();
-            cancels
-                .get(id)
-                .ok_or_else(|| format!("job {id} not found"))?
-                .clone()
+            cancels.get(id).ok_or_else(|| format!("job {id} not found"))?.clone()
         };
         token.cancel();
         Ok(())
@@ -418,13 +413,7 @@ impl UploadSinkManager {
                 return;
             }
         };
-        let chosen_sink = self.pick_sink(
-            &local_path,
-            size,
-            category.as_deref(),
-            task_kind,
-            override_sink_id,
-        );
+        let chosen_sink = self.pick_sink(&local_path, size, category.as_deref(), task_kind, override_sink_id);
 
         let Some(sink_id) = chosen_sink else {
             return;
@@ -440,9 +429,7 @@ impl UploadSinkManager {
                 }
             }
         };
-        if (task_kind == "torrent" || keep_local)
-            && sink_record.post_action != PostUploadAction::Keep
-        {
+        if (task_kind == "torrent" || keep_local) && sink_record.post_action != PostUploadAction::Keep {
             eprintln!("upload: keeping local files of {gid} despite post-action");
             sink_record.post_action = PostUploadAction::Keep;
         }
@@ -476,14 +463,7 @@ impl UploadSinkManager {
         let _ = std::thread::Builder::new()
             .name(format!("risuko-upload-{job_id}"))
             .spawn(move || {
-                this.run_job(
-                    job_id,
-                    sink_record,
-                    local_path,
-                    remote_relative,
-                    size,
-                    cancel,
-                );
+                this.run_job(job_id, sink_record, local_path, remote_relative, size, cancel);
             });
     }
 
@@ -533,9 +513,7 @@ impl UploadSinkManager {
             return Ok(rt);
         }
         let rt = build_sink_runtime(&cfg)?;
-        self.sink_runtimes
-            .lock()
-            .insert(record.id.clone(), rt.clone());
+        self.sink_runtimes.lock().insert(record.id.clone(), rt.clone());
         Ok(rt)
     }
 
@@ -608,9 +586,7 @@ impl UploadSinkManager {
         let result = loop {
             let res = sink_runtime.upload(&file, &ctl);
             match res {
-                Err(e)
-                    if attempt < MAX_UPLOAD_ATTEMPTS && !cancel.is_cancelled() && e.retryable =>
-                {
+                Err(e) if attempt < MAX_UPLOAD_ATTEMPTS && !cancel.is_cancelled() && e.retryable => {
                     eprintln!("upload {job_id}: attempt {attempt} failed ({e}), retrying");
                     ctl.report(0, size);
                     let delay = upload_retry_delay(attempt);
@@ -739,12 +715,7 @@ impl Drop for Permit {
 fn prune_terminal_jobs(jobs: &mut HashMap<String, UploadJob>, max_terminal: usize) {
     let mut terminal: Vec<(u64, String)> = jobs
         .values()
-        .filter(|j| {
-            matches!(
-                j.status,
-                JobStatus::Complete | JobStatus::Failed | JobStatus::Cancelled
-            )
-        })
+        .filter(|j| matches!(j.status, JobStatus::Complete | JobStatus::Failed | JobStatus::Cancelled))
         .map(|j| (j.created_at, j.id.clone()))
         .collect();
     if terminal.len() <= max_terminal {
@@ -785,15 +756,8 @@ fn free_destination(path: PathBuf) -> PathBuf {
     if !path.exists() {
         return path;
     }
-    let stem = path
-        .file_stem()
-        .and_then(|v| v.to_str())
-        .unwrap_or("file")
-        .to_string();
-    let ext = path
-        .extension()
-        .and_then(|v| v.to_str())
-        .map(str::to_string);
+    let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("file").to_string();
+    let ext = path.extension().and_then(|v| v.to_str()).map(str::to_string);
     for index in 1..10_000u32 {
         let name = match &ext {
             Some(ext) => format!("{stem} ({index}).{ext}"),
@@ -819,35 +783,25 @@ fn run_post_action(
 ) -> Result<(), String> {
     match action {
         PostUploadAction::Keep => Ok(()),
-        PostUploadAction::Trash => {
-            std::fs::remove_file(path).map_err(|e| format!("remove {}: {e}", path.display()))
-        }
+        PostUploadAction::Trash => std::fs::remove_file(path).map_err(|e| format!("remove {}: {e}", path.display())),
         PostUploadAction::Move => {
             let target = match move_target {
                 Some(t) => t,
                 None => return Err("move post-action requires move_target".into()),
             };
-            std::fs::create_dir_all(target)
-                .map_err(|e| format!("mkdir {}: {e}", target.display()))?;
-            let dst = move_destination(target, remote_relative, path)
-                .ok_or_else(|| "source has no file name".to_string())?;
+            std::fs::create_dir_all(target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+            let dst =
+                move_destination(target, remote_relative, path).ok_or_else(|| "source has no file name".to_string())?;
             if let Some(parent) = dst.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
             }
             let dst = free_destination(dst);
             if let Err(e) = std::fs::rename(path, &dst) {
                 if !is_cross_device_error(&e) {
-                    return Err(format!(
-                        "rename {} -> {}: {e}",
-                        path.display(),
-                        dst.display()
-                    ));
+                    return Err(format!("rename {} -> {}: {e}", path.display(), dst.display()));
                 }
-                std::fs::copy(path, &dst)
-                    .map_err(|e| format!("copy {} -> {}: {e}", path.display(), dst.display()))?;
-                std::fs::remove_file(path)
-                    .map_err(|e| format!("cleanup {}: {e}", path.display()))?;
+                std::fs::copy(path, &dst).map_err(|e| format!("copy {} -> {}: {e}", path.display(), dst.display()))?;
+                std::fs::remove_file(path).map_err(|e| format!("cleanup {}: {e}", path.display()))?;
             }
             Ok(())
         }
@@ -872,9 +826,7 @@ pub fn same_sink_destination(a: &SinkConfig, b: &SinkConfig) -> bool {
         (SinkConfig::S3(a), SinkConfig::S3(b)) => {
             same_endpoint(&a.endpoint, &b.endpoint) && a.bucket.trim() == b.bucket.trim()
         }
-        (SinkConfig::Sftp(a), SinkConfig::Sftp(b)) => {
-            same_host(&a.host, &b.host) && a.port == b.port
-        }
+        (SinkConfig::Sftp(a), SinkConfig::Sftp(b)) => same_host(&a.host, &b.host) && a.port == b.port,
         (SinkConfig::Ftp(a), SinkConfig::Ftp(b)) => {
             same_host(&a.host, &b.host) && a.port == b.port && a.secure == b.secure
         }
@@ -930,10 +882,7 @@ mod tests {
     }
 
     fn manager() -> UploadSinkManager {
-        UploadSinkManager::new(
-            Arc::new(MemStore(RisukoMutex::new(HashMap::new()))),
-            Arc::new(Noop),
-        )
+        UploadSinkManager::new(Arc::new(MemStore(RisukoMutex::new(HashMap::new()))), Arc::new(Noop))
     }
 
     fn webdav(endpoint: &str) -> SinkConfig {
@@ -997,9 +946,7 @@ mod tests {
     #[test]
     fn update_sink_inherits_secret_when_empty() {
         let mgr = manager();
-        let created = mgr
-            .add_sink(record("A", webdav("https://dav.example.com")))
-            .unwrap();
+        let created = mgr.add_sink(record("A", webdav("https://dav.example.com"))).unwrap();
         let mut updated = created.clone();
         if let SinkConfig::Webdav(c) = &mut updated.config {
             c.password.clear();
@@ -1029,17 +976,17 @@ mod tests {
         assert!(build_sink_runtime(&webdav("not a url")).is_err());
         assert!(build_sink_runtime(&ftp("ftp.example.com")).is_ok());
         assert!(build_sink_runtime(&ftp("")).is_err());
-        assert!(build_sink_runtime(&SinkConfig::Sftp(
-            crate::engines::risuko::upload_sink::SftpConfig {
+        assert!(
+            build_sink_runtime(&SinkConfig::Sftp(crate::engines::risuko::upload_sink::SftpConfig {
                 host: "h".into(),
                 port: 22,
                 username: "u".into(),
                 password: "p".into(),
                 private_key: String::new(),
                 base_path: String::new()
-            }
-        ))
-        .is_ok());
+            }))
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1089,10 +1036,7 @@ mod tests {
         let a = webdav("https://dav.example.com/");
         let b = webdav("https://dav.example.com");
         assert!(same_sink_destination(&a, &b));
-        assert!(!same_sink_destination(
-            &webdav("https://a"),
-            &webdav("https://b")
-        ));
+        assert!(!same_sink_destination(&webdav("https://a"), &webdav("https://b")));
         assert!(same_sink_destination(&ftp("H"), &ftp("h")));
     }
 }

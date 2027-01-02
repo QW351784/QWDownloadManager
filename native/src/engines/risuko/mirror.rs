@@ -55,11 +55,7 @@ impl CancelToken {
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
-            || self
-                .parent
-                .as_ref()
-                .is_some_and(|p| p.load(Ordering::Acquire))
+        self.flag.load(Ordering::Acquire) || self.parent.as_ref().is_some_and(|p| p.load(Ordering::Acquire))
     }
 
     /// 子令牌：父令牌取消时随之取消；取消子令牌不影响父令牌。
@@ -176,8 +172,7 @@ fn same_origin(a: &str, b: &str) -> bool {
     match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
         (Ok(a), Ok(b)) => {
             a.scheme() == b.scheme()
-                && a.host_str().map(str::to_ascii_lowercase)
-                    == b.host_str().map(str::to_ascii_lowercase)
+                && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
                 && a.port_or_known_default() == b.port_or_known_default()
         }
         _ => false,
@@ -236,10 +231,7 @@ impl PieceLease {
     }
 
     fn remaining(&self) -> f64 {
-        f64::from(
-            self.length
-                .saturating_sub(self.completed.load(Ordering::Relaxed)),
-        )
+        f64::from(self.length.saturating_sub(self.completed.load(Ordering::Relaxed)))
     }
 }
 
@@ -266,14 +258,12 @@ impl MirrorPool {
         probed: Option<(String, String)>,
     ) -> Self {
         let keys: Vec<String> = uris.iter().map(|u| endpoint_key(u)).collect();
-        let rebalance = strategy != Strategy::Inorder
-            && keys.iter().collect::<std::collections::HashSet<_>>().len() > 1;
+        let rebalance =
+            strategy != Strategy::Inorder && keys.iter().collect::<std::collections::HashSet<_>>().len() > 1;
         let resolved = uris
             .iter()
             .map(|u| match &probed {
-                Some((orig, fin)) if orig == u && fin != u && is_http_scheme(fin) => {
-                    Some(fin.clone())
-                }
+                Some((orig, fin)) if orig == u && fin != u && is_http_scheme(fin) => Some(fin.clone()),
                 _ => None,
             })
             .collect();
@@ -346,19 +336,13 @@ impl MirrorPool {
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then(b.cmp(a))
             };
-            let fastest = eligible
-                .iter()
-                .copied()
-                .filter(|&i| rates[i].is_some())
-                .max_by(by_rate);
+            let fastest = eligible.iter().copied().filter(|&i| rates[i].is_some()).max_by(by_rate);
             match fastest {
                 Some(i) if self.endgame.load(Ordering::Acquire) => i,
                 _ => {
                     let known_max = rates.iter().flatten().copied().fold(0.0, f64::max);
                     let fallback = if known_max > 0.0 { known_max } else { 1.0 };
-                    let load = |i: usize| {
-                        (active_of(i) + 1) as f64 / rates[i].unwrap_or(fallback).max(1.0)
-                    };
+                    let load = |i: usize| (active_of(i) + 1) as f64 / rates[i].unwrap_or(fallback).max(1.0);
                     *eligible
                         .iter()
                         .min_by(|&&a, &&b| {
@@ -376,17 +360,12 @@ impl MirrorPool {
                 Strategy::Adaptive => *eligible
                     .iter()
                     .min_by(|&&a, &&b| {
-                        active_of(a).cmp(&active_of(b)).then(
-                            ema_of(b)
-                                .partial_cmp(&ema_of(a))
-                                .unwrap_or(std::cmp::Ordering::Equal),
-                        )
+                        active_of(a)
+                            .cmp(&active_of(b))
+                            .then(ema_of(b).partial_cmp(&ema_of(a)).unwrap_or(std::cmp::Ordering::Equal))
                     })
                     .unwrap_or(&chosen),
-                Strategy::Feedback => *eligible
-                    .iter()
-                    .min_by_key(|&&i| (active_of(i), i))
-                    .unwrap_or(&chosen),
+                Strategy::Feedback => *eligible.iter().min_by_key(|&&i| (active_of(i), i)).unwrap_or(&chosen),
             }
         };
         let key = self.keys[chosen].clone();
@@ -460,13 +439,7 @@ impl MirrorPool {
             .settled
             .iter()
             .zip(&self.keys)
-            .map(|(settled, key)| {
-                (
-                    settled.load(Ordering::Relaxed),
-                    0,
-                    stats.is_blacklisted(key),
-                )
-            })
+            .map(|(settled, key)| (settled.load(Ordering::Relaxed), 0, stats.is_blacklisted(key)))
             .collect();
         for lease in leases.values() {
             if let Some(slot) = usage.get_mut(lease.mirror) {
@@ -487,12 +460,9 @@ impl MirrorPool {
         leases: &std::collections::HashMap<usize, PieceLease>,
         now: std::time::Instant,
     ) -> Vec<Option<f64>> {
-        let mut live: std::collections::HashMap<&str, (f64, u32)> =
-            std::collections::HashMap::new();
+        let mut live: std::collections::HashMap<&str, (f64, u32)> = std::collections::HashMap::new();
         for lease in leases.values().filter(|l| l.mature(now)) {
-            let entry = live
-                .entry(self.keys[lease.mirror].as_str())
-                .or_insert((0.0, 0));
+            let entry = live.entry(self.keys[lease.mirror].as_str()).or_insert((0.0, 0));
             entry.0 += lease.rate(now);
             entry.1 += 1;
         }
@@ -505,14 +475,8 @@ impl MirrorPool {
             .collect()
     }
 
-    fn has_room(
-        &self,
-        key: &str,
-        stats: &ServerStats,
-        active: &std::collections::HashMap<String, usize>,
-    ) -> bool {
-        !stats.is_blacklisted(key)
-            && active.get(key).copied().unwrap_or(0) < self.max_conn_per_server
+    fn has_room(&self, key: &str, stats: &ServerStats, active: &std::collections::HashMap<String, usize>) -> bool {
+        !stats.is_blacklisted(key) && active.get(key).copied().unwrap_or(0) < self.max_conn_per_server
     }
 
     pub(crate) fn rebalance_tick(&self) -> bool {
@@ -570,10 +534,7 @@ impl MirrorPool {
         let Some((piece, lease)) = victim else {
             return false;
         };
-        eprintln!(
-            "Moving piece {piece} off slow mirror {}",
-            self.keys[lease.mirror]
-        );
+        eprintln!("Moving piece {piece} off slow mirror {}", self.keys[lease.mirror]);
         lease.stop.cancel();
         true
     }
@@ -694,21 +655,19 @@ impl MirrorTracker {
             .iter()
             .zip(usage)
             .zip(speeds)
-            .map(
-                |((uri, (completed, connections, failing)), speed)| MirrorStat {
-                    uri: uri.clone(),
-                    completed,
-                    speed,
-                    connections,
-                    state: if failing {
-                        MirrorState::Failing
-                    } else if connections > 0 {
-                        MirrorState::Active
-                    } else {
-                        MirrorState::Idle
-                    },
+            .map(|((uri, (completed, connections, failing)), speed)| MirrorStat {
+                uri: uri.clone(),
+                completed,
+                speed,
+                connections,
+                state: if failing {
+                    MirrorState::Failing
+                } else if connections > 0 {
+                    MirrorState::Active
+                } else {
+                    MirrorState::Idle
                 },
-            )
+            })
             .collect();
         *last = stats.clone();
         stats
@@ -721,20 +680,12 @@ mod tests {
     use std::time::Instant;
 
     fn pool(uris: &[&str], strategy: Strategy, cap: usize) -> MirrorPool {
-        MirrorPool::new(
-            uris.iter().map(|u| u.to_string()).collect(),
-            strategy,
-            cap,
-            None,
-        )
+        MirrorPool::new(uris.iter().map(|u| u.to_string()).collect(), strategy, cap, None)
     }
 
     #[test]
     fn endpoint_key_and_scheme_detection() {
-        assert_eq!(
-            endpoint_key("https://A.example.com:8443/x"),
-            "a.example.com:8443"
-        );
+        assert_eq!(endpoint_key("https://A.example.com:8443/x"), "a.example.com:8443");
         assert_eq!(endpoint_key("http://host/x"), "host:80");
         assert_eq!(endpoint_key("not a url"), "not a url");
         assert!(is_http_scheme("HTTPS://x"));

@@ -132,11 +132,7 @@ fn volume_filename_limit(target: &Path) -> FilenameLimit {
         max: MAX_FILENAME_LENGTH,
         utf16: true,
     };
-    let wide: Vec<u16> = target
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide: Vec<u16> = target.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut root = [0u16; 260];
     if unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut root) }.is_err() {
         return fallback;
@@ -172,11 +168,7 @@ fn volume_filename_limit(_target: &Path) -> FilenameLimit {
 }
 
 /// 上游 `validateTorrentPaths`：查询目标目录所在卷的分量长度限制并校验。
-pub fn validate_torrent_paths(
-    meta: &TorrentMeta,
-    download_dir: &Path,
-    selected: &[usize],
-) -> Result<(), String> {
+pub fn validate_torrent_paths(meta: &TorrentMeta, download_dir: &Path, selected: &[usize]) -> Result<(), String> {
     if download_dir.as_os_str().is_empty() {
         return Ok(());
     }
@@ -212,11 +204,7 @@ pub fn validate_torrent_paths_with_limit(
         return Ok(());
     }
     let files = &meta.files;
-    let selection_set: HashSet<usize> = selected
-        .iter()
-        .copied()
-        .filter(|idx| *idx < files.len())
-        .collect();
+    let selection_set: HashSet<usize> = selected.iter().copied().filter(|idx| *idx < files.len()).collect();
     let all_selected = selected.is_empty() || selection_set.len() == files.len();
     let mut checked = selection_set;
     if !all_selected {
@@ -228,9 +216,7 @@ pub fn validate_torrent_paths_with_limit(
         }
         let mut boundary: HashMap<usize, ()> = HashMap::new();
         for &idx in &checked {
-            if let Some((first, last)) =
-                file_piece_bounds(offsets[idx], files[idx].length, meta.piece_length)
-            {
+            if let Some((first, last)) = file_piece_bounds(offsets[idx], files[idx].length, meta.piece_length) {
                 boundary.insert(first, ());
                 boundary.insert(last, ());
             }
@@ -239,9 +225,7 @@ pub fn validate_torrent_paths_with_limit(
             if checked.contains(&idx) {
                 continue;
             }
-            if let Some((first, last)) =
-                file_piece_bounds(offsets[idx], file.length, meta.piece_length)
-            {
+            if let Some((first, last)) = file_piece_bounds(offsets[idx], file.length, meta.piece_length) {
                 if boundary.contains_key(&first) || boundary.contains_key(&last) {
                     checked.insert(idx);
                 }
@@ -330,10 +314,7 @@ mod tests {
         let file250 = "a".repeat(250);
         let file252 = "a".repeat(252);
         let file256 = "a".repeat(256);
-        let limit = FilenameLimit {
-            max: 255,
-            utf16: false,
-        };
+        let limit = FilenameLimit { max: 255, utf16: false };
         let pass = meta(
             "bundle",
             vec![
@@ -360,19 +341,14 @@ mod tests {
         let error = validate_torrent_paths_with_limit(&root_too_long, limit, &[]).unwrap_err();
         assert!(error.contains(&dir258), "{error}");
 
-        let error =
-            validate_torrent_paths_with_limit(&single(&file256, 10), limit, &[]).unwrap_err();
+        let error = validate_torrent_paths_with_limit(&single(&file256, 10), limit, &[]).unwrap_err();
         assert!(error.contains(&file256), "{error}");
-        let error =
-            validate_torrent_paths_with_limit(&single(&file252, 10), limit, &[]).unwrap_err();
+        let error = validate_torrent_paths_with_limit(&single(&file252, 10), limit, &[]).unwrap_err();
         assert!(error.contains(".part"), "{error}");
         assert!(validate_torrent_paths_with_limit(&single(&file250, 10), limit, &[]).is_ok());
         assert!(validate_torrent_paths_with_limit(&single(&file252, 0), limit, &[]).is_ok());
 
-        let stricter = FilenameLimit {
-            max: 143,
-            utf16: false,
-        };
+        let stricter = FilenameLimit { max: 143, utf16: false };
         let ecryptfs = meta("bundle", vec![(vec![&"x".repeat(150), "a.txt"], 10)], 16);
         let error = validate_torrent_paths_with_limit(&ecryptfs, stricter, &[]).unwrap_err();
         assert!(error.contains("143"), "{error}");
@@ -393,10 +369,7 @@ mod tests {
                 PIECE_LEN,
             )
         };
-        let limit = FilenameLimit {
-            max: 10,
-            utf16: false,
-        };
+        let limit = FilenameLimit { max: 10, utf16: false };
         let error = validate_torrent_paths_with_limit(&build(&long, "c"), limit, &[0]).unwrap_err();
         assert!(error.contains(&long), "{error}");
         assert!(validate_torrent_paths_with_limit(&build("b", &long), limit, &[0]).is_ok());
@@ -404,8 +377,7 @@ mod tests {
         assert!(error.contains(&long), "{error}");
         let error = validate_torrent_paths_with_limit(&build("b", &long), limit, &[1]).unwrap_err();
         assert!(error.contains(&long), "{error}");
-        let error =
-            validate_torrent_paths_with_limit(&build("b", &long), limit, &[0, 1, 2]).unwrap_err();
+        let error = validate_torrent_paths_with_limit(&build("b", &long), limit, &[0, 1, 2]).unwrap_err();
         assert!(error.contains(&long), "{error}");
         let error = validate_torrent_paths_with_limit(&build("b", &long), limit, &[]).unwrap_err();
         assert!(error.contains(&long), "{error}");
@@ -413,10 +385,7 @@ mod tests {
 
     #[test]
     fn utf16_limit_counts_code_units() {
-        let limit = FilenameLimit {
-            max: 8,
-            utf16: true,
-        };
+        let limit = FilenameLimit { max: 8, utf16: true };
         assert_eq!(limit.len("界🚧🚧🚧.图"), 9);
         assert_eq!(limit.len("🚧🚧"), 4);
         assert_eq!(limit.unit(), "UTF-16 code units");
@@ -438,8 +407,7 @@ mod tests {
         let limit = filename_limit_for_dir(&nested);
         assert!(limit.max > 0);
         assert_eq!(limit, filename_limit_for_dir(&root));
-        let error =
-            validate_torrent_paths(&single(&"x".repeat(258), 10), &nested, &[]).unwrap_err();
+        let error = validate_torrent_paths(&single(&"x".repeat(258), 10), &nested, &[]).unwrap_err();
         assert!(error.contains(&"x".repeat(258)), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }

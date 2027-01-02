@@ -129,11 +129,7 @@ impl AccountStore {
             .cloned()
             .collect();
         // sortedWith(compareByDescending(isPrimary).thenByDescending(updatedAt)) — 稳定排序
-        list.sort_by(|a, b| {
-            b.is_primary
-                .cmp(&a.is_primary)
-                .then(b.updated_at.cmp(&a.updated_at))
-        });
+        list.sort_by(|a, b| b.is_primary.cmp(&a.is_primary).then(b.updated_at.cmp(&a.updated_at)));
         list
     }
 
@@ -147,10 +143,7 @@ impl AccountStore {
         if let Some(p) = list.iter().find(|r| r.is_primary) {
             return Some((*p).clone());
         }
-        let usable = list
-            .iter()
-            .filter(|r| r.has_credential())
-            .max_by_key(|r| r.updated_at);
+        let usable = list.iter().filter(|r| r.has_credential()).max_by_key(|r| r.updated_at);
         if let Some(u) = usable {
             return Some((*u).clone());
         }
@@ -293,11 +286,7 @@ impl HistoryEntry {
 
 pub fn history_sort(entries: &mut [HistoryEntry]) {
     // sortedWith(compareByDescending(lastResolvedAt).thenByDescending(id))
-    entries.sort_by(|a, b| {
-        b.last_resolved_at
-            .cmp(&a.last_resolved_at)
-            .then(b.id.cmp(&a.id))
-    });
+    entries.sort_by(|a, b| b.last_resolved_at.cmp(&a.last_resolved_at).then(b.id.cmp(&a.id)));
 }
 
 /// 历史仓库：去重、按最近成功时间倒序、最多保留 MAX_HISTORY_ENTRIES 条。
@@ -365,9 +354,7 @@ pub fn history_delete(entries: &mut Vec<HistoryEntry>, ids: &[String]) -> usize 
 // ---------------------------------------------------------------------------
 
 pub const BOOKMARK_DEFAULT_CATEGORY: &str = "未分类";
-pub const BOOKMARK_PRESET_CATEGORIES: [&str; 8] = [
-    "未分类", "视频", "文档", "软件", "音乐", "图片", "压缩包", "其他",
-];
+pub const BOOKMARK_PRESET_CATEGORIES: [&str; 8] = ["未分类", "视频", "文档", "软件", "音乐", "图片", "压缩包", "其他"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -451,11 +438,7 @@ impl BookmarkStore {
     /// 按 createTime 倒序、id 倒序。
     pub fn all(&self) -> Vec<Bookmark> {
         let mut list = self.bookmarks.clone();
-        list.sort_by(|a, b| {
-            b.create_time
-                .cmp(&a.create_time)
-                .then(b.id.cmp(&a.id))
-        });
+        list.sort_by(|a, b| b.create_time.cmp(&a.create_time).then(b.id.cmp(&a.id)));
         list
     }
 
@@ -522,10 +505,7 @@ impl BookmarkStore {
     }
 
     pub fn categories(&self) -> Vec<String> {
-        let mut out: Vec<String> = BOOKMARK_PRESET_CATEGORIES
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let mut out: Vec<String> = BOOKMARK_PRESET_CATEGORIES.iter().map(|s| s.to_string()).collect();
         for b in self.all() {
             if !out.contains(&b.category) {
                 out.push(b.category);

@@ -141,8 +141,7 @@ where
     if !is_available(&algorithm) {
         return Err(format!("不支持的校验算法：{algorithm}"));
     }
-    let mut hasher =
-        Hasher::new(&algorithm).ok_or_else(|| format!("不支持的校验算法：{algorithm}"))?;
+    let mut hasher = Hasher::new(&algorithm).ok_or_else(|| format!("不支持的校验算法：{algorithm}"))?;
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     let mut buffer = vec![0u8; CHUNK_SIZE];
@@ -180,8 +179,7 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("qwget-checksum-{}-{name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("qwget-checksum-{}-{name}", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         path
     }
@@ -253,11 +251,7 @@ mod tests {
             ),
         ];
         for (algorithm, digest) in expected {
-            assert_eq!(
-                to_checksum(&path, algorithm, |_| {}).unwrap(),
-                digest,
-                "{algorithm}"
-            );
+            assert_eq!(to_checksum(&path, algorithm, |_| {}).unwrap(), digest, "{algorithm}");
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -267,14 +261,8 @@ mod tests {
         let mut checksums = BTreeMap::new();
         checksums.insert("md5".to_string(), "aa11".to_string());
         checksums.insert("sha256".to_string(), "bb22".to_string());
-        assert_eq!(
-            match_checksum(&checksums, "  BB22\n"),
-            Some("sha256".into())
-        );
-        assert_eq!(
-            match_checksum(&checksums, "BB22  ubuntu.iso\n"),
-            Some("sha256".into())
-        );
+        assert_eq!(match_checksum(&checksums, "  BB22\n"), Some("sha256".into()));
+        assert_eq!(match_checksum(&checksums, "BB22  ubuntu.iso\n"), Some("sha256".into()));
         assert_eq!(match_checksum(&checksums, "cc33"), None);
         assert_eq!(parse_checksum("AB12  ffmpeg.tar.gz\n"), "ab12");
     }

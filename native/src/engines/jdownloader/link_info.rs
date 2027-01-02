@@ -87,21 +87,14 @@ impl LinkInfo {
     /// `mimeHint`（扩展名过滤器名）作为 hint：compiled 为空时回退 hint 决定扩展名分组；
     /// 两者同组时仍使用 compiled。`name()` 始终按文件名扩展名（已归类原样，未归类且
     /// 长度 1..=4 全 ASCII 字母数字时用小写扩展名，否则空串）。
-    pub fn get_link_info_with_hint(
-        file_name: Option<&str>,
-        mime_hint: Option<&str>,
-    ) -> Option<Self> {
+    pub fn get_link_info_with_hint(file_name: Option<&str>, mime_hint: Option<&str>) -> Option<Self> {
         let file_name = file_name.filter(|name| !name.is_empty())?;
         let file_extension = get_extension(Some(file_name));
         let mut num = -1i32;
         let part_id = part_regex()
             .captures(file_name)
             .and_then(|caps| caps.get(1))
-            .or_else(|| {
-                part_rar_regex()
-                    .captures(file_name)
-                    .and_then(|caps| caps.get(1))
-            })
+            .or_else(|| part_rar_regex().captures(file_name).and_then(|caps| caps.get(1)))
             .map(|m| m.as_str());
         if let Some(part_id) = part_id {
             if let Ok(parsed) = part_id.parse::<i32>() {
@@ -116,9 +109,7 @@ impl LinkInfo {
         let name = match (&file_extension, compiled) {
             (Some(ext), Some(_)) => ext.clone(),
             (Some(ext), None)
-                if !ext.is_empty()
-                    && ext.len() <= 4
-                    && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+                if !ext.is_empty() && ext.len() <= 4 && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
             {
                 ext.clone()
             }
@@ -145,10 +136,7 @@ mod tests {
 
     #[test]
     fn files_get_extension_matches_appwork_rules() {
-        assert_eq!(
-            get_extension(Some("archive.part01.RAR")).as_deref(),
-            Some("rar")
-        );
+        assert_eq!(get_extension(Some("archive.part01.RAR")).as_deref(), Some("rar"));
         assert_eq!(get_extension(Some("file.tar.gz")).as_deref(), Some("gz"));
         assert_eq!(get_extension(Some("noext")), None);
         assert_eq!(get_extension(Some("trailing.")), None);
@@ -187,15 +175,12 @@ mod tests {
 
         let long_unknown = LinkInfo::get_link_info(Some("clip.abcdef")).unwrap();
         assert_eq!(long_unknown.get_extension().unwrap().name(), "");
-        assert!(long_unknown
-            .get_extension()
-            .unwrap()
-            .is_same_extension_group(
-                LinkInfo::get_link_info(Some("other.uvwxyz"))
-                    .unwrap()
-                    .get_extension()
-                    .unwrap()
-            ));
+        assert!(long_unknown.get_extension().unwrap().is_same_extension_group(
+            LinkInfo::get_link_info(Some("other.uvwxyz"))
+                .unwrap()
+                .get_extension()
+                .unwrap()
+        ));
     }
 
     #[test]
@@ -207,18 +192,11 @@ mod tests {
         assert_eq!(ext.get_source().unwrap().group, FiletypeGroup::Video);
 
         let without_hint = LinkInfo::get_link_info(Some("blob.unknownpart"));
-        assert_eq!(
-            without_hint.unwrap().get_extension().unwrap().get_source(),
-            None
-        );
+        assert_eq!(without_hint.unwrap().get_extension().unwrap().get_source(), None);
 
         // 文件名已有归档归类时，hint 即使不同组也不覆盖 compiled。
         let rar_with_mp4_hint = LinkInfo::get_link_info_with_hint(Some("a.rar"), Some("MP4"));
-        assert!(rar_with_mp4_hint
-            .unwrap()
-            .get_extension()
-            .unwrap()
-            .is_archive_group());
+        assert!(rar_with_mp4_hint.unwrap().get_extension().unwrap().is_archive_group());
     }
 
     #[test]

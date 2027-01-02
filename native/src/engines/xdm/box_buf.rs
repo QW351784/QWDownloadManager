@@ -199,10 +199,7 @@ impl BoxBuf {
 
     /// 已构建的字节；仅用于没有 deferred 区域的缓冲。
     pub fn to_byte_array(&self) -> Vec<u8> {
-        assert!(
-            self.deferred.is_empty(),
-            "box has deferred tables: use writeTo"
-        );
+        assert!(self.deferred.is_empty(), "box has deferred tables: use writeTo");
         self.buf[..self.len].to_vec()
     }
 
@@ -289,8 +286,7 @@ mod tests {
         let mut out = Vec::new();
         b.write_to(&mut out);
         let expected: Vec<u8> = vec![
-            0, 0, 0, 24, b's', b't', b'b', b'l', 0, 0, 0xAA, 0xAA, 1, 2, 3, 4, 0xFF, 0xFF, 0xFF,
-            0xFF, 0, 0, 0xBB, 0xBB,
+            0, 0, 0, 24, b's', b't', b'b', b'l', 0, 0, 0xAA, 0xAA, 1, 2, 3, 4, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0xBB, 0xBB,
         ];
         assert_eq!(out, expected);
     }
@@ -318,9 +314,6 @@ mod tests {
         assert_eq!(sink.len() as i64, 5000 * 4 + 8);
         assert_eq!(&sink[0..4], &[0, 0, 0, 0]);
         assert_eq!(&sink[4..8], &[0, 0, 0, 1]);
-        assert_eq!(
-            &sink[20000..20008],
-            &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
-        );
+        assert_eq!(&sink[20000..20008], &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
     }
 }

@@ -51,10 +51,7 @@ impl PluginProgress for WaitForNextStartProgress {
     }
 
     fn get_message(&self, _requestor: PluginProgressRequestor) -> Option<String> {
-        self.plugin_message
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.plugin_message.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn get_id(&self) -> PluginTaskID {
@@ -64,10 +61,7 @@ impl PluginProgress for WaitForNextStartProgress {
     /// 上游匿名类覆写 `updateValues` 后调用 `super.updateValues(current, total)`：
     /// 先更新等待消息，再写入 current/total 并按运行时间计算速度与 ETA。
     fn update_values(&self, current: i64, total: i64) {
-        let mut message = self
-            .plugin_message
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut message = self.plugin_message.lock().unwrap_or_else(|e| e.into_inner());
         if current > 0 {
             *message = Some(format!("Wait {}", format_seconds(current / 1000)));
         } else {
@@ -186,8 +180,7 @@ impl WaitingQueueItem {
     }
 
     pub fn set_last_connection_timestamp(&self, timestamp: i64) {
-        self.last_connection_timestamp
-            .store(timestamp, Ordering::SeqCst);
+        self.last_connection_timestamp.store(timestamp, Ordering::SeqCst);
     }
 
     /// 对应 `queueItem.wait(timeout)`：等待队列变更或超时。
@@ -251,8 +244,8 @@ impl WaitingQueueItem {
                         break;
                     }
                     if queue_position != last_queue_position {
-                        wait_max = (self.last_start_timestamp.load(Ordering::SeqCst) - now())
-                            + ((queue_position + 1) * wait);
+                        wait_max =
+                            (self.last_start_timestamp.load(Ordering::SeqCst) - now()) + ((queue_position + 1) * wait);
                         wait_cur = wait_max;
                         last_queue_position = queue_position;
                     }
@@ -291,8 +284,7 @@ impl WaitingQueueItem {
     {
         let wait = timegap_ms;
         if wait <= 0 {
-            self.last_connection_timestamp
-                .store(now(), Ordering::SeqCst);
+            self.last_connection_timestamp.store(now(), Ordering::SeqCst);
             return Ok(());
         }
         loop {
@@ -300,14 +292,11 @@ impl WaitingQueueItem {
             let current = now();
             let wait_cur = 0.max(last_connection - current + wait);
             if wait_cur <= 0 {
-                self.last_connection_timestamp
-                    .store(current, Ordering::SeqCst);
+                self.last_connection_timestamp.store(current, Ordering::SeqCst);
                 break;
             }
             if is_aborting() {
-                return Err(ConnectionWaitError::Interrupted(
-                    "Controller aborted".to_string(),
-                ));
+                return Err(ConnectionWaitError::Interrupted("Controller aborted".to_string()));
             }
             std::thread::sleep(Duration::from_millis(wait_cur as u64));
             if self
@@ -352,16 +341,12 @@ mod tests {
         assert_eq!(progress.get_current(), 1500);
         assert_eq!(progress.get_total(), 5000);
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::Other)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::Other).as_deref(),
             Some("Wait 1s")
         );
         progress.update_values(65_000, 65_000);
         assert_eq!(
-            progress
-                .get_message(PluginProgressRequestor::Other)
-                .as_deref(),
+            progress.get_message(PluginProgressRequestor::Other).as_deref(),
             Some("Wait 1m:05s")
         );
         progress.update_values(0, 0);
@@ -396,9 +381,7 @@ mod tests {
             .unwrap();
         assert_eq!(queue.last_start_timestamp(), 1000);
         now = 2000;
-        queue
-            .wait_for_next_connection_allowed(0, || false, || now)
-            .unwrap();
+        queue.wait_for_next_connection_allowed(0, || false, || now).unwrap();
         assert_eq!(queue.last_connection_timestamp(), 2000);
         assert!(link.plugin_progress_entries().is_empty());
     }
@@ -407,10 +390,7 @@ mod tests {
     fn start_interval_first_link_skips_wait_and_second_link_waits_by_queue_position() {
         let mut first = DownloadLink::new("a.bin", "https://example.com/a.bin", "example.com");
         let mut second = DownloadLink::new("b.bin", "https://example.com/b.bin", "example.com");
-        let queue = WaitingQueueItem::with_links(&[
-            first.get_unique_id().get_id(),
-            second.get_unique_id().get_id(),
-        ]);
+        let queue = WaitingQueueItem::with_links(&[first.get_unique_id().get_id(), second.get_unique_id().get_id()]);
         let progress = Arc::new(WaitForNextStartProgress::new());
         queue
             .wait_for_next_start_allowed(&mut first, 100, progress.clone(), || false, real_now)
@@ -432,10 +412,7 @@ mod tests {
     fn start_interval_abort_returns_error_retry_and_removes_progress() {
         let mut first = DownloadLink::new("a.bin", "https://example.com/a.bin", "example.com");
         let mut second = DownloadLink::new("b.bin", "https://example.com/b.bin", "example.com");
-        let queue = WaitingQueueItem::with_links(&[
-            first.get_unique_id().get_id(),
-            second.get_unique_id().get_id(),
-        ]);
+        let queue = WaitingQueueItem::with_links(&[first.get_unique_id().get_id(), second.get_unique_id().get_id()]);
         let progress = Arc::new(WaitForNextStartProgress::new());
         queue
             .wait_for_next_start_allowed(&mut first, 500, progress.clone(), || false, real_now)
@@ -462,21 +439,12 @@ mod tests {
         let aborted = Arc::new(AtomicBool::new(true));
         let abort_flag = aborted.clone();
         let err = queue
-            .wait_for_next_connection_allowed(
-                500,
-                move || abort_flag.load(Ordering::SeqCst),
-                real_now,
-            )
+            .wait_for_next_connection_allowed(500, move || abort_flag.load(Ordering::SeqCst), real_now)
             .unwrap_err();
-        assert_eq!(
-            err,
-            ConnectionWaitError::Interrupted("Controller aborted".to_string())
-        );
+        assert_eq!(err, ConnectionWaitError::Interrupted("Controller aborted".to_string()));
         let before = real_now();
         queue.set_last_connection_timestamp(before - 100);
-        queue
-            .wait_for_next_connection_allowed(30, || false, real_now)
-            .unwrap();
+        queue.wait_for_next_connection_allowed(30, || false, real_now).unwrap();
         assert!(queue.last_connection_timestamp() >= before);
     }
 }

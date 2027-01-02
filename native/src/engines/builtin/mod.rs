@@ -13,8 +13,8 @@
 use crate::{claim, finish_seg, init_segments, task_request_options, Engine, Seg, Task, CHUNK};
 use reqwest::blocking::Client;
 use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, CONTENT_RANGE, COOKIE, ETAG, IF_RANGE,
-    LAST_MODIFIED, RANGE, RETRY_AFTER,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, CONTENT_RANGE, COOKIE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE,
+    RETRY_AFTER,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -75,11 +75,7 @@ pub fn classify_route(url: &str, kind: &str, options: &str) -> BuiltinRoute {
 
 /// 统一任务入口：A 引擎按协议路由到对应上游最强模块。
 pub fn run_builtin_task(eng: Arc<Engine>, t: Arc<Task>) {
-    let options = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let options = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     match classify_route(&t.url, &t.kind, &options) {
         BuiltinRoute::Gopeed => crate::run_gopeed_task(eng, t),
         BuiltinRoute::Xdm => crate::run_xdm_task(eng, t),
@@ -211,9 +207,7 @@ fn retry_after_duration(headers: &HeaderMap) -> Option<Duration> {
 
 fn backoff_delay(attempt: u32) -> Duration {
     let shift = attempt.min(8);
-    let millis = RETRY_BASE_MS
-        .saturating_mul(1u64 << shift)
-        .min(RETRY_CAP_MS);
+    let millis = RETRY_BASE_MS.saturating_mul(1u64 << shift).min(RETRY_CAP_MS);
     Duration::from_millis(millis)
 }
 
@@ -226,16 +220,10 @@ fn build_client(
     options: &crate::TaskRequestOptions,
 ) -> Result<Client, String> {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        ACCEPT_ENCODING,
-        HeaderValue::from_static("identity"),
-    );
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     if let Some(custom) = &options.headers {
         for (key, value) in custom {
-            if let (Ok(name), Ok(value)) = (
-                HeaderName::from_bytes(key.as_bytes()),
-                HeaderValue::from_str(value),
-            ) {
+            if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(key.as_bytes()), HeaderValue::from_str(value)) {
                 headers.insert(name, value);
             }
         }
@@ -331,13 +319,7 @@ fn probe(client: &Client, url: &str) -> Result<ProbeInfo, String> {
 
 /// 断点续传必须同时满足：旁车存在且 URL/总长/校验器一致、分段合法、目标文件
 /// 已经包含所有分段已写入的字节范围。任一不满足都从 0 重新下载，避免跨版本拼接。
-fn can_resume(
-    state: Option<&BuiltinState>,
-    url: &str,
-    probe: &ProbeInfo,
-    segs: &[Seg],
-    file_len: u64,
-) -> bool {
+fn can_resume(state: Option<&BuiltinState>, url: &str, probe: &ProbeInfo, segs: &[Seg], file_len: u64) -> bool {
     if segs.is_empty() || probe.total == 0 || !probe.accepts_ranges {
         return false;
     }
@@ -376,10 +358,7 @@ impl ProgressReporter {
     }
 
     fn report(&self, eng: &Arc<Engine>, t: &Arc<Task>, file: &File) {
-        let mut slot = self
-            .inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut slot = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let now = Instant::now();
         let elapsed = now.duration_since(slot.0).as_secs_f64();
         if elapsed < PROGRESS_SAVE_INTERVAL.as_secs_f64() {
@@ -415,10 +394,7 @@ fn throttle(eng: &Arc<Engine>, bytes: usize, conns: u64) {
 fn sleep_interruptible(duration: Duration, t: &Task, abort: &AtomicBool) {
     let started = Instant::now();
     while started.elapsed() < duration {
-        if t.stop.load(Ordering::Relaxed)
-            || t.pause.load(Ordering::Relaxed)
-            || abort.load(Ordering::Relaxed)
-        {
+        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) {
             break;
         }
         let remaining = duration.saturating_sub(started.elapsed());
@@ -441,10 +417,7 @@ fn response_matches_validator(headers: &HeaderMap, validator: &str) -> bool {
             None => true,
         };
     }
-    match headers
-        .get(LAST_MODIFIED)
-        .and_then(|value| value.to_str().ok())
-    {
+    match headers.get(LAST_MODIFIED).and_then(|value| value.to_str().ok()) {
         Some(modified) => modified.trim() == validator,
         None => true,
     }
@@ -523,9 +496,7 @@ fn attempt_range_chunk(
         return AttemptResult::Fatal("206 响应缺少合法的 Content-Range".to_string());
     };
     if range_start != pos {
-        return AttemptResult::Fatal(format!(
-            "服务器返回的 Range 起点不匹配：请求 {pos}，响应 {range_start}"
-        ));
+        return AttemptResult::Fatal(format!("服务器返回的 Range 起点不匹配：请求 {pos}，响应 {range_start}"));
     }
     if range_total != Some(total) {
         return AttemptResult::RangeIgnored;
@@ -538,10 +509,7 @@ fn attempt_range_chunk(
     let mut buf = vec![0u8; CHUNK_BUFFER];
     let mut wrote = 0u64;
     loop {
-        if t.stop.load(Ordering::Relaxed)
-            || t.pause.load(Ordering::Relaxed)
-            || wrote >= expected
-        {
+        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) || wrote >= expected {
             break;
         }
         match body.read(&mut buf) {
@@ -558,15 +526,11 @@ fn attempt_range_chunk(
                 if cur_pos >= cur_end {
                     break;
                 }
-                let allow = (cur_end - cur_pos)
-                    .min(n as u64)
-                    .min(expected.saturating_sub(wrote)) as usize;
+                let allow = (cur_end - cur_pos).min(n as u64).min(expected.saturating_sub(wrote)) as usize;
                 if allow == 0 {
                     break;
                 }
-                if file.seek(SeekFrom::Start(cur_pos)).is_err()
-                    || file.write_all(&buf[..allow]).is_err()
-                {
+                if file.seek(SeekFrom::Start(cur_pos)).is_err() || file.write_all(&buf[..allow]).is_err() {
                     return AttemptResult::Fatal("写入目标文件失败".to_string());
                 }
                 {
@@ -626,10 +590,7 @@ fn run_range_worker(
         }
     };
     loop {
-        if t.stop.load(Ordering::Relaxed)
-            || t.pause.load(Ordering::Relaxed)
-            || abort.load(Ordering::Relaxed)
-        {
+        if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) {
             break;
         }
         let Some(idx) = claim(&t.segs, idx_worker) else {
@@ -678,10 +639,7 @@ fn run_range_worker(
                     break;
                 }
                 AttemptResult::Stopped => break,
-                AttemptResult::Retry {
-                    message,
-                    retry_after,
-                } => {
+                AttemptResult::Retry { message, retry_after } => {
                     failures += 1;
                     if failures > MAX_RETRIES_PER_CHUNK {
                         set_fatal(
@@ -712,19 +670,11 @@ fn run_range_worker(
 
 /// 单流降级/无 Range 服务：从头写入并截断文件；支持未知长度（chunked）。
 fn run_sequential(eng: &Arc<Engine>, t: &Arc<Task>, path: &Path, client: &Client) {
-    t.segs
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
+    t.segs.lock().unwrap_or_else(|error| error.into_inner()).clear();
     t.done.store(0, Ordering::Relaxed);
     t.speed.store(0, Ordering::Relaxed);
     remove_state(path);
-    let mut file = match OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-    {
+    let mut file = match OpenOptions::new().create(true).write(true).truncate(true).open(path) {
         Ok(file) => file,
         Err(error) => {
             fail_builtin(eng, t, format!("无法创建文件: {error}"));
@@ -857,28 +807,15 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
         }
     };
     let state = load_state(&path);
-    let existing_segs = t
-        .segs
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
+    let existing_segs = t.segs.lock().unwrap_or_else(|error| error.into_inner()).clone();
     let file_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-    let resume = can_resume(
-        state.as_ref(),
-        &t.url,
-        &probe_info,
-        &existing_segs,
-        file_len,
-    );
+    let resume = can_resume(state.as_ref(), &t.url, &probe_info, &existing_segs, file_len);
     t.total.store(probe_info.total, Ordering::Relaxed);
     if resume {
         let written: u64 = existing_segs.iter().map(|seg| seg.written).sum();
         t.done.store(written, Ordering::Relaxed);
     } else {
-        t.segs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
+        t.segs.lock().unwrap_or_else(|error| error.into_inner()).clear();
         t.done.store(0, Ordering::Relaxed);
         if let Ok(file) = OpenOptions::new().write(true).open(&path) {
             let _ = file.set_len(0);
@@ -886,18 +823,9 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
         remove_state(&path);
     }
     // 预分配：与 XDM/常见下载器一致先把目标文件扩到总长，避免末尾碎片与空间不足导致半途失败。
-    match OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(&path)
-    {
+    match OpenOptions::new().create(true).read(true).write(true).open(&path) {
         Ok(file) => {
-            let target_len = if probe_info.total > 0 {
-                probe_info.total
-            } else {
-                0
-            };
+            let target_len = if probe_info.total > 0 { probe_info.total } else { 0 };
             if let Err(error) = file.set_len(target_len) {
                 fail_builtin(&eng, &t, format!("预分配文件失败: {error}"));
                 return;
@@ -938,11 +866,7 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
     let range_ignored = Arc::new(AtomicBool::new(false));
     let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let progress = Arc::new(ProgressReporter::new());
-    let validator = if resume {
-        probe_info.validator.clone()
-    } else {
-        None
-    };
+    let validator = if resume { probe_info.validator.clone() } else { None };
     let mut handles = Vec::new();
     for worker in 0..conns {
         let eng2 = eng.clone();
@@ -954,31 +878,25 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
         let progress2 = progress.clone();
         let validator2 = validator.clone();
         let wid = (worker + 1) as u16;
-        let handle = thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                run_range_worker(
-                    eng2,
-                    t2,
-                    client2,
-                    wid,
-                    probe_info.total,
-                    validator2,
-                    abort2,
-                    range_ignored2,
-                    fatal2,
-                    progress2,
-                    conns as u64,
-                );
-            });
+        let handle = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+            run_range_worker(
+                eng2,
+                t2,
+                client2,
+                wid,
+                probe_info.total,
+                validator2,
+                abort2,
+                range_ignored2,
+                fatal2,
+                progress2,
+                conns as u64,
+            );
+        });
         match handle {
             Ok(handle) => handles.push(handle),
             Err(error) => {
-                set_fatal(
-                    &fatal,
-                    &abort,
-                    format!("启动下载线程失败: {error}"),
-                );
+                set_fatal(&fatal, &abort, format!("启动下载线程失败: {error}"));
                 break;
             }
         }
@@ -998,10 +916,7 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
         eng.save(&t);
         return;
     }
-    let fatal_message = fatal
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
+    let fatal_message = fatal.lock().unwrap_or_else(|error| error.into_inner()).clone();
     if fatal_message.is_none() && range_ignored.load(Ordering::Relaxed) {
         run_sequential(&eng, &t, &path, &client);
         return;
@@ -1010,16 +925,9 @@ fn run_builtin_http(eng: Arc<Engine>, t: Arc<Task>) {
         fail_builtin(&eng, &t, message);
         return;
     }
-    let segs = t
-        .segs
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
+    let segs = t.segs.lock().unwrap_or_else(|error| error.into_inner()).clone();
     let done = t.done.load(Ordering::Relaxed);
-    if done >= probe_info.total
-        && !segs.is_empty()
-        && segs.iter().all(|seg| seg.done)
-    {
+    if done >= probe_info.total && !segs.is_empty() && segs.iter().all(|seg| seg.done) {
         t.total.store(probe_info.total, Ordering::Relaxed);
         t.done.store(probe_info.total, Ordering::Relaxed);
         t.status.store(3, Ordering::Relaxed);
@@ -1037,12 +945,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "qwget-builtin-{}-{}-{}",
-            name,
-            std::process::id(),
-            now_ms()
-        ));
+        let dir = std::env::temp_dir().join(format!("qwget-builtin-{}-{}-{}", name, std::process::id(), now_ms()));
         let _ = fs::create_dir_all(&dir);
         dir
     }
@@ -1089,14 +992,8 @@ mod tests {
 
     #[test]
     fn content_range_and_backoff_follow_rfc_boundaries() {
-        assert_eq!(
-            parse_content_range("bytes 0-0/12345"),
-            Some((0, 0, Some(12345)))
-        );
-        assert_eq!(
-            parse_content_range("bytes 100-199/*"),
-            Some((100, 199, None))
-        );
+        assert_eq!(parse_content_range("bytes 0-0/12345"), Some((0, 0, Some(12345))));
+        assert_eq!(parse_content_range("bytes 100-199/*"), Some((100, 199, None)));
         assert_eq!(parse_content_range("bytes */0"), None);
         assert_eq!(parse_unsatisfied_total("bytes */0"), Some(0));
         assert_eq!(parse_unsatisfied_total("bytes 0-1/2"), None);
@@ -1211,10 +1108,7 @@ mod tests {
                 let _ = req.respond(
                     tiny_http::Response::from_string("busy")
                         .with_status_code(503)
-                        .with_header(
-                            tiny_http::Header::from_bytes(&b"Retry-After"[..], &b"0"[..])
-                                .unwrap(),
-                        ),
+                        .with_header(tiny_http::Header::from_bytes(&b"Retry-After"[..], &b"0"[..]).unwrap()),
                 );
                 continue;
             }
@@ -1236,17 +1130,14 @@ mod tests {
                         )
                         .unwrap(),
                     )
-                    .with_header(
-                        tiny_http::Header::from_bytes(&b"ETag"[..], &b"\"etag-v1\""[..]).unwrap(),
-                    );
+                    .with_header(tiny_http::Header::from_bytes(&b"ETag"[..], &b"\"etag-v1\""[..]).unwrap());
                 let _ = req.respond(resp);
                 if is_probe {
                     probe_seen = true;
                 }
             } else {
-                let resp = tiny_http::Response::from_data(body.clone()).with_header(
-                    tiny_http::Header::from_bytes(&b"ETag"[..], &b"\"etag-v1\""[..]).unwrap(),
-                );
+                let resp = tiny_http::Response::from_data(body.clone())
+                    .with_header(tiny_http::Header::from_bytes(&b"ETag"[..], &b"\"etag-v1\""[..]).unwrap());
                 let _ = req.respond(resp);
             }
         }

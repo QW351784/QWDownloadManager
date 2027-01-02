@@ -93,12 +93,7 @@ impl HttpDownloaderClient for ReqwestAbClient {
         self.head_info(credentials, None)
     }
 
-    fn connect(
-        &self,
-        credentials: &dyn HttpCredentials,
-        from: i64,
-        to: Option<i64>,
-    ) -> Result<Connection, AbError> {
+    fn connect(&self, credentials: &dyn HttpCredentials, from: i64, to: Option<i64>) -> Result<Connection, AbError> {
         let mut request = self.client.get(credentials.link());
         if let Some(headers) = credentials.headers() {
             for (key, value) in headers {
@@ -124,11 +119,7 @@ impl HttpDownloaderClient for ReqwestAbClient {
             .send()
             .map_err(|error| AbError::Network(format!("connect failed: {error}")))?;
         let status = response.status().as_u16() as i32;
-        let message = response
-            .status()
-            .canonical_reason()
-            .unwrap_or("")
-            .to_string();
+        let message = response.status().canonical_reason().unwrap_or("").to_string();
         let response_headers: HashMap<String, String> = response
             .headers()
             .iter()
@@ -139,17 +130,8 @@ impl HttpDownloaderClient for ReqwestAbClient {
                     .map(|value| (key.as_str().to_string(), value.to_string()))
             })
             .collect();
-        let mut info = HttpResponseInfo::new(
-            status,
-            message,
-            credentials.link(),
-            HashMap::new(),
-            response_headers,
-        );
-        let mut content_length = response
-            .content_length()
-            .map(|value| value as i64)
-            .unwrap_or(-1);
+        let mut info = HttpResponseInfo::new(status, message, credentials.link(), HashMap::new(), response_headers);
+        let mut content_length = response.content_length().map(|value| value as i64).unwrap_or(-1);
         if content_length < 0 {
             // 部分服务器用 chunked 响应但给出 Content-Range；按区间长度补出
             // 本分片的 Content-Length，等价于 OkHttp 已解码的 body 长度。

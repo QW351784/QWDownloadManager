@@ -18,8 +18,7 @@ fn build_track_box(
     let duration = sample_count * sample_delta;
     let mut tkhd_payload = vec![0u8; 84];
     tkhd_payload[0..4].copy_from_slice(&[0, 0, 0, 3]);
-    tkhd_payload[12..16]
-        .copy_from_slice(&(if handler_type == b"vide" { 1u32 } else { 2u32 }).to_be_bytes());
+    tkhd_payload[12..16].copy_from_slice(&(if handler_type == b"vide" { 1u32 } else { 2u32 }).to_be_bytes());
     tkhd_payload[20..24].copy_from_slice(&duration.to_be_bytes());
     let tkhd = build_box(b"tkhd", &tkhd_payload);
 
@@ -169,11 +168,7 @@ fn build_progressive_mp4(faststart: bool, padding_size: usize) -> Vec<u8> {
     }
 }
 
-fn build_fragmented_mp4_header(
-    segment_count: u16,
-    segment_size: u32,
-    segment_duration: u32,
-) -> Vec<u8> {
+fn build_fragmented_mp4_header(segment_count: u16, segment_size: u32, segment_duration: u32) -> Vec<u8> {
     let ftyp = build_box(b"ftyp", b"iso5\x00\x00\x02\x00iso5iso6mp41");
     let mvex = build_box(b"mvex", &build_box(b"trex", &[0u8; 24]));
     let mut moov_payload = Vec::new();
@@ -236,11 +231,7 @@ fn build_uint_element(ebml_id: u32, value: u64) -> Vec<u8> {
     out
 }
 
-fn build_webm_header_with_cues(
-    cue_count: usize,
-    cluster_stride: usize,
-    cue_interval_ms: u64,
-) -> Vec<u8> {
+fn build_webm_header_with_cues(cue_count: usize, cluster_stride: usize, cue_interval_ms: u64) -> Vec<u8> {
     let mut ebml = build_ebml_id(0x1A45_DFA3);
     ebml.extend_from_slice(&build_vint_size(4));
     ebml.extend_from_slice(&[0x42, 0x86, 0x81, 0x01]);
@@ -336,10 +327,7 @@ fn test_build_range_for_last_seconds() {
 fn test_parse_progressive_mp4_head_moov() {
     let mp4 = build_progressive_mp4(true, 0);
     let head = &mp4[..65536.min(mp4.len())];
-    assert_eq!(
-        find_moov_range(head, mp4.len() as i64),
-        Some((Vec::new(), 0, 0))
-    );
+    assert_eq!(find_moov_range(head, mp4.len() as i64), Some((Vec::new(), 0, 0)));
 
     let index = parse_container_index(head).unwrap();
     assert_eq!(index.format, "mp4");
@@ -356,10 +344,7 @@ fn test_parse_progressive_mp4_head_moov() {
     assert!(top_types.contains(b"moov"));
     assert!(top_types.contains(b"mdat"));
 
-    let moov = top_boxes
-        .iter()
-        .find(|item| item.box_type == *b"moov")
-        .unwrap();
+    let moov = top_boxes.iter().find(|item| item.box_type == *b"moov").unwrap();
     let trak = parse_box_list(&assembled, moov.body_start, Some(moov.end))
         .into_iter()
         .find(|item| item.box_type == *b"trak")
@@ -381,10 +366,7 @@ fn test_parse_progressive_mp4_head_moov() {
         .find(|item| item.box_type == *b"stco")
         .unwrap();
     let first_chunk_offset = read_u32(&assembled, stco.body_start + 8).unwrap() as usize;
-    assert_eq!(
-        &assembled[first_chunk_offset..first_chunk_offset + 7],
-        b"VID_02_"
-    );
+    assert_eq!(&assembled[first_chunk_offset..first_chunk_offset + 7], b"VID_02_");
 }
 
 #[test]
@@ -428,10 +410,7 @@ fn test_parse_fragmented_mp4_large_sidx_beyond_head_probe() {
 
     let mut full_header = prefix;
     full_header.extend_from_slice(&header[offset as usize..(offset + length) as usize]);
-    assert_eq!(
-        find_moov_range(&full_header, total_size),
-        Some((Vec::new(), 0, 0))
-    );
+    assert_eq!(find_moov_range(&full_header, total_size), Some((Vec::new(), 0, 0)));
 
     let index = parse_container_index(&full_header).unwrap();
     assert_eq!(index.format, "fmp4");
@@ -458,10 +437,7 @@ fn test_parse_webm_large_cues_beyond_head_probe() {
 
     let mut full_header = prefix;
     full_header.extend_from_slice(&header[offset as usize..(offset + length) as usize]);
-    assert_eq!(
-        find_moov_range(&full_header, total_size),
-        Some((Vec::new(), 0, 0))
-    );
+    assert_eq!(find_moov_range(&full_header, total_size), Some((Vec::new(), 0, 0)));
 
     let index = parse_container_index(&full_header).unwrap();
     assert_eq!(index.format, "webm");

@@ -68,11 +68,7 @@ pub enum StreamKind {
 }
 
 pub fn detect_stream_type(url: &str) -> StreamKind {
-    let path = url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase();
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
     let all = url.to_ascii_lowercase();
     if path.ends_with(".m3u8") || path.ends_with(".m3u") {
         StreamKind::Hls
@@ -124,9 +120,7 @@ fn fetch_manifest_text(
         clock,
         &flags,
     ) {
-        FetchRetryOutcome::Success(bytes) => {
-            String::from_utf8(bytes).map_err(|_| "Invalid manifest text".to_string())
-        }
+        FetchRetryOutcome::Success(bytes) => String::from_utf8(bytes).map_err(|_| "Invalid manifest text".to_string()),
         FetchRetryOutcome::Stopped => Err("Stopped".to_string()),
         FetchRetryOutcome::Failed => {
             if flags.tls_failure.load(Ordering::SeqCst) {
@@ -204,13 +198,7 @@ pub(crate) fn choose_hls_text(text: &str, playlist_url: &str) -> Result<HlsSelec
     if let Some((entry, audio)) = entries
         .iter()
         .filter_map(|entry| entry.audio_playlist.as_ref().map(|audio| (entry, audio)))
-        .max_by_key(|(entry, _)| {
-            (
-                hls_height(entry),
-                hls_bandwidth(entry),
-                hls_default_audio(entry),
-            )
-        })
+        .max_by_key(|(entry, _)| (hls_height(entry), hls_bandwidth(entry), hls_default_audio(entry)))
     {
         return Ok(HlsSelection {
             url: audio.clone(),
@@ -260,30 +248,19 @@ pub(crate) fn choose_dash_text_with(
                 return None;
             }
             videos.iter().copied().find(|rep| {
-                pref.video_height
-                    .map(|height| rep.height == height)
-                    .unwrap_or(true)
+                pref.video_height.map(|height| rep.height == height).unwrap_or(true)
                     && pref
                         .video_bandwidth
                         .map(|bandwidth| rep.bandwidth == bandwidth)
                         .unwrap_or(true)
             })
         })
-        .or_else(|| {
-            videos
-                .iter()
-                .copied()
-                .max_by_key(|rep| (rep.height, rep.bandwidth))
-        })
+        .or_else(|| videos.iter().copied().max_by_key(|rep| (rep.height, rep.bandwidth)))
         .cloned();
     let audio = preference
         .and_then(|pref| {
-            pref.audio_bandwidth.and_then(|bandwidth| {
-                audios
-                    .iter()
-                    .copied()
-                    .find(|rep| rep.bandwidth == bandwidth)
-            })
+            pref.audio_bandwidth
+                .and_then(|bandwidth| audios.iter().copied().find(|rep| rep.bandwidth == bandwidth))
         })
         .or_else(|| audios.iter().copied().max_by_key(|rep| rep.bandwidth))
         .cloned();
@@ -366,10 +343,7 @@ fn hls_audio_label(entry: &super::hls::HlsMasterPlaylist) -> Option<String> {
     }
 }
 
-pub(crate) fn inspect_hls_text(
-    text: &str,
-    playlist_url: &str,
-) -> Result<Vec<HlsVariantInfo>, String> {
+pub(crate) fn inspect_hls_text(text: &str, playlist_url: &str) -> Result<Vec<HlsVariantInfo>, String> {
     if !is_master_playlist(text) {
         let playlist = parse_media_segments(text, playlist_url)?;
         return Ok(vec![HlsVariantInfo {
@@ -424,9 +398,7 @@ pub(crate) fn inspect_hls_text(
     if variants.is_empty() {
         return Err("No playable stream".to_string());
     }
-    variants.sort_by(|a, b| {
-        (b.height, b.bandwidth, !b.audio_only).cmp(&(a.height, a.bandwidth, !a.audio_only))
-    });
+    variants.sort_by(|a, b| (b.height, b.bandwidth, !b.audio_only).cmp(&(a.height, a.bandwidth, !a.audio_only)));
     Ok(variants)
 }
 
@@ -445,11 +417,7 @@ pub(crate) fn inspect_dash_text(xml: &str, manifest_url: &str) -> Result<StreamI
                     "{}p · {} · {}",
                     rep.height,
                     human_bandwidth(rep.bandwidth),
-                    if rep.codec.is_empty() {
-                        "video"
-                    } else {
-                        &rep.codec
-                    }
+                    if rep.codec.is_empty() { "video" } else { &rep.codec }
                 ),
                 height: rep.height,
                 bandwidth: rep.bandwidth,
@@ -474,11 +442,7 @@ pub(crate) fn inspect_dash_text(xml: &str, manifest_url: &str) -> Result<StreamI
                 label: format!(
                     "{} · {}{}",
                     human_bandwidth(rep.bandwidth),
-                    if rep.codec.is_empty() {
-                        "audio"
-                    } else {
-                        &rep.codec
-                    },
+                    if rep.codec.is_empty() { "audio" } else { &rep.codec },
                     if rep.language.is_empty() {
                         String::new()
                     } else {
@@ -576,7 +540,8 @@ https://cdn/720.m3u8\n";
         assert_eq!(choice.audio_url.as_deref(), Some("https://cdn/en.m3u8"));
         assert!(!choice.audio_only);
 
-        let media = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXTINF:2,\nseg.ts\n#EXT-X-ENDLIST\n";
+        let media =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXTINF:2,\nseg.ts\n#EXT-X-ENDLIST\n";
         let choice = choose_hls_text(media, "https://cdn/media.m3u8").unwrap();
         assert_eq!(choice.url, "https://cdn/media.m3u8");
         assert!(choice.audio_url.is_none());
@@ -592,10 +557,7 @@ https://cdn/720.m3u8\n";
 https://cdn/720.m3u8\n";
         let variants = inspect_hls_text(master, "https://cdn/master.m3u8").unwrap();
         assert_eq!(variants.len(), 2);
-        assert_eq!(
-            variants[0].audio_label.as_deref(),
-            Some("English · en · 默认")
-        );
+        assert_eq!(variants[0].audio_label.as_deref(), Some("English · en · 默认"));
         assert_eq!(variants[1].audio_label.as_deref(), Some("Spanish · es"));
         assert_eq!(variants[0].url, variants[1].url);
     }
@@ -612,14 +574,8 @@ https://cdn/720.m3u8\n";
         assert_eq!(variants.len(), 2);
         assert_eq!(variants[0].height, 720);
         assert_eq!(variants[0].url, "https://cdn/720.m3u8");
-        assert_eq!(
-            variants[0].audio_url.as_deref(),
-            Some("https://cdn/en.m3u8")
-        );
-        assert_eq!(
-            variants[0].audio_label.as_deref(),
-            Some("English · en · 默认")
-        );
+        assert_eq!(variants[0].audio_url.as_deref(), Some("https://cdn/en.m3u8"));
+        assert_eq!(variants[0].audio_label.as_deref(), Some("English · en · 默认"));
         assert_eq!(variants[1].height, 360);
 
         let mpd = r#"<MPD type="static" mediaPresentationDuration="PT5S" xmlns="urn:mpeg:dash:schema:mpd:2011">
@@ -654,8 +610,7 @@ https://cdn/720.m3u8\n";
             video_bandwidth: Some(1_000_000),
             audio_bandwidth: Some(64_000),
         };
-        let chosen =
-            choose_dash_text_with(mpd, "https://cdn/manifest.mpd", Some(&preference)).unwrap();
+        let chosen = choose_dash_text_with(mpd, "https://cdn/manifest.mpd", Some(&preference)).unwrap();
         assert_eq!(chosen.video.unwrap().height, 360);
         assert_eq!(chosen.audio.unwrap().bandwidth, 64_000);
     }

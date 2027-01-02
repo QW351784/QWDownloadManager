@@ -52,10 +52,7 @@ pub fn set_trustworthy_hash_info(link: &mut DownloadLink, hash_info: Option<Hash
         return false;
     }
     let existing = link.get_hash_info();
-    if existing.is_none()
-        || existing.as_ref() == Some(&hash_info)
-        || hash_info.is_stronger_than(existing.as_ref())
-    {
+    if existing.is_none() || existing.as_ref() == Some(&hash_info) || hash_info.is_stronger_than(existing.as_ref()) {
         link.set_hash_info(Some(hash_info));
         return true;
     }
@@ -122,10 +119,7 @@ impl HashType {
     }
 
     pub fn is_auto_mode(self) -> bool {
-        !matches!(
-            self,
-            HashType::Whirlpool | HashType::Crc32c | HashType::None
-        )
+        !matches!(self, HashType::Whirlpool | HashType::Crc32c | HashType::None)
     }
 
     /// 对应 `TYPE.valueOf(name.replace("-", ""))`；禁止额外空白/大小写漂移。
@@ -190,12 +184,7 @@ impl std::hash::Hash for HashInfo {
 
 impl HashInfo {
     /// 对应 `new HashInfo(hash, type, trustworthy, forced)`；错误文本与上游一致。
-    pub fn new(
-        hash: &str,
-        hash_type: HashType,
-        trustworthy: bool,
-        forced: bool,
-    ) -> Result<Self, String> {
+    pub fn new(hash: &str, hash_type: HashType, trustworthy: bool, forced: bool) -> Result<Self, String> {
         if hash_type == HashType::None {
             return Ok(Self {
                 hash: String::new(),
@@ -266,12 +255,7 @@ impl HashInfo {
         Self::new(hash, hash_type, true, false)
     }
 
-    pub fn new_instance_safe(
-        hash: &str,
-        hash_type: HashType,
-        trustworthy: bool,
-        forced: bool,
-    ) -> Option<Self> {
+    pub fn new_instance_safe(hash: &str, hash_type: HashType, trustworthy: bool, forced: bool) -> Option<Self> {
         Self::new(hash, hash_type, trustworthy, forced).ok()
     }
 
@@ -341,17 +325,11 @@ impl HashInfo {
     }
 
     /// 对应 `HashInfo.parse(hash, requestedType, isTrustWorthy, isForced)`。
-    pub fn parse(
-        hash: &str,
-        requested_type: Option<HashType>,
-        is_trustworthy: bool,
-        is_forced: bool,
-    ) -> Option<Self> {
+    pub fn parse(hash: &str, requested_type: Option<HashType>, is_trustworthy: bool, is_forced: bool) -> Option<Self> {
         let mut hash_text = hash.to_string();
         let mut requested = requested_type;
         if requested.is_none() && (hash.contains(':') || hash.contains(']')) {
-            let regex =
-                regex::Regex::new(r"^\s*(?:\[\s*(.*?)\s*]|(.*?)\s*:)\s*([a-fA-F0-9]+)").ok()?;
+            let regex = regex::Regex::new(r"^\s*(?:\[\s*(.*?)\s*]|(.*?)\s*:)\s*([a-fA-F0-9]+)").ok()?;
             let captures = regex.captures(&hash_text)?;
             let type_name = captures.get(1).or_else(|| captures.get(2))?.as_str().trim();
             requested = Some(HashType::from_java_name(type_name)?);
@@ -456,11 +434,7 @@ impl fmt::Display for HashResult {
 }
 
 /// 逐块读取文件并回调每块数据与累计字节数（上游 `HashProgress.setCurrent`）。
-fn stream_file(
-    path: &Path,
-    mut on_chunk: impl FnMut(&[u8]),
-    mut on_progress: impl FnMut(i64),
-) -> io::Result<()> {
+fn stream_file(path: &Path, mut on_chunk: impl FnMut(&[u8]), mut on_progress: impl FnMut(i64)) -> io::Result<()> {
     let mut file = File::open(path)?;
     let mut buffer = vec![0u8; 512 * 1024];
     let mut current = 0i64;
@@ -501,56 +475,32 @@ pub fn hash_file_with_progress(
         HashType::None => Ok(None),
         HashType::Md5 => {
             let mut hasher = md5::Md5::new();
-            stream_file(
-                path,
-                |chunk| hasher.update(chunk),
-                |current| progress(current),
-            )?;
+            stream_file(path, |chunk| hasher.update(chunk), |current| progress(current))?;
             Ok(Some(bytes_to_hex(&hasher.finalize())))
         }
         HashType::Sha1 => {
             let mut hasher = sha1::Sha1::new();
-            stream_file(
-                path,
-                |chunk| hasher.update(chunk),
-                |current| progress(current),
-            )?;
+            stream_file(path, |chunk| hasher.update(chunk), |current| progress(current))?;
             Ok(Some(bytes_to_hex(&hasher.finalize())))
         }
         HashType::Sha224 => {
             let mut hasher = sha2::Sha224::new();
-            stream_file(
-                path,
-                |chunk| hasher.update(chunk),
-                |current| progress(current),
-            )?;
+            stream_file(path, |chunk| hasher.update(chunk), |current| progress(current))?;
             Ok(Some(bytes_to_hex(&hasher.finalize())))
         }
         HashType::Sha256 => {
             let mut hasher = sha2::Sha256::new();
-            stream_file(
-                path,
-                |chunk| hasher.update(chunk),
-                |current| progress(current),
-            )?;
+            stream_file(path, |chunk| hasher.update(chunk), |current| progress(current))?;
             Ok(Some(bytes_to_hex(&hasher.finalize())))
         }
         HashType::Sha384 => {
             let mut hasher = sha2::Sha384::new();
-            stream_file(
-                path,
-                |chunk| hasher.update(chunk),
-                |current| progress(current),
-            )?;
+            stream_file(path, |chunk| hasher.update(chunk), |current| progress(current))?;
             Ok(Some(bytes_to_hex(&hasher.finalize())))
         }
         HashType::Sha512 => {
             let mut hasher = sha2::Sha512::new();
-            stream_file(
-                path,
-                |chunk| hasher.update(chunk),
-                |current| progress(current),
-            )?;
+            stream_file(path, |chunk| hasher.update(chunk), |current| progress(current))?;
             Ok(Some(bytes_to_hex(&hasher.finalize())))
         }
         HashType::Whirlpool => {
@@ -564,11 +514,7 @@ pub fn hash_file_with_progress(
         }
         HashType::Crc32 => {
             let mut hasher = crc32fast::Hasher::new();
-            stream_file(
-                path,
-                |chunk| hasher.update(chunk),
-                |current| progress(current),
-            )?;
+            stream_file(path, |chunk| hasher.update(chunk), |current| progress(current))?;
             Ok(Some(format!("{:08x}", hasher.finalize())))
         }
         HashType::Crc32c => {
@@ -589,8 +535,7 @@ pub fn is_hash_check_enabled(link: &DownloadLink) -> bool {
     if !link.get_boolean_property(ALLOW_HASHCHECK, true) {
         return false;
     }
-    link.get_hash_info()
-        .is_some_and(|hash_info| !hash_info.is_none())
+    link.get_hash_info().is_some_and(|hash_info| !hash_info.is_none())
 }
 
 /// 对应 `GeneralSettings.isHashCheckEnabled()` 的默认值 true。
@@ -599,8 +544,7 @@ pub const DEFAULT_HASH_CHECK_ENABLED: bool = true;
 pub const DEFAULT_MAX_CONCURRENT_HASH_CHECKS: usize = 1;
 
 static HASH_CHECK_ENABLED: AtomicBool = AtomicBool::new(DEFAULT_HASH_CHECK_ENABLED);
-static MAX_CONCURRENT_HASH_CHECKS: AtomicUsize =
-    AtomicUsize::new(DEFAULT_MAX_CONCURRENT_HASH_CHECKS);
+static MAX_CONCURRENT_HASH_CHECKS: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_CONCURRENT_HASH_CHECKS);
 
 /// 对应 `JsonConfig.create(GeneralSettings.class).isHashCheckEnabled()`。
 pub fn is_global_hash_check_enabled() -> bool {
@@ -663,10 +607,7 @@ impl HashCheckLimiter {
     /// 只有队首且当前活跃数低于上限时才能获得名额。
     pub fn acquire(&self, max_concurrent: usize) -> HashCheckPermit<'_> {
         let limit = max_concurrent.max(1);
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
         let ticket = state.next_ticket;
         state.next_ticket = state.next_ticket.wrapping_add(1);
         state.waiting.push_back(ticket);
@@ -677,10 +618,7 @@ impl HashCheckLimiter {
                 state.active += 1;
                 return HashCheckPermit { limiter: self };
             }
-            state = self
-                .ready
-                .wait(state)
-                .unwrap_or_else(|poison| poison.into_inner());
+            state = self.ready.wait(state).unwrap_or_else(|poison| poison.into_inner());
         }
     }
 
@@ -781,13 +719,11 @@ pub fn resolve_hash_info(link: &DownloadLink, output_dir: Option<&Path>) -> Opti
                     if !hash_type.is_auto_mode() {
                         continue;
                     }
-                    let pattern =
-                        format!(r"(?:^|\s+)([A-Fa-f0-9]{{{}}})(?:\s+|$)", hash_type.size());
+                    let pattern = format!(r"(?:^|\s+)([A-Fa-f0-9]{{{}}})(?:\s+|$)", hash_type.size());
                     if let Ok(regex) = regex::Regex::new(&pattern) {
                         if let Some(captures) = regex.captures(line) {
                             if let Some(hash) = captures.get(1) {
-                                if let Ok(info) = HashInfo::with_defaults(hash.as_str(), hash_type)
-                                {
+                                if let Ok(info) = HashInfo::with_defaults(hash.as_str(), hash_type) {
                                     candidates.push(info);
                                 }
                             }
@@ -808,9 +744,7 @@ pub fn resolve_hash_info(link: &DownloadLink, output_dir: Option<&Path>) -> Opti
         match &best {
             None => best = Some(info),
             Some(current) => {
-                if info.is_stronger_than(Some(current))
-                    && (info.is_trustworthy() || !current.is_trustworthy())
-                {
+                if info.is_stronger_than(Some(current)) && (info.is_trustworthy() || !current.is_trustworthy()) {
                     best = Some(info);
                 } else if info.is_trustworthy() && !current.is_trustworthy() {
                     best = Some(info);
@@ -949,17 +883,13 @@ mod tests {
             HashInfo::with_defaults("5d41402abc4b2a76b9719d911017c592", HashType::Md5).unwrap(),
         ));
         let mut progress = |_current: i64| {};
-        let result = get_download_hash_result(&link, &path, &mut progress)
-            .unwrap()
-            .unwrap();
+        let result = get_download_hash_result(&link, &path, &mut progress).unwrap().unwrap();
         assert!(result.matches());
         link.set_property(
             ALLOW_HASHCHECK,
             crate::engines::jdownloader::contract::PropertyValue::Bool(false),
         );
-        assert!(get_download_hash_result(&link, &path, &mut progress)
-            .unwrap()
-            .is_none());
+        assert!(get_download_hash_result(&link, &path, &mut progress).unwrap().is_none());
         let _ = std::fs::remove_file(&path);
     }
 
@@ -984,13 +914,8 @@ mod tests {
         assert_eq!(from_name.hash_type(), HashType::Md5);
         assert!(!from_name.is_trustworthy());
 
-        let mut sidecar =
-            DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
-        std::fs::write(
-            dir.join("file.bin.md5"),
-            "5d41402abc4b2a76b9719d911017c592  file.bin\n",
-        )
-        .unwrap();
+        let mut sidecar = DownloadLink::new("file.bin", "https://example.com/file.bin", "example.com");
+        std::fs::write(dir.join("file.bin.md5"), "5d41402abc4b2a76b9719d911017c592  file.bin\n").unwrap();
         let from_md5 = resolve_hash_info(&sidecar, Some(&dir)).unwrap();
         assert_eq!(from_md5.hash_type(), HashType::Md5);
         assert!(from_md5.is_trustworthy());
@@ -1054,9 +979,7 @@ mod tests {
         assert_eq!(parsed.hash(), "ab".repeat(32));
         // 上游 hex 正则 ^[a-fA-F0-9]{2,}$，短串按左补零处理。
         assert_eq!(
-            HashInfo::new("abc", HashType::Md5, true, false)
-                .unwrap()
-                .hash(),
+            HashInfo::new("abc", HashType::Md5, true, false).unwrap().hash(),
             format!("{}abc", "0".repeat(29))
         );
         assert!(HashInfo::new("xyz", HashType::Md5, true, false).is_err());
@@ -1078,8 +1001,7 @@ mod tests {
         assert_eq!(imported, info);
         assert!(imported.is_forced());
         assert!(!imported.is_trustworthy());
-        let three =
-            HashInfo::import_from_string(Some(&format!("SHA1|1|{}", "b".repeat(40)))).unwrap();
+        let three = HashInfo::import_from_string(Some(&format!("SHA1|1|{}", "b".repeat(40)))).unwrap();
         assert_eq!(three.hash_type(), HashType::Sha1);
         assert!(!three.is_forced());
         assert!(HashInfo::import_from_string(Some("BAD|1|abc")).is_none());
@@ -1105,8 +1027,7 @@ mod tests {
             crc_result.final_link_state(),
             HashFinalState::Finished("FINISHED".to_string())
         );
-        let none_result =
-            HashResult::new(HashInfo::new("", HashType::None, true, false).unwrap(), "");
+        let none_result = HashResult::new(HashInfo::new("", HashType::None, true, false).unwrap(), "");
         assert_eq!(
             none_result.final_link_state(),
             HashFinalState::Finished("FINISHED".to_string())

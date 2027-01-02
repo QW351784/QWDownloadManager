@@ -227,10 +227,7 @@ impl Engine {
             names.iter().any(|name| name == "options")
         };
         if !has_options {
-            conn.execute(
-                "ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
+            conn.execute("ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT ''", [])?;
         }
         let has_category = {
             let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
@@ -241,10 +238,7 @@ impl Engine {
             names.iter().any(|name| name == "category")
         };
         if !has_category {
-            conn.execute(
-                "ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
+            conn.execute("ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT ''", [])?;
         }
         let has_checksums = {
             let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
@@ -255,23 +249,18 @@ impl Engine {
             names.iter().any(|name| name == "checksums")
         };
         if !has_checksums {
-            conn.execute(
-                "ALTER TABLE tasks ADD COLUMN checksums TEXT NOT NULL DEFAULT '{}'",
-                [],
-            )?;
+            conn.execute("ALTER TABLE tasks ADD COLUMN checksums TEXT NOT NULL DEFAULT '{}'", [])?;
         }
         let queue_folder = std::path::Path::new(db_path)
             .parent()
             .map(|parent| parent.join("queues"))
             .unwrap_or_else(|| PathBuf::from("queues"));
         let now = engines::ab::current_local_time_snapshot();
-        let mut queue_manager = engines::ab::QueueManager::new(Arc::new(
-            engines::ab::FileQueueDatabase::new(queue_folder),
-        ));
+        let mut queue_manager =
+            engines::ab::QueueManager::new(Arc::new(engines::ab::FileQueueDatabase::new(queue_folder)));
         if queue_manager.boot(now).is_err() {
             // 目录不可写等极端场景：退回内存队列，至少保持本次会话的队列功能。
-            let mut fallback =
-                engines::ab::QueueManager::new(Arc::new(engines::ab::MemoryQueueDatabase::new()));
+            let mut fallback = engines::ab::QueueManager::new(Arc::new(engines::ab::MemoryQueueDatabase::new()));
             let _ = fallback.boot(now);
             queue_manager = fallback;
         }
@@ -309,9 +298,8 @@ impl Engine {
                 let Ok(mut stmt) = db.prepare("SELECT motrix_id, state FROM task_tracker_state") else {
                     return;
                 };
-                let Ok(rows) = stmt.query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                }) else {
+                let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                else {
                     return;
                 };
                 rows.filter_map(Result::ok).collect()
@@ -386,25 +374,9 @@ impl Engine {
                 .unwrap();
             it.filter_map(|x| x.ok()).collect()
         };
-        for (
-            id,
-            url,
-            dir,
-            name,
-            conns,
-            kind,
-            engine,
-            total,
-            created,
-            status,
-            options,
-            category,
-            checksums,
-        ) in rows
-        {
+        for (id, url, dir, name, conns, kind, engine, total, created, status, options, category, checksums) in rows {
             let segs = self.load_segs(id);
-            let parsed_checksums: BTreeMap<String, String> =
-                serde_json::from_str(&checksums).unwrap_or_default();
+            let parsed_checksums: BTreeMap<String, String> = serde_json::from_str(&checksums).unwrap_or_default();
             let st = if status == 1 { 2 } else { status as u8 };
             let engine = engines::profile_for(&engine).id.to_string();
             let t = Arc::new(Task {
@@ -456,11 +428,7 @@ impl Engine {
 
     pub fn save(&self, t: &Task) {
         let segs = t.segs.lock().unwrap().clone();
-        let options = t
-            .options
-            .lock()
-            .map(|value| value.clone())
-            .unwrap_or_default();
+        let options = t.options.lock().map(|value| value.clone()).unwrap_or_default();
         let checksums = t
             .checksums
             .lock()
@@ -500,15 +468,7 @@ impl Engine {
         sync_ghost_record(t, &segs, t.status.load(Ordering::Relaxed) == 3);
     }
 
-    pub fn add(
-        &self,
-        url: &str,
-        dir: &str,
-        name: &str,
-        conns: u16,
-        kind: &str,
-        engine: &str,
-    ) -> i64 {
+    pub fn add(&self, url: &str, dir: &str, name: &str, conns: u16, kind: &str, engine: &str) -> i64 {
         let created = now_ms();
         let profile = engines::profile_for(engine);
         let conns = conns.clamp(1, 1024).min(profile.max_conns).max(1);
@@ -521,8 +481,8 @@ impl Engine {
         // 上游 `TaskService.add`：Ghost 开启分类时按扩展名决定 category 与分类子目录。
         let mut category = String::new();
         if engine == "ghost" {
-            let (resolved_category, target_dir) = engines::ghost::current_category_config()
-                .output_folder_of(name, &resolved_dir, &self.dir, None);
+            let (resolved_category, target_dir) =
+                engines::ghost::current_category_config().output_folder_of(name, &resolved_dir, &self.dir, None);
             category = resolved_category;
             resolved_dir = target_dir;
         }
@@ -557,20 +517,15 @@ impl Engine {
                 let target = PathBuf::from(&resolved_dir).join(name);
                 let completed: Vec<i64> = map
                     .values()
-                    .filter(|t| {
-                        t.status.load(Ordering::Relaxed) == 3
-                            && PathBuf::from(&t.dir).join(&t.name) == target
-                    })
+                    .filter(|t| t.status.load(Ordering::Relaxed) == 3 && PathBuf::from(&t.dir).join(&t.name) == target)
                     .map(|t| t.id)
                     .collect();
                 (reserved, completed)
             };
-            let resolved = engines::ghost::resolve_name_conflict(
-                &PathBuf::from(&resolved_dir),
-                name,
-                &choice,
-                |path| reserved.iter().any(|item| item == path),
-            );
+            let resolved =
+                engines::ghost::resolve_name_conflict(&PathBuf::from(&resolved_dir), name, &choice, |path| {
+                    reserved.iter().any(|item| item == path)
+                });
             if resolved == name && choice == "overwrite" {
                 replaced_completed = completed;
             }
@@ -589,9 +544,7 @@ impl Engine {
                     .collect()
             };
             let dir_path = PathBuf::from(&resolved_dir);
-            if !dir_path.join(name).exists()
-                && !reserved.iter().any(|path| path == &dir_path.join(name))
-            {
+            if !dir_path.join(name).exists() && !reserved.iter().any(|path| path == &dir_path.join(name)) {
                 name.to_string()
             } else {
                 let path_obj = std::path::Path::new(name);
@@ -722,9 +675,7 @@ impl Engine {
 
     /// 用户/FFI 手动启动任务：走上游 `ManualDownloadQueue` 全局并发限制。
     pub fn start(self: &Arc<Self>, id: i64) {
-        let mut control = EngineQueueControl {
-            engine: self.clone(),
-        };
+        let mut control = EngineQueueControl { engine: self.clone() };
         let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
         let _ = manual.resume(id, &mut control);
     }
@@ -783,9 +734,7 @@ impl Engine {
 
     /// 用户暂停：先按上游 `ManualDownloadQueue.pause` 清掉裁剪标记，再发暂停信号。
     pub fn pause(self: &Arc<Self>, id: i64) {
-        let mut control = EngineQueueControl {
-            engine: self.clone(),
-        };
+        let mut control = EngineQueueControl { engine: self.clone() };
         let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
         manual.pause(id, &mut control);
     }
@@ -823,9 +772,7 @@ impl Engine {
     /// 保留原任务名/目录与断点记录，运行/失败任务按上游降为暂停，切换 URL 后落库。
     pub fn relink(self: &Arc<Self>, id: i64, new_url: &str) -> Result<(), String> {
         let new_url = new_url.trim();
-        if new_url.is_empty()
-            || !(new_url.starts_with("http://") || new_url.starts_with("https://"))
-        {
+        if new_url.is_empty() || !(new_url.starts_with("http://") || new_url.starts_with("https://")) {
             return Err("请输入 http/https 链接".to_string());
         }
         let task = self
@@ -838,11 +785,7 @@ impl Engine {
         if task.engine != "ghost" || task.kind != "http" {
             return Err("该链接不能用于更换".to_string());
         }
-        let saved_options = task
-            .options
-            .lock()
-            .map(|value| value.clone())
-            .unwrap_or_default();
+        let saved_options = task.options.lock().map(|value| value.clone()).unwrap_or_default();
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&saved_options) {
             const HTTP_OPTION_KEYS: &[&str] = &[
                 "headers",
@@ -855,10 +798,7 @@ impl Engine {
                 "username",
                 "password",
             ];
-            if map
-                .keys()
-                .any(|key| !HTTP_OPTION_KEYS.contains(&key.as_str()))
-            {
+            if map.keys().any(|key| !HTTP_OPTION_KEYS.contains(&key.as_str())) {
                 // M3U8 / 视频等其它 Ghost pack 的步骤不适用 HttpTask.relink。
                 return Err("该链接不能用于更换".to_string());
             }
@@ -882,10 +822,7 @@ impl Engine {
             subworker_count: task.conns.min(profile.max_conns).max(1),
             file: None,
         };
-        options = engines::ghost::to_preset_options(
-            &options,
-            &engines::ghost::current_identity_presets(),
-        );
+        options = engines::ghost::to_preset_options(&options, &engines::ghost::current_identity_presets());
         let remote = engines::ghost::probe(&options).map_err(|error| error.to_string())?;
         if !remote.can_use_range_requests {
             return Err("该链接不能用于更换".to_string());
@@ -951,10 +888,11 @@ impl Engine {
         tasks.insert(id, new_task.clone());
         drop(tasks);
         self.save(&new_task);
-        let _ = self.db.lock().unwrap().execute(
-            "UPDATE tasks SET url=?1 WHERE id=?2",
-            rusqlite::params![new_url, id],
-        );
+        let _ = self
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE tasks SET url=?1 WHERE id=?2", rusqlite::params![new_url, id]);
         Ok(())
     }
 
@@ -984,17 +922,13 @@ impl Engine {
     }
 
     fn notify_manual_canceled(self: &Arc<Self>, id: i64) {
-        let mut control = EngineQueueControl {
-            engine: self.clone(),
-        };
+        let mut control = EngineQueueControl { engine: self.clone() };
         let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
         let _ = manual.on_download_canceled(id, &mut control);
     }
 
     fn notify_manual_removed(self: &Arc<Self>, id: i64) {
-        let mut control = EngineQueueControl {
-            engine: self.clone(),
-        };
+        let mut control = EngineQueueControl { engine: self.clone() };
         let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
         let _ = manual.on_download_removed(id, &mut control);
     }
@@ -1007,11 +941,7 @@ impl Engine {
             let target = PathBuf::from(&t.dir).join(&t.name);
             engines::gopeed::remove_snapshot(&target);
             engines::builtin::remove_state(&target);
-            let _ = self
-                .db
-                .lock()
-                .unwrap()
-                .execute("DELETE FROM tasks WHERE id=?1", [id]);
+            let _ = self.db.lock().unwrap().execute("DELETE FROM tasks WHERE id=?1", [id]);
             let _ = self
                 .db
                 .lock()
@@ -1155,11 +1085,7 @@ impl Engine {
             .and_then(|map| map.get(&id).cloned())
             .map(Value::String)
             .unwrap_or(Value::Null);
-        let checksums = task
-            .checksums
-            .lock()
-            .map(|value| value.clone())
-            .unwrap_or_default();
+        let checksums = task.checksums.lock().map(|value| value.clone()).unwrap_or_default();
         json!({
             "success": true,
             "running": running,
@@ -1204,10 +1130,7 @@ fn queue_runtime_json(queue: &engines::ab::QueueRuntime) -> Value {
 /// 上游 `QueueEvent` 的 JSON 形态：`type` + `queueId`，到点事件带 `wasActive`。
 fn queue_event_json(event: &engines::ab::QueueEvent) -> Value {
     match event {
-        engines::ab::QueueEvent::QueueEndTimeReached {
-            queue_id,
-            was_active,
-        } => json!({
+        engines::ab::QueueEvent::QueueEndTimeReached { queue_id, was_active } => json!({
             "type": "queueEndTimeReached",
             "queueId": queue_id,
             "wasActive": was_active,
@@ -1216,10 +1139,7 @@ fn queue_event_json(event: &engines::ab::QueueEvent) -> Value {
             "type": "onQueueBecomesEmpty",
             "queueId": queue_id,
         }),
-        engines::ab::QueueEvent::OnQueueStartTimeReached {
-            queue_id,
-            was_active,
-        } => json!({
+        engines::ab::QueueEvent::OnQueueStartTimeReached { queue_id, was_active } => json!({
             "type": "onQueueStartTimeReached",
             "queueId": queue_id,
             "wasActive": was_active,
@@ -1268,9 +1188,7 @@ impl Engine {
                     eng.ghost_speed_meter.tick();
                 }
                 if ticks % 20 == 0 {
-                    eng.remove_missing_tasks(
-                        engines::ghost::current_general_config().should_remove_missing_tasks,
-                    );
+                    eng.remove_missing_tasks(engines::ghost::current_general_config().should_remove_missing_tasks);
                 }
             }
         });
@@ -1284,10 +1202,7 @@ impl Engine {
         let missing: Vec<i64> = {
             let map = self.tasks.lock().unwrap();
             map.values()
-                .filter(|t| {
-                    t.status.load(Ordering::Relaxed) == 3
-                        && !PathBuf::from(&t.dir).join(&t.name).exists()
-                })
+                .filter(|t| t.status.load(Ordering::Relaxed) == 3 && !PathBuf::from(&t.dir).join(&t.name).exists())
                 .map(|t| t.id)
                 .collect()
         };
@@ -1329,9 +1244,7 @@ impl Engine {
         let now = engines::ab::current_local_time_snapshot();
         let mut events = Vec::new();
         {
-            let mut control = EngineQueueControl {
-                engine: self.clone(),
-            };
+            let mut control = EngineQueueControl { engine: self.clone() };
             let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
             self.reconcile_ab_queues_locked(&mut queues, now.now_ms);
             if let Ok(results) = queues.tick_all(now, &mut control) {
@@ -1344,9 +1257,7 @@ impl Engine {
                 .unwrap_or_else(|e| e.into_inner())
                 .extend(events);
         }
-        let mut control = EngineQueueControl {
-            engine: self.clone(),
-        };
+        let mut control = EngineQueueControl { engine: self.clone() };
         let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot: Vec<(i64, Option<u8>)> = manual
             .active_items
@@ -1376,19 +1287,12 @@ impl Engine {
 
     /// 取走待投递的 AB 队列事件（对应上游 `QueueEvent` 流监听；FFI 轮询消费）。
     pub fn take_queue_events(&self) -> Vec<engines::ab::QueueEvent> {
-        std::mem::take(
-            &mut *self
-                .ab_queue_events
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        )
+        std::mem::take(&mut *self.ab_queue_events.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// 设置全局同时下载数（对应上游设置 `maxConcurrentDownloads`，0 或负数表示不限）。
     pub fn set_max_concurrent_downloads(self: &Arc<Self>, value: i64) -> engines::ab::ShakeResult {
-        let mut control = EngineQueueControl {
-            engine: self.clone(),
-        };
+        let mut control = EngineQueueControl { engine: self.clone() };
         let mut manual = self.manual_queue.lock().unwrap_or_else(|e| e.into_inner());
         manual.set_max_concurrent(value, &mut control)
     }
@@ -1437,13 +1341,8 @@ impl Engine {
         queues.clear_queue(queue_id)
     }
 
-    pub fn queue_start(
-        self: &Arc<Self>,
-        queue_id: i64,
-    ) -> Result<engines::ab::ShakeResult, String> {
-        let mut control = EngineQueueControl {
-            engine: self.clone(),
-        };
+    pub fn queue_start(self: &Arc<Self>, queue_id: i64) -> Result<engines::ab::ShakeResult, String> {
+        let mut control = EngineQueueControl { engine: self.clone() };
         let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
         queues.start_queue(queue_id, &mut control)
     }
@@ -1452,9 +1351,7 @@ impl Engine {
     /// （对应上游 `stopAsync` 等待 stopJobs 完成），避免立刻再 start 时旧任务被误判为 canceled。
     pub fn queue_stop(self: &Arc<Self>, queue_id: i64) -> Result<Vec<i64>, String> {
         let active = {
-            let mut control = EngineQueueControl {
-                engine: self.clone(),
-            };
+            let mut control = EngineQueueControl { engine: self.clone() };
             let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
             let active = queues.get_queue(queue_id)?.queue.active.clone();
             queues.stop_queue(queue_id, &mut control)?;
@@ -1482,8 +1379,7 @@ impl Engine {
     }
 
     pub fn queue_update(&self, queue_id: i64, patch: &str) -> Result<(), String> {
-        let patch: Value =
-            serde_json::from_str(patch).map_err(|e| format!("invalid patch: {e}"))?;
+        let patch: Value = serde_json::from_str(patch).map_err(|e| format!("invalid patch: {e}"))?;
         let object = patch
             .as_object()
             .ok_or_else(|| "patch must be a JSON object".to_string())?;
@@ -1502,8 +1398,7 @@ impl Engine {
             let times: engines::ab::ScheduleTimes = if times.is_null() {
                 engines::ab::ScheduleTimes::default()
             } else {
-                serde_json::from_value(times.clone())
-                    .map_err(|e| format!("invalid scheduledTimes: {e}"))?
+                serde_json::from_value(times.clone()).map_err(|e| format!("invalid scheduledTimes: {e}"))?
             };
             queues.set_scheduled_times(queue_id, times, now)?;
         }
@@ -1539,9 +1434,7 @@ impl Engine {
             let order = swap.get("order").and_then(|v| v.as_i64()).unwrap_or(0);
             let to_order = swap.get("toOrder").and_then(|v| v.as_i64()).unwrap_or(0);
             if order >= 0 && to_order >= 0 {
-                queues.update_queue(queue_id, |queue| {
-                    queue.swap_orders(order as usize, to_order as usize)
-                })?;
+                queues.update_queue(queue_id, |queue| queue.swap_orders(order as usize, to_order as usize))?;
             }
         }
         Ok(())
@@ -1566,11 +1459,7 @@ pub fn task_json(t: &Task) -> Value {
             })
         })
         .collect();
-    let has_options = t
-        .options
-        .lock()
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false);
+    let has_options = t.options.lock().map(|value| !value.trim().is_empty()).unwrap_or(false);
     json!({
         "id": t.id, "url": t.url, "dir": t.dir, "name": t.output_name(), "conns": t.conns,
         "kind": t.kind, "engine": t.engine, "total": total, "done": done,
@@ -1588,11 +1477,7 @@ pub fn task_json(t: &Task) -> Value {
 fn sanitize_name(s: &str) -> String {
     let s = s.split(['?', '#']).next().unwrap_or(s);
     let base = s.rsplit('/').next().unwrap_or("download.bin");
-    let base = if base.is_empty() {
-        "download.bin"
-    } else {
-        base
-    };
+    let base = if base.is_empty() { "download.bin" } else { base };
     base.chars()
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect()
@@ -1809,11 +1694,7 @@ fn execute_ghost_m3u8_task(
     config: engines::ghost::M3U8Config,
 ) {
     let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
-    let saved_options = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let saved_options = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     if let Ok(value) = serde_json::from_str::<Value>(&saved_options) {
         engines::ghost::apply_m3u8_options(&mut task, &value);
     }
@@ -1828,9 +1709,7 @@ fn execute_ghost_m3u8_task(
         let watch_finished = finished.clone();
         thread::spawn(move || {
             while !watch_finished.load(Ordering::Relaxed) {
-                if watch_task.stop.load(Ordering::Relaxed)
-                    || watch_task.pause.load(Ordering::Relaxed)
-                {
+                if watch_task.stop.load(Ordering::Relaxed) || watch_task.pause.load(Ordering::Relaxed) {
                     watch_cancel.store(true, Ordering::Relaxed);
                     return;
                 }
@@ -1968,22 +1847,17 @@ enum GhostParserRun {
 /// 最后一个解析器的失败才让任务失败。
 fn run_ghost_task(eng: Arc<Engine>, t: Arc<Task>) {
     let profile = engines::profile_for(&t.engine);
-    let saved_options = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let saved_options = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let saved_value = serde_json::from_str::<Value>(&saved_options).ok();
     // 对应上游 `TaskOptions.headers` 默认 `currentHeaders()`：任务显式提供
     // headers 对象时使用任务值（含空对象），否则取当前选中的请求头预设。
-    let headers: HashMap<String, String> =
-        match saved_value.as_ref().and_then(|value| value.get("headers")) {
-            Some(Value::Object(map)) => map
-                .iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect(),
-            _ => engines::ghost::current_headers(),
-        };
+    let headers: HashMap<String, String> = match saved_value.as_ref().and_then(|value| value.get("headers")) {
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+            .collect(),
+        _ => engines::ghost::current_headers(),
+    };
     // 对应上游 `TaskOptions.fromOptions`：逐任务选项可覆盖 clientProfile / userAgent /
     // sourceUserAgent / subworkerCount；未提供时沿用默认值（clientProfile 留空以便
     // `toPresetOptions` 套用身份预设）。
@@ -2027,8 +1901,7 @@ fn run_ghost_parse_chain(
     config: &engines::ghost::ParserChainConfig,
 ) {
     // 对应上游 `_parse` 开头 `options = toPresetOptions(options)`。
-    let options =
-        engines::ghost::to_preset_options(&options, &engines::ghost::current_identity_presets());
+    let options = engines::ghost::to_preset_options(&options, &engines::ghost::current_identity_presets());
     let matched = engines::ghost::matched_parsers(&options, config);
     if matched.is_empty() {
         fail_task(&eng, &t, "不支持该链接");
@@ -2079,9 +1952,7 @@ fn ghost_run_parser(
                     let mut has_saved_base_name = false;
                     if let Ok(raw) = t.options.lock() {
                         if let Ok(saved) = serde_json::from_str::<Value>(&raw) {
-                            if let Some(options) =
-                                saved.get("bili").or_else(|| saved.get("biliOptions"))
-                            {
+                            if let Some(options) = saved.get("bili").or_else(|| saved.get("biliOptions")) {
                                 has_saved_base_name = options
                                     .get("baseName")
                                     .and_then(Value::as_str)
@@ -2108,11 +1979,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Ok(engines::ghost::RunOutcome::Cancelled) => {
-                            let received: u64 = task
-                                .steps
-                                .iter()
-                                .map(|step| step.received_bytes.max(0) as u64)
-                                .sum();
+                            let received: u64 = task.steps.iter().map(|step| step.received_bytes.max(0) as u64).sum();
                             t.done.store(received, Ordering::Relaxed);
                             t.speed.store(0, Ordering::Relaxed);
                             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
@@ -2140,12 +2007,7 @@ fn ghost_run_parser(
         Id::M3U8 => {
             let m3u8_config = engines::ghost::current_m3u8_config();
             let runtime = engines::ghost::M3U8Runtime::new(m3u8_config.install_folder.clone());
-            match engines::ghost::parse_m3u8_options(
-                options,
-                &m3u8_config,
-                &runtime,
-                Some(t.name.as_str()),
-            ) {
+            match engines::ghost::parse_m3u8_options(options, &m3u8_config, &runtime, Some(t.name.as_str())) {
                 Ok(task) => {
                     execute_ghost_m3u8_task(eng.clone(), t.clone(), task, m3u8_config);
                     GhostParserRun::Done
@@ -2172,13 +2034,7 @@ fn ghost_run_parser(
                 }
                 return GhostParserRun::Done;
             }
-            run_ghost_http_task(
-                eng.clone(),
-                t.clone(),
-                options.file.clone(),
-                &options,
-                &options.url,
-            );
+            run_ghost_http_task(eng.clone(), t.clone(), options.file.clone(), &options, &options.url);
             GhostParserRun::Done
         }
         Id::GitHub => {
@@ -2202,8 +2058,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Ok(engines::ghost::RunOutcome::Cancelled) => {
-                            t.done
-                                .store(task.step.step.base.received_bytes, Ordering::Relaxed);
+                            t.done.store(task.step.step.base.received_bytes, Ordering::Relaxed);
                             t.speed.store(0, Ordering::Relaxed);
                             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
                             t.status.store(status, Ordering::Relaxed);
@@ -2242,8 +2097,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Ok(engines::ghost::RunOutcome::Cancelled) => {
-                            let received: u64 =
-                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            let received: u64 = task.task.steps.iter().map(|step| step.received_bytes).sum();
                             t.done.store(received, Ordering::Relaxed);
                             t.speed.store(0, Ordering::Relaxed);
                             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
@@ -2282,8 +2136,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Ok(engines::ghost::RunOutcome::Cancelled) => {
-                            let received: u64 =
-                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            let received: u64 = task.task.steps.iter().map(|step| step.received_bytes).sum();
                             t.done.store(received, Ordering::Relaxed);
                             t.speed.store(0, Ordering::Relaxed);
                             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
@@ -2310,11 +2163,7 @@ fn ghost_run_parser(
                         task.set_name(&t.name);
                     }
                     // 保存的源码/BibTeX 勾选对应上游 `ArxivTask.setOptions`。
-                    let saved = t
-                        .options
-                        .lock()
-                        .map(|value| value.clone())
-                        .unwrap_or_default();
+                    let saved = t.options.lock().map(|value| value.clone()).unwrap_or_default();
                     if !saved.trim().is_empty() {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&saved) {
                             task.set_options(&value);
@@ -2333,8 +2182,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Ok(engines::ghost::RunOutcome::Cancelled) => {
-                            let received: u64 =
-                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            let received: u64 = task.task.steps.iter().map(|step| step.received_bytes).sum();
                             t.done.store(received, Ordering::Relaxed);
                             t.speed.store(0, Ordering::Relaxed);
                             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
@@ -2374,8 +2222,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Ok(engines::ghost::RunOutcome::Cancelled) => {
-                            let received: u64 =
-                                task.task.steps.iter().map(|step| step.received_bytes).sum();
+                            let received: u64 = task.task.steps.iter().map(|step| step.received_bytes).sum();
                             t.done.store(received, Ordering::Relaxed);
                             t.speed.store(0, Ordering::Relaxed);
                             let status = if t.stop.load(Ordering::Relaxed) { 5 } else { 2 };
@@ -2444,13 +2291,8 @@ fn ghost_run_parser(
                     }
                     if let Ok(raw) = t.options.lock() {
                         if let Ok(saved) = serde_json::from_str::<Value>(&raw) {
-                            if let Some(saved_options) =
-                                saved.get("ytdlp").or_else(|| saved.get("ytDlpOptions"))
-                            {
-                                engines::ghost::apply_youtube_options_json(
-                                    &mut task,
-                                    saved_options,
-                                );
+                            if let Some(saved_options) = saved.get("ytdlp").or_else(|| saved.get("ytDlpOptions")) {
+                                engines::ghost::apply_youtube_options_json(&mut task, saved_options);
                             }
                         }
                     }
@@ -2460,13 +2302,7 @@ fn ghost_run_parser(
                     let hooks = ghost_run_hooks(eng.clone(), t.clone());
                     let runtime_config = engines::ghost::current_yt_dlp_config();
                     let ffmpeg = engines::ghost::FFmpegRuntime::default();
-                    match engines::ghost::run_youtube_task(
-                        &mut task,
-                        &runtime,
-                        &ffmpeg,
-                        &runtime_config,
-                        hooks,
-                    ) {
+                    match engines::ghost::run_youtube_task(&mut task, &runtime, &ffmpeg, &runtime_config, hooks) {
                         Ok(engines::ghost::RunOutcome::Completed) => {
                             let total = task.file_size.max(t.total.load(Ordering::Relaxed));
                             t.total.store(total, Ordering::Relaxed);
@@ -2500,9 +2336,7 @@ fn ghost_run_parser(
                     }
                     if let Ok(raw) = t.options.lock() {
                         if let Ok(saved) = serde_json::from_str::<Value>(&raw) {
-                            if let Some(saved_options) =
-                                saved.get("bt").or_else(|| saved.get("btOptions"))
-                            {
+                            if let Some(saved_options) = saved.get("bt").or_else(|| saved.get("btOptions")) {
                                 task.apply_options_json(saved_options);
                             }
                         }
@@ -2522,9 +2356,7 @@ fn ghost_run_parser(
                     let monitor_done_thread = monitor_done.clone();
                     let monitor = thread::spawn(move || {
                         while !monitor_done_thread.load(Ordering::Relaxed) {
-                            if stop_task.stop.load(Ordering::Relaxed)
-                                || stop_task.pause.load(Ordering::Relaxed)
-                            {
+                            if stop_task.stop.load(Ordering::Relaxed) || stop_task.pause.load(Ordering::Relaxed) {
                                 cancel_thread.cancel();
                                 break;
                             }
@@ -2541,16 +2373,10 @@ fn ghost_run_parser(
                         cancel,
                         |snapshot| {
                             if snapshot.total_wanted > 0 {
-                                progress_task
-                                    .total
-                                    .store(snapshot.total_wanted, Ordering::Relaxed);
+                                progress_task.total.store(snapshot.total_wanted, Ordering::Relaxed);
                             }
-                            progress_task
-                                .done
-                                .store(snapshot.received_bytes, Ordering::Relaxed);
-                            progress_task
-                                .speed
-                                .store(snapshot.download_rate, Ordering::Relaxed);
+                            progress_task.done.store(snapshot.received_bytes, Ordering::Relaxed);
+                            progress_task.speed.store(snapshot.download_rate, Ordering::Relaxed);
                         },
                     );
                     monitor_done.store(true, Ordering::Relaxed);
@@ -2566,8 +2392,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Err(error) => {
-                            let cancelled =
-                                t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed);
+                            let cancelled = t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed);
                             if cancelled && !t.stop.load(Ordering::Relaxed) {
                                 t.done.store(task.received_bytes, Ordering::Relaxed);
                                 t.speed.store(0, Ordering::Relaxed);
@@ -2605,9 +2430,7 @@ fn ghost_run_parser(
                     let monitor_done_thread = monitor_done.clone();
                     let monitor = thread::spawn(move || {
                         while !monitor_done_thread.load(Ordering::Relaxed) {
-                            if stop_task.stop.load(Ordering::Relaxed)
-                                || stop_task.pause.load(Ordering::Relaxed)
-                            {
+                            if stop_task.stop.load(Ordering::Relaxed) || stop_task.pause.load(Ordering::Relaxed) {
                                 cancel_thread.cancel();
                                 break;
                             }
@@ -2618,26 +2441,15 @@ fn ghost_run_parser(
                     let cache_dir = dirs::data_local_dir()
                         .unwrap_or_else(|| PathBuf::from("."))
                         .join("GhostDownloader");
-                    let servers =
-                        engines::ghost::load_or_fetch_server_endpoints(&ed2k_config, &cache_dir);
+                    let servers = engines::ghost::load_or_fetch_server_endpoints(&ed2k_config, &cache_dir);
                     let progress_task = t.clone();
-                    let result = engines::ghost::run_ed2k_task(
-                        &mut task,
-                        &ed2k_config,
-                        servers,
-                        cancel,
-                        |snapshot| {
-                            if snapshot.file_size > 0 {
-                                progress_task
-                                    .total
-                                    .store(snapshot.file_size, Ordering::Relaxed);
-                            }
-                            progress_task
-                                .done
-                                .store(snapshot.received_bytes, Ordering::Relaxed);
-                            progress_task.speed.store(snapshot.speed, Ordering::Relaxed);
-                        },
-                    );
+                    let result = engines::ghost::run_ed2k_task(&mut task, &ed2k_config, servers, cancel, |snapshot| {
+                        if snapshot.file_size > 0 {
+                            progress_task.total.store(snapshot.file_size, Ordering::Relaxed);
+                        }
+                        progress_task.done.store(snapshot.received_bytes, Ordering::Relaxed);
+                        progress_task.speed.store(snapshot.speed, Ordering::Relaxed);
+                    });
                     monitor_done.store(true, Ordering::Relaxed);
                     let _ = monitor.join();
                     match result {
@@ -2649,8 +2461,7 @@ fn ghost_run_parser(
                             t.status.store(3, Ordering::Relaxed);
                         }
                         Err(error) => {
-                            let cancelled =
-                                t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed);
+                            let cancelled = t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed);
                             if cancelled && !t.stop.load(Ordering::Relaxed) {
                                 t.done.store(task.received_bytes, Ordering::Relaxed);
                                 t.speed.store(0, Ordering::Relaxed);
@@ -2709,9 +2520,8 @@ fn ghost_run_hooks(eng: Arc<Engine>, t: Arc<Task>) -> engines::ghost::RunHooks {
     });
 
     let cancel_task = t.clone();
-    let cancelled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-        cancel_task.stop.load(Ordering::Relaxed) || cancel_task.pause.load(Ordering::Relaxed)
-    });
+    let cancelled: Arc<dyn Fn() -> bool + Send + Sync> =
+        Arc::new(move || cancel_task.stop.load(Ordering::Relaxed) || cancel_task.pause.load(Ordering::Relaxed));
 
     let progress_task = t.clone();
     let progress_eng = eng;
@@ -2808,11 +2618,8 @@ fn gopeed_request_for_task(t: &Task) -> engines::gopeed::base::Request {
     req.url = t.url.clone();
     let request_options = task_request_options(t);
     if request_options.headers.is_some() || request_options.cookie.is_some() {
-        let mut header: std::collections::BTreeMap<String, String> = request_options
-            .headers
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let mut header: std::collections::BTreeMap<String, String> =
+            request_options.headers.unwrap_or_default().into_iter().collect();
         if let Some(cookie) = request_options.cookie {
             header.entry("Cookie".to_string()).or_insert(cookie);
         }
@@ -2892,9 +2699,7 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
         let watch_finished = finished.clone();
         thread::spawn(move || {
             while !watch_finished.load(Ordering::Relaxed) {
-                if watch_task.stop.load(Ordering::Relaxed)
-                    || watch_task.pause.load(Ordering::Relaxed)
-                {
+                if watch_task.stop.load(Ordering::Relaxed) || watch_task.pause.load(Ordering::Relaxed) {
                     watch_cancel.store(true, Ordering::Relaxed);
                     return;
                 }
@@ -2922,8 +2727,7 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
     };
 
     if outcome.meta.resource.size > 0 {
-        t.total
-            .store(outcome.meta.resource.size as u64, Ordering::Relaxed);
+        t.total.store(outcome.meta.resource.size as u64, Ordering::Relaxed);
     }
     // 任务名优先；上游解析出的文件名只在任务没名字时补位。
     let mut name = t.name.clone();
@@ -2971,9 +2775,7 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
                 if total > 0 {
                     report_task.total.store(total, Ordering::Relaxed);
                 }
-                report_task
-                    .speed
-                    .store((delta as f64 / dt) as u64, Ordering::Relaxed);
+                report_task.speed.store((delta as f64 / dt) as u64, Ordering::Relaxed);
                 last = Instant::now();
                 last_bytes = downloaded;
                 report_eng.save(&report_task);
@@ -2981,22 +2783,14 @@ fn run_gopeed_task(eng: Arc<Engine>, t: Arc<Task>) {
         })
     };
 
-    let result = engines::gopeed::start_gopeed(
-        outcome,
-        &config,
-        &target,
-        progress.clone(),
-        cancelled.clone(),
-    );
+    let result = engines::gopeed::start_gopeed(outcome, &config, &target, progress.clone(), cancelled.clone());
     finished.store(true, Ordering::Relaxed);
     let _ = reporter.join();
 
     t.speed.store(0, Ordering::Relaxed);
-    t.done
-        .store(progress.downloaded().max(0) as u64, Ordering::Relaxed);
+    t.done.store(progress.downloaded().max(0) as u64, Ordering::Relaxed);
     if progress.total() > 0 {
-        t.total
-            .store(progress.total().max(0) as u64, Ordering::Relaxed);
+        t.total.store(progress.total().max(0) as u64, Ordering::Relaxed);
     }
     match result {
         Ok(outcome) => {
@@ -3034,11 +2828,7 @@ struct TaskRequestOptions {
 }
 
 fn task_request_options(t: &Task) -> TaskRequestOptions {
-    let raw = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let raw = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     parse_task_request_options(&raw)
 }
 
@@ -3104,10 +2894,7 @@ fn parse_task_request_options(raw: &str) -> TaskRequestOptions {
 }
 
 /// 把逐任务 options 里的请求头与 Basic 凭据写入 AB `HttpDownloadItem`。
-fn apply_request_options_to_ab_item(
-    item: &mut engines::ab::HttpDownloadItem,
-    options: &TaskRequestOptions,
-) {
+fn apply_request_options_to_ab_item(item: &mut engines::ab::HttpDownloadItem, options: &TaskRequestOptions) {
     if let Some(headers) = options.headers.clone() {
         item.headers = Some(headers);
     }
@@ -3121,8 +2908,8 @@ fn apply_request_options_to_ab_item(
 /// `.json` 分片存档、暂停/恢复和限速跑完整任务。
 fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::ab::{
-        AbJobRunner, FileDestination, HttpDownloadItem, HttpDownloadJob, PartListFileStorage,
-        ReqwestAbClient, LENGTH_UNKNOWN,
+        AbJobRunner, FileDestination, HttpDownloadItem, HttpDownloadJob, PartListFileStorage, ReqwestAbClient,
+        LENGTH_UNKNOWN,
     };
 
     let profile = engines::profile_for(&t.engine);
@@ -3137,11 +2924,7 @@ fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
         }
     };
     let mut item = HttpDownloadItem::new(t.url.clone(), t.id, t.dir.clone(), t.name.clone());
-    item.content_length = if known > 0 {
-        known as i64
-    } else {
-        LENGTH_UNKNOWN
-    };
+    item.content_length = if known > 0 { known as i64 } else { LENGTH_UNKNOWN };
     item.preferred_connection_count = Some(conns as i32);
     item.user_agent = Some(profile.user_agent.to_string());
     item.speed_limit = eng.limit_kbps.load(Ordering::Relaxed).saturating_mul(1024) as i64;
@@ -3168,15 +2951,9 @@ fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
             }
         });
 
-    let mut runner = AbJobRunner::new(
-        job,
-        Arc::new(ReqwestAbClient::new()),
-        destination,
-        conns,
-        512 * 1024,
-    )
-    .with_parts_store(store)
-    .with_progress_callback(progress);
+    let mut runner = AbJobRunner::new(job, Arc::new(ReqwestAbClient::new()), destination, conns, 512 * 1024)
+        .with_parts_store(store)
+        .with_progress_callback(progress);
     let control = runner.control();
 
     let monitor_done = Arc::new(AtomicBool::new(false));
@@ -3214,10 +2991,8 @@ fn run_ab_task(eng: Arc<Engine>, t: Arc<Task>) {
         runner.job.downloaded_size().max(0) as u64
     };
     t.total.store(final_total, Ordering::Relaxed);
-    t.done.store(
-        runner.job.downloaded_size().max(0) as u64,
-        Ordering::Relaxed,
-    );
+    t.done
+        .store(runner.job.downloaded_size().max(0) as u64, Ordering::Relaxed);
     t.speed.store(0, Ordering::Relaxed);
 
     if result.completed {
@@ -3359,21 +3134,13 @@ fn xdm_move_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Resul
 
 fn xdm_is_out_of_space(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    [
-        "enospc",
-        "no space left on device",
-        "not enough space on the disk",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    ["enospc", "no space left on device", "not enough space on the disk"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 /// 等 XDM 流式任务结束、被停止或暂停，并把最终状态写回 QW 任务。
-fn monitor_xdm_stream_task(
-    eng: Arc<Engine>,
-    t: Arc<Task>,
-    task: Arc<engines::xdm::StreamingDownloaderTask>,
-) {
+fn monitor_xdm_stream_task(eng: Arc<Engine>, t: Arc<Task>, task: Arc<engines::xdm::StreamingDownloaderTask>) {
     // 运行中的 HLS/DASH 任务登记为预览源：预览服务请求 `/play/<token>/index.m3u8` 时从这里取。
     {
         let preview_task = task.clone();
@@ -3413,11 +3180,7 @@ fn monitor_xdm_stream_task(
 }
 
 fn motrix_manual_trackers(t: &Task) -> Vec<String> {
-    let raw = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let raw = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let Ok(value) = serde_json::from_str::<Value>(&raw) else {
         return Vec::new();
     };
@@ -3508,7 +3271,9 @@ async fn load_motrix_torrent_metadata(
     let lower = url.to_ascii_lowercase();
     let bytes = if lower.starts_with("file://") {
         let parsed = url::Url::parse(url).map_err(|error| error.to_string())?;
-        let path = parsed.to_file_path().map_err(|_| "无效的 file:// 种子路径".to_string())?;
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| "无效的 file:// 种子路径".to_string())?;
         std::fs::read(path).map_err(|error| error.to_string())?
     } else if !lower.contains("://") {
         std::fs::read(url).map_err(|error| error.to_string())?
@@ -3550,10 +3315,7 @@ async fn load_motrix_torrent_metadata(
     std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
     set_motrix_task_options(
         t,
-        &[(
-            "motrixTorrentMetaPath",
-            json!(path.to_string_lossy().to_string()),
-        )],
+        &[("motrixTorrentMetaPath", json!(path.to_string_lossy().to_string()))],
     );
     Ok(bytes)
 }
@@ -3572,10 +3334,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
     let _ = std::thread::Builder::new()
         .name("qw-motrix-task".into())
         .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
                     *t.error.lock().unwrap() = format!("Motrix runtime init failed: {e}");
@@ -3586,21 +3345,16 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
             };
             rt.block_on(async move {
                 let settings = load_motrix_settings();
-                let mut connected =
-                    connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await;
+                let mut connected = connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await;
                 if connected.is_err() {
-                    if let Err(start_error) =
-                        engines::motrix::host::ensure_motrix_engine(&t.dir, &settings).await
-                    {
-                        *t.error.lock().unwrap() =
-                            format!("Motrix aria2c start failed: {start_error}");
+                    if let Err(start_error) = engines::motrix::host::ensure_motrix_engine(&t.dir, &settings).await {
+                        *t.error.lock().unwrap() = format!("Motrix aria2c start failed: {start_error}");
                         t.status.store(4, Ordering::Relaxed);
                         eng.save(&t);
                         return;
                     }
                     for _ in 0..20 {
-                        connected =
-                            connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await;
+                        connected = connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await;
                         if connected.is_ok() {
                             break;
                         }
@@ -3610,29 +3364,21 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                 let adapter = match connected {
                     Ok(adapter) => adapter,
                     Err(e) => {
-                        *t.error.lock().unwrap() = format!(
-                            "{e}（aria2c 未安装或 Motrix RPC 端口 {} 不可用）",
-                            settings.rpc_port
-                        );
+                        *t.error.lock().unwrap() =
+                            format!("{e}（aria2c 未安装或 Motrix RPC 端口 {} 不可用）", settings.rpc_port);
                         t.status.store(4, Ordering::Relaxed);
                         eng.save(&t);
                         return;
                     }
                 };
-                adapter.set_seeding_defaults(
-                    Some(settings.seed_time as i64 * 60),
-                    Some(settings.seed_ratio),
-                );
+                adapter.set_seeding_defaults(Some(settings.seed_time as i64 * 60), Some(settings.seed_ratio));
                 // 引擎恢复：让 tracker 宿主推送缓存全局项并恢复任务归属。
                 engines::motrix::tracker_host::ensure_started(eng.clone());
                 engines::motrix::tracker_host::notify_engine_ready(eng.clone());
 
                 let request_options = task_request_options(&t);
-                let mut headers: Vec<(String, String)> = request_options
-                    .headers
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
+                let mut headers: Vec<(String, String)> =
+                    request_options.headers.unwrap_or_default().into_iter().collect();
                 if let Some(cookie) = request_options.cookie {
                     headers.push(("Cookie".to_string(), cookie));
                 }
@@ -3647,16 +3393,9 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                 let is_magnet = lower_url.starts_with("magnet:");
                 let is_torrent = motrix_torrent_source(&t);
                 let is_bt = is_magnet || is_torrent;
-                let manual_trackers = if is_bt {
-                    motrix_manual_trackers(&t)
-                } else {
-                    Vec::new()
-                };
+                let manual_trackers = if is_bt { motrix_manual_trackers(&t) } else { Vec::new() };
                 if !manual_trackers.is_empty() {
-                    extra.insert(
-                        "bt-tracker".into(),
-                        serde_json::json!(manual_trackers.join(",")),
-                    );
+                    extra.insert("bt-tracker".into(), serde_json::json!(manual_trackers.join(",")));
                 }
                 let mut tracker_service: Option<Arc<TaskTrackerService>> = None;
                 let mut gid = if is_torrent {
@@ -3686,10 +3425,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                     if let Ok(mut slot) = t.engine_task_id.lock() {
                         *slot = Some(reserved.clone());
                     }
-                    let service = Arc::new(TaskTrackerService::with_host_selection(
-                        eng.clone(),
-                        adapter.clone(),
-                    ));
+                    let service = Arc::new(TaskTrackerService::with_host_selection(eng.clone(), adapter.clone()));
                     let policy_service = service.clone();
                     adapter.configure_bt_tracker_policy(Arc::new(move |input| {
                         policy_service.prepare_creation_sync(input)
@@ -3731,10 +3467,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                         if let Ok(mut slot) = t.engine_task_id.lock() {
                             *slot = Some(reserved.clone());
                         }
-                        let service = Arc::new(TaskTrackerService::with_host_selection(
-                            eng.clone(),
-                            adapter.clone(),
-                        ));
+                        let service = Arc::new(TaskTrackerService::with_host_selection(eng.clone(), adapter.clone()));
                         let policy_service = service.clone();
                         adapter.configure_bt_tracker_policy(Arc::new(move |input| {
                             policy_service.prepare_creation_sync(input)
@@ -3749,10 +3482,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                     } else {
                         Some(t.name.clone())
                     };
-                    let retain_request_context = adapter
-                        .supports_direct_task_retry()
-                        .await
-                        .unwrap_or(false);
+                    let retain_request_context = adapter.supports_direct_task_retry().await.unwrap_or(false);
                     let params = CreateDownloadParams {
                         retain_request_context,
                         legacy_checkpoint_activation: None,
@@ -3811,10 +3541,8 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                     if t.stop.load(Ordering::Relaxed) || t.pause.load(Ordering::Relaxed) {
                         let _ = adapter.force_remove_task(&gid).await;
                         t.speed.store(0, Ordering::Relaxed);
-                        t.status.store(
-                            if t.stop.load(Ordering::Relaxed) { 5 } else { 2 },
-                            Ordering::Relaxed,
-                        );
+                        t.status
+                            .store(if t.stop.load(Ordering::Relaxed) { 5 } else { 2 }, Ordering::Relaxed);
                         break;
                     }
                     match adapter.get_raw_task_status(&gid).await {
@@ -3822,7 +3550,9 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                             // aria2 磁力元数据完成时在 followedBy 给出真实 BT GID：
                             // 先把任务原地接力到新 GID，再继续轮询真实下载状态。
                             if is_magnet {
-                                if let Some(next_gid) = engines::motrix::magnet_follow_reconciler::get_followed_bt_gid_from_raw(&raw) {
+                                if let Some(next_gid) =
+                                    engines::motrix::magnet_follow_reconciler::get_followed_bt_gid_from_raw(&raw)
+                                {
                                     if next_gid != gid {
                                         let _ = adapter.remove_download_result(&gid).await;
                                         if let Ok(mut slot) = t.engine_task_id.lock() {
@@ -3844,9 +3574,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                             if is_magnet
                                 && !metadata_resolved
                                 && metadata_started.elapsed()
-                                    >= std::time::Duration::from_millis(
-                                        settings.magnet_resolve_timeout as u64 * 1000,
-                                    )
+                                    >= std::time::Duration::from_millis(settings.magnet_resolve_timeout as u64 * 1000)
                             {
                                 let cleanup_ok = adapter.force_remove_task(&gid).await.is_ok()
                                     && adapter.remove_download_result(&gid).await.is_ok();
@@ -3869,35 +3597,22 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
                             t.total.store(task.total_bytes, Ordering::Relaxed);
                             t.done.store(task.downloaded_bytes, Ordering::Relaxed);
                             t.speed.store(task.download_speed, Ordering::Relaxed);
-                            if !task.filename.is_empty() && t.resolved_name.lock().map(|n| n.is_none()).unwrap_or(false) {
+                            if !task.filename.is_empty() && t.resolved_name.lock().map(|n| n.is_none()).unwrap_or(false)
+                            {
                                 t.set_output_name(task.filename.clone());
                             }
                             if is_magnet && !metadata_confirmed {
-                                if let (Some(service), Some(bt)) =
-                                    (tracker_service.as_ref(), task.bt.as_ref())
-                                {
-                                    let metadata_ready = !matches!(
-                                        &task.status,
-                                        TaskStatus::FetchingMetadata
-                                    );
+                                if let (Some(service), Some(bt)) = (tracker_service.as_ref(), task.bt.as_ref()) {
+                                    let metadata_ready = !matches!(&task.status, TaskStatus::FetchingMetadata);
                                     let due = last_confirm_attempt
                                         .map(|at| at.elapsed() >= std::time::Duration::from_secs(5))
                                         .unwrap_or(true);
                                     if metadata_ready && due {
                                         last_confirm_attempt = Some(tokio::time::Instant::now());
-                                        let announce: Vec<String> = bt
-                                            .announce_list
-                                            .iter()
-                                            .flatten()
-                                            .cloned()
-                                            .collect();
+                                        let announce: Vec<String> =
+                                            bt.announce_list.iter().flatten().cloned().collect();
                                         if service
-                                            .confirm_magnet_metadata(
-                                                &t.id.to_string(),
-                                                &gid,
-                                                bt.is_private,
-                                                &announce,
-                                            )
+                                            .confirm_magnet_metadata(&t.id.to_string(), &gid, bt.is_private, &announce)
                                             .await
                                             .is_ok()
                                         {
@@ -3972,8 +3687,7 @@ fn run_motrix_task(eng: Arc<Engine>, t: Arc<Task>) {
 fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::xdm::downloader::HttpDownloaderTask;
     use engines::xdm::host::{
-        CommitResult, DownloadHost, DownloadType, FinalInfo, HttpDownloadTaskInfo, InitInfo,
-        PauseEvent, ProgressInfo,
+        CommitResult, DownloadHost, DownloadType, FinalInfo, HttpDownloadTaskInfo, InitInfo, PauseEvent, ProgressInfo,
     };
     use engines::xdm::retry::DownloadError;
     use engines::xdm::speed::CoreConfig;
@@ -4045,29 +3759,21 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         }
         fn on_download_progress(&self, event: &ProgressInfo) {
             if event.downloaded > 0 {
-                self.t
-                    .done
-                    .store(event.downloaded as u64, Ordering::Relaxed);
+                self.t.done.store(event.downloaded as u64, Ordering::Relaxed);
             }
             if let Some(total) = event.total_size {
                 if total > 0 {
                     self.t.total.store(total as u64, Ordering::Relaxed);
                 }
             }
-            self.t
-                .speed
-                .store(event.speed.max(0.0) as u64, Ordering::Relaxed);
+            self.t.speed.store(event.speed.max(0.0) as u64, Ordering::Relaxed);
         }
         fn on_download_success(&self, event: &FinalInfo) {
             if !event.final_file_name.is_empty() {
                 self.t.set_output_name(event.final_file_name.clone());
             }
-            self.t
-                .total
-                .store(event.file_size.max(0) as u64, Ordering::Relaxed);
-            self.t
-                .done
-                .store(event.file_size.max(0) as u64, Ordering::Relaxed);
+            self.t.total.store(event.file_size.max(0) as u64, Ordering::Relaxed);
+            self.t.done.store(event.file_size.max(0) as u64, Ordering::Relaxed);
             self.t.speed.store(0, Ordering::Relaxed);
             self.t.status.store(3, Ordering::Relaxed);
         }
@@ -4101,12 +3807,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         fn fills_gaps(&self, folder: &std::path::Path) -> bool {
             engines::xdm::host::fills_gaps_for(folder)
         }
-        fn commit_output_file(
-            &self,
-            _id: i64,
-            part: &std::path::Path,
-            download_type: DownloadType,
-        ) -> CommitResult {
+        fn commit_output_file(&self, _id: i64, part: &std::path::Path, download_type: DownloadType) -> CommitResult {
             self.publish_file(part, download_type, None)
         }
 
@@ -4185,19 +3886,10 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
             Some(name)
         }
 
-        fn output_file(
-            &self,
-            id: i64,
-            download_type: DownloadType,
-            ext: &str,
-        ) -> Option<std::path::PathBuf> {
+        fn output_file(&self, id: i64, download_type: DownloadType, ext: &str) -> Option<std::path::PathBuf> {
             match download_type {
                 DownloadType::Hls | DownloadType::Dash => {
-                    Some(std::path::PathBuf::from(&self.t.dir).join(format!(
-                        "{}{}",
-                        xdm_part_file_name(id),
-                        ext
-                    )))
+                    Some(std::path::PathBuf::from(&self.t.dir).join(format!("{}{}", xdm_part_file_name(id), ext)))
                 }
                 _ => None,
             }
@@ -4212,10 +3904,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         }
 
         fn set_last_modified(&self, output_dir: &str, file_name: &str, millis: i64) -> bool {
-            engines::xdm::host::set_file_mtime_millis(
-                &std::path::Path::new(output_dir).join(file_name),
-                millis,
-            )
+            engines::xdm::host::set_file_mtime_millis(&std::path::Path::new(output_dir).join(file_name), millis)
         }
     }
 
@@ -4282,10 +3971,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                         .filter(|value| !value.is_empty())
                         .map(str::to_string)
                         .unwrap_or_else(|| engines::xdm::get_file_name_auto(url, None, None));
-                    let cookie_group = item
-                        .get("cookieGroup")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(-1);
+                    let cookie_group = item.get("cookieGroup").and_then(Value::as_i64).unwrap_or(-1);
                     if !(-1..=i32::MAX as i64).contains(&cookie_group) {
                         parse_error = Some(format!("batch.items[{index}].cookieGroup 非法"));
                         break;
@@ -4295,10 +3981,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                         file_name,
                         cookie_group: cookie_group as i32,
                         known_size: item.get("knownSize").and_then(Value::as_i64),
-                        name_from_page: item
-                            .get("nameFromPage")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
+                        name_from_page: item.get("nameFromPage").and_then(Value::as_bool).unwrap_or(false),
                         audio_url: item
                             .get("audioUrl")
                             .and_then(Value::as_str)
@@ -4345,19 +4028,13 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
             name: t.name.clone(),
             folder: t.dir.clone(),
             headers: request_options.headers.clone(),
-            origin: batch_value
-                .get("origin")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            origin: batch_value.get("origin").and_then(Value::as_str).map(str::to_string),
             max_piece,
             cookies,
             items,
             temp_dir: Some(temp_dir),
         };
-        let work_dir_str = config_dir
-            .join(t.id.to_string())
-            .to_string_lossy()
-            .into_owned();
+        let work_dir_str = config_dir.join(t.id.to_string()).to_string_lossy().into_owned();
         let ffmpeg_path = xdm_stream_ffmpeg_path(&xdm_options);
         let muxer_factory: engines::xdm::MuxerFactory = Arc::new(move || {
             let work_dir = work_dir_str.clone();
@@ -4365,8 +4042,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                 Arc::new(engines::xdm::FFmpegMuxer::new(&work_dir).with_ffmpeg_path(path))
                     as Arc<dyn engines::xdm::Muxer>
             } else {
-                Arc::new(engines::xdm::TransmuxingMuxer::new(&work_dir, None))
-                    as Arc<dyn engines::xdm::Muxer>
+                Arc::new(engines::xdm::TransmuxingMuxer::new(&work_dir, None)) as Arc<dyn engines::xdm::Muxer>
             }
         });
         let batch_host: Arc<dyn DownloadHost> = host.clone();
@@ -4415,8 +4091,8 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         use engines::xdm::dash_task::DashTaskSpec;
         use engines::xdm::hls_task::HlsTaskSpec;
         use engines::xdm::{
-            make_dash_context, make_hls_context, select_dash, select_hls, Muxer, RetryTimings,
-            StreamingDownloaderTask, TransmuxingMuxer,
+            make_dash_context, make_hls_context, select_dash, select_hls, Muxer, RetryTimings, StreamingDownloaderTask,
+            TransmuxingMuxer,
         };
         let work_dir = config_dir.join(t.id.to_string());
         let work_dir_str = work_dir.to_string_lossy().into_owned();
@@ -4438,14 +4114,8 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                         .and_then(Value::as_str)
                         .filter(|value| !value.trim().is_empty())
                         .map(str::to_string),
-                    audio_only: xdm_options
-                        .get("audioOnly")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    independent: xdm_options
-                        .get("independent")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    audio_only: xdm_options.get("audioOnly").and_then(Value::as_bool).unwrap_or(false),
+                    independent: xdm_options.get("independent").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .map(Ok)
                 .unwrap_or_else(|| {
@@ -4471,9 +4141,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                     };
                     let context = make_hls_context(&spec, &work_dir_str);
                     let muxer: Box<dyn Muxer> = match xdm_stream_ffmpeg_path(&xdm_options) {
-                        Some(path) => Box::new(
-                            engines::xdm::FFmpegMuxer::new(&work_dir_str).with_ffmpeg_path(path),
-                        ),
+                        Some(path) => Box::new(engines::xdm::FFmpegMuxer::new(&work_dir_str).with_ffmpeg_path(path)),
                         None => Box::new(TransmuxingMuxer::new(&work_dir_str, None)),
                     };
                     Ok(StreamingDownloaderTask::new_hls(
@@ -4499,12 +4167,8 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                         .get("dashVideoHeight")
                         .and_then(Value::as_i64)
                         .map(|value| value as i32),
-                    video_bandwidth: xdm_options
-                        .get("dashVideoBandwidth")
-                        .and_then(Value::as_i64),
-                    audio_bandwidth: xdm_options
-                        .get("dashAudioBandwidth")
-                        .and_then(Value::as_i64),
+                    video_bandwidth: xdm_options.get("dashVideoBandwidth").and_then(Value::as_i64),
+                    audio_bandwidth: xdm_options.get("dashAudioBandwidth").and_then(Value::as_i64),
                 };
                 if preference.video_height.is_none()
                     && preference.video_bandwidth.is_none()
@@ -4561,9 +4225,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
                     };
                     let context = make_dash_context(&spec, &work_dir_str);
                     let muxer: Box<dyn Muxer> = match xdm_stream_ffmpeg_path(&xdm_options) {
-                        Some(path) => Box::new(
-                            engines::xdm::FFmpegMuxer::new(&work_dir_str).with_ffmpeg_path(path),
-                        ),
+                        Some(path) => Box::new(engines::xdm::FFmpegMuxer::new(&work_dir_str).with_ffmpeg_path(path)),
                         None => Box::new(TransmuxingMuxer::new(&work_dir_str, None)),
                     };
                     Ok(StreamingDownloaderTask::new_dash(
@@ -4602,13 +4264,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
         return;
     }
     let info = xdm_task_info_from_task(&t, conns);
-    let downloader = HttpDownloaderTask::new(
-        &info,
-        host,
-        client,
-        config_dir.to_string_lossy().into_owned(),
-        config,
-    );
+    let downloader = HttpDownloaderTask::new(&info, host, client, config_dir.to_string_lossy().into_owned(), config);
     t.status.store(1, Ordering::Relaxed);
     downloader.start();
     {
@@ -4625,16 +4281,13 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
             if monitor_done.load(Ordering::Relaxed) {
                 return;
             }
-            if monitor_task.stop.load(Ordering::Relaxed)
-                || monitor_task.pause.load(Ordering::Relaxed)
-            {
+            if monitor_task.stop.load(Ordering::Relaxed) || monitor_task.pause.load(Ordering::Relaxed) {
                 // 暂停与停止都由 `stop()` 保存状态并关闭分片文件；宿主会报暂停。
                 monitor_dl.stop();
                 monitor_done.store(true, Ordering::Relaxed);
                 return;
             }
-            if monitor_dl.context.completed.load(Ordering::Relaxed)
-                || monitor_task.status.load(Ordering::Relaxed) >= 4
+            if monitor_dl.context.completed.load(Ordering::Relaxed) || monitor_task.status.load(Ordering::Relaxed) >= 4
             {
                 monitor_done.store(true, Ordering::Relaxed);
                 return;
@@ -4666,9 +4319,7 @@ fn run_xdm_task(eng: Arc<Engine>, t: Arc<Task>) {
 /// `.torrent` URL/本地文件走种子解析 + 会话下载（1:1 移植自上游 `engine/torrent.rs`）。
 fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::risuko::mirror::CancelToken;
-    use engines::risuko::p2p::{
-        run_magnet_blocking, run_torrent_blocking, BtProgress, BtRunOptions,
-    };
+    use engines::risuko::p2p::{run_magnet_blocking, run_torrent_blocking, BtProgress, BtRunOptions};
 
     let dir_path = std::path::PathBuf::from(&t.dir);
     if let Err(e) = std::fs::create_dir_all(&dir_path) {
@@ -4731,15 +4382,12 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
         ..Default::default()
     };
     let options_text = t.options.lock().map(|v| v.clone()).unwrap_or_default();
-    let options_value: serde_json::Value =
-        serde_json::from_str(&options_text).unwrap_or(serde_json::Value::Null);
+    let options_value: serde_json::Value = serde_json::from_str(&options_text).unwrap_or(serde_json::Value::Null);
     let options_map = options_value.as_object();
     // Gopeed 默认做种策略与上游 `bt/config.go` 一致（seedKeep=false、1.0、120 分钟），
     // 同时读取 `gopeed-bt.json` 中缓存的订阅 Tracker 状态。
     if t.engine == "gopeed" {
-        use engines::gopeed::bt_trackers::{
-            effective_trackers, load_config, save_config, update_trackers_blocking,
-        };
+        use engines::gopeed::bt_trackers::{effective_trackers, load_config, save_config, update_trackers_blocking};
         let root = std::env::var_os("QW_CONFIG_DIR")
             .map(std::path::PathBuf::from)
             .or_else(dirs::config_dir)
@@ -4748,10 +4396,7 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
         let mut config = load_config(&state_path);
         if let Some(map) = options_map {
             if let Some(list) = map.get("trackerSubscribeUrls").and_then(|v| v.as_array()) {
-                let urls: Vec<String> = list
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect();
+                let urls: Vec<String> = list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
                 if !urls.is_empty() {
                     config.tracker_subscribe_urls = urls;
                 }
@@ -4760,10 +4405,7 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
                 config.auto_update_trackers = flag;
             }
             if let Some(list) = map.get("customTrackers").and_then(|v| v.as_array()) {
-                let custom: Vec<String> = list
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect();
+                let custom: Vec<String> = list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
                 config.custom_trackers.extend(custom);
             }
         }
@@ -4771,9 +4413,7 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
             .map(|m| {
                 m.contains_key("trackerSubscribeUrls")
                     || m.contains_key("customTrackers")
-                    || m.get("autoUpdateTrackers")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
+                    || m.get("autoUpdateTrackers").and_then(|v| v.as_bool()).unwrap_or(false)
             })
             .unwrap_or(false)
             || std::env::var("QW_ENABLE_BT_TRACKER_UPDATE").ok().as_deref() == Some("1");
@@ -4795,10 +4435,7 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
     if let Some(map) = options_map {
         if let Some(list) = map.get("onlyFiles").or_else(|| map.get("selectFiles")) {
             if let Some(arr) = list.as_array() {
-                let files: Vec<usize> = arr
-                    .iter()
-                    .filter_map(|v| v.as_u64().map(|n| n as usize))
-                    .collect();
+                let files: Vec<usize> = arr.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect();
                 if !files.is_empty() {
                     opts.only_files = Some(files);
                 }
@@ -4898,10 +4535,8 @@ fn run_bt_download_task(eng: Arc<Engine>, t: Arc<Task>) {
     t.speed.store(0, Ordering::Relaxed);
     match result {
         Ok(run) => {
-            t.total.store(
-                run.stats.total_bytes.max(run.stats.progress_bytes),
-                Ordering::Relaxed,
-            );
+            t.total
+                .store(run.stats.total_bytes.max(run.stats.progress_bytes), Ordering::Relaxed);
             t.done.store(run.stats.progress_bytes, Ordering::Relaxed);
             if let Ok(mut name) = t.resolved_name.lock() {
                 *name = Some(run.name);
@@ -4958,18 +4593,15 @@ fn run_risuko_ed2k_task(eng: Arc<Engine>, t: Arc<Task>) {
     let mirror_t = t.clone();
     let mirror_done = done_flag.clone();
     let mirror = thread::spawn(move || loop {
-        mirror_t.total.store(
-            mirror_progress.total.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        mirror_t.done.store(
-            mirror_progress.completed.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        mirror_t.speed.store(
-            mirror_progress.speed.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        mirror_t
+            .total
+            .store(mirror_progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
+        mirror_t
+            .done
+            .store(mirror_progress.completed.load(Ordering::Relaxed), Ordering::Relaxed);
+        mirror_t
+            .speed
+            .store(mirror_progress.speed.load(Ordering::Relaxed), Ordering::Relaxed);
         if mirror_done.load(Ordering::Relaxed) {
             return;
         }
@@ -4980,9 +4612,7 @@ fn run_risuko_ed2k_task(eng: Arc<Engine>, t: Arc<Task>) {
     let mut client_port = 0u16;
     let mut auto_rename = true;
     let options_text = t.options.lock().map(|v| v.clone()).unwrap_or_default();
-    if let Ok(serde_json::Value::Object(map)) =
-        serde_json::from_str::<serde_json::Value>(&options_text)
-    {
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&options_text) {
         if let Some(value) = map.get("ed2kServers") {
             if let Some(list) = value.as_array() {
                 servers.extend(
@@ -5059,10 +4689,7 @@ fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
         return;
     }
     let path_entry = lower_entry.split(['?', '#']).next().unwrap_or(&lower_entry);
-    if lower_entry.starts_with("http://")
-        || lower_entry.starts_with("https://")
-        || lower_entry.starts_with("file://")
-    {
+    if lower_entry.starts_with("http://") || lower_entry.starts_with("https://") || lower_entry.starts_with("file://") {
         if path_entry.ends_with(".torrent") {
             run_bt_download_task(eng, t);
             return;
@@ -5095,14 +4722,9 @@ fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
     let speed = Arc::new(AtomicU64::new(0));
     let connections = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let cancel = CancelToken::new();
-    let chunk_completed: Vec<Arc<AtomicU64>> =
-        (0..conns).map(|_| Arc::new(AtomicU64::new(0))).collect();
+    let chunk_completed: Vec<Arc<AtomicU64>> = (0..conns).map(|_| Arc::new(AtomicU64::new(0))).collect();
     let adopted = Arc::new(RisukoMutex::new(None));
-    let global_limiter = Arc::new(RateLimiter::new(if limit > 0 {
-        limit.saturating_mul(1024)
-    } else {
-        0
-    }));
+    let global_limiter = Arc::new(RateLimiter::new(if limit > 0 { limit.saturating_mul(1024) } else { 0 }));
     let task_limiter = Arc::new(RateLimiter::new(0));
 
     t.status.store(1, Ordering::Relaxed);
@@ -5143,17 +4765,11 @@ fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
         thread::sleep(Duration::from_millis(100));
     });
 
-    let url_path = t
-        .url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(&t.url)
-        .to_ascii_lowercase();
+    let url_path = t.url.split(['?', '#']).next().unwrap_or(&t.url).to_ascii_lowercase();
     let is_m3u8 = url_path.ends_with(".m3u8") || url_path.ends_with(".m3u");
     let lower_url = t.url.trim().to_ascii_lowercase();
-    let is_ftp = lower_url.starts_with("ftp://")
-        || lower_url.starts_with("ftps://")
-        || lower_url.starts_with("sftp://");
+    let is_ftp =
+        lower_url.starts_with("ftp://") || lower_url.starts_with("ftps://") || lower_url.starts_with("sftp://");
     let result = if is_ftp {
         engines::risuko::ftp::run_ftp_download(
             &t.url,
@@ -5210,10 +4826,8 @@ fn run_risuko_task(eng: Arc<Engine>, t: Arc<Task>) {
     t.speed.store(0, Ordering::Relaxed);
     match result {
         Ok(path) => {
-            t.total
-                .store(completed.load(Ordering::Relaxed), Ordering::Relaxed);
-            t.done
-                .store(completed.load(Ordering::Relaxed), Ordering::Relaxed);
+            t.total.store(completed.load(Ordering::Relaxed), Ordering::Relaxed);
+            t.done.store(completed.load(Ordering::Relaxed), Ordering::Relaxed);
             t.status.store(3, Ordering::Relaxed);
             let _ = path;
             eng.save(&t);
@@ -5243,11 +4857,7 @@ fn run_risuko_media_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::risuko::mirror::{watch, CancelToken};
 
     let limit = eng.limit_kbps.load(Ordering::Relaxed);
-    let rate_limit = if limit > 0 {
-        limit.saturating_mul(1024)
-    } else {
-        0
-    };
+    let rate_limit = if limit > 0 { limit.saturating_mul(1024) } else { 0 };
     let options = serde_json::Map::new();
     let total = Arc::new(AtomicU64::new(t.total.load(Ordering::Relaxed)));
     let completed = Arc::new(AtomicU64::new(0));
@@ -5355,9 +4965,7 @@ impl engines::jdownloader::DownloadObserver for JDownloaderTaskObserver<'_> {
         self.task.speed.store(speed, Ordering::Relaxed);
         if let Some(controller) = &self.controller {
             let current_i64 = current as i64;
-            let previous = self
-                .last_reported_bytes
-                .swap(current_i64, Ordering::Relaxed);
+            let previous = self.last_reported_bytes.swap(current_i64, Ordering::Relaxed);
             controller.add_traffic(current_i64.saturating_sub(previous));
             controller.set_current_speed(speed as i64);
         }
@@ -5369,9 +4977,7 @@ impl engines::jdownloader::DownloadObserver for JDownloaderTaskObserver<'_> {
 }
 
 /// 解析任务 options 的 `"proxies"` 数组或单个 `"proxy"` 对象。
-fn parse_jdownloader_proxy_datas(
-    value: &Value,
-) -> Result<Vec<engines::jdownloader::ProxyData>, String> {
+fn parse_jdownloader_proxy_datas(value: &Value) -> Result<Vec<engines::jdownloader::ProxyData>, String> {
     use engines::jdownloader::ProxyData;
     if let Some(items) = value.as_array() {
         if items.is_empty() {
@@ -5379,8 +4985,7 @@ fn parse_jdownloader_proxy_datas(
         }
         let mut datas = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
-            let data = ProxyData::from_task_json(item)
-                .map_err(|error| format!("proxies[{index}]: {error}"))?;
+            let data = ProxyData::from_task_json(item).map_err(|error| format!("proxies[{index}]: {error}"))?;
             datas.push(data);
         }
         Ok(datas)
@@ -5416,9 +5021,8 @@ fn next_jdownloader_proxy_candidate(
 /// `handle_free_with_observer` 跑完整探测、断点续传与 `.part` → 成品 rename。
 fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
     use engines::jdownloader::{
-        register_link_crawler_rules_from_json, DirectHttp, DownloadLink, PropertyValue,
-        ReqwestDownloadTransport, ReqwestProbeTransport, PROPERTY_COOKIES, PROPERTY_HEADERS,
-        PROPERTY_LCR_ID, PROPERTY_REQUEST_TYPE,
+        register_link_crawler_rules_from_json, DirectHttp, DownloadLink, PropertyValue, ReqwestDownloadTransport,
+        ReqwestProbeTransport, PROPERTY_COOKIES, PROPERTY_HEADERS, PROPERTY_LCR_ID, PROPERTY_REQUEST_TYPE,
     };
 
     let profile = engines::profile_for(&t.engine);
@@ -5439,8 +5043,7 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             request_options.username.clone().unwrap_or_default(),
             request_options.password.clone().unwrap_or_default()
         );
-        let token =
-            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw.as_bytes());
+        let token = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw.as_bytes());
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
         headers.push(("Authorization".to_string(), format!("Basic {token}")));
     }
@@ -5450,11 +5053,7 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
     if let Some(cookie) = &request_options.cookie {
         link.set_property(PROPERTY_COOKIES, PropertyValue::Str(cookie.clone()));
     }
-    let raw_options = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let raw_options = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let proxy_controller = engines::jdownloader::ProxyController::new();
     let mut use_original_last_modified = false;
     let mut last_modified_timestamp: Option<i64> = None;
@@ -5472,16 +5071,11 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
                             }
                             _ => {
                                 if let Err(error) = proxy_data.proxy.local_ip() {
-                                    fail_task(
-                                        &eng,
-                                        &t,
-                                        format!("JDownloader 代理配置无效: {error}"),
-                                    );
+                                    fail_task(&eng, &t, format!("JDownloader 代理配置无效: {error}"));
                                     return;
                                 }
-                                let selector = std::sync::Arc::new(
-                                    SingleBasicProxySelector::from_proxy_data(&proxy_data),
-                                );
+                                let selector =
+                                    std::sync::Arc::new(SingleBasicProxySelector::from_proxy_data(&proxy_data));
                                 proxy_controller.set_proxy(selector);
                             }
                         }
@@ -5505,11 +5099,9 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             }
         }
         if let Some(lcr_id) = object.get("lcrID") {
-            let parsed = lcr_id.as_i64().or_else(|| {
-                lcr_id
-                    .as_str()
-                    .and_then(|text| text.trim().parse::<i64>().ok())
-            });
+            let parsed = lcr_id
+                .as_i64()
+                .or_else(|| lcr_id.as_str().and_then(|text| text.trim().parse::<i64>().ok()));
             if let Some(id) = parsed {
                 link.set_property(PROPERTY_LCR_ID, PropertyValue::Int(id));
             }
@@ -5523,18 +5115,13 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
                 link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str(request_type));
             }
         }
-        if let Some(value) = object
-            .get("useOriginalLastModified")
-            .and_then(|value| value.as_bool())
-        {
+        if let Some(value) = object.get("useOriginalLastModified").and_then(|value| value.as_bool()) {
             use_original_last_modified = value;
         }
         if let Some(value) = object.get("lastModifiedTimestamp") {
-            let parsed = value.as_i64().or_else(|| {
-                value
-                    .as_str()
-                    .and_then(|text| text.trim().parse::<i64>().ok())
-            });
+            let parsed = value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()));
             if let Some(timestamp) = parsed {
                 last_modified_timestamp = Some(timestamp);
             }
@@ -5554,16 +5141,9 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
     // 将真实任务下载纳入 JDownloader `DownloadWatchDog`/`SingleDownloadController` 生命周期：
     // 状态机 -> 候选附着 -> 进度/流量上报共享 DownloadSpeedManager -> 返回状态 -> 最终链接状态落盘。
     let watchdog_session = Arc::new(engines::jdownloader::DownloadSession::new());
-    let watchdog = Arc::new(engines::jdownloader::DownloadWatchDog::new(
-        watchdog_session,
-    ));
-    let download_directory = if t.dir.is_empty() {
-        "."
-    } else {
-        t.dir.as_str()
-    };
-    let registered_link_id =
-        watchdog.add_link_with_directory(link.clone(), Some(download_directory));
+    let watchdog = Arc::new(engines::jdownloader::DownloadWatchDog::new(watchdog_session));
+    let download_directory = if t.dir.is_empty() { "." } else { t.dir.as_str() };
+    let registered_link_id = watchdog.add_link_with_directory(link.clone(), Some(download_directory));
     watchdog.start_downloads();
     watchdog.process_jobs();
     let watchdog_controller = watchdog.get_controller_for_link(registered_link_id);
@@ -5574,9 +5154,7 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             if let Err(error) = watchdog.local_file_check(controller, &mut stored_link, 0) {
                 let throwable = error.clone().into_throwable();
                 local_check_failure = Some(format!("JDownloader 本地文件检查失败: {error:?}"));
-                let state =
-                    controller
-                        .download_with(&stored_link, Some(link.get_host()), |_, _| Err(throwable));
+                let state = controller.download_with(&stored_link, Some(link.get_host()), |_, _| Err(throwable));
                 let _ = watchdog.detach(state);
             }
         }
@@ -5595,8 +5173,7 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
     let mut tried: Vec<(u64, engines::jdownloader::HttpProxy)> = Vec::new();
     let mut last_error: Option<engines::jdownloader::PluginException> = None;
     let result = loop {
-        let Some(selected) = next_jdownloader_proxy_candidate(&proxy_controller, &t.url, &tried)
-        else {
+        let Some(selected) = next_jdownloader_proxy_candidate(&proxy_controller, &t.url, &tried) else {
             break Err(last_error.unwrap_or_else(|| {
                 engines::jdownloader::PluginException::with_message(
                     engines::jdownloader::link_status::ERROR_RETRY,
@@ -5666,20 +5243,15 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
         let runner_outcome: Result<i64, engines::jdownloader::DownloadThrowable> = match &result {
             Ok(outcome) => Ok(outcome.total_bytes),
             Err(error) => {
-                if paused_or_stopped
-                    || error.link_status.error_message.as_deref() == Some("cancelled")
-                {
+                if paused_or_stopped || error.link_status.error_message.as_deref() == Some("cancelled") {
                     Err(engines::jdownloader::DownloadThrowable::Interrupted)
                 } else {
-                    Err(engines::jdownloader::DownloadThrowable::Plugin(
-                        error.clone(),
-                    ))
+                    Err(engines::jdownloader::DownloadThrowable::Plugin(error.clone()))
                 }
             }
         };
         if let Some(stored) = watchdog.get_link(registered_link_id) {
-            let return_state =
-                controller.download_with(&stored, Some(link.get_host()), |_, _| runner_outcome);
+            let return_state = controller.download_with(&stored, Some(link.get_host()), |_, _| runner_outcome);
             let _ = watchdog.detach(return_state);
         }
     }
@@ -5694,8 +5266,7 @@ fn run_jdownloader_task(eng: Arc<Engine>, t: Arc<Task>) {
             if t.stop.load(Ordering::Relaxed) {
                 t.status.store(5, Ordering::Relaxed);
                 eng.save(&t);
-            } else if t.pause.load(Ordering::Relaxed)
-                || error.link_status.error_message.as_deref() == Some("cancelled")
+            } else if t.pause.load(Ordering::Relaxed) || error.link_status.error_message.as_deref() == Some("cancelled")
             {
                 t.status.store(2, Ordering::Relaxed);
                 eng.save(&t);
@@ -5745,8 +5316,7 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     }
     if t.engine == "mdm" && t.kind != "video" {
         let opts = task_request_options(&t);
-        let mut headers: Vec<(String, String)> =
-            opts.headers.unwrap_or_default().into_iter().collect();
+        let mut headers: Vec<(String, String)> = opts.headers.unwrap_or_default().into_iter().collect();
         if let Some(cookie) = opts.cookie {
             headers.push(("Cookie".to_string(), cookie));
         }
@@ -5813,12 +5383,7 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Err(e) = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(&path)
-    {
+    if let Err(e) = OpenOptions::new().create(true).read(true).write(true).open(&path) {
         *t.error.lock().unwrap() = format!("无法创建文件: {e}");
         t.status.store(4, Ordering::Relaxed);
         eng.save(&t);
@@ -5830,100 +5395,89 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
         let eng2 = eng.clone();
         let t2 = t.clone();
         let client = client.clone();
-        let handle = thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let mut file = match OpenOptions::new()
-                    .create(true)
-                    .read(true)
-                    .write(true)
-                    .open(PathBuf::from(&t2.dir).join(&t2.name))
-                {
-                    Ok(f) => f,
-                    Err(_) => return,
+        let handle = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+            let mut file = match OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .open(PathBuf::from(&t2.dir).join(&t2.name))
+            {
+                Ok(f) => f,
+                Err(_) => return,
+            };
+            let wid = (w + 1) as u16;
+            loop {
+                if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = match claim(&t2.segs, wid) {
+                    Some(i) => i,
+                    None => break,
                 };
-                let wid = (w + 1) as u16;
                 loop {
                     if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) {
                         break;
                     }
-                    let idx = match claim(&t2.segs, wid) {
-                        Some(i) => i,
-                        None => break,
+                    let (pos, end) = {
+                        let v = t2.segs.lock().unwrap();
+                        match v.get(idx) {
+                            Some(s) if !s.done => (s.start + s.written, s.end),
+                            _ => break,
+                        }
                     };
-                    loop {
-                        if t2.stop.load(Ordering::Relaxed) || t2.pause.load(Ordering::Relaxed) {
+                    if pos >= end {
+                        finish_seg(&t2.segs, idx);
+                        break;
+                    }
+                    let want = (end - pos).min(CHUNK);
+                    let req = client
+                        .get(&t2.url)
+                        .header("Range", format!("bytes={}-{}", pos, pos + want - 1));
+                    if let Ok(mut resp) = req.send() {
+                        if !resp.status().is_success() {
+                            *t2.error.lock().unwrap() = format!("HTTP {}", resp.status());
+                            t2.stop.store(true, Ordering::Relaxed);
                             break;
                         }
-                        let (pos, end) = {
-                            let v = t2.segs.lock().unwrap();
-                            match v.get(idx) {
-                                Some(s) if !s.done => (s.start + s.written, s.end),
-                                _ => break,
-                            }
-                        };
-                        if pos >= end {
+                        let mut buf = Vec::new();
+                        if resp.read_to_end(&mut buf).is_err() {
+                            break;
+                        }
+                        if buf.is_empty() {
                             finish_seg(&t2.segs, idx);
                             break;
                         }
-                        let want = (end - pos).min(CHUNK);
-                        let req = client
-                            .get(&t2.url)
-                            .header("Range", format!("bytes={}-{}", pos, pos + want - 1));
-                        if let Ok(mut resp) = req.send() {
-                            if !resp.status().is_success() {
-                                *t2.error.lock().unwrap() = format!("HTTP {}", resp.status());
-                                t2.stop.store(true, Ordering::Relaxed);
-                                break;
-                            }
-                            let mut buf = Vec::new();
-                            if resp.read_to_end(&mut buf).is_err() {
-                                break;
-                            }
-                            if buf.is_empty() {
-                                finish_seg(&t2.segs, idx);
-                                break;
-                            }
-                            // 窃取发生时本段 end 会被中途缩短，只写回仍属于本段的字节，
-                            // 否则会把窃取走的那一段重复计数，进度超过 100%。
-                            let cur_end = {
-                                t2.segs
-                                    .lock()
-                                    .unwrap()
-                                    .get(idx)
-                                    .map(|s| s.end)
-                                    .unwrap_or(end)
-                            };
-                            let allow = ((cur_end.saturating_sub(pos)) as usize).min(buf.len());
-                            if allow == 0 {
-                                finish_seg(&t2.segs, idx);
-                                break;
-                            }
-                            if file.seek(SeekFrom::Start(pos)).is_ok()
-                                && file.write_all(&buf[..allow]).is_ok()
-                            {
-                                let n = allow as u64;
-                                let mut v = t2.segs.lock().unwrap();
-                                if let Some(s) = v.get_mut(idx) {
-                                    s.written = (s.written + n).min(s.end - s.start);
-                                }
-                                drop(v);
-                                t2.done.fetch_add(n, Ordering::Relaxed);
-                                let limit = eng2.limit_kbps.load(Ordering::Relaxed);
-                                if limit > 0 {
-                                    let per = (limit as f64 * 1024.0) / total_conns as f64;
-                                    let secs = n as f64 / per.max(1.0);
-                                    if secs > 0.002 {
-                                        thread::sleep(Duration::from_secs_f64(secs));
-                                    }
-                                }
-                            }
-                        } else {
+                        // 窃取发生时本段 end 会被中途缩短，只写回仍属于本段的字节，
+                        // 否则会把窃取走的那一段重复计数，进度超过 100%。
+                        let cur_end = { t2.segs.lock().unwrap().get(idx).map(|s| s.end).unwrap_or(end) };
+                        let allow = ((cur_end.saturating_sub(pos)) as usize).min(buf.len());
+                        if allow == 0 {
+                            finish_seg(&t2.segs, idx);
                             break;
                         }
+                        if file.seek(SeekFrom::Start(pos)).is_ok() && file.write_all(&buf[..allow]).is_ok() {
+                            let n = allow as u64;
+                            let mut v = t2.segs.lock().unwrap();
+                            if let Some(s) = v.get_mut(idx) {
+                                s.written = (s.written + n).min(s.end - s.start);
+                            }
+                            drop(v);
+                            t2.done.fetch_add(n, Ordering::Relaxed);
+                            let limit = eng2.limit_kbps.load(Ordering::Relaxed);
+                            if limit > 0 {
+                                let per = (limit as f64 * 1024.0) / total_conns as f64;
+                                let secs = n as f64 / per.max(1.0);
+                                if secs > 0.002 {
+                                    thread::sleep(Duration::from_secs_f64(secs));
+                                }
+                            }
+                        }
+                    } else {
+                        break;
                     }
                 }
-            });
+            }
+        });
         match handle {
             Ok(h) => handles.push(h),
             Err(_) => break,
@@ -5969,10 +5523,7 @@ fn run_task(eng: Arc<Engine>, t: Arc<Task>) {
 fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
     let out = PathBuf::from(&t.dir);
     let _ = std::fs::create_dir_all(&out);
-    let tmpl = out
-        .join(format!("{}.%(ext)s", t.name))
-        .to_string_lossy()
-        .to_string();
+    let tmpl = out.join(format!("{}.%(ext)s", t.name)).to_string_lossy().to_string();
     let mut cmd = std::process::Command::new("yt-dlp");
     cmd.arg("-o")
         .arg(&tmpl)
@@ -6046,9 +5597,7 @@ fn run_video(eng: Arc<Engine>, t: Arc<Task>) {
 // ---------------- FFI ----------------
 
 fn to_c(s: String) -> *mut c_char {
-    CString::new(s)
-        .map(|c| c.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    CString::new(s).map(|c| c.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 fn cstr(p: *const c_char) -> String {
@@ -6161,9 +5710,7 @@ pub extern "C" fn qw_init(db_path: *const c_char, download_dir: *const c_char) -
 
 #[no_mangle]
 pub extern "C" fn qw_engines() -> *mut c_char {
-    CString::new(engines::catalog_json())
-        .unwrap_or_default()
-        .into_raw()
+    CString::new(engines::catalog_json()).unwrap_or_default().into_raw()
 }
 
 #[no_mangle]
@@ -6242,15 +5789,7 @@ pub extern "C" fn qw_add_task_queued(
         }
     };
     let engine = engines::profile_for(&cstr(engine_id)).id.to_string();
-    match e.add_queued(
-        &u,
-        &d,
-        &n,
-        conns.max(1).min(1024) as u16,
-        &k,
-        &engine,
-        queue_id,
-    ) {
+    match e.add_queued(&u, &d, &n, conns.max(1).min(1024) as u16, &k, &engine, queue_id) {
         Ok(id) => to_c(json!({"ok":true,"id":id,"engine":engine,"queueId":queue_id}).to_string()),
         Err(error) => to_c(json!({"ok":false,"error":error}).to_string()),
     }
@@ -6306,9 +5845,7 @@ pub extern "C" fn qw_ghost_ytdlp_inspect_start(url: *const c_char) -> *mut c_cha
     let id = {
         let mut state = match ghost_ytdlp_inspect_slot().lock() {
             Ok(state) => state,
-            Err(_) => {
-                return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string())
-            }
+            Err(_) => return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string()),
         };
         state.id = state.id.wrapping_add(1).max(1);
         state.running = true;
@@ -6364,9 +5901,7 @@ pub extern "C" fn qw_xdm_stream_inspect_start(url: *const c_char) -> *mut c_char
     let id = {
         let mut state = match xdm_inspect_slot().lock() {
             Ok(state) => state,
-            Err(_) => {
-                return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string())
-            }
+            Err(_) => return to_c(json!({"success": false, "message": "解析状态不可用"}).to_string()),
         };
         state.id = state.id.wrapping_add(1).max(1);
         state.running = true;
@@ -6413,11 +5948,7 @@ pub extern "C" fn qw_xdm_stream_inspect_poll() -> *mut c_char {
 /// 上游 `DesktopPlatformHooks.muxerFor`：`useFfmpegMuxer` 且有 `ffmpegPath` 时改用外部
 /// ffmpeg 合并，否则使用内置 `TransmuxingMuxer`。
 fn xdm_stream_ffmpeg_path(options: &Value) -> Option<String> {
-    if !options
-        .get("useFfmpegMuxer")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if !options.get("useFfmpegMuxer").and_then(Value::as_bool).unwrap_or(false) {
         return None;
     }
     options
@@ -6507,15 +6038,7 @@ pub extern "C" fn qw_add_xdm_task_queued(
         }
     };
     let options = xdm_task_options_json(&cstr(options_json));
-    match e.add_queued(
-        &u,
-        &d,
-        &n,
-        conns.max(1).min(1024) as u16,
-        &k,
-        "xdm",
-        queue_id,
-    ) {
+    match e.add_queued(&u, &d, &n, conns.max(1).min(1024) as u16, &k, "xdm", queue_id) {
         Ok(id) => {
             if let Some(text) = options {
                 e.set_task_options(id, &text);
@@ -6708,10 +6231,7 @@ pub extern "C" fn qw_queue_stop(queue_id: i64) -> *mut c_char {
     let Some(e) = engine() else {
         return queue_json_result(Err("未初始化".to_string()));
     };
-    queue_json_result(
-        e.queue_stop(queue_id)
-            .map(|stopped| json!({"stopped": stopped})),
-    )
+    queue_json_result(e.queue_stop(queue_id).map(|stopped| json!({"stopped": stopped})))
 }
 
 #[no_mangle]
@@ -6866,11 +6386,7 @@ fn inspect_ghost_m3u8_with(
     }
     let config = engines::ghost::current_m3u8_config();
     let runtime = engines::ghost::M3U8Runtime::new(config.install_folder.clone());
-    let name_override = if name.trim().is_empty() {
-        None
-    } else {
-        Some(name)
-    };
+    let name_override = if name.trim().is_empty() { None } else { Some(name) };
     match engines::ghost::parse_m3u8_options(&options, &config, &runtime, name_override) {
         Ok(mut task) => {
             if let Some(raw) = existing_options {
@@ -6959,15 +6475,9 @@ pub extern "C" fn qw_ghost_m3u8_task_inspect_start(task_id: i64) -> *mut c_char 
         None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
     };
     if t.engine != "ghost" {
-        return to_c(
-            json!({"success": false, "message": "仅 Ghost 引擎任务支持 M3U8 选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "仅 Ghost 引擎任务支持 M3U8 选项"}).to_string());
     }
-    let saved = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let saved = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let headers: HashMap<String, String> = serde_json::from_str::<Value>(&saved)
         .ok()
         .and_then(|value| value.get("headers").and_then(|v| v.as_object()).cloned())
@@ -6982,15 +6492,7 @@ pub extern "C" fn qw_ghost_m3u8_task_inspect_start(task_id: i64) -> *mut c_char 
     let name = t.name.clone();
     let conns = t.conns;
     let outcome = begin_m3u8_inspect(move || {
-        inspect_ghost_m3u8_with(
-            &url,
-            &dir,
-            &name,
-            conns,
-            headers,
-            Some(saved.as_str()),
-            Some(task_id),
-        )
+        inspect_ghost_m3u8_with(&url, &dir, &name, conns, headers, Some(saved.as_str()), Some(task_id))
     });
     to_c(outcome.to_string())
 }
@@ -7005,11 +6507,7 @@ pub extern "C" fn qw_ghost_m3u8_task_options_get(task_id: i64) -> *mut c_char {
         Some(t) => t,
         None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
     };
-    let raw = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let raw = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let options = serde_json::from_str::<Value>(&raw)
         .ok()
         .filter(|value| value.is_object())
@@ -7019,10 +6517,7 @@ pub extern "C" fn qw_ghost_m3u8_task_options_get(task_id: i64) -> *mut c_char {
 
 /// 仅保存暂停/等待/失败任务的 M3U8 草稿选项，下一次继续下载时生效。
 #[no_mangle]
-pub extern "C" fn qw_ghost_m3u8_task_options_set(
-    task_id: i64,
-    options_json: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn qw_ghost_m3u8_task_options_set(task_id: i64, options_json: *const c_char) -> *mut c_char {
     let eng = match engine() {
         Some(eng) => eng,
         None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
@@ -7032,23 +6527,17 @@ pub extern "C" fn qw_ghost_m3u8_task_options_set(
         None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
     };
     if t.engine != "ghost" {
-        return to_c(
-            json!({"success": false, "message": "仅 Ghost 引擎任务支持 M3U8 选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "仅 Ghost 引擎任务支持 M3U8 选项"}).to_string());
     }
     let status = t.status.load(Ordering::Relaxed);
     if status == 1 {
-        return to_c(
-            json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string());
     }
     if status == 3 {
         return to_c(json!({"success": false, "message": "任务已完成，无需编辑选项"}).to_string());
     }
     if status != 0 && status != 2 && status != 4 {
-        return to_c(
-            json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string());
     }
     let raw = cstr(options_json);
     let parsed: Value = match serde_json::from_str::<Value>(&raw) {
@@ -7125,10 +6614,7 @@ fn sanitize_bili_options(parsed: &Value) -> Value {
     let Some(object) = parsed.as_object() else {
         return json!({});
     };
-    let root = object
-        .get("bili")
-        .and_then(Value::as_object)
-        .unwrap_or(object);
+    let root = object.get("bili").and_then(Value::as_object).unwrap_or(object);
     let scalar_keys = [
         "videoEnabled",
         "audioEnabled",
@@ -7154,14 +6640,7 @@ fn sanitize_bili_options(parsed: &Value) -> Value {
             .filter_map(|entry| {
                 let object = entry.as_object()?;
                 let mut page = serde_json::Map::new();
-                for key in [
-                    "index",
-                    "selected",
-                    "episodeTitle",
-                    "pagePart",
-                    "startTime",
-                    "endTime",
-                ] {
+                for key in ["index", "selected", "episodeTitle", "pagePart", "startTime", "endTime"] {
                     if let Some(value) = object.get(key) {
                         page.insert(key.to_string(), value.clone());
                     }
@@ -7290,15 +6769,9 @@ pub extern "C" fn qw_ghost_bili_task_inspect_start(task_id: i64) -> *mut c_char 
         None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
     };
     if t.engine != "ghost" {
-        return to_c(
-            json!({"success": false, "message": "仅 Ghost 引擎任务支持 Bilibili 选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "仅 Ghost 引擎任务支持 Bilibili 选项"}).to_string());
     }
-    let saved = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let saved = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let saved_value = serde_json::from_str::<Value>(&saved).ok();
     let headers: HashMap<String, String> = saved_value
         .as_ref()
@@ -7315,15 +6788,7 @@ pub extern "C" fn qw_ghost_bili_task_inspect_start(task_id: i64) -> *mut c_char 
     let name = t.name.clone();
     let conns = t.conns;
     let outcome = begin_bili_inspect(move || {
-        inspect_ghost_bili_with(
-            &url,
-            &dir,
-            &name,
-            conns,
-            headers,
-            saved_value.as_ref(),
-            Some(task_id),
-        )
+        inspect_ghost_bili_with(&url, &dir, &name, conns, headers, saved_value.as_ref(), Some(task_id))
     });
     to_c(outcome.to_string())
 }
@@ -7338,11 +6803,7 @@ pub extern "C" fn qw_ghost_bili_task_options_get(task_id: i64) -> *mut c_char {
         Some(t) => t,
         None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
     };
-    let raw = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let raw = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let options = serde_json::from_str::<Value>(&raw)
         .ok()
         .filter(|value| value.is_object())
@@ -7353,10 +6814,7 @@ pub extern "C" fn qw_ghost_bili_task_options_get(task_id: i64) -> *mut c_char {
 
 /// 仅保存等待/暂停/失败/已停止任务的 Bilibili 草稿选项，下一次继续下载时生效。
 #[no_mangle]
-pub extern "C" fn qw_ghost_bili_task_options_set(
-    task_id: i64,
-    options_json: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn qw_ghost_bili_task_options_set(task_id: i64, options_json: *const c_char) -> *mut c_char {
     let eng = match engine() {
         Some(eng) => eng,
         None => return to_c(json!({"success": false, "message": "未初始化"}).to_string()),
@@ -7366,23 +6824,17 @@ pub extern "C" fn qw_ghost_bili_task_options_set(
         None => return to_c(json!({"success": false, "message": "任务不存在"}).to_string()),
     };
     if t.engine != "ghost" {
-        return to_c(
-            json!({"success": false, "message": "仅 Ghost 引擎任务支持 Bilibili 选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "仅 Ghost 引擎任务支持 Bilibili 选项"}).to_string());
     }
     let status = t.status.load(Ordering::Relaxed);
     if status == 1 {
-        return to_c(
-            json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "任务正在下载，请先暂停再编辑选项"}).to_string());
     }
     if status == 3 {
         return to_c(json!({"success": false, "message": "任务已完成，无需编辑选项"}).to_string());
     }
     if status != 0 && status != 2 && status != 4 && status != 5 {
-        return to_c(
-            json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string(),
-        );
+        return to_c(json!({"success": false, "message": "当前任务状态不支持编辑选项"}).to_string());
     }
     let raw = cstr(options_json);
     let parsed: Value = match serde_json::from_str::<Value>(&raw) {
@@ -7471,15 +6923,7 @@ pub extern "C" fn qw_add_ghost_m3u8_task_queued(
         n = sanitize_name(&u);
     }
     let options = cstr(options_json);
-    match e.add_queued(
-        &u,
-        &d,
-        &n,
-        conns.max(1).min(1024) as u16,
-        "http",
-        "ghost",
-        queue_id,
-    ) {
+    match e.add_queued(&u, &d, &n, conns.max(1).min(1024) as u16, "http", "ghost", queue_id) {
         Ok(id) => {
             if !options.trim().is_empty() {
                 e.set_task_options(id, &options);
@@ -7502,13 +6946,9 @@ pub extern "C" fn qw_ghost_bittorrent_config_set(payload: *const c_char) -> *mut
     match engines::ghost::parse_bittorrent_config_json(&text) {
         Ok(config) => match engines::ghost::update_bittorrent_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7524,13 +6964,9 @@ pub extern "C" fn qw_ghost_ed2k_config_set(payload: *const c_char) -> *mut c_cha
     match engines::ghost::parse_ed2k_config_json(&text) {
         Ok(config) => match engines::ghost::update_ed2k_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7546,13 +6982,9 @@ pub extern "C" fn qw_ghost_yt_dlp_config_set(payload: *const c_char) -> *mut c_c
     match engines::ghost::parse_yt_dlp_config_json(&text) {
         Ok(config) => match engines::ghost::update_yt_dlp_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7568,13 +7000,9 @@ pub extern "C" fn qw_ghost_m3u8_config_set(payload: *const c_char) -> *mut c_cha
     match engines::ghost::parse_config_json(&text) {
         Ok(config) => match engines::ghost::update_m3u8_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7590,13 +7018,9 @@ pub extern "C" fn qw_ghost_parser_chain_config_set(payload: *const c_char) -> *m
     match engines::ghost::parse_parser_chain_config_json(&text) {
         Ok(config) => match engines::ghost::update_parser_chain_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7612,13 +7036,9 @@ pub extern "C" fn qw_ghost_identity_presets_set(payload: *const c_char) -> *mut 
     match engines::ghost::parse_identity_presets_json(&text) {
         Ok(presets) => match engines::ghost::update_identity_presets(presets) {
             Ok(saved) => to_c(json!({"success": true, "presets": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7648,13 +7068,9 @@ pub extern "C" fn qw_ghost_headers_presets_set(payload: *const c_char) -> *mut c
                 })
                 .to_string(),
             ),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7698,13 +7114,9 @@ pub extern "C" fn qw_ghost_general_config_set(payload: *const c_char) -> *mut c_
     match engines::ghost::parse_general_config_json(&text) {
         Ok(config) => match engines::ghost::update_general_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7720,13 +7132,9 @@ pub extern "C" fn qw_ghost_category_config_set(payload: *const c_char) -> *mut c
     match engines::ghost::parse_category_config_json(&text) {
         Ok(config) => match engines::ghost::update_category_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7742,13 +7150,9 @@ pub extern "C" fn qw_ghost_bili_config_set(payload: *const c_char) -> *mut c_cha
     match engines::ghost::parse_bili_config_json(&text) {
         Ok(config) => match engines::ghost::update_bili_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -7766,14 +7170,10 @@ pub extern "C" fn qw_ghost_m3u8_install() -> *mut c_char {
     {
         let mut state = match m3u8_install_slot().lock() {
             Ok(state) => state,
-            Err(_) => {
-                return to_c(json!({"success": false, "message": "安装状态不可用"}).to_string())
-            }
+            Err(_) => return to_c(json!({"success": false, "message": "安装状态不可用"}).to_string()),
         };
         if state.running {
-            return to_c(
-                json!({"success": false, "message": "N_m3u8DL-RE 正在安装中"}).to_string(),
-            );
+            return to_c(json!({"success": false, "message": "N_m3u8DL-RE 正在安装中"}).to_string());
         }
         *state = M3U8InstallState {
             running: true,
@@ -7837,8 +7237,7 @@ pub extern "C" fn qw_ghost_m3u8_install_status() -> *mut c_char {
 // ---------------- JDownloader FFmpegSetup JsonConfig FFI ----------------
 
 static JD_FFMPEG_SETUP_PATH: OnceLock<PathBuf> = OnceLock::new();
-static JD_FFMPEG_SETUP_STORE: OnceLock<Mutex<Option<Arc<engines::jdownloader::FfmpegSetupStore>>>> =
-    OnceLock::new();
+static JD_FFMPEG_SETUP_STORE: OnceLock<Mutex<Option<Arc<engines::jdownloader::FfmpegSetupStore>>>> = OnceLock::new();
 
 fn jdownloader_ffmpeg_setup_set_store_path(path: PathBuf) {
     let _ = JD_FFMPEG_SETUP_PATH.set(path);
@@ -7899,10 +7298,7 @@ pub extern "C" fn qw_jdownloader_ffmpeg_setup_set(raw: *const c_char) -> *mut c_
         Err(error) => return to_c(json!({"success": false, "message": error}).to_string()),
     };
     if let Some(value) = value.get("binaryPath") {
-        let path = value
-            .as_str()
-            .map(str::trim)
-            .filter(|text| !text.is_empty());
+        let path = value.as_str().map(str::trim).filter(|text| !text.is_empty());
         if let Err(error) = store.set_binary_path(path) {
             return to_c(
                 json!({
@@ -7914,10 +7310,7 @@ pub extern "C" fn qw_jdownloader_ffmpeg_setup_set(raw: *const c_char) -> *mut c_
         }
     }
     if let Some(value) = value.get("binaryPathProbe") {
-        let path = value
-            .as_str()
-            .map(str::trim)
-            .filter(|text| !text.is_empty());
+        let path = value.as_str().map(str::trim).filter(|text| !text.is_empty());
         if let Err(error) = store.set_binary_path_probe(path) {
             return to_c(
                 json!({
@@ -7943,12 +7336,10 @@ pub extern "C" fn qw_motrix_settings_set(raw: *const c_char) -> *mut c_char {
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return to_c(json!({"success": false, "message": "Motrix 设置格式错误"}).to_string());
     };
-    match engines::motrix::settings_store::apply_motrix_settings_patch(&value).and_then(
-        |settings| {
-            engines::motrix::settings_store::save_motrix_settings(&settings)?;
-            Ok(settings)
-        },
-    ) {
+    match engines::motrix::settings_store::apply_motrix_settings_patch(&value).and_then(|settings| {
+        engines::motrix::settings_store::save_motrix_settings(&settings)?;
+        Ok(settings)
+    }) {
         Ok(settings) => to_c(json!({"success": true, "settings": settings}).to_string()),
         Err(error) => to_c(json!({"success": false, "message": error}).to_string()),
     }
@@ -8036,11 +7427,8 @@ fn motrix_task_tracker_runtime(
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async move {
-        let adapter = engines::motrix::aria2_adapter::connect_motrix_adapter(
-            settings.rpc_port,
-            &settings.rpc_secret,
-        )
-        .await?;
+        let adapter =
+            engines::motrix::aria2_adapter::connect_motrix_adapter(settings.rpc_port, &settings.rpc_secret).await?;
         let result = operation(e.clone(), adapter.clone()).await;
         let _ = adapter.dispose();
         result
@@ -8121,10 +7509,7 @@ pub extern "C" fn qw_motrix_task_tracker_edit(
         let urls = urls.clone();
         Box::pin(async move {
             let service = TaskTrackerService::with_host_selection(engine, adapter);
-            service
-                .edit(&task_id.to_string(), &gid, &urls)
-                .await
-                .map(|_| json!({}))
+            service.edit(&task_id.to_string(), &gid, &urls).await.map(|_| json!({}))
         })
     });
     match result {
@@ -8157,13 +7542,9 @@ pub extern "C" fn qw_ghost_ffmpeg_config_set(raw: *const c_char) -> *mut c_char 
     match serde_json::from_str::<engines::ghost::FFmpegConfig>(&text) {
         Ok(config) => match engines::ghost::update_ffmpeg_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -8193,9 +7574,7 @@ pub extern "C" fn qw_ghost_ffmpeg_install() -> *mut c_char {
     {
         let mut state = match ffmpeg_install_slot().lock() {
             Ok(state) => state,
-            Err(_) => {
-                return to_c(json!({"success": false, "message": "安装状态不可用"}).to_string())
-            }
+            Err(_) => return to_c(json!({"success": false, "message": "安装状态不可用"}).to_string()),
         };
         if state.running {
             return to_c(json!({"success": false, "message": "FFmpeg 正在安装中"}).to_string());
@@ -8312,12 +7691,10 @@ fn start_api(e: Arc<Engine>) {
             } else {
                 json!({"ok":false,"error":"not found"}).to_string()
             };
-            let _ = req.respond(
-                tiny_http::Response::from_string(resp).with_header(
-                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
-                        .unwrap(),
-                ),
-            );
+            let _ =
+                req.respond(tiny_http::Response::from_string(resp).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap(),
+                ));
         }
     });
 }
@@ -8438,15 +7815,7 @@ fn idm_add_spec(
         None => None,
     };
     let added = match queue_id {
-        Some(queue_id) => e.add_queued(
-            &spec.url,
-            &dir,
-            &name,
-            effective_conns,
-            "http",
-            "idm",
-            queue_id,
-        ),
+        Some(queue_id) => e.add_queued(&spec.url, &dir, &name, effective_conns, "http", "idm", queue_id),
         None => Ok(e.add(&spec.url, &dir, &name, effective_conns, "http", "idm")),
     };
     let id = match added {
@@ -8499,10 +7868,7 @@ fn idm_fetch_html(url: &str) -> Option<String> {
         return None;
     }
     let mut bytes = Vec::new();
-    response
-        .take(4 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    response.take(4 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).to_string())
 }
 
@@ -8537,13 +7903,9 @@ pub extern "C" fn qw_idm_config_set(payload: *const c_char) -> *mut c_char {
     match engines::idm::parse_idm_config_json(&text) {
         Ok(config) => match engines::idm::update_idm_config(config) {
             Ok(saved) => to_c(json!({"success": true, "config": saved}).to_string()),
-            Err(error) => to_c(
-                json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string(),
-            ),
+            Err(error) => to_c(json!({"success": false, "message": format!("保存配置失败：{error}")}).to_string()),
         },
-        Err(error) => {
-            to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string())
-        }
+        Err(error) => to_c(json!({"success": false, "message": format!("配置格式错误：{error}")}).to_string()),
     }
 }
 
@@ -8685,14 +8047,11 @@ pub extern "C" fn qw_idm_browser_message(raw: *const c_char) -> *mut c_char {
         Some(e) => idm_default_dir(e),
         None => config.default_folder.clone(),
     };
-    let mut response =
-        engines::idm::handle_browser_message(&raw_text, &config, &default_dir, idm_fetch_html);
+    let mut response = engines::idm::handle_browser_message(&raw_text, &config, &default_dir, idm_fetch_html);
     if let Some(e) = e {
         if response.get("ok").and_then(Value::as_bool) == Some(true) {
             if let Some(tasks_value) = response.get("tasks").cloned() {
-                if let Ok(specs) =
-                    serde_json::from_value::<Vec<engines::idm::IdmTaskSpec>>(tasks_value)
-                {
+                if let Ok(specs) = serde_json::from_value::<Vec<engines::idm::IdmTaskSpec>>(tasks_value) {
                     let (added, ids) = idm_add_specs(&e, &specs, &default_dir, None, true);
                     if let Some(object) = response.as_object_mut() {
                         object.insert("added".into(), Value::Array(added));
@@ -8717,9 +8076,7 @@ pub extern "C" fn qw_idm_browser_parse(raw: *const c_char) -> *mut c_char {
         Ok(request) => {
             let outcome = engines::idm::handle_browser_request(&request, &config, &default_dir);
             let value = match outcome {
-                engines::idm::BrowserOutcome::Pong(v) | engines::idm::BrowserOutcome::Config(v) => {
-                    v
-                }
+                engines::idm::BrowserOutcome::Pong(v) | engines::idm::BrowserOutcome::Config(v) => v,
                 engines::idm::BrowserOutcome::Tasks(tasks) => {
                     json!({"ok": true, "action": request.normalized_action(), "tasks": tasks})
                 }
@@ -8762,8 +8119,7 @@ pub extern "C" fn qw_idm_page_links(url: *const c_char, media_only: c_int) -> *m
         page_url: url_text.trim().to_string(),
         ..Default::default()
     };
-    let mut outcome =
-        engines::idm::complete_page_request(&request, &config, &html, media_only != 0);
+    let mut outcome = engines::idm::complete_page_request(&request, &config, &html, media_only != 0);
     if let engines::idm::BrowserOutcome::PageLinks {
         ref mut links,
         media_only: ref mut only,
@@ -8796,19 +8152,11 @@ pub extern "C" fn qw_idm_clipboard_scan(text: *const c_char, add_tasks: c_int) -
     let text = cstr(text);
     let config = engines::idm::current_idm_config();
     if !config.clipboard_monitor {
-        return to_c(
-            json!({"success": true, "disabled": true, "links": [], "added": []}).to_string(),
-        );
+        return to_c(json!({"success": true, "disabled": true, "links": [], "added": []}).to_string());
     }
     let links = {
-        let mut monitor = idm_clipboard_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        monitor.poll(
-            &text,
-            config.clipboard_unwrap_links,
-            config.clipboard_batch_pattern,
-        )
+        let mut monitor = idm_clipboard_slot().lock().unwrap_or_else(|e| e.into_inner());
+        monitor.poll(&text, config.clipboard_unwrap_links, config.clipboard_batch_pattern)
     };
     let should_add = add_tasks != 0 || config.clipboard_auto_add;
     let mut added = Vec::new();
@@ -8847,12 +8195,7 @@ pub extern "C" fn qw_idm_clipboard_reset() -> *mut c_char {
     to_c(json!({"success": true}).to_string())
 }
 
-fn idm_import_ef2_package(
-    e: &Arc<Engine>,
-    package: &engines::idm::Ef2Package,
-    dir: &str,
-    auto_start: bool,
-) -> Value {
+fn idm_import_ef2_package(e: &Arc<Engine>, package: &engines::idm::Ef2Package, dir: &str, auto_start: bool) -> Value {
     let default_dir = if dir.trim().is_empty() {
         idm_default_dir(e)
     } else {
@@ -8891,11 +8234,7 @@ pub extern "C" fn qw_idm_ef2_parse(data: *const c_char) -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qw_idm_ef2_import(
-    data: *const c_char,
-    dir: *const c_char,
-    auto_start: c_int,
-) -> *mut c_char {
+pub extern "C" fn qw_idm_ef2_import(data: *const c_char, dir: *const c_char, auto_start: c_int) -> *mut c_char {
     let e = match engine() {
         Some(e) => e,
         None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
@@ -8911,11 +8250,7 @@ pub extern "C" fn qw_idm_ef2_import(
 }
 
 #[no_mangle]
-pub extern "C" fn qw_idm_ef2_import_file(
-    path: *const c_char,
-    dir: *const c_char,
-    auto_start: c_int,
-) -> *mut c_char {
+pub extern "C" fn qw_idm_ef2_import_file(path: *const c_char, dir: *const c_char, auto_start: c_int) -> *mut c_char {
     let e = match engine() {
         Some(e) => e,
         None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
@@ -8924,11 +8259,7 @@ pub extern "C" fn qw_idm_ef2_import_file(
     let path = std::path::Path::new(path_text.trim());
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) => {
-            return to_c(
-                json!({"ok": false, "error": format!("读取 ef2 文件失败：{error}")}).to_string(),
-            )
-        }
+        Err(error) => return to_c(json!({"ok": false, "error": format!("读取 ef2 文件失败：{error}")}).to_string()),
     };
     let package = match engines::idm::parse_ef2_bytes(&bytes) {
         Ok(package) => package,
@@ -8969,11 +8300,7 @@ fn idm_parse_task_ids(e: &Arc<Engine>, ids_json: &str) -> Result<Vec<i64>, Strin
 }
 
 fn idm_task_to_ef2(t: &Task) -> engines::idm::Ef2Item {
-    let options_text = t
-        .options
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default();
+    let options_text = t.options.lock().map(|value| value.clone()).unwrap_or_default();
     let spec = engines::idm::parse_idm_task_options(&options_text).unwrap_or_default();
     let status = match t.status.load(Ordering::Relaxed) {
         0 => "Queued",
@@ -9042,10 +8369,7 @@ pub extern "C" fn qw_idm_ef2_export(ids_json: *const c_char) -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn qw_idm_ef2_export_file(
-    path: *const c_char,
-    ids_json: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn qw_idm_ef2_export_file(path: *const c_char, ids_json: *const c_char) -> *mut c_char {
     let e = match engine() {
         Some(e) => e,
         None => return to_c(json!({"ok": false, "error": "未初始化"}).to_string()),
@@ -9059,20 +8383,13 @@ pub extern "C" fn qw_idm_ef2_export_file(
         Ok(package) => {
             let bytes = engines::idm::write_ef2_bytes(&package);
             match std::fs::write(path_text.trim(), bytes) {
-                Ok(_) => to_c(
-                    json!({"ok": true, "count": package.items.len(), "path": path_text.trim()})
-                        .to_string(),
-                ),
-                Err(error) => to_c(
-                    json!({"ok": false, "error": format!("写入 ef2 文件失败：{error}")})
-                        .to_string(),
-                ),
+                Ok(_) => to_c(json!({"ok": true, "count": package.items.len(), "path": path_text.trim()}).to_string()),
+                Err(error) => to_c(json!({"ok": false, "error": format!("写入 ef2 文件失败：{error}")}).to_string()),
             }
         }
         Err(error) => to_c(json!({"ok": false, "error": error}).to_string()),
     }
 }
-
 
 // ---------------- 云析（YunX）合入：FFI ----------------
 // 来源：YunX-Unified（AGPL-3.0-or-later，Copyright (C) 2026 CYQawa and YunX contributors）。
@@ -9156,14 +8473,7 @@ pub extern "C" fn qw_yunx_add_download(
     if d.trim().is_empty() {
         d = e.dir.clone();
     }
-    let id = e.add(
-        &url,
-        &d,
-        &n,
-        conns.max(1).min(1024) as u16,
-        "http",
-        &engine_choice,
-    );
+    let id = e.add(&url, &d, &n, conns.max(1).min(1024) as u16, "http", &engine_choice);
     e.start(id);
     to_c(
         json!({
@@ -9184,9 +8494,7 @@ pub extern "C" fn qw_yunx_history_list(
     source_type: *const c_char,
     platform: *const c_char,
 ) -> *mut c_char {
-    to_c(
-        yunx::history_list_json(&cstr(query), &cstr(source_type), &cstr(platform)).to_string(),
-    )
+    to_c(yunx::history_list_json(&cstr(query), &cstr(source_type), &cstr(platform)).to_string())
 }
 
 #[no_mangle]
@@ -9195,10 +8503,7 @@ pub extern "C" fn qw_yunx_history_delete(ids_json: *const c_char) -> *mut c_char
     let ids: Vec<String> = match serde_json::from_str::<Vec<String>>(&raw) {
         Ok(list) => list,
         Err(_) => match serde_json::from_str::<Value>(&raw) {
-            Ok(Value::Array(items)) => items
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect(),
+            Ok(Value::Array(items)) => items.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect(),
             _ => return to_c(json!({"ok": false, "error": "ids 需要是字符串数组"}).to_string()),
         },
     };
@@ -9291,12 +8596,8 @@ pub extern "C" fn qw_yunx_download_headers(
     let Some(platform) = yunx::detect::CloudPlatform::from_key(&platform_text) else {
         return to_c(json!({"ok": false, "error": format!("未知平台：{platform_text}")}).to_string());
     };
-    let headers = yunx::download::download_headers(
-        platform,
-        &cstr(credential),
-        &cstr(download_url),
-        &cstr(guest_cookie),
-    );
+    let headers =
+        yunx::download::download_headers(platform, &cstr(credential), &cstr(download_url), &cstr(guest_cookie));
     to_c(json!({"ok": true, "platform": platform.key(), "headers": headers}).to_string())
 }
 
@@ -9307,10 +8608,7 @@ pub extern "C" fn qw_yunx_naming_preview(
     author: *const c_char,
     author_id: *const c_char,
 ) -> *mut c_char {
-    to_c(
-        yunx::naming_preview_json(&cstr(platform), &cstr(title), &cstr(author), &cstr(author_id))
-            .to_string(),
-    )
+    to_c(yunx::naming_preview_json(&cstr(platform), &cstr(title), &cstr(author), &cstr(author_id)).to_string())
 }
 
 #[cfg(test)]
@@ -9459,14 +8757,8 @@ mod tests {
         let video = controls.iter().find(|c| c["id"] == "video").unwrap();
         assert_eq!(video["value"], "");
         assert_eq!(result["edit"]["decryptionKeys"], json!(["kid:key"]));
-        assert_eq!(
-            result["edit"]["muxImports"],
-            json!(["path=\"a.m4a\":lang=eng"])
-        );
-        assert_eq!(
-            result["edit"]["headers"]["Referer"],
-            "https://example.com/x"
-        );
+        assert_eq!(result["edit"]["muxImports"], json!(["path=\"a.m4a\":lang=eng"]));
+        assert_eq!(result["edit"]["headers"]["Referer"], "https://example.com/x");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9587,14 +8879,7 @@ mod tests {
             );
         }
         let reopened = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
-        let loaded = reopened
-            .tasks
-            .lock()
-            .unwrap()
-            .values()
-            .next()
-            .cloned()
-            .unwrap();
+        let loaded = reopened.tasks.lock().unwrap().values().next().cloned().unwrap();
         assert_eq!(loaded.options.lock().unwrap().as_str(), options);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -9623,10 +8908,7 @@ mod tests {
                         if let Some(spec) = r.strip_prefix("bytes=") {
                             let mut it = spec.split('-');
                             start = it.next().unwrap_or("0").parse().unwrap_or(0);
-                            end = it
-                                .next()
-                                .and_then(|v| v.parse().ok())
-                                .unwrap_or(body2.len() - 1);
+                            end = it.next().and_then(|v| v.parse().ok()).unwrap_or(body2.len() - 1);
                             end = end.min(body2.len() - 1);
                             partial = true;
                         }
@@ -9725,10 +9007,8 @@ mod tests {
                         continue;
                     }
                     let slice = body2[start..=end].to_vec();
-                    let mut resp = tiny_http::Response::from_data(slice).with_header(
-                        tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
-                            .unwrap(),
-                    );
+                    let mut resp = tiny_http::Response::from_data(slice)
+                        .with_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap());
                     if partial {
                         resp = resp.with_status_code(206).with_header(
                             tiny_http::Header::from_bytes(
@@ -9766,12 +9046,7 @@ mod tests {
         let status = task.status.load(Ordering::Relaxed);
         stop.store(true, Ordering::Relaxed);
         let _ = th.join();
-        assert_eq!(
-            status,
-            3,
-            "gopeed task failed: {:?}",
-            task.error.lock().unwrap()
-        );
+        assert_eq!(status, 3, "gopeed task failed: {:?}", task.error.lock().unwrap());
         assert_eq!(
             task.done.load(Ordering::Relaxed),
             body.len() as u64,
@@ -9835,11 +9110,7 @@ mod tests {
                         .and_then(|spec| {
                             let (a, b) = spec.split_once('-')?;
                             let start: usize = a.parse().ok()?;
-                            let end: usize = if b.is_empty() {
-                                total - 1
-                            } else {
-                                b.parse().ok()?
-                            };
+                            let end: usize = if b.is_empty() { total - 1 } else { b.parse().ok()? };
                             Some((start, end.min(total - 1)))
                         }) {
                         Some((start, end)) => (start, end, true),
@@ -9870,14 +9141,9 @@ mod tests {
                         delay: Duration::from_millis(25),
                     };
                     let status = if partial { 206 } else { 200 };
-                    let resp = tiny_http::Response::new(
-                        tiny_http::StatusCode(status),
-                        headers,
-                        reader,
-                        Some(len),
-                        None,
-                    )
-                    .with_chunked_threshold(usize::MAX);
+                    let resp =
+                        tiny_http::Response::new(tiny_http::StatusCode(status), headers, reader, Some(len), None)
+                            .with_chunked_threshold(usize::MAX);
                     let _ = req.respond(resp);
                 });
             }
@@ -9926,17 +9192,10 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
             mid_download_snapshot = engines::gopeed::read_snapshot(&target);
         }
-        assert!(
-            mid_download_snapshot.is_some(),
-            "下载中应写出 .gopeed 续传快照"
-        );
+        assert!(mid_download_snapshot.is_some(), "下载中应写出 .gopeed 续传快照");
         eng.pause(id);
         runner.join().unwrap();
-        assert_eq!(
-            task.status.load(Ordering::Relaxed),
-            2,
-            "暂停后状态应为 paused"
-        );
+        assert_eq!(task.status.load(Ordering::Relaxed), 2, "暂停后状态应为 paused");
         let saved = engines::gopeed::read_snapshot(&target).expect("暂停后应保留快照");
         assert_eq!(saved.size, body.len() as i64);
         assert_eq!(saved.validator, etag);
@@ -9950,10 +9209,7 @@ mod tests {
         seen.lock().unwrap().clear();
         let resume_deadline = Instant::now() + Duration::from_secs(8);
         eng.resume(id);
-        assert!(
-            Instant::now() < resume_deadline,
-            "eng.resume 不应阻塞调用线程"
-        );
+        assert!(Instant::now() < resume_deadline, "eng.resume 不应阻塞调用线程");
         let deadline = Instant::now() + Duration::from_secs(20);
         while task.status.load(Ordering::Relaxed) != 3 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
@@ -9990,34 +9246,27 @@ mod tests {
         let path = dir.join("ghost_m3u8_config.json");
         engines::ghost::set_config_store_path(path.clone());
 
-        let payload = CString::new(
-            r#"{"output_format":"mkv","thread_count":999,"subtitle_languages":"zh,en"}"#,
-        )
-        .unwrap();
+        let payload =
+            CString::new(r#"{"output_format":"mkv","thread_count":999,"subtitle_languages":"zh,en"}"#).unwrap();
         let set_raw = qw_ghost_m3u8_config_set(payload.as_ptr());
-        let set_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        let set_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
         qw_free_string(set_raw);
         assert_eq!(set_json["success"], true);
         assert_eq!(set_json["config"]["output_format"], "mkv");
         assert_eq!(set_json["config"]["thread_count"], 64);
 
         let get_raw = qw_ghost_m3u8_config_get();
-        let get_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        let get_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
         qw_free_string(get_raw);
         assert_eq!(get_json["config"]["subtitle_languages"], "zh,en");
         assert_eq!(engines::ghost::read_config_file(&path).output_format, "mkv");
 
-        let default_payload = CString::new(engines::ghost::config_to_json(
-            &engines::ghost::M3U8Config::default(),
-        ))
-        .unwrap();
+        let default_payload =
+            CString::new(engines::ghost::config_to_json(&engines::ghost::M3U8Config::default())).unwrap();
         let reset_raw = qw_ghost_m3u8_config_set(default_payload.as_ptr());
         qw_free_string(reset_raw);
         let status_raw = qw_ghost_m3u8_runtime_status();
-        let status_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(status_raw).to_str().unwrap() }).unwrap();
+        let status_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(status_raw).to_str().unwrap() }).unwrap();
         qw_free_string(status_raw);
         assert_eq!(status_json["success"], true);
         assert!(status_json["install_folder"].is_string());
@@ -10036,36 +9285,31 @@ mod tests {
         )
         .unwrap();
         let set_raw = qw_ghost_parser_chain_config_set(payload.as_ptr());
-        let set_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        let set_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
         qw_free_string(set_raw);
         assert_eq!(set_json["success"], true);
         assert_eq!(set_json["config"]["github_enabled"], true);
         assert_eq!(set_json["config"]["arxiv_enabled"], false);
-        assert_eq!(
-            set_json["config"]["github"]["custom_site"],
-            "https://ghproxy.example"
-        );
+        assert_eq!(set_json["config"]["github"]["custom_site"], "https://ghproxy.example");
         assert_eq!(set_json["config"]["huggingface"]["custom_site"], "");
         assert_eq!(set_json["config"]["huggingface"]["access_token"], "hf_tok");
 
         let get_raw = qw_ghost_parser_chain_config_get();
-        let get_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        let get_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
         qw_free_string(get_raw);
         assert_eq!(get_json["config"]["github_enabled"], true);
         assert_eq!(
-            engines::ghost::current_parser_chain_config()
-                .github
-                .custom_site,
+            engines::ghost::current_parser_chain_config().github.custom_site,
             "https://ghproxy.example"
         );
 
         // 非法站点回落默认。
-        let bad = CString::new(r#"{"github":{"selected_site":"nope"},"huggingface":{"selected_site":"__custom__","custom_site":""}}"#).unwrap();
+        let bad = CString::new(
+            r#"{"github":{"selected_site":"nope"},"huggingface":{"selected_site":"__custom__","custom_site":""}}"#,
+        )
+        .unwrap();
         let bad_raw = qw_ghost_parser_chain_config_set(bad.as_ptr());
-        let bad_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        let bad_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
         qw_free_string(bad_raw);
         assert_eq!(bad_json["success"], true);
         assert_eq!(bad_json["config"]["github"]["selected_site"], "__auto__");
@@ -10113,8 +9357,7 @@ mod tests {
         )
         .unwrap();
         let set_raw = qw_ghost_identity_presets_set(payload.as_ptr());
-        let set_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        let set_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
         qw_free_string(set_raw);
         assert_eq!(set_json["success"], true);
         assert_eq!(set_json["presets"].as_array().unwrap().len(), 1);
@@ -10124,8 +9367,7 @@ mod tests {
         assert_eq!(set_json["presets"][0]["isEnabled"], true);
 
         let get_raw = qw_ghost_identity_presets_get();
-        let get_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        let get_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
         qw_free_string(get_raw);
         assert_eq!(get_json["success"], true);
         assert_eq!(get_json["presets"], set_json["presets"]);
@@ -10135,8 +9377,7 @@ mod tests {
 
         let bad = CString::new("{broken").unwrap();
         let bad_raw = qw_ghost_identity_presets_set(bad.as_ptr());
-        let bad_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        let bad_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
         qw_free_string(bad_raw);
         assert_eq!(bad_json["success"], false);
         assert_eq!(
@@ -10174,8 +9415,7 @@ mod tests {
         )
         .unwrap();
         let set_raw = qw_ghost_headers_presets_set(payload.as_ptr());
-        let set_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        let set_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
         qw_free_string(set_raw);
         assert_eq!(set_json["success"], true);
         assert_eq!(set_json["currentIndex"], 1);
@@ -10184,8 +9424,7 @@ mod tests {
         assert_eq!(engines::ghost::current_headers_preset_index(), 1);
 
         let get_raw = qw_ghost_headers_presets_get();
-        let get_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        let get_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
         qw_free_string(get_raw);
         assert_eq!(get_json["currentIndex"], 1);
         assert_eq!(get_json["presets"].as_array().unwrap().len(), 2);
@@ -10195,20 +9434,15 @@ mod tests {
 
         let bad = CString::new("{broken").unwrap();
         let bad_raw = qw_ghost_headers_presets_set(bad.as_ptr());
-        let bad_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        let bad_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
         qw_free_string(bad_raw);
         assert_eq!(bad_json["success"], false);
         assert_eq!(engines::ghost::current_headers_preset_index(), 1);
 
-        let reset =
-            CString::new(engines::ghost::headers_presets_to_json(&Default::default())).unwrap();
+        let reset = CString::new(engines::ghost::headers_presets_to_json(&Default::default())).unwrap();
         let reset_raw = qw_ghost_headers_presets_set(reset.as_ptr());
         qw_free_string(reset_raw);
-        assert_eq!(
-            engines::ghost::current_headers(),
-            engines::ghost::base_headers()
-        );
+        assert_eq!(engines::ghost::current_headers(), engines::ghost::base_headers());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10224,8 +9458,7 @@ mod tests {
         )
         .unwrap();
         let set_raw = qw_ghost_general_config_set(payload.as_ptr());
-        let set_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        let set_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
         qw_free_string(set_raw);
         assert_eq!(set_json["success"], true);
         assert_eq!(set_json["config"]["maxTaskNum"], 10);
@@ -10234,15 +9467,11 @@ mod tests {
         assert_eq!(set_json["config"]["autoSpeedUp"], false);
         assert_eq!(set_json["config"]["preserveLastModified"], true);
         assert_eq!(set_json["config"]["proxyServer"], "Auto");
-        assert_eq!(
-            set_json["config"]["recentCustomProxy"],
-            "http://127.0.0.1:7890"
-        );
+        assert_eq!(set_json["config"]["recentCustomProxy"], "http://127.0.0.1:7890");
         assert_eq!(set_json["config"]["recentFolders"], json!(["/a", "/b"]));
 
         let get_raw = qw_ghost_general_config_get();
-        let get_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        let get_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
         qw_free_string(get_raw);
         assert_eq!(get_json["success"], true);
         assert_eq!(get_json["config"], set_json["config"]);
@@ -10253,21 +9482,16 @@ mod tests {
 
         let bad = CString::new("{broken").unwrap();
         let bad_raw = qw_ghost_general_config_set(bad.as_ptr());
-        let bad_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        let bad_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
         qw_free_string(bad_raw);
         assert_eq!(bad_json["success"], false);
         assert!(!engines::ghost::current_general_config().auto_speed_up);
 
-        let reset =
-            CString::new(engines::ghost::general_config_to_json(&Default::default())).unwrap();
+        let reset = CString::new(engines::ghost::general_config_to_json(&Default::default())).unwrap();
         let reset_raw = qw_ghost_general_config_set(reset.as_ptr());
         qw_free_string(reset_raw);
         assert!(engines::ghost::current_general_config().auto_speed_up);
-        assert_eq!(
-            engines::ghost::current_general_config().max_reassign_size,
-            512
-        );
+        assert_eq!(engines::ghost::current_general_config().max_reassign_size, 512);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10277,14 +9501,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let db = dir.join("tasks.db");
         let eng = Arc::new(Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap());
-        let id = eng.add(
-            "http://test/a.bin",
-            dir.to_str().unwrap(),
-            "a.bin",
-            1,
-            "http",
-            "ghost",
-        );
+        let id = eng.add("http://test/a.bin", dir.to_str().unwrap(), "a.bin", 1, "http", "ghost");
         let task = eng.tasks.lock().unwrap().get(&id).cloned().unwrap();
         std::fs::write(dir.join("a.bin"), b"downloaded").unwrap();
         task.total.store(10, Ordering::Relaxed);
@@ -10306,11 +9523,7 @@ mod tests {
         assert!(finished, "checksum worker did not finish");
         let expected = "b7a8a844a613be796bc1892dc480f9d92c50d32a5713a87758e5c5addc4ec814";
         assert_eq!(
-            task.checksums
-                .lock()
-                .unwrap()
-                .get("sha256")
-                .map(String::as_str),
+            task.checksums.lock().unwrap().get("sha256").map(String::as_str),
             Some(expected)
         );
         let status = eng.checksum_status(id);
@@ -10322,12 +9535,7 @@ mod tests {
         let reopened = Arc::new(Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap());
         let loaded = reopened.tasks.lock().unwrap().get(&id).cloned().unwrap();
         assert_eq!(
-            loaded
-                .checksums
-                .lock()
-                .unwrap()
-                .get("sha256")
-                .map(String::as_str),
+            loaded.checksums.lock().unwrap().get("sha256").map(String::as_str),
             Some(expected)
         );
 
@@ -10347,10 +9555,7 @@ mod tests {
         for _ in 0..200 {
             let status = eng.checksum_status(missing_id);
             if status["running"] == false && !status["error"].is_null() {
-                assert!(status["error"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("无法读取文件："));
+                assert!(status["error"].as_str().unwrap().starts_with("无法读取文件："));
                 reported = true;
                 break;
             }
@@ -10373,8 +9578,7 @@ mod tests {
         )
         .unwrap();
         let set_raw = qw_ghost_bili_config_set(payload.as_ptr());
-        let set_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        let set_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
         qw_free_string(set_raw);
         assert_eq!(set_json["success"], true);
         assert_eq!(set_json["config"]["defaultQuality"], 120);
@@ -10383,8 +9587,7 @@ mod tests {
         assert_eq!(set_json["config"]["alternativeQuality"], "min");
 
         let get_raw = qw_ghost_bili_config_get();
-        let get_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        let get_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
         qw_free_string(get_raw);
         assert_eq!(get_json["success"], true);
         assert_eq!(get_json["config"], set_json["config"]);
@@ -10395,8 +9598,7 @@ mod tests {
 
         let bad = CString::new(r#"{"defaultQuality":999,"defaultDanmaku":"bad"}"#).unwrap();
         let bad_raw = qw_ghost_bili_config_set(bad.as_ptr());
-        let bad_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        let bad_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
         qw_free_string(bad_raw);
         assert_eq!(bad_json["success"], true);
         assert_eq!(bad_json["config"]["defaultQuality"], 80);
@@ -10415,27 +9617,16 @@ mod tests {
         )
         .unwrap();
         let set_raw = qw_ghost_category_config_set(payload.as_ptr());
-        let set_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
+        let set_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(set_raw).to_str().unwrap() }).unwrap();
         qw_free_string(set_raw);
         assert_eq!(set_json["success"], true);
         assert_eq!(set_json["config"]["isCategoryEnabled"], false);
-        assert_eq!(
-            set_json["config"]["categories"][0]["categoryId"],
-            "cat_custom"
-        );
-        assert_eq!(
-            set_json["config"]["categories"][0]["extensions"],
-            json!(["epub"])
-        );
-        assert_eq!(
-            set_json["config"]["categories"][0]["folder"],
-            "{default}/Books"
-        );
+        assert_eq!(set_json["config"]["categories"][0]["categoryId"], "cat_custom");
+        assert_eq!(set_json["config"]["categories"][0]["extensions"], json!(["epub"]));
+        assert_eq!(set_json["config"]["categories"][0]["folder"], "{default}/Books");
 
         let get_raw = qw_ghost_category_config_get();
-        let get_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
+        let get_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(get_raw).to_str().unwrap() }).unwrap();
         qw_free_string(get_raw);
         assert_eq!(get_json["success"], true);
         assert_eq!(get_json["config"], set_json["config"]);
@@ -10446,25 +9637,17 @@ mod tests {
 
         let bad = CString::new("{broken").unwrap();
         let bad_raw = qw_ghost_category_config_set(bad.as_ptr());
-        let bad_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
+        let bad_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(bad_raw).to_str().unwrap() }).unwrap();
         qw_free_string(bad_raw);
         assert_eq!(bad_json["success"], false);
-        assert_eq!(
-            engines::ghost::current_category_config().categories.len(),
-            1
-        );
+        assert_eq!(engines::ghost::current_category_config().categories.len(), 1);
 
         // 空分类列表按上游回落 8 组默认分类。
         let reset = CString::new(r#"{"isCategoryEnabled":false,"categories":[]}"#).unwrap();
         let reset_raw = qw_ghost_category_config_set(reset.as_ptr());
-        let reset_json: Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(reset_raw).to_str().unwrap() }).unwrap();
+        let reset_json: Value = serde_json::from_str(unsafe { CStr::from_ptr(reset_raw).to_str().unwrap() }).unwrap();
         qw_free_string(reset_raw);
-        assert_eq!(
-            reset_json["config"]["categories"].as_array().unwrap().len(),
-            8
-        );
+        assert_eq!(reset_json["config"]["categories"].as_array().unwrap().len(), 8);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10514,10 +9697,8 @@ mod tests {
                         continue;
                     }
                     let slice = body2[start..=end].to_vec();
-                    let mut resp = tiny_http::Response::from_data(slice).with_header(
-                        tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
-                            .unwrap(),
-                    );
+                    let mut resp = tiny_http::Response::from_data(slice)
+                        .with_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap());
                     if partial {
                         resp = resp.with_status_code(206).with_header(
                             tiny_http::Header::from_bytes(
@@ -10587,10 +9768,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(
-            list[1].proxy.proxy_type,
-            engines::jdownloader::ProxyType::Socks5
-        );
+        assert_eq!(list[1].proxy.proxy_type, engines::jdownloader::ProxyType::Socks5);
         assert!(parse_jdownloader_proxy_datas(&serde_json::json!([])).is_err());
         let err = parse_jdownloader_proxy_datas(&serde_json::json!([
             {"type": "http", "host": "a", "port": 1},
@@ -10654,10 +9832,7 @@ mod tests {
         let status = task.status.load(Ordering::Relaxed);
         let error = task.error.lock().unwrap().clone();
         assert_eq!(status, 3, "jdownloader mtime task failed: {error}");
-        assert_eq!(
-            std::fs::read(download_dir.join("file-header.bin")).unwrap(),
-            body
-        );
+        assert_eq!(std::fs::read(download_dir.join("file-header.bin")).unwrap(), body);
         assert_eq!(
             std::fs::metadata(download_dir.join("file-header.bin"))
                 .unwrap()
@@ -10845,8 +10020,7 @@ mod tests {
     #[test]
     fn end_to_end_jdownloader_pause_and_resume_keeps_partial() {
         let body: Vec<u8> = (0..(512 * 1024u32)).map(|i| (i % 233) as u8).collect();
-        let (addr, stop, th) =
-            spawn_range_test_server(body.clone(), Some((16 * 1024, Duration::from_millis(15))));
+        let (addr, stop, th) = spawn_range_test_server(body.clone(), Some((16 * 1024, Duration::from_millis(15))));
         let root = std::env::temp_dir().join(format!("qwget-jd-pause-{}", now_ms()));
         let download_dir = root.join("downloads");
         let db_dir = root.join("db");
@@ -10906,9 +10080,7 @@ mod tests {
     }
 
     /// 本地 Range 测试源：探测（bytes=1-1）与分片下载共用。
-    fn serve_ghost_range_body(
-        body: Vec<u8>,
-    ) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    fn serve_ghost_range_body(body: Vec<u8>) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
         serve_ghost_range_body_capturing(body, None)
     }
 
@@ -10948,10 +10120,7 @@ mod tests {
                         if let Some(spec) = r.strip_prefix("bytes=") {
                             let mut it = spec.split('-');
                             start = it.next().unwrap_or("0").parse().unwrap_or(0);
-                            end = it
-                                .next()
-                                .and_then(|v| v.parse().ok())
-                                .unwrap_or(body.len() - 1);
+                            end = it.next().and_then(|v| v.parse().ok()).unwrap_or(body.len() - 1);
                             end = end.min(body.len() - 1);
                             partial = true;
                         }
@@ -10962,16 +10131,10 @@ mod tests {
                     }
                     let slice = body[start..=end].to_vec();
                     let mut resp = tiny_http::Response::from_data(slice)
+                        .with_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap())
                         .with_header(
-                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                            tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..])
                                 .unwrap(),
-                        )
-                        .with_header(
-                            tiny_http::Header::from_bytes(
-                                &b"Content-Type"[..],
-                                &b"application/octet-stream"[..],
-                            )
-                            .unwrap(),
                         );
                     if partial {
                         resp = resp.with_status_code(206).with_header(
@@ -11003,14 +10166,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let db = dir.join("tasks.db");
         let eng = Engine::open(db.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
-        let id = eng.add(
-            &wrapped,
-            dir.to_str().unwrap(),
-            "inner.bin",
-            4,
-            "http",
-            "ghost",
-        );
+        let id = eng.add(&wrapped, dir.to_str().unwrap(), "inner.bin", 4, "http", "ghost");
         eng.start(id);
         let mut done = false;
         for _ in 0..120 {
@@ -11101,8 +10257,7 @@ mod tests {
     fn ghost_chain_forwards_saved_headers_to_probe_and_download() {
         let body: Vec<u8> = (0..120_000u32).map(|i| (i % 239) as u8).collect();
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (addr, stop, th) =
-            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let (addr, stop, th) = serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
         let dir = std::env::temp_dir().join(format!("qwget-ghost-headers-{}", now_ms()));
         let _ = std::fs::create_dir_all(&dir);
         let db = dir.join("tasks.db");
@@ -11115,10 +10270,7 @@ mod tests {
             "http",
             "ghost",
         );
-        eng.set_task_options(
-            id,
-            r#"{"headers":{"X-QW-Test":"hello","X-QW-Token":"abc123"}}"#,
-        );
+        eng.set_task_options(id, r#"{"headers":{"X-QW-Test":"hello","X-QW-Token":"abc123"}}"#);
         eng.start(id);
         let mut status = 1;
         let mut error = String::new();
@@ -11136,22 +10288,14 @@ mod tests {
         assert_eq!(status, 3, "ghost header task failed: {error}");
         assert_eq!(std::fs::read(dir.join("headers.bin")).unwrap(), body);
         let log = captured.lock().unwrap().clone();
-        assert!(
-            log.len() >= 2,
-            "expected probe + download requests: {}",
-            log.len()
-        );
+        assert!(log.len() >= 2, "expected probe + download requests: {}", log.len());
         for headers in &log {
             assert!(
-                headers
-                    .iter()
-                    .any(|(k, v)| k == "x-qw-test" && v == "hello"),
+                headers.iter().any(|(k, v)| k == "x-qw-test" && v == "hello"),
                 "missing custom header in {headers:?}"
             );
             assert!(
-                headers
-                    .iter()
-                    .any(|(k, v)| k == "x-qw-token" && v == "abc123"),
+                headers.iter().any(|(k, v)| k == "x-qw-token" && v == "abc123"),
                 "missing custom header in {headers:?}"
             );
         }
@@ -11160,13 +10304,10 @@ mod tests {
 
     #[test]
     fn ghost_http_step_lets_request_headers_override_preset_headers() {
-        use engines::ghost::{
-            base_headers, build_task, RemoteFile, RunHooks, TaskOptions, TaskStatus,
-        };
+        use engines::ghost::{base_headers, build_task, RemoteFile, RunHooks, TaskOptions, TaskStatus};
         let body: Vec<u8> = (0..4096u32).map(|i| (i % 239) as u8).collect();
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (addr, stop, th) =
-            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let (addr, stop, th) = serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
         let dir = std::env::temp_dir().join(format!("qwget-ghost-preset-headers-{}", now_ms()));
         let _ = std::fs::create_dir_all(&dir);
         let mut options = TaskOptions::new(format!("{addr}/preset.bin"));
@@ -11196,9 +10337,7 @@ mod tests {
                 .map(|(_, v)| v.as_str())
                 .collect();
             assert_eq!(accept_encoding, vec!["identity"], "headers: {headers:?}");
-            assert!(headers
-                .iter()
-                .any(|(k, v)| k == "cookie" && v == "down_ip=1"));
+            assert!(headers.iter().any(|(k, v)| k == "cookie" && v == "down_ip=1"));
             assert!(headers
                 .iter()
                 .any(|(k, v)| k == "accept-language" && v == "zh-CN,zh;q=0.9"));
@@ -11210,8 +10349,7 @@ mod tests {
     fn ghost_task_options_override_identity_and_subworker_count() {
         let body: Vec<u8> = (0..9000u32).map(|i| (i % 239) as u8).collect();
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (addr, stop, th) =
-            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let (addr, stop, th) = serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
         let dir = std::env::temp_dir().join(format!("qwget-ghost-task-options-{}", now_ms()));
         let _ = std::fs::create_dir_all(&dir);
         let db = dir.join("tasks.db");
@@ -11248,9 +10386,7 @@ mod tests {
         assert_eq!(log.len(), 2, "probe + one subworker request: {log:?}");
         for headers in &log {
             assert!(
-                headers
-                    .iter()
-                    .any(|(k, v)| k == "user-agent" && v == "CustomUA/9.9"),
+                headers.iter().any(|(k, v)| k == "user-agent" && v == "CustomUA/9.9"),
                 "custom userAgent missing in {headers:?}"
             );
         }
@@ -11263,8 +10399,7 @@ mod tests {
         let body = vec![b'R'; 4096];
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (old_addr, old_stop, old_th) = serve_ghost_range_body(body.clone());
-        let (new_addr, new_stop, new_th) =
-            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let (new_addr, new_stop, new_th) = serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
         let dir = std::env::temp_dir().join(format!("qwget-ghost-relink-{}", now_ms()));
         let _ = std::fs::create_dir_all(&dir);
         let make = |addr: &str| {
@@ -11341,8 +10476,7 @@ mod tests {
         let body = vec![b'L'; 4096];
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (old_addr, old_stop, old_th) = serve_ghost_range_body(body.clone());
-        let (new_addr, new_stop, new_th) =
-            serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
+        let (new_addr, new_stop, new_th) = serve_ghost_range_body_capturing(body.clone(), Some(captured.clone()));
         let (other_addr, other_stop, other_th) = serve_ghost_range_body(vec![b'X'; 2048]);
         let dir = std::env::temp_dir().join(format!("qwget-engine-relink-{}", now_ms()));
         let _ = std::fs::create_dir_all(&dir);
@@ -11360,18 +10494,9 @@ mod tests {
         task.total.store(body.len() as u64, Ordering::Relaxed);
         task.status.store(2, Ordering::Relaxed);
 
-        let error = eng
-            .relink(id, &format!("{other_addr}/other.bin"))
-            .unwrap_err();
+        let error = eng.relink(id, &format!("{other_addr}/other.bin")).unwrap_err();
         assert!(error.contains("新链接的内容与原任务不同"), "{error}");
-        assert!(eng
-            .tasks
-            .lock()
-            .unwrap()
-            .get(&id)
-            .unwrap()
-            .url
-            .starts_with(&old_addr));
+        assert!(eng.tasks.lock().unwrap().get(&id).unwrap().url.starts_with(&old_addr));
 
         eng.relink(id, &format!("{new_addr}/renamed.bin")).unwrap();
         {
@@ -11467,31 +10592,18 @@ mod tests {
         let queue = eng.manual_queue_status_json();
         assert_eq!(queue["maxConcurrent"], 1);
         assert_eq!(queue["active"].as_array().unwrap().len(), 1);
-        assert!(queue["pending"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(id2)));
-        assert!(queue["pending"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(id3)));
+        assert!(queue["pending"].as_array().unwrap().contains(&serde_json::json!(id2)));
+        assert!(queue["pending"].as_array().unwrap().contains(&serde_json::json!(id3)));
 
         // 取消排队中的任务后应立即从手动队列摘除，后续不再被启动。
         eng.cancel(id2, false);
         let queue = eng.manual_queue_status_json();
-        assert!(!queue["total"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!(id2)));
+        assert!(!queue["total"].as_array().unwrap().contains(&serde_json::json!(id2)));
         assert_eq!(status(id2), 5);
 
         // 提高上限后应立刻补足活动任务（跳过已取消的 id2）。
         eng.set_max_concurrent_downloads(2);
-        assert_eq!(
-            status(id3),
-            1,
-            "raising limit should start next pending task"
-        );
+        assert_eq!(status(id3), 1, "raising limit should start next pending task");
         let mut final_status = (status(id1), status(id3));
         for _ in 0..200 {
             final_status = (status(id1), status(id3));
@@ -11517,9 +10629,7 @@ mod tests {
         let mut cursor = std::io::Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut cursor);
-            writer
-                .start_file("readme.txt", SimpleFileOptions::default())
-                .unwrap();
+            writer.start_file("readme.txt", SimpleFileOptions::default()).unwrap();
             writer.write_all(b"hello ghost zip").unwrap();
             writer.finish().unwrap();
         }
@@ -11591,11 +10701,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn run_ghost_chain_local(
-        body: Vec<u8>,
-        file_name: &str,
-        dir_name: &str,
-    ) -> (u8, String, std::path::PathBuf) {
+    fn run_ghost_chain_local(body: Vec<u8>, file_name: &str, dir_name: &str) -> (u8, String, std::path::PathBuf) {
         run_ghost_chain_local_named(body, file_name, file_name, dir_name)
     }
 
@@ -11643,19 +10749,13 @@ mod tests {
         let mut cursor = std::io::Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut cursor);
-            writer
-                .start_file("readme.txt", SimpleFileOptions::default())
-                .unwrap();
+            writer.start_file("readme.txt", SimpleFileOptions::default()).unwrap();
             writer.write_all(b"custom name zip").unwrap();
             writer.finish().unwrap();
         }
         let archive = cursor.into_inner();
-        let (status, error, dir) = run_ghost_chain_local_named(
-            archive.clone(),
-            "archive.zip",
-            "custom.zip",
-            "ghost-name-zip",
-        );
+        let (status, error, dir) =
+            run_ghost_chain_local_named(archive.clone(), "archive.zip", "custom.zip", "ghost-name-zip");
         assert_eq!(status, 3, "custom-name zip failed: {error}");
         assert_eq!(std::fs::read(dir.join("custom.zip")).unwrap(), archive);
         assert!(!dir.join("archive.zip").exists());
@@ -11663,12 +10763,8 @@ mod tests {
 
         // 视频：探测名 clip.mp4，任务名 renamed.mp4，应落盘 renamed.mp4。
         let body = engines::ghost::ffmpeg::build_progressive_mp4(true, 0);
-        let (status, error, dir) = run_ghost_chain_local_named(
-            body.clone(),
-            "clip.mp4",
-            "renamed.mp4",
-            "ghost-name-video",
-        );
+        let (status, error, dir) =
+            run_ghost_chain_local_named(body.clone(), "clip.mp4", "renamed.mp4", "ghost-name-video");
         assert_eq!(status, 3, "custom-name video failed: {error}");
         assert_eq!(std::fs::read(dir.join("renamed.mp4")).unwrap(), body);
         assert!(!dir.join("clip.mp4").exists());
@@ -11679,8 +10775,7 @@ mod tests {
     fn ghost_chain_falls_back_to_http_for_broken_zip() {
         // 后缀是 .zip 但内容不是合法压缩包：ZipParser.parse 失败后按普通文件下载。
         let body: Vec<u8> = (0..20_000u32).map(|i| (i % 239) as u8).collect();
-        let (status, error, dir) =
-            run_ghost_chain_local(body.clone(), "broken.zip", "ghost-badzip");
+        let (status, error, dir) = run_ghost_chain_local(body.clone(), "broken.zip", "ghost-badzip");
         assert_eq!(status, 3, "broken zip fallback failed: {error}");
         assert_eq!(std::fs::read(dir.join("broken.zip")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
@@ -11690,8 +10785,7 @@ mod tests {
     fn ghost_chain_falls_back_to_http_for_invalid_mp4() {
         // 后缀是 .mp4 但容器解析失败：VideoParser.parse 失败后按普通文件下载。
         let body = b"not an mp4 container".repeat(800);
-        let (status, error, dir) =
-            run_ghost_chain_local(body.clone(), "broken.mp4", "ghost-badvideo");
+        let (status, error, dir) = run_ghost_chain_local(body.clone(), "broken.mp4", "ghost-badvideo");
         assert_eq!(status, 3, "invalid mp4 fallback failed: {error}");
         assert_eq!(std::fs::read(dir.join("broken.mp4")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
@@ -11713,9 +10807,7 @@ mod tests {
         assert_eq!(parsed.password.as_deref(), Some("secret"));
 
         // 蛇形 auth_info 与顶层 username/password 也接受；空串忽略。
-        let parsed = parse_task_request_options(
-            r#"{"auth_info":{"user_name":"bob","password":""},"password":"pw"}"#,
-        );
+        let parsed = parse_task_request_options(r#"{"auth_info":{"user_name":"bob","password":""},"password":"pw"}"#);
         assert_eq!(parsed.headers, None);
         assert_eq!(parsed.cookie, None);
         assert_eq!(parsed.username.as_deref(), Some("bob"));
@@ -11725,25 +10817,15 @@ mod tests {
         assert_eq!(parsed.username.as_deref(), Some("carol"));
         assert_eq!(parsed.password, None);
 
-        assert_eq!(
-            parse_task_request_options("not-json"),
-            TaskRequestOptions::default()
-        );
-        assert_eq!(
-            parse_task_request_options("[]"),
-            TaskRequestOptions::default()
-        );
+        assert_eq!(parse_task_request_options("not-json"), TaskRequestOptions::default());
+        assert_eq!(parse_task_request_options("[]"), TaskRequestOptions::default());
     }
 
     #[test]
     fn xdm_task_info_carries_options_headers_cookie_and_auth() {
         let root = std::env::temp_dir().join(format!("qwget-xdm-info-{}", now_ms()));
         let _ = std::fs::create_dir_all(&root);
-        let eng = Engine::open(
-            root.join("tasks.db").to_str().unwrap(),
-            root.to_str().unwrap(),
-        )
-        .unwrap();
+        let eng = Engine::open(root.join("tasks.db").to_str().unwrap(), root.to_str().unwrap()).unwrap();
         let id = eng.add(
             "https://example.com/file.bin",
             root.to_str().unwrap(),
@@ -11829,10 +10911,7 @@ mod tests {
                     let slice = body2[start..=end].to_vec();
                     let mut resp = tiny_http::Response::from_data(slice)
                         .with_chunked_threshold(usize::MAX)
-                        .with_header(
-                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
-                                .unwrap(),
-                        );
+                        .with_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap());
                     if partial {
                         resp = resp.with_status_code(206).with_header(
                             tiny_http::Header::from_bytes(
@@ -11893,9 +10972,7 @@ mod tests {
         assert!(
             log.iter().any(|(k, v)| k == "x-test" && v == "abc"),
             "missing X-Test: {:?}",
-            log.iter()
-                .filter(|(k, _)| k == "x-test")
-                .collect::<Vec<_>>()
+            log.iter().filter(|(k, _)| k == "x-test").collect::<Vec<_>>()
         );
         assert!(
             log.iter()
@@ -11903,8 +10980,7 @@ mod tests {
             "missing Referer in {log:?}"
         );
         assert!(
-            log.iter()
-                .any(|(k, v)| k == "cookie" && v == "sid=1; theme=dark"),
+            log.iter().any(|(k, v)| k == "cookie" && v == "sid=1; theme=dark"),
             "missing Cookie in {log:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -11934,10 +11010,8 @@ mod tests {
                         {
                             *seen_cookie2.lock().unwrap() = Some(cookie);
                         }
-                        let _ = req.respond(
-                            tiny_http::Response::from_data(body2.clone())
-                                .with_chunked_threshold(usize::MAX),
-                        );
+                        let _ = req
+                            .respond(tiny_http::Response::from_data(body2.clone()).with_chunked_threshold(usize::MAX));
                     } else {
                         let _ = req.respond(tiny_http::Response::empty(204));
                     }
@@ -12007,11 +11081,7 @@ mod tests {
     fn request_option_helpers_populate_gopeed_and_ab_models() {
         let root = std::env::temp_dir().join(format!("qwget-reqopts-{}", now_ms()));
         let _ = std::fs::create_dir_all(&root);
-        let eng = Engine::open(
-            root.join("tasks.db").to_str().unwrap(),
-            root.to_str().unwrap(),
-        )
-        .unwrap();
+        let eng = Engine::open(root.join("tasks.db").to_str().unwrap(), root.to_str().unwrap()).unwrap();
         let id = eng.add(
             "https://example.com/a.bin",
             root.to_str().unwrap(),
@@ -12034,21 +11104,14 @@ mod tests {
         let req = gopeed_request_for_task(&task);
         let extra = req.extra.expect("gopeed extra");
         assert_eq!(extra.header.get("X-Test").map(String::as_str), Some("abc"));
-        assert_eq!(
-            extra.header.get("Cookie").map(String::as_str),
-            Some("sid=1")
-        );
+        assert_eq!(extra.header.get("Cookie").map(String::as_str), Some("sid=1"));
         assert_eq!(req.url, "https://example.com/a.bin");
         assert!(!req.skip_verify_cert);
 
-        let mut item =
-            engines::ab::HttpDownloadItem::new("https://example.com/a.bin", 1, "/tmp", "a.bin");
+        let mut item = engines::ab::HttpDownloadItem::new("https://example.com/a.bin", 1, "/tmp", "a.bin");
         apply_request_options_to_ab_item(&mut item, &task_request_options(&task));
         assert_eq!(
-            item.headers
-                .as_ref()
-                .and_then(|h| h.get("X-Test"))
-                .map(String::as_str),
+            item.headers.as_ref().and_then(|h| h.get("X-Test")).map(String::as_str),
             Some("abc")
         );
         assert_eq!(item.username.as_deref(), Some("u"));
@@ -12108,10 +11171,7 @@ mod tests {
                     let slice = body2[start..=end].to_vec();
                     let mut resp = tiny_http::Response::from_data(slice)
                         .with_chunked_threshold(usize::MAX)
-                        .with_header(
-                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
-                                .unwrap(),
-                        );
+                        .with_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap());
                     if partial {
                         resp = resp.with_status_code(206).with_header(
                             tiny_http::Header::from_bytes(
@@ -12172,8 +11232,7 @@ mod tests {
             "missing X-Test in {log:?}"
         );
         assert!(
-            log.iter()
-                .any(|(k, v)| k == "authorization" && v.starts_with("Basic ")),
+            log.iter().any(|(k, v)| k == "authorization" && v.starts_with("Basic ")),
             "missing basic auth in {log:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -12242,13 +11301,9 @@ mod tests {
                         let len = slice.len();
                         let status = if partial { 206 } else { 200 };
                         let mut headers = vec![
-                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
+                            tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap(),
+                            tiny_http::Header::from_bytes(&b"Last-Modified"[..], &b"Wed, 21 Oct 2015 07:28:00 GMT"[..])
                                 .unwrap(),
-                            tiny_http::Header::from_bytes(
-                                &b"Last-Modified"[..],
-                                &b"Wed, 21 Oct 2015 07:28:00 GMT"[..],
-                            )
-                            .unwrap(),
                         ];
                         if partial {
                             headers.push(
@@ -12338,10 +11393,7 @@ mod tests {
         assert_eq!(main["name"], "Main2");
         assert_eq!(main["maxConcurrent"], 3);
         assert_eq!(main["stopQueueOnEmpty"], true);
-        assert_eq!(
-            main["scheduledTimes"]["daysOfWeek"],
-            json!(["MONDAY", "FRIDAY"])
-        );
+        assert_eq!(main["scheduledTimes"]["daysOfWeek"], json!(["MONDAY", "FRIDAY"]));
         assert_eq!(main["scheduledTimes"]["startTime"], "02:30:00");
         assert_eq!(main["scheduledTimes"]["endTime"], "07:45:00");
         assert_eq!(main["scheduledTimes"]["enabledStartTime"], true);
@@ -12365,11 +11417,8 @@ mod tests {
             .unwrap();
         eng.queue_update(11, &json!({"addItems": [ids[3], ids[4]]}).to_string())
             .unwrap();
-        eng.queue_update(
-            11,
-            &json!({"move": {"ids": [ids[4]], "diff": -1}}).to_string(),
-        )
-        .unwrap();
+        eng.queue_update(11, &json!({"move": {"ids": [ids[4]], "diff": -1}}).to_string())
+            .unwrap();
         let night = eng
             .queues_json()
             .as_array()
@@ -12398,15 +11447,11 @@ mod tests {
         assert_eq!(eng.queues_json().as_array().unwrap().len(), 2);
 
         // 落盘为 camelCase JSON。
-        let stored: Value =
-            serde_json::from_slice(&std::fs::read(root.join("queues/0.json")).unwrap()).unwrap();
+        let stored: Value = serde_json::from_slice(&std::fs::read(root.join("queues/0.json")).unwrap()).unwrap();
         assert_eq!(stored["name"], "Main2");
         assert_eq!(stored["maxConcurrent"], 3);
         assert_eq!(stored["queueItems"], json!([ids[0]]));
-        assert_eq!(
-            stored["scheduledTimes"]["daysOfWeek"],
-            json!(["MONDAY", "FRIDAY"])
-        );
+        assert_eq!(stored["scheduledTimes"]["daysOfWeek"], json!(["MONDAY", "FRIDAY"]));
 
         drop(eng);
         thread::sleep(Duration::from_millis(150));
@@ -12448,18 +11493,14 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         };
-        assert!(
-            events.contains(&engines::ab::QueueEvent::OnQueueStartTimeReached {
-                queue_id: 0,
-                was_active: false,
-            })
-        );
+        assert!(events.contains(&engines::ab::QueueEvent::OnQueueStartTimeReached {
+            queue_id: 0,
+            was_active: false,
+        }));
         let payload: Vec<Value> = events.iter().map(queue_event_json).collect();
-        assert!(payload
-            .iter()
-            .any(|event| event["type"] == "onQueueStartTimeReached"
-                && event["queueId"] == 0
-                && event["wasActive"] == false));
+        assert!(payload.iter().any(|event| event["type"] == "onQueueStartTimeReached"
+            && event["queueId"] == 0
+            && event["wasActive"] == false));
         assert!(eng.take_queue_events().is_empty());
         assert_eq!(eng.queues_json()[0]["isActive"], true);
         drop(eng);
@@ -12499,10 +11540,7 @@ mod tests {
         while Instant::now() < wait_deadline {
             thread::sleep(Duration::from_millis(20));
             let tasks = eng.tasks.lock().unwrap();
-            let running = tasks
-                .values()
-                .filter(|t| t.status.load(Ordering::Relaxed) == 1)
-                .count();
+            let running = tasks.values().filter(|t| t.status.load(Ordering::Relaxed) == 1).count();
             max_running = max_running.max(running);
             let done = ids
                 .iter()
@@ -12516,16 +11554,10 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         let _ = th.join();
         assert!(all_done, "queue tasks not drained: {:?}", eng.list());
-        assert!(
-            max_running <= 2,
-            "queue exceeded maxConcurrent: {max_running}"
-        );
+        assert!(max_running <= 2, "queue exceeded maxConcurrent: {max_running}");
         assert!(max_running >= 1);
         for (i, id) in ids.iter().enumerate() {
-            assert_eq!(
-                std::fs::read(downloads.join(format!("file-{i}.bin"))).unwrap(),
-                body
-            );
+            assert_eq!(std::fs::read(downloads.join(format!("file-{i}.bin"))).unwrap(), body);
             let _ = id;
         }
         // 完成后从队列移除；任务状态先于 100ms 队列 ticker 回灌，轮询等待清理。
@@ -12628,11 +11660,7 @@ mod tests {
         assert_eq!(info["queueItems"], json!([id]));
         assert_eq!(info["active"], json!([]));
         thread::sleep(Duration::from_millis(250));
-        assert_eq!(
-            task.status.load(Ordering::Relaxed),
-            0,
-            "未启动的队列不应自动开下"
-        );
+        assert_eq!(task.status.load(Ordering::Relaxed), 0, "未启动的队列不应自动开下");
 
         let started = eng.queue_start(0).unwrap();
         assert_eq!(started.started, vec![id]);
@@ -12666,8 +11694,7 @@ mod tests {
     #[test]
     fn ab_queue_stop_pauses_active_and_restart_resumes_immediately() {
         let body: Vec<u8> = (0..2_000_000u32).map(|i| (i % 247) as u8).collect();
-        let (addr, stop, th) =
-            spawn_range_test_server(body.clone(), Some((16 * 1024, Duration::from_millis(10))));
+        let (addr, stop, th) = spawn_range_test_server(body.clone(), Some((16 * 1024, Duration::from_millis(10))));
         let root = std::env::temp_dir().join(format!("qwget-queues-stop-{}", now_ms()));
         let downloads = root.join("downloads");
         let db = root.join("tasks.db");
@@ -12732,10 +11759,7 @@ mod tests {
         let _ = th.join();
         assert!(all_done, "restarted tasks did not finish: {:?}", eng.list());
         for (i, _id) in ids.iter().enumerate() {
-            assert_eq!(
-                std::fs::read(downloads.join(format!("slow-{i}.bin"))).unwrap(),
-                body
-            );
+            assert_eq!(std::fs::read(downloads.join(format!("slow-{i}.bin"))).unwrap(), body);
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -12747,10 +11771,7 @@ mod tests {
         let blank = json!({"useFfmpegMuxer": true, "ffmpegPath": "   "});
         assert_eq!(xdm_stream_ffmpeg_path(&blank), None);
         let on = json!({"useFfmpegMuxer": true, "ffmpegPath": " /opt/ffmpeg/bin/ffmpeg "});
-        assert_eq!(
-            xdm_stream_ffmpeg_path(&on),
-            Some("/opt/ffmpeg/bin/ffmpeg".to_string())
-        );
+        assert_eq!(xdm_stream_ffmpeg_path(&on), Some("/opt/ffmpeg/bin/ffmpeg".to_string()));
     }
     #[test]
     fn risuko_dispatches_magnet_and_ed2k_entries() {
@@ -12785,9 +11806,7 @@ mod tests {
                 let t = tasks.get(&id).unwrap();
                 let status = t.status.load(Ordering::Relaxed);
                 if status == 4 || status == 3 {
-                    results
-                        .entry(id)
-                        .or_insert((status, t.error.lock().unwrap().clone()));
+                    results.entry(id).or_insert((status, t.error.lock().unwrap().clone()));
                 }
             }
             if results.len() == 2 {
@@ -12796,10 +11815,7 @@ mod tests {
         }
         assert_eq!(results.len(), 2, "risuko P2P entries did not settle");
         let (magnet_status, magnet_error) = results.get(&magnet_id).unwrap();
-        assert_eq!(
-            *magnet_status, 4,
-            "bad magnet should fail, error={magnet_error}"
-        );
+        assert_eq!(*magnet_status, 4, "bad magnet should fail, error={magnet_error}");
         assert!(!magnet_error.contains("不支持该链接"), "{magnet_error}");
         let (ed2k_status, ed2k_error) = results.get(&ed2k_id).unwrap();
         assert_eq!(*ed2k_status, 4, "bad ed2k should fail, error={ed2k_error}");
@@ -12833,10 +11849,7 @@ mod tests {
             "http",
             "gopeed",
         );
-        eng.set_task_options(
-            id,
-            r#"{"createSubfolder":false,"seedRatio":0,"seedTime":0}"#,
-        );
+        eng.set_task_options(id, r#"{"createSubfolder":false,"seedRatio":0,"seedTime":0}"#);
         eng.start(id);
         let mut status = 0;
         for _ in 0..150 {
@@ -12918,15 +11931,10 @@ mod tests {
     }
     #[test]
     fn idm_compat_helpers_add_export_import_and_parse() {
-        let dir =
-            std::env::temp_dir().join(format!("qwget-idm-ffi-{}-{}", std::process::id(), now_ms()));
+        let dir = std::env::temp_dir().join(format!("qwget-idm-ffi-{}-{}", std::process::id(), now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let engine = Engine::open(
-            dir.join("tasks.db").to_str().unwrap(),
-            dir.to_str().unwrap(),
-        )
-        .unwrap();
+        let engine = Engine::open(dir.join("tasks.db").to_str().unwrap(), dir.to_str().unwrap()).unwrap();
         let base = dir.to_string_lossy().to_string();
         let mut spec = engines::idm::IdmTaskSpec::new("https://example.com/movie.mp4", "movie.mp4");
         spec.cookies = "SID=1".into();
@@ -12936,11 +11944,7 @@ mod tests {
         let id = added["id"].as_i64().unwrap();
         let task = engine.tasks.lock().unwrap().get(&id).cloned().unwrap();
         assert_eq!(task.engine, "idm");
-        assert!(
-            task.dir.replace('\\', "/").ends_with("/Video"),
-            "{}",
-            task.dir
-        );
+        assert!(task.dir.replace('\\', "/").ends_with("/Video"), "{}", task.dir);
         assert_eq!(task.category, "video");
         let queue_id = added["queueId"].as_i64().unwrap();
         assert!(engine.queues.lock().unwrap().get_queue(queue_id).is_ok());
@@ -12960,13 +11964,7 @@ mod tests {
         assert_eq!(imported["ok"], true, "{imported}");
         assert_eq!(imported["count"], 1);
         let imported_id = imported["taskIds"][0].as_i64().unwrap();
-        let imported_task = engine
-            .tasks
-            .lock()
-            .unwrap()
-            .get(&imported_id)
-            .cloned()
-            .unwrap();
+        let imported_task = engine.tasks.lock().unwrap().get(&imported_id).cloned().unwrap();
         assert_eq!(imported_task.engine, "idm");
         assert!(imported_task.name.starts_with("movie"));
         // 同名冲突生成 (1)，不覆盖已有任务/文件。
@@ -12977,19 +11975,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cli.spec.filename, "a.zip");
-        assert_eq!(
-            cli.spec.headers.get("X-Test").map(String::as_str),
-            Some("1")
-        );
+        assert_eq!(cli.spec.headers.get("X-Test").map(String::as_str), Some("1"));
         let browser = engines::idm::parse_browser_request(
             r#"{"action":"batch","links":["https://example.com/b.zip"],"pageUrl":"https://example.com/"}"#,
         )
         .unwrap();
-        let outcome = engines::idm::handle_browser_request(
-            &browser,
-            &engines::idm::current_idm_config(),
-            &base,
-        );
+        let outcome = engines::idm::handle_browser_request(&browser, &engines::idm::current_idm_config(), &base);
         assert!(matches!(outcome, engines::idm::BrowserOutcome::Tasks(tasks) if tasks.len() == 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -13078,8 +12069,7 @@ mod tests {
     #[test]
     fn end_to_end_dlman_pause_and_resume_continues_task() {
         let body: Vec<u8> = (0..(384 * 1024u32)).map(|i| (i % 211) as u8).collect();
-        let (origin_url, stop, handle) =
-            spawn_range_test_server(body.clone(), Some((2048, Duration::from_millis(15))));
+        let (origin_url, stop, handle) = spawn_range_test_server(body.clone(), Some((2048, Duration::from_millis(15))));
         let root = std::env::temp_dir().join(format!("qwget-dlman-resume-{}", now_ms()));
         let download_dir = root.join("downloads");
         let db_dir = root.join("db");
@@ -13117,7 +12107,11 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        assert!(paused, "DLMan task did not enter paused state: {}", task.error.lock().unwrap());
+        assert!(
+            paused,
+            "DLMan task did not enter paused state: {}",
+            task.error.lock().unwrap()
+        );
         let paused_bytes = task.done.load(Ordering::Relaxed);
         assert!(paused_bytes < body.len() as u64);
         let _ = first_run.join();
@@ -13163,9 +12157,7 @@ mod tests {
             rpc_secret: "qw-test-secret".into(),
             ..Default::default()
         };
-        engines::motrix::settings_store::set_motrix_settings_store_path(
-            root.join("motrix_settings.json"),
-        );
+        engines::motrix::settings_store::set_motrix_settings_store_path(root.join("motrix_settings.json"));
         engines::motrix::settings_store::save_motrix_settings(&settings).unwrap();
         let eng = Engine::open(
             db_dir.join("tasks.db").to_str().unwrap(),
@@ -13242,8 +12234,7 @@ mod tests {
     #[test]
     fn end_to_end_fluxdown_pause_and_resume_continues_task() {
         let body: Vec<u8> = (0..(384 * 1024u32)).map(|i| ((i * 5) % 239) as u8).collect();
-        let (origin_url, stop, handle) =
-            spawn_range_test_server(body.clone(), Some((512, Duration::from_millis(30))));
+        let (origin_url, stop, handle) = spawn_range_test_server(body.clone(), Some((512, Duration::from_millis(30))));
         let root = std::env::temp_dir().join(format!("qwget-fluxdown-resume-{}", now_ms()));
         let download_dir = root.join("downloads");
         let db_dir = root.join("db");
@@ -13310,5 +12301,4 @@ mod tests {
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
-
 }

@@ -488,10 +488,7 @@ fn collect_source_urls(
 }
 
 fn lookup_ids<'a>(entries: &'a [(String, Vec<String>)], url: &str) -> Option<&'a Vec<String>> {
-    entries
-        .iter()
-        .find(|(existing, _)| existing == url)
-        .map(|(_, ids)| ids)
+    entries.iter().find(|(existing, _)| existing == url).map(|(_, ids)| ids)
 }
 
 pub fn select_trackers(input: SelectTrackersInput<'_>) -> SelectTrackersResult {
@@ -503,12 +500,7 @@ pub fn select_trackers(input: SelectTrackersInput<'_>) -> SelectTrackersResult {
         Vec::new()
     };
     let mut blocked_entries = if settings.blacklist_enabled {
-        collect_source_urls(
-            settings.blacklist_sources.as_slice(),
-            input.snapshots,
-            "blacklist",
-            now,
-        )
+        collect_source_urls(settings.blacklist_sources.as_slice(), input.snapshots, "blacklist", now)
     } else {
         Vec::new()
     };
@@ -528,26 +520,18 @@ pub fn select_trackers(input: SelectTrackersInput<'_>) -> SelectTrackersResult {
             }
             let first_seen_at = *first_seen.entry(url.clone()).or_insert(now);
             let sample = input.health.get(url);
-            let matching_route = sample
-                .and_then(|sample| sample.route_key.as_deref())
-                == input.route_key;
+            let matching_route = sample.and_then(|sample| sample.route_key.as_deref()) == input.route_key;
             let recent = matching_route
                 && sample
                     .and_then(|sample| sample.last_probe_at)
-                    .map(|last_probe_at| {
-                        now >= last_probe_at && now - last_probe_at < TRACKER_PROBE_FRESH_MS
-                    })
+                    .map(|last_probe_at| now >= last_probe_at && now - last_probe_at < TRACKER_PROBE_FRESH_MS)
                     .unwrap_or(false);
             let consecutive_failures = sample
                 .and_then(|sample| {
-                    sample.samples.as_ref().map(|samples| {
-                        samples
-                            .iter()
-                            .rev()
-                            .take(3)
-                            .filter(|sample| !sample.ok)
-                            .count()
-                    })
+                    sample
+                        .samples
+                        .as_ref()
+                        .map(|samples| samples.iter().rev().take(3).filter(|sample| !sample.ok).count())
                 })
                 .unwrap_or_else(|| {
                     if sample.map(|sample| sample.status.as_str()) == Some("unreachable") {
@@ -563,8 +547,7 @@ pub fn select_trackers(input: SelectTrackersInput<'_>) -> SelectTrackersResult {
             } else if settings.probe_enabled
                 && recent
                 && consecutive_failures >= 3
-                && sample.map(|sample| sample.success_rate).unwrap_or_default()
-                    < settings.min_success_rate
+                && sample.map(|sample| sample.success_rate).unwrap_or_default() < settings.min_success_rate
             {
                 "cooldown"
             } else {
@@ -595,9 +578,7 @@ pub fn select_trackers(input: SelectTrackersInput<'_>) -> SelectTrackersResult {
             && health.route_key.as_deref() == input.route_key
             && health
                 .last_probe_at
-                .map(|last_probe_at| {
-                    now >= last_probe_at && now - last_probe_at < TRACKER_PROBE_FRESH_MS
-                })
+                .map(|last_probe_at| now >= last_probe_at && now - last_probe_at < TRACKER_PROBE_FRESH_MS)
                 .unwrap_or(false)
     };
     let score = |url: &str| -> f64 {
@@ -708,10 +689,7 @@ pub fn select_trackers(input: SelectTrackersInput<'_>) -> SelectTrackersResult {
         effective,
         blacklist: blocked_entries.into_iter().map(|(url, _)| url).collect(),
         source_map: result_source_map,
-        candidates: candidates
-            .into_iter()
-            .map(|state| state.candidate)
-            .collect(),
+        candidates: candidates.into_iter().map(|state| state.candidate).collect(),
         first_seen,
     }
 }
@@ -720,7 +698,13 @@ pub fn select_trackers(input: SelectTrackersInput<'_>) -> SelectTrackersResult {
 mod tests {
     use super::*;
 
-    fn snapshot(id: &str, kind: &str, url: &str, urls: &[&str], last_success_at: f64) -> (String, TrackerSourceSnapshot) {
+    fn snapshot(
+        id: &str,
+        kind: &str,
+        url: &str,
+        urls: &[&str],
+        last_success_at: f64,
+    ) -> (String, TrackerSourceSnapshot) {
         (
             source_key(kind, id),
             TrackerSourceSnapshot {
@@ -875,10 +859,7 @@ mod tests {
         });
         assert_eq!(
             result.effective,
-            vec![
-                "udp://a.example:6969/announce",
-                "udp://b.example:6969/announce"
-            ]
+            vec!["udp://a.example:6969/announce", "udp://b.example:6969/announce"]
         );
         assert!(result.blacklist.is_empty());
     }

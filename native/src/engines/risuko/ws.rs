@@ -116,8 +116,7 @@ impl<S: Read + Write> ServerWebSocket<S> {
                     if (raw >> 63) != 0 {
                         return Err(proto_err("invalid 64-bit frame length"));
                     }
-                    let len = usize::try_from(raw)
-                        .map_err(|_| proto_err("frame length exceeds addressable memory"))?;
+                    let len = usize::try_from(raw).map_err(|_| proto_err("frame length exceeds addressable memory"))?;
                     (len, 10usize)
                 }
                 _ => unreachable!(),
@@ -245,8 +244,7 @@ impl<S: Read + Write> ServerWebSocket<S> {
 
 fn finish_data_message(opcode: u8, payload: Vec<u8>) -> io::Result<WsMessage> {
     if opcode == 0x1 {
-        let text =
-            String::from_utf8(payload).map_err(|_| proto_err("text message is not valid UTF-8"))?;
+        let text = String::from_utf8(payload).map_err(|_| proto_err("text message is not valid UTF-8"))?;
         Ok(WsMessage::Text(text))
     } else {
         Ok(WsMessage::Binary(payload))
@@ -302,20 +300,14 @@ mod tests {
         wire.extend(client_frame(true, 0x8, &1000u16.to_be_bytes()));
         client.write_all(&wire).unwrap();
 
-        assert_eq!(
-            ws.next_message().unwrap().unwrap(),
-            WsMessage::Ping(b"hb".to_vec())
-        );
+        assert_eq!(ws.next_message().unwrap().unwrap(), WsMessage::Ping(b"hb".to_vec()));
         ws.send_pong(b"hb").unwrap();
         assert_eq!(
             ws.next_message().unwrap().unwrap(),
             WsMessage::Text("hello world".into())
         );
         ws.send_text("ok").unwrap();
-        assert_eq!(
-            ws.next_message().unwrap().unwrap(),
-            WsMessage::Close(Some(1000))
-        );
+        assert_eq!(ws.next_message().unwrap().unwrap(), WsMessage::Close(Some(1000)));
 
         let mut reply = [0u8; 12];
         client.read_exact(&mut reply).unwrap();

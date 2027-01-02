@@ -78,10 +78,7 @@ pub(super) const UPLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const UPLOAD_CLEANUP_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) fn stalled() -> String {
-    format!(
-        "upload stalled: no data moved for {}s",
-        UPLOAD_STALL_TIMEOUT.as_secs()
-    )
+    format!("upload stalled: no data moved for {}s", UPLOAD_STALL_TIMEOUT.as_secs())
 }
 
 pub(super) fn ensure_local_readable(path: &Path) -> Result<(), UploadError> {
@@ -161,11 +158,7 @@ impl Heartbeat {
     }
 }
 
-pub(super) fn run_with_stall<F, T>(
-    work: F,
-    hb: &Arc<Heartbeat>,
-    stall: Duration,
-) -> Result<T, String>
+pub(super) fn run_with_stall<F, T>(work: F, hb: &Arc<Heartbeat>, stall: Duration) -> Result<T, String>
 where
     F: FnOnce() -> Result<T, String> + Send + 'static,
     T: Send + 'static,
@@ -177,10 +170,7 @@ where
     loop {
         let idle = hb.idle();
         if idle >= stall {
-            return Err(format!(
-                "upload stalled: no data moved for {}s",
-                stall.as_secs()
-            ));
+            return Err(format!("upload stalled: no data moved for {}s", stall.as_secs()));
         }
         let wait = (stall - idle).min(Duration::from_millis(50));
         match rx.recv_timeout(wait) {
@@ -323,9 +313,7 @@ pub fn validate_remote_relative(raw: &str) -> Result<String, String> {
             continue;
         }
         if seg == "." || seg == ".." {
-            return Err(format!(
-                "Path traversal not allowed in remote path: '{raw}'"
-            ));
+            return Err(format!("Path traversal not allowed in remote path: '{raw}'"));
         }
         parts.push(seg);
     }
@@ -340,9 +328,7 @@ pub fn validate_remote_base_path(raw: &str) -> Result<(), String> {
         return Err(format!("Unsafe characters in remote base path: '{raw}'"));
     }
     if raw.split('/').any(|seg| seg == "..") {
-        return Err(format!(
-            "Path traversal not allowed in remote base path: '{raw}'"
-        ));
+        return Err(format!("Path traversal not allowed in remote base path: '{raw}'"));
     }
     Ok(())
 }
@@ -441,18 +427,9 @@ mod tests {
 
     #[test]
     fn post_action_serde_kebab_case() {
-        assert_eq!(
-            serde_json::to_string(&PostUploadAction::Keep).unwrap(),
-            "\"keep\""
-        );
-        assert_eq!(
-            serde_json::to_string(&PostUploadAction::Trash).unwrap(),
-            "\"trash\""
-        );
-        assert_eq!(
-            serde_json::to_string(&PostUploadAction::Move).unwrap(),
-            "\"move\""
-        );
+        assert_eq!(serde_json::to_string(&PostUploadAction::Keep).unwrap(), "\"keep\"");
+        assert_eq!(serde_json::to_string(&PostUploadAction::Trash).unwrap(), "\"trash\"");
+        assert_eq!(serde_json::to_string(&PostUploadAction::Move).unwrap(), "\"move\"");
         assert_eq!(PostUploadAction::default(), PostUploadAction::Keep);
     }
 
@@ -483,10 +460,7 @@ mod tests {
 
     #[test]
     fn upload_control_report_propagates() {
-        let tx = watch::Sender::new(UploadProgress {
-            uploaded: 0,
-            total: 0,
-        });
+        let tx = watch::Sender::new(UploadProgress { uploaded: 0, total: 0 });
         let rx = tx.subscribe();
         let ctl = UploadControl {
             cancel: CancelToken::new(),
@@ -594,14 +568,8 @@ mod tests {
 
     #[test]
     fn validate_remote_relative_preserves_spaces_and_rejects_traversal_or_controls() {
-        assert_eq!(
-            validate_remote_relative(" leading.txt").unwrap(),
-            " leading.txt"
-        );
-        assert_eq!(
-            validate_remote_relative("trailing.txt ").unwrap(),
-            "trailing.txt "
-        );
+        assert_eq!(validate_remote_relative(" leading.txt").unwrap(), " leading.txt");
+        assert_eq!(validate_remote_relative("trailing.txt ").unwrap(), "trailing.txt ");
         assert_eq!(
             validate_remote_relative("/dir// sub/file.bin ").unwrap(),
             "dir/ sub/file.bin "

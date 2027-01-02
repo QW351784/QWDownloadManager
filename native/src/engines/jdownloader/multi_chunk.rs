@@ -11,12 +11,8 @@ use std::sync::Mutex;
 use super::bytes_map::FileBytesMap;
 use super::chunk::{ChunkError, ChunkRange};
 use super::chunk_strategy::{FinishedChunk, MaxJumpContext, MaxJumpStrategy};
-use super::chunk_worker::{
-    run_http_chunk_with_connection, ChunkObserver, ChunkRunOutcome, ParallelDownloadTransport,
-};
-use super::connection_validation::{
-    is_download_complete, is_file_complete, validate_file_bytes_map_view,
-};
+use super::chunk_worker::{run_http_chunk_with_connection, ChunkObserver, ChunkRunOutcome, ParallelDownloadTransport};
+use super::connection_validation::{is_download_complete, is_file_complete, validate_file_bytes_map_view};
 use super::download_executor::{DownloadRequest, DownloadResponse};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,24 +61,13 @@ pub fn run_multi_chunk<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver +
     config: &MultiChunkConfig,
     observer: &O,
 ) -> MultiChunkOutcome {
-    run_multi_chunk_with_connection(
-        transport,
-        base_request,
-        part_path,
-        final_size,
-        config,
-        observer,
-        None,
-    )
+    run_multi_chunk_with_connection(transport, base_request, part_path, final_size, config, observer, None)
 }
 
 /// 带初始连接（`HTTPDownloader.connect()` 打开的 `connection`）的多分片调度：
 /// 初始连接响应头作为 `validateConnection` 基准，并在 `MaxJumpStrategy` 判定可复用时
 /// 由首个匹配分片直接消费其响应流（`HTTPChunk.reuseConnection`），不重复建连。
-pub fn run_multi_chunk_with_connection<
-    T: ParallelDownloadTransport + ?Sized,
-    O: ChunkObserver + ?Sized,
->(
+pub fn run_multi_chunk_with_connection<T: ParallelDownloadTransport + ?Sized, O: ChunkObserver + ?Sized>(
     transport: &T,
     base_request: &DownloadRequest,
     part_path: &Path,
@@ -103,9 +88,7 @@ pub fn run_multi_chunk_with_connection<
     if observer.is_cancelled() {
         return outcome;
     }
-    let initial_head = initial_connection
-        .as_ref()
-        .map(|response| response.head.clone());
+    let initial_head = initial_connection.as_ref().map(|response| response.head.clone());
     let initial_connection_range = initial_head.as_ref().and_then(|head| head.content_range());
     let mut initial_connection = initial_connection;
     if let Some(parent) = part_path.parent() {
@@ -113,9 +96,7 @@ pub fn run_multi_chunk_with_connection<
             let _ = fs::create_dir_all(parent);
         }
     }
-    let existing_len = fs::metadata(part_path)
-        .map(|meta| meta.len() as i64)
-        .unwrap_or(0);
+    let existing_len = fs::metadata(part_path).map(|meta| meta.len() as i64).unwrap_or(0);
     let resume_len = if final_size > 0 {
         existing_len.min(final_size)
     } else {
@@ -172,8 +153,7 @@ pub fn run_multi_chunk_with_connection<
         )> = Vec::new();
         let mut handled_finished = previous_finished.clone();
         loop {
-            let active_ranges: Vec<ChunkRange> =
-                handles.iter().map(|(range, _)| range.clone()).collect();
+            let active_ranges: Vec<ChunkRange> = handles.iter().map(|(range, _)| range.clone()).collect();
             let mut map_guard = match map.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -298,10 +278,7 @@ pub fn run_multi_chunk_with_connection<
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        (
-            guard.marked_bytes_live(),
-            is_file_complete(Some(&guard), final_size),
-        )
+        (guard.marked_bytes_live(), is_file_complete(Some(&guard), final_size))
     };
     outcome.bytes_marked = marked;
     if file_complete && final_size > 0 {
@@ -309,20 +286,14 @@ pub fn run_multi_chunk_with_connection<
             let _ = file.set_len(final_size as u64);
         }
     }
-    outcome.completed = is_download_complete(
-        file_complete,
-        outcome.cancelled,
-        !outcome.final_errors.is_empty(),
-    );
+    outcome.completed = is_download_complete(file_complete, outcome.cancelled, !outcome.final_errors.is_empty());
     outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::connection::RequestMethod;
-    use super::super::download_executor::{
-        DownloadResponse, DownloadResponseHead, DownloadTransport,
-    };
+    use super::super::download_executor::{DownloadResponse, DownloadResponseHead, DownloadTransport};
     use super::super::probe_executor::ProbeTransportError;
     use super::*;
     use std::collections::HashMap;
@@ -393,10 +364,7 @@ mod tests {
                         status: Some(206),
                         final_url: request.url.clone(),
                         headers: vec![
-                            (
-                                "Content-Range".to_string(),
-                                format!("bytes {from}-{to}/{total}"),
-                            ),
+                            ("Content-Range".to_string(), format!("bytes {from}-{to}/{total}")),
                             ("Content-Length".to_string(), body.len().to_string()),
                         ],
                     },
@@ -463,11 +431,7 @@ mod tests {
             &super::super::chunk_worker::NoopChunkObserver,
         );
         assert!(outcome.completed, "outcome={outcome:?}");
-        assert!(
-            outcome.chunks_started >= 2,
-            "chunks={}",
-            outcome.chunks_started
-        );
+        assert!(outcome.chunks_started >= 2, "chunks={}", outcome.chunks_started);
         assert_eq!(outcome.bytes_marked, size as i64);
         assert_eq!(outcome.final_errors, Vec::<ChunkError>::new());
         let bytes = std::fs::read(&path).unwrap();
@@ -573,14 +537,8 @@ mod tests {
                 status: Some(206),
                 final_url: "https://dl.example.com/multi.bin".to_string(),
                 headers: vec![
-                    (
-                        "Content-Type".to_string(),
-                        "application/octet-stream".to_string(),
-                    ),
-                    (
-                        "Content-Range".to_string(),
-                        format!("bytes 0-{}/{}", size - 1, size),
-                    ),
+                    ("Content-Type".to_string(), "application/octet-stream".to_string()),
+                    ("Content-Range".to_string(), format!("bytes 0-{}/{}", size - 1, size)),
                     ("Content-Length".to_string(), size.to_string()),
                 ],
             },

@@ -82,11 +82,7 @@ pub fn parse_ftp_uri(uri: &str) -> Result<FtpUri, String> {
         password,
         host,
         port: parsed.port().unwrap_or(default_port),
-        path: if path.is_empty() {
-            "/".to_string()
-        } else {
-            path
-        },
+        path: if path.is_empty() { "/".to_string() } else { path },
     })
 }
 
@@ -101,23 +97,11 @@ mod tests {
 
     #[test]
     fn test_detect_ftp_protocol() {
-        assert_eq!(
-            detect_ftp_protocol("ftp://host/file"),
-            Some(FtpProtocol::Ftp)
-        );
-        assert_eq!(
-            detect_ftp_protocol("ftps://host/file"),
-            Some(FtpProtocol::Ftps)
-        );
-        assert_eq!(
-            detect_ftp_protocol("sftp://host/file"),
-            Some(FtpProtocol::Sftp)
-        );
+        assert_eq!(detect_ftp_protocol("ftp://host/file"), Some(FtpProtocol::Ftp));
+        assert_eq!(detect_ftp_protocol("ftps://host/file"), Some(FtpProtocol::Ftps));
+        assert_eq!(detect_ftp_protocol("sftp://host/file"), Some(FtpProtocol::Sftp));
         assert_eq!(detect_ftp_protocol("http://host/file"), None);
-        assert_eq!(
-            detect_ftp_protocol("FTP://HOST/file"),
-            Some(FtpProtocol::Ftp)
-        );
+        assert_eq!(detect_ftp_protocol("FTP://HOST/file"), Some(FtpProtocol::Ftp));
     }
 
     #[test]

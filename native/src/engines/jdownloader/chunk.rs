@@ -50,9 +50,7 @@ impl ChunkError {
             Self::Abort => Some("Aborted!"),
             Self::Redirect => Some("Redirect error!"),
             Self::InvalidContent => Some("Invalid_Content error!"),
-            Self::None | Self::InvalidResponse | Self::Flushing | Self::NotEnoughSpaceOnDisk => {
-                None
-            }
+            Self::None | Self::InvalidResponse | Self::Flushing | Self::NotEnoughSpaceOnDisk => None,
         }
     }
 }
@@ -354,9 +352,7 @@ pub fn check_opened_chunk_response(
                 && validation == ChunkValidationOutcome::OnlyContentLengthFailed
                 && chunk_range.length() == complete_content_length;
             if allowed_200 {
-                return ChunkResponseCheck::ok(Some(
-                    "ResponseWarning(invalid content-range?!)".to_string(),
-                ));
+                return ChunkResponseCheck::ok(Some("ResponseWarning(invalid content-range?!)".to_string()));
             }
             return ChunkResponseCheck::rejected(ChunkError::Range);
         }
@@ -390,9 +386,7 @@ pub fn max_chunks_supported(link: &super::contract::DownloadLink) -> Option<i32>
 
 pub fn set_max_chunks_supported(link: &mut super::contract::DownloadLink, value: Option<i32>) {
     match value {
-        Some(value) => {
-            link.set_property(HINT_MAX_CHUNKS_SUPPORTED, PropertyValue::Int(value as i64))
-        }
+        Some(value) => link.set_property(HINT_MAX_CHUNKS_SUPPORTED, PropertyValue::Int(value as i64)),
         None => link.remove_property(HINT_MAX_CHUNKS_SUPPORTED),
     }
 }
@@ -405,10 +399,7 @@ pub fn reset_hints(link: &mut super::contract::DownloadLink) {
 
 /// `validateConnection` 在 HTTPChunk 使用场景下抛出的异常占位（便于上层接入）。
 pub fn chunk_network_exception(message: impl Into<String>) -> PluginException {
-    PluginException::with_message(
-        super::contract::link_status::ERROR_TEMPORARILY_UNAVAILABLE,
-        message,
-    )
+    PluginException::with_message(super::contract::link_status::ERROR_TEMPORARILY_UNAVAILABLE, message)
 }
 
 #[cfg(test)]
@@ -428,21 +419,12 @@ mod tests {
         let from_only = ChunkRange::from_start(100).unwrap();
         assert!(from_only.is_range_requested());
         assert_eq!(from_only.length(), -1);
-        assert_eq!(
-            from_only.range_header_content(false).as_deref(),
-            Some("bytes=100-")
-        );
+        assert_eq!(from_only.range_header_content(false).as_deref(), Some("bytes=100-"));
 
         let fixed = ChunkRange::new_range(10, Some(19)).unwrap();
         assert_eq!(fixed.length(), 10);
-        assert_eq!(
-            fixed.range_header_content(false).as_deref(),
-            Some("bytes=10-19")
-        );
-        assert_eq!(
-            fixed.range_header_content(true).as_deref(),
-            Some("bytes=10-")
-        );
+        assert_eq!(fixed.range_header_content(false).as_deref(), Some("bytes=10-19"));
+        assert_eq!(fixed.range_header_content(true).as_deref(), Some("bytes=10-"));
         assert_eq!(
             ChunkRange::new_range(10, Some(-1))
                 .unwrap()
@@ -481,29 +463,20 @@ mod tests {
         let mut empty = ChunkRange::new_range(0, Some(0)).unwrap();
         assert_eq!(empty.finish_on_eof(), Err(ChunkError::Downloading));
         assert!(!empty.is_valid_loaded());
-        assert_eq!(
-            ChunkError::Downloading.log_message(),
-            Some("Downloading failed!")
-        );
+        assert_eq!(ChunkError::Downloading.log_message(), Some("Downloading failed!"));
         assert_eq!(ChunkError::None.log_message(), None);
         assert_eq!(
             ChunkRange::new_range(5, Some(9)).unwrap().to_string(),
             "ChunkRange: 5-9/5|0=false"
         );
-        assert_eq!(
-            ChunkRange::new().to_string(),
-            "ChunkRange: 0-null/-1|0=false"
-        );
+        assert_eq!(ChunkRange::new().to_string(), "ChunkRange: 0-null/-1|0=false");
     }
 
     #[test]
     fn reused_connection_range_checks_match_upstream() {
         let range = ChunkRange::new_range(100, Some(199)).unwrap();
         assert!(check_reused_connection_range(&range, 1000, None).error == ChunkError::Range);
-        assert!(
-            check_reused_connection_range(&range, 1000, Some([99, 199, 1000])).error
-                == ChunkError::Range
-        );
+        assert!(check_reused_connection_range(&range, 1000, Some([99, 199, 1000])).error == ChunkError::Range);
         let smaller = check_reused_connection_range(&range, 1000, Some([100, 150, 1000]));
         assert!(smaller.accepted);
         assert!(smaller.warning.unwrap().contains("RangeWarning(To)"));
@@ -569,10 +542,7 @@ mod tests {
             ChunkValidationOutcome::Ok,
         );
         assert!(smaller.accepted);
-        assert!(smaller
-            .warning
-            .unwrap()
-            .contains("Allow smaller response range"));
+        assert!(smaller.warning.unwrap().contains("Allow smaller response range"));
         // total=-1 警告放行；非 -1 且未解码则 Range 错误；Content-Encoding 解码时放行。
         assert!(
             check_opened_chunk_response(

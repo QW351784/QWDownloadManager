@@ -167,20 +167,14 @@ fn is_bv_or_av(text: &str) -> bool {
 /// 从 `/video/` 后面的片段读取 `BV[a-zA-Z0-9]+` 或 `av\d+` 前缀。
 fn take_video_id(rest: &str) -> Option<String> {
     if let Some(body) = rest.strip_prefix("BV") {
-        let count = body
-            .bytes()
-            .take_while(|byte| byte.is_ascii_alphanumeric())
-            .count();
+        let count = body.bytes().take_while(|byte| byte.is_ascii_alphanumeric()).count();
         if count > 0 {
             return Some(format!("BV{}", &body[..count]));
         }
         return None;
     }
     if let Some(body) = rest.strip_prefix("av") {
-        let count = body
-            .bytes()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
+        let count = body.bytes().take_while(|byte| byte.is_ascii_digit()).count();
         if count > 0 {
             return Some(format!("av{}", &body[..count]));
         }
@@ -202,10 +196,7 @@ fn match_video_path(path: &str) -> Option<String> {
 }
 
 fn take_digits(rest: &str) -> Option<(i64, &str)> {
-    let count = rest
-        .bytes()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
+    let count = rest.bytes().take_while(|byte| byte.is_ascii_digit()).count();
     if count == 0 {
         return None;
     }
@@ -252,12 +243,7 @@ pub fn parse_bili_url(url: &str) -> Result<BiliUrl, TaskError> {
     }
 
     if let Some(rest) = path.strip_prefix("/festival/") {
-        if rest
-            .split('/')
-            .next()
-            .map(|part| !part.is_empty())
-            .unwrap_or(false)
-        {
+        if rest.split('/').next().map(|part| !part.is_empty()).unwrap_or(false) {
             let bvid = parse_qs_first(query, "bvid");
             if is_bv_or_av(&bvid) {
                 return Ok(BiliUrl {
@@ -378,9 +364,7 @@ pub fn build_page(
     let cid = raw
         .get("cid")
         .and_then(|value| match value {
-            Value::Number(number) => number
-                .as_i64()
-                .or_else(|| number.as_f64().map(|v| v.trunc() as i64)),
+            Value::Number(number) => number.as_i64().or_else(|| number.as_f64().map(|v| v.trunc() as i64)),
             Value::String(text) => text.trim().parse::<i64>().ok(),
             _ => None,
         })
@@ -396,10 +380,7 @@ pub fn build_page(
             .map(|value| to_i64(Some(value)))
             .unwrap_or(0)
     };
-    let duration = raw
-        .get("duration")
-        .map(|value| to_i64(Some(value)))
-        .unwrap_or(0);
+    let duration = raw.get("duration").map(|value| to_i64(Some(value))).unwrap_or(0);
     Ok(BiliPage {
         index,
         relative_path: String::new(),
@@ -479,10 +460,7 @@ pub fn build_season_pages(season: &Value) -> Result<Vec<BiliPage>, TaskError> {
             .unwrap_or(&[]);
         for episode in episodes {
             let bvid = string_field(episode, "bvid");
-            let aid = episode
-                .get("aid")
-                .map(|value| to_i64(Some(value)))
-                .unwrap_or(0);
+            let aid = episode.get("aid").map(|value| to_i64(Some(value))).unwrap_or(0);
             let episode_title = string_field(episode, "title").trim().to_string();
             let mut raw_pages: Vec<Value> = episode
                 .get("pages")
@@ -512,13 +490,8 @@ pub fn build_season_pages(season: &Value) -> Result<Vec<BiliPage>, TaskError> {
 }
 
 /// 对应上游 `parse.py::buildPages`。
-pub fn build_pages(
-    view_data: &Value,
-    bili_url: &BiliUrl,
-) -> Result<(Vec<BiliPage>, String, String), TaskError> {
-    let season = view_data
-        .get("ugc_season")
-        .filter(|value| truthy(Some(value)));
+pub fn build_pages(view_data: &Value, bili_url: &BiliUrl) -> Result<(Vec<BiliPage>, String, String), TaskError> {
+    let season = view_data.get("ugc_season").filter(|value| truthy(Some(value)));
     if let Some(season) = season {
         let season_title = string_field(season, "title").trim().to_string();
         let title = if season_title.is_empty() {
@@ -553,10 +526,7 @@ pub fn build_pages(
         } else {
             bili_url.video_id.clone()
         };
-        let aid = view_data
-            .get("aid")
-            .map(|value| to_i64(Some(value)))
-            .unwrap_or(0);
+        let aid = view_data.get("aid").map(|value| to_i64(Some(value))).unwrap_or(0);
         let raw_pages = view_data
             .get("pages")
             .and_then(Value::as_array)
@@ -582,10 +552,7 @@ pub fn build_favorite_pages(
             continue;
         }
         let bvid = text_of(media.get("bvid"));
-        let aid = media
-            .get("id")
-            .map(|value| to_i64(Some(value)))
-            .unwrap_or(0);
+        let aid = media.get("id").map(|value| to_i64(Some(value))).unwrap_or(0);
         let title = string_field(media, "title").trim().to_string();
         let raw_pages: Vec<Value> = match page_lists.get(&bvid) {
             Some(list) if !list.is_empty() => list.clone(),
@@ -605,15 +572,7 @@ pub fn build_favorite_pages(
         };
         let cover_url = to_https(&text_of(media.get("cover")));
         for raw in &raw_pages {
-            pages.push(build_page(
-                pages.len(),
-                raw,
-                &bvid,
-                aid,
-                &title,
-                "",
-                &cover_url,
-            )?);
+            pages.push(build_page(pages.len(), raw, &bvid, aid, &title, "", &cover_url)?);
         }
     }
     Ok(pages)
@@ -644,10 +603,7 @@ impl BilibiliParser {
     }
 
     /// 对应上游 `BilibiliParser.parse`（账号状态每次解析新建，WBI 密钥按需拉取）。
-    pub fn parse_options(
-        &self,
-        options: &TaskOptions,
-    ) -> Result<super::bili_task::BilibiliTask, TaskError> {
+    pub fn parse_options(&self, options: &TaskOptions) -> Result<super::bili_task::BilibiliTask, TaskError> {
         let mut account = super::bili_account::BilibiliAccount::new();
         super::bili_pack::parse_bili_task(
             &options.url,
@@ -667,9 +623,7 @@ impl BilibiliParser {
             return !url_path(url).trim_matches('/').is_empty();
         }
         match parse_bili_url(url) {
-            Ok(parsed) => {
-                !parsed.video_id.is_empty() || parsed.season_id != 0 || parsed.favorite_id != 0
-            }
+            Ok(parsed) => !parsed.video_id.is_empty() || parsed.season_id != 0 || parsed.favorite_id != 0,
             Err(_) => false,
         }
     }
@@ -687,9 +641,7 @@ fn host_of_parsed(parsed: &Url) -> String {
 pub fn normalize_redirect_url(current: &str, location: &str) -> Result<String, TaskError> {
     let current_url = Url::parse(current).map_err(|_| invalid_link())?;
     let mut next_url = current_url.join(location).map_err(|_| invalid_link())?;
-    if host_of_parsed(&next_url) != host_of_parsed(&current_url)
-        && !match_short_url(next_url.as_str())
-    {
+    if host_of_parsed(&next_url) != host_of_parsed(&current_url) && !match_short_url(next_url.as_str()) {
         let pairs: Vec<(String, String)> = next_url
             .query_pairs()
             .filter(|(key, _)| BILI_QUERY_KEYS.contains(&key.as_ref()))
@@ -715,9 +667,10 @@ pub fn fetch_redirect_url(url: &str) -> Result<String, TaskError> {
         .map_err(|error| TaskError::new("Bilibili 重定向请求失败").with_param("detail", error))?;
     let mut current = url.to_string();
     for _ in 0..5 {
-        let response = client.get(&current).send().map_err(|error| {
-            TaskError::new("Bilibili 重定向请求失败").with_param("detail", error)
-        })?;
+        let response = client
+            .get(&current)
+            .send()
+            .map_err(|error| TaskError::new("Bilibili 重定向请求失败").with_param("detail", error))?;
         let location = response
             .headers()
             .get("location")
@@ -730,9 +683,7 @@ pub fn fetch_redirect_url(url: &str) -> Result<String, TaskError> {
         }
         let current_parsed = Url::parse(&current).map_err(|_| invalid_link())?;
         let next = current_parsed.join(&location).map_err(|_| invalid_link())?;
-        if host_of_parsed(&next) != host_of_parsed(&current_parsed)
-            && !match_short_url(next.as_str())
-        {
+        if host_of_parsed(&next) != host_of_parsed(&current_parsed) && !match_short_url(next.as_str()) {
             return normalize_redirect_url(&current, &location);
         }
         current = next.to_string();
@@ -754,8 +705,7 @@ mod tests {
         assert_eq!(bili_url.season_id, 0);
         assert_eq!(bili_url.selected_pages, None);
 
-        let bili_url =
-            parse_bili_url("https://www.bilibili.com/video/BV1eugW6DEYT/?p=1,3,5-7").unwrap();
+        let bili_url = parse_bili_url("https://www.bilibili.com/video/BV1eugW6DEYT/?p=1,3,5-7").unwrap();
         assert_eq!(bili_url.video_id, "BV1eugW6DEYT");
         assert_eq!(bili_url.selected_pages, Some(vec![1, 3, 5, 6, 7]));
 
@@ -765,8 +715,7 @@ mod tests {
 
     #[test]
     fn parses_localized_and_festival_links() {
-        let bili_url =
-            parse_bili_url("https://www.bilibili.com/zh-Hans/video/BV1HFWy6sEd6?p=1").unwrap();
+        let bili_url = parse_bili_url("https://www.bilibili.com/zh-Hans/video/BV1HFWy6sEd6?p=1").unwrap();
         assert_eq!(bili_url.video_id, "BV1HFWy6sEd6");
         assert_eq!(bili_url.selected_pages, Some(vec![1]));
         for url in [
@@ -808,23 +757,17 @@ mod tests {
                 .favorite_id,
             478029911
         );
-        let collected =
-            parse_bili_url("https://space.bilibili.com/437313511/favlist?fid=1094155&ctype=21")
-                .unwrap();
+        let collected = parse_bili_url("https://space.bilibili.com/437313511/favlist?fid=1094155&ctype=21").unwrap();
         assert_eq!((collected.favorite_id, collected.season_id), (0, 1094155));
 
-        let list =
-            parse_bili_url("https://space.bilibili.com/1992978115/lists/4831253?type=season")
-                .unwrap();
+        let list = parse_bili_url("https://space.bilibili.com/1992978115/lists/4831253?type=season").unwrap();
         assert_eq!(list.mid, 1992978115);
         assert_eq!(list.season_id, 4831253);
         assert_eq!(list.video_id, "");
         assert_eq!(list.selected_pages, None);
 
-        let collection = parse_bili_url(
-            "https://space.bilibili.com/1992978115/channel/collectiondetail?sid=4831253",
-        )
-        .unwrap();
+        let collection =
+            parse_bili_url("https://space.bilibili.com/1992978115/channel/collectiondetail?sid=4831253").unwrap();
         assert_eq!(collection.mid, 1992978115);
         assert_eq!(collection.season_id, 4831253);
 
@@ -842,13 +785,7 @@ mod tests {
         let pages = build_favorite_pages(medias, &page_lists).unwrap();
         let mut expected = vec!["BV1p3ivB8EZA".to_string(), "BV1PW4y1G7WG".to_string()];
         expected.extend(vec!["BV1sx411N7ms".to_string(); 14]);
-        assert_eq!(
-            pages
-                .iter()
-                .map(|page| page.bvid.clone())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(pages.iter().map(|page| page.bvid.clone()).collect::<Vec<_>>(), expected);
         assert_eq!(pages[0].cid, 35163146510);
         assert_eq!(pages[0].aid, medias[0]["id"].as_i64().unwrap());
         assert_eq!(
@@ -941,40 +878,19 @@ mod tests {
         assert_eq!(title, "三P稿件");
         assert_eq!(cover_url, "https://i0.hdslb.com/bfs/cover.jpg");
         assert_eq!(
-            pages
-                .iter()
-                .map(|page| page.page_number)
-                .collect::<Vec<_>>(),
+            pages.iter().map(|page| page.page_number).collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
-        assert_eq!(
-            pages.iter().map(|page| page.cid).collect::<Vec<_>>(),
-            vec![11, 12, 13]
-        );
+        assert_eq!(pages.iter().map(|page| page.cid).collect::<Vec<_>>(), vec![11, 12, 13]);
         assert!(pages.iter().all(|page| page.aid == 80433022));
+        assert_eq!((pages[0].width, pages[0].height, pages[0].rotate), (1920, 1080, 0));
+        assert_eq!((pages[1].width, pages[1].height, pages[1].rotate), (1920, 1080, 1));
+        assert_eq!((pages[2].width, pages[2].height, pages[2].rotate), (0, 0, 0));
         assert_eq!(
-            (pages[0].width, pages[0].height, pages[0].rotate),
-            (1920, 1080, 0)
-        );
-        assert_eq!(
-            (pages[1].width, pages[1].height, pages[1].rotate),
-            (1920, 1080, 1)
-        );
-        assert_eq!(
-            (pages[2].width, pages[2].height, pages[2].rotate),
-            (0, 0, 0)
-        );
-        assert_eq!(
-            pages
-                .iter()
-                .map(|page| page.page_part.clone())
-                .collect::<Vec<_>>(),
+            pages.iter().map(|page| page.page_part.clone()).collect::<Vec<_>>(),
             vec!["开场", "正片", "彩蛋"]
         );
-        assert_eq!(
-            pages.iter().map(|page| page.index).collect::<Vec<_>>(),
-            vec![0, 1, 2]
-        );
+        assert_eq!(pages.iter().map(|page| page.index).collect::<Vec<_>>(), vec![0, 1, 2]);
         assert!(pages.iter().all(|page| page.selected));
         assert!(pages.iter().all(|page| page.bvid == "BV1xxx"));
         assert!(pages.iter().all(|page| page.episode_title.is_empty()));
@@ -1008,17 +924,11 @@ mod tests {
         assert_eq!(title, "原神");
         assert_eq!(cover_url, "https://i0.hdslb.com/bfs/season.jpg");
         assert_eq!(
-            pages
-                .iter()
-                .map(|page| page.bvid.clone())
-                .collect::<Vec<_>>(),
+            pages.iter().map(|page| page.bvid.clone()).collect::<Vec<_>>(),
             vec!["BV1aaa", "BV2bbb", "BV2bbb", "BV3ccc"]
         );
         assert_eq!(
-            pages
-                .iter()
-                .map(|page| page.page_number)
-                .collect::<Vec<_>>(),
+            pages.iter().map(|page| page.page_number).collect::<Vec<_>>(),
             vec![1, 1, 2, 1]
         );
         assert_eq!(
@@ -1026,10 +936,7 @@ mod tests {
             vec![0, 1, 2, 3]
         );
         assert_eq!(
-            pages
-                .iter()
-                .map(|page| page.episode_title.clone())
-                .collect::<Vec<_>>(),
+            pages.iter().map(|page| page.episode_title.clone()).collect::<Vec<_>>(),
             vec!["第一集", "第二集", "第二集", "第三集"]
         );
         assert_eq!(
@@ -1077,10 +984,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            pages
-                .iter()
-                .map(|page| page.section_title.clone())
-                .collect::<Vec<_>>(),
+            pages.iter().map(|page| page.section_title.clone()).collect::<Vec<_>>(),
             vec!["正片", "正片", "正片", "正片", "花絮"]
         );
     }
@@ -1089,8 +993,7 @@ mod tests {
     fn parser_matches_hosts_short_links_and_passive_forms() {
         let parser = BilibiliParser::new();
         assert!(parser.match_url("https://www.bilibili.com/video/BV1eugW6DEYT/"));
-        assert!(!parser
-            .match_url("https://api.live.bilibili.com/xlive/play-gateway/master/url?cid=719260"));
+        assert!(!parser.match_url("https://api.live.bilibili.com/xlive/play-gateway/master/url?cid=719260"));
         assert!(parser.match_url("https://b23.tv/eRp4567"));
         assert!(parser.match_url("https://bili2233.cn/MrsyO7B"));
         assert!(parser.match_url("https://b23.tv/"));
@@ -1099,9 +1002,7 @@ mod tests {
         assert!(!parser.match_passive("https://b23.tv/"));
         assert!(!parser.match_passive("https://bili2233.cn/"));
         assert!(parser.match_passive("https://www.bilibili.com/zh-Hans/video/BV1HFWy6sEd6?p=1"));
-        assert!(parser.match_passive(
-            "https://www.bilibili.com/festival/27kaoyanshangan?bvid=BV1MRsH6GERU&p=1"
-        ));
+        assert!(parser.match_passive("https://www.bilibili.com/festival/27kaoyanshangan?bvid=BV1MRsH6GERU&p=1"));
         assert!(!parser.match_passive("https://www.bilibili.com/festival/27kaoyanshangan"));
     }
 

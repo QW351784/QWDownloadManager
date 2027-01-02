@@ -20,18 +20,16 @@ use super::candidate_result::{CandidateThrowable, DownloadLinkCandidateResult};
 use super::candidate_selector::{DownloadLinkCandidate, DownloadLinkCandidatePermission};
 
 use super::contract::{
-    current_time_millis, link_status, AvailableStatus, DownloadLink, PluginException,
-    PropertyValue, PROPERTY_CUSTOM_MESSAGE,
+    current_time_millis, link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue,
+    PROPERTY_CUSTOM_MESSAGE,
 };
 use super::disk_space_manager::{DiskSpaceRequestor, DiskSpaceReservation};
 use super::download_link_downloadable::DiskSpaceReservationResult;
 use super::download_session::{
-    CaptchaMode, DownloadSession, FilePackageHandle, IfFileExistsAction, SessionNode, SessionState,
-    StopMarkEntry, StopMarkLinkState,
+    CaptchaMode, DownloadSession, FilePackageHandle, IfFileExistsAction, SessionNode, SessionState, StopMarkEntry,
+    StopMarkLinkState,
 };
-use super::download_speed_manager::{
-    DownloadSpeedManager, ManagedThrottledConnectionHandler, ThrottledConnection,
-};
+use super::download_speed_manager::{DownloadSpeedManager, ManagedThrottledConnectionHandler, ThrottledConnection};
 use super::file_path_checker::{create_file_path, BadFilePathException, PathFailureReason};
 use super::final_link_state::FinalLinkState;
 use super::hash::{HashInfo, HashResult, HashType};
@@ -39,9 +37,7 @@ use super::history_entry::HistoryResultKind;
 use super::link_view::DownloadLinkView;
 use super::priority::Priority;
 use super::proxy_info_history::ProxyHistoryCandidate;
-use super::single_download_controller::{
-    DownloadThrowable, SingleDownloadController, SingleDownloadReturnState,
-};
+use super::single_download_controller::{DownloadThrowable, SingleDownloadController, SingleDownloadReturnState};
 use super::skip_reason::SkipReason;
 use super::waiting_skip_reason::{LinkConditionalSkipReason, WaitingCause, WaitingSkipReason};
 
@@ -310,12 +306,8 @@ impl LocalFileCheckError {
             Self::Skip(reason) => DownloadThrowable::SkipReason(reason),
             Self::BadPath(error) => DownloadThrowable::SkipReason(match error.get_reason() {
                 PathFailureReason::PathTooLong => SkipReason::InvalidDestinationTooLongPath,
-                PathFailureReason::PathSegmentTooLong => {
-                    SkipReason::InvalidDestinationTooLongFilename
-                }
-                PathFailureReason::PermissionProblem => {
-                    SkipReason::InvalidDestinationPermissionIssue
-                }
+                PathFailureReason::PathSegmentTooLong => SkipReason::InvalidDestinationTooLongFilename,
+                PathFailureReason::PermissionProblem => SkipReason::InvalidDestinationPermissionIssue,
                 _ => SkipReason::InvalidDestination,
             }),
             Self::FileLocked => DownloadThrowable::SkipReason(SkipReason::InvalidDestination),
@@ -499,11 +491,7 @@ impl DownloadWatchDog {
     }
 
     pub fn get_link_download_directory(&self, link_id: i64) -> Option<String> {
-        self.download_directories
-            .lock()
-            .unwrap()
-            .get(&link_id)
-            .cloned()
+        self.download_directories.lock().unwrap().get(&link_id).cloned()
     }
 
     pub fn get_link(&self, link_id: i64) -> Option<DownloadLink> {
@@ -627,10 +615,7 @@ impl DownloadWatchDog {
     }
 
     pub fn delete_links(&self, link_ids: Vec<i64>, delete_to: DeleteOption) {
-        self.enqueue_job(WatchDogJob::Delete {
-            link_ids,
-            delete_to,
-        });
+        self.enqueue_job(WatchDogJob::Delete { link_ids, delete_to });
     }
 
     pub fn rename_link(&self, link_id: i64, name: impl Into<String>) {
@@ -673,9 +658,7 @@ impl DownloadWatchDog {
                 if !self.has_waiting_jobs() {
                     let activated = self.activate_downloads();
                     if activated > 0 {
-                        if let Some(WatchDogJobOutcome::StartDownloads { activated: count }) =
-                            outcomes.last_mut()
-                        {
+                        if let Some(WatchDogJobOutcome::StartDownloads { activated: count }) = outcomes.last_mut() {
                             *count = (*count).max(activated);
                         }
                     }
@@ -744,9 +727,7 @@ impl DownloadWatchDog {
                         return WatchDogJobOutcome::Ignored;
                     }
                     session.set_speed_limit_before_pause(config.download_speed_limit as i32);
-                    session.set_speed_was_limited_before_pause_enabled(
-                        config.download_speed_limit_enabled,
-                    );
+                    session.set_speed_was_limited_before_pause_enabled(config.download_speed_limit_enabled);
                     config.download_speed_limit = (config.pause_speed_kib.max(0) as i64) * 1024;
                     config.download_speed_limit_enabled = true;
                     *self.config.lock().unwrap() = config;
@@ -810,8 +791,7 @@ impl DownloadWatchDog {
                         None => continue,
                     };
                     let failed_or_skipped =
-                        FinalLinkState::check_failed(link.get_final_link_state())
-                            || link.is_skipped();
+                        FinalLinkState::check_failed(link.get_final_link_state()) || link.is_skipped();
                     if failed_or_skipped {
                         self.resume_link(&mut link);
                         self.links.lock().unwrap().insert(link_id, link);
@@ -847,9 +827,7 @@ impl DownloadWatchDog {
                 for link_id in link_ids {
                     if let Some(controller) = self.get_controller_for_link(link_id) {
                         self.pending_resets.lock().unwrap().insert(link_id);
-                        controller.add_job_after_detach(
-                            WatchDogJob::ResetAfterDetach(link_id).to_string(),
-                        );
+                        controller.add_job_after_detach(WatchDogJob::ResetAfterDetach(link_id).to_string());
                         controller.abort();
                         count += 1;
                     } else {
@@ -871,17 +849,13 @@ impl DownloadWatchDog {
                     .collect();
                 let mut count = 0;
                 for link_id in ids {
-                    if self.get_controller_for_link(link_id).is_none() && self.unskip_link(link_id)
-                    {
+                    if self.get_controller_for_link(link_id).is_none() && self.unskip_link(link_id) {
                         count += 1;
                     }
                 }
                 WatchDogJobOutcome::UnskipAllSkipped(count)
             }
-            WatchDogJob::Delete {
-                link_ids,
-                delete_to,
-            } => {
+            WatchDogJob::Delete { link_ids, delete_to } => {
                 let mut count = 0;
                 for link_id in &link_ids {
                     if let Some(controller) = self.get_controller_for_link(*link_id) {
@@ -916,11 +890,7 @@ impl DownloadWatchDog {
                 WatchDogJobOutcome::SetStopMark
             }
             WatchDogJob::ValidateProxyInfoHistory => {
-                self.get_session()
-                    .get_proxy_info_history()
-                    .lock()
-                    .unwrap()
-                    .validate();
+                self.get_session().get_proxy_info_history().lock().unwrap().validate();
                 WatchDogJobOutcome::ValidateProxyInfoHistory
             }
             WatchDogJob::Reconnect => {
@@ -939,10 +909,8 @@ impl DownloadWatchDog {
         let old = *state;
         let allowed = match (old, new_state) {
             (WatchDogState::Idle, WatchDogState::Running) => true,
-            (WatchDogState::Running, WatchDogState::Pause)
-            | (WatchDogState::Running, WatchDogState::Stopping) => true,
-            (WatchDogState::Pause, WatchDogState::Running)
-            | (WatchDogState::Pause, WatchDogState::Stopping) => true,
+            (WatchDogState::Running, WatchDogState::Pause) | (WatchDogState::Running, WatchDogState::Stopping) => true,
+            (WatchDogState::Pause, WatchDogState::Running) | (WatchDogState::Pause, WatchDogState::Stopping) => true,
             (WatchDogState::Stopping, WatchDogState::Stopped) => true,
             (WatchDogState::Stopped, WatchDogState::Idle) => true,
             (a, b) if a == b => true,
@@ -1035,9 +1003,7 @@ impl DownloadWatchDog {
         {
             return false;
         }
-        let current_speed = DownloadSpeedRuntime::global()
-            .get_speed_meter_value_seconds()
-            .max(0);
+        let current_speed = DownloadSpeedRuntime::global().get_speed_meter_value_seconds().max(0);
         if current_speed >= config.auto_max_downloads_speed_limit {
             return false;
         }
@@ -1116,9 +1082,7 @@ impl DownloadWatchDog {
             let mut guard = 0;
             while self.new_dl_start_allowed(&session) && guard < 10_000 {
                 guard += 1;
-                if self.get_active_downloads() >= max_normal
-                    && !self.check_for_additional_download_slots(&session)
-                {
+                if self.get_active_downloads() >= max_normal && !self.check_for_additional_download_slots(&session) {
                     break;
                 }
                 if let Some(candidate) = self.next_candidate(&session, &config, false) {
@@ -1186,10 +1150,7 @@ impl DownloadWatchDog {
                 if session.is_stop_mark_set() && is_stop_mark_link_reached(&link, session, false) {
                     break;
                 }
-                if self
-                    .candidate_permission(&link, *is_forced, config)
-                    .is_err()
-                {
+                if self.candidate_permission(&link, *is_forced, config).is_err() {
                     continue;
                 }
                 let base = DownloadLinkCandidate::new(Some(link_id), *is_forced);
@@ -1309,14 +1270,8 @@ impl DownloadWatchDog {
         let connection: Arc<dyn ThrottledConnection> = controller.clone();
         handler.add_throttled_connection(connection);
         DownloadSpeedRuntime::global().add_connection_handler(&handler);
-        self.controller_handlers
-            .lock()
-            .unwrap()
-            .insert(controller_id, handler);
-        self.controllers
-            .lock()
-            .unwrap()
-            .insert(controller_id, controller);
+        self.controller_handlers.lock().unwrap().insert(controller_id, handler);
+        self.controllers.lock().unwrap().insert(controller_id, controller);
         self.emit_event(WatchDogEvent {
             event_type: WatchDogEventType::LinkStarted,
             controller_id: Some(controller_id),
@@ -1339,12 +1294,7 @@ impl DownloadWatchDog {
         result.set_finish_time(return_state.get_time_stamp());
         let candidate = return_state.get_download_link_candidate().clone();
         let controller = self.controllers.lock().unwrap().remove(&controller_id);
-        if let Some(handler) = self
-            .controller_handlers
-            .lock()
-            .unwrap()
-            .remove(&controller_id)
-        {
+        if let Some(handler) = self.controller_handlers.lock().unwrap().remove(&controller_id) {
             DownloadSpeedRuntime::global().remove_connection_handler(&handler);
         }
         if let Some(controller) = controller.as_ref() {
@@ -1361,9 +1311,7 @@ impl DownloadWatchDog {
             // 上游 detach 后若实际路径与期望路径不同则 move。
             if let Some(link) = self.get_link(link_id) {
                 let desired = link.get_file_output(
-                    self.get_link_download_directory(link_id)
-                        .as_deref()
-                        .unwrap_or(""),
+                    self.get_link_download_directory(link_id).as_deref().unwrap_or(""),
                     true,
                     false,
                 );
@@ -1403,10 +1351,7 @@ impl DownloadWatchDog {
     }
 
     /// 对应 `handleReturnState(logger, controller, result)`。
-    pub fn handle_return_state(
-        &self,
-        state: &SingleDownloadReturnState,
-    ) -> DownloadLinkCandidateResult {
+    pub fn handle_return_state(&self, state: &SingleDownloadReturnState) -> DownloadLinkCandidateResult {
         let config = self.get_config();
         let session = self.get_session();
         let candidate = state.get_download_link_candidate();
@@ -1466,8 +1411,7 @@ impl DownloadWatchDog {
                     result.set_message(Some("Disconnect?"));
                     return result;
                 }
-                DownloadThrowable::NoGatewayException
-                | DownloadThrowable::ProxyConnectException => {
+                DownloadThrowable::NoGatewayException | DownloadThrowable::ProxyConnectException => {
                     let mut result = DownloadLinkCandidateResult::new(
                         HistoryResultKind::ConnectionIssues,
                         Some(candidate_throwable(throwable.as_ref().unwrap())),
@@ -1560,56 +1504,32 @@ impl DownloadWatchDog {
         }
         if let Some(exception) = plugin_exception {
             let throwable_ref = throwable.as_ref();
-            let ct = throwable_ref.map(candidate_throwable).or_else(|| {
-                Some(candidate_throwable(&DownloadThrowable::Plugin(
-                    exception.clone(),
-                )))
-            });
+            let ct = throwable_ref
+                .map(candidate_throwable)
+                .or_else(|| Some(candidate_throwable(&DownloadThrowable::Plugin(exception.clone()))));
             let status = exception.link_status.status;
             let mut wait_time = -1i64;
             let mut message: Option<String> = None;
             let result = match status {
                 link_status::ERROR_RETRY => {
                     message = exception.message().map(str::to_string);
-                    DownloadLinkCandidateResult::new(
-                        HistoryResultKind::Retry,
-                        ct,
-                        Some(&plugin_host),
-                        false,
-                    )
+                    DownloadLinkCandidateResult::new(HistoryResultKind::Retry, ct, Some(&plugin_host), false)
                 }
-                link_status::ERROR_CAPTCHA => DownloadLinkCandidateResult::new(
-                    HistoryResultKind::Captcha,
-                    ct,
-                    Some(&plugin_host),
-                    false,
-                ),
-                link_status::FINISHED => DownloadLinkCandidateResult::new(
-                    HistoryResultKind::FinishedExists,
-                    ct,
-                    Some(&plugin_host),
-                    false,
-                ),
-                link_status::ERROR_FILE_NOT_FOUND => DownloadLinkCandidateResult::new(
-                    HistoryResultKind::OfflineTrusted,
-                    ct,
-                    Some(&plugin_host),
-                    false,
-                ),
-                link_status::ERROR_PLUGIN_DEFECT => DownloadLinkCandidateResult::new(
-                    HistoryResultKind::PluginDefect,
-                    ct,
-                    Some(&plugin_host),
-                    false,
-                ),
+                link_status::ERROR_CAPTCHA => {
+                    DownloadLinkCandidateResult::new(HistoryResultKind::Captcha, ct, Some(&plugin_host), false)
+                }
+                link_status::FINISHED => {
+                    DownloadLinkCandidateResult::new(HistoryResultKind::FinishedExists, ct, Some(&plugin_host), false)
+                }
+                link_status::ERROR_FILE_NOT_FOUND => {
+                    DownloadLinkCandidateResult::new(HistoryResultKind::OfflineTrusted, ct, Some(&plugin_host), false)
+                }
+                link_status::ERROR_PLUGIN_DEFECT => {
+                    DownloadLinkCandidateResult::new(HistoryResultKind::PluginDefect, ct, Some(&plugin_host), false)
+                }
                 link_status::ERROR_FATAL => {
                     message = exception.message().map(str::to_string);
-                    DownloadLinkCandidateResult::new(
-                        HistoryResultKind::FatalError,
-                        ct,
-                        Some(&plugin_host),
-                        false,
-                    )
+                    DownloadLinkCandidateResult::new(HistoryResultKind::FatalError, ct, Some(&plugin_host), false)
                 }
                 link_status::ERROR_IP_BLOCKED => {
                     message = exception.message().map(str::to_string);
@@ -1618,12 +1538,7 @@ impl DownloadWatchDog {
                     } else {
                         DEFAULT_IP_BLOCKED_WAITTIME_MS
                     };
-                    DownloadLinkCandidateResult::new(
-                        HistoryResultKind::IpBlocked,
-                        ct,
-                        Some(&plugin_host),
-                        false,
-                    )
+                    DownloadLinkCandidateResult::new(HistoryResultKind::IpBlocked, ct, Some(&plugin_host), false)
                 }
                 link_status::ERROR_TEMPORARILY_UNAVAILABLE => {
                     message = exception.message().map(str::to_string);
@@ -1632,12 +1547,7 @@ impl DownloadWatchDog {
                     } else {
                         config.download_temp_unavailable_retry_waittime_ms
                     };
-                    DownloadLinkCandidateResult::new(
-                        HistoryResultKind::FileUnavailable,
-                        ct,
-                        Some(&plugin_host),
-                        false,
-                    )
+                    DownloadLinkCandidateResult::new(HistoryResultKind::FileUnavailable, ct, Some(&plugin_host), false)
                 }
                 link_status::ERROR_HOSTER_TEMPORARILY_UNAVAILABLE => {
                     message = exception.message().map(str::to_string);
@@ -1659,12 +1569,8 @@ impl DownloadWatchDog {
                             message = exception.message().map(str::to_string);
                             HistoryResultKind::AccountRequired
                         }
-                        super::contract::VALUE_ID_PREMIUM_DISABLE => {
-                            HistoryResultKind::AccountInvalid
-                        }
-                        super::contract::VALUE_ID_PREMIUM_TEMP_DISABLE => {
-                            HistoryResultKind::AccountUnavailable
-                        }
+                        super::contract::VALUE_ID_PREMIUM_DISABLE => HistoryResultKind::AccountInvalid,
+                        super::contract::VALUE_ID_PREMIUM_TEMP_DISABLE => HistoryResultKind::AccountUnavailable,
                         _ => HistoryResultKind::AccountError,
                     };
                     DownloadLinkCandidateResult::new(kind, ct, Some(&plugin_host), false)
@@ -1685,47 +1591,30 @@ impl DownloadWatchDog {
                             false,
                         )
                     } else {
-                        DownloadLinkCandidateResult::new(
-                            HistoryResultKind::Failed,
-                            ct,
-                            Some(&plugin_host),
-                            false,
-                        )
+                        DownloadLinkCandidateResult::new(HistoryResultKind::Failed, ct, Some(&plugin_host), false)
                     }
                 }
                 link_status::ERROR_DOWNLOAD_INCOMPLETE => {
                     if exception.value == link_status::VALUE_NETWORK_IO_ERROR as i64 {
                         DownloadLinkCandidateResult::new(
                             HistoryResultKind::ConnectionIssues,
-                            Some(candidate_throwable(&DownloadThrowable::Plugin(
-                                exception.clone(),
-                            ))),
+                            Some(candidate_throwable(&DownloadThrowable::Plugin(exception.clone()))),
                             Some(&plugin_host),
                             false,
                         )
                     } else {
                         DownloadLinkCandidateResult::new(
                             HistoryResultKind::FailedIncomplete,
-                            Some(candidate_throwable(&DownloadThrowable::Plugin(
-                                exception.clone(),
-                            ))),
+                            Some(candidate_throwable(&DownloadThrowable::Plugin(exception.clone()))),
                             Some(&plugin_host),
                             false,
                         )
                     }
                 }
-                link_status::ERROR_ALREADYEXISTS => DownloadLinkCandidateResult::new(
-                    HistoryResultKind::FailedExists,
-                    ct,
-                    Some(&plugin_host),
-                    false,
-                ),
-                _ => DownloadLinkCandidateResult::new(
-                    HistoryResultKind::PluginDefect,
-                    ct,
-                    Some(&plugin_host),
-                    false,
-                ),
+                link_status::ERROR_ALREADYEXISTS => {
+                    DownloadLinkCandidateResult::new(HistoryResultKind::FailedExists, ct, Some(&plugin_host), false)
+                }
+                _ => DownloadLinkCandidateResult::new(HistoryResultKind::PluginDefect, ct, Some(&plugin_host), false),
             };
             let mut result = result;
             result.set_wait_time(wait_time);
@@ -1734,41 +1623,17 @@ impl DownloadWatchDog {
         }
         if state.is_aborting() {
             if state.get_link_status().get_status() == link_status::FINISHED {
-                return DownloadLinkCandidateResult::new(
-                    HistoryResultKind::Finished,
-                    None,
-                    Some(&plugin_host),
-                    false,
-                );
+                return DownloadLinkCandidateResult::new(HistoryResultKind::Finished, None, Some(&plugin_host), false);
             }
-            return DownloadLinkCandidateResult::new(
-                HistoryResultKind::Stopped,
-                None,
-                Some(&plugin_host),
-                false,
-            );
+            return DownloadLinkCandidateResult::new(HistoryResultKind::Stopped, None, Some(&plugin_host), false);
         }
         if state.get_link_status().get_status() == link_status::FINISHED {
-            return DownloadLinkCandidateResult::new(
-                HistoryResultKind::Finished,
-                None,
-                Some(&plugin_host),
-                false,
-            );
+            return DownloadLinkCandidateResult::new(HistoryResultKind::Finished, None, Some(&plugin_host), false);
         }
-        DownloadLinkCandidateResult::new(
-            HistoryResultKind::PluginDefect,
-            None,
-            Some(&plugin_host),
-            false,
-        )
+        DownloadLinkCandidateResult::new(HistoryResultKind::PluginDefect, None, Some(&plugin_host), false)
     }
 
-    fn proxy_candidate_for(
-        &self,
-        candidate: &DownloadLinkCandidate,
-        link: &DownloadLink,
-    ) -> ProxyHistoryCandidate {
+    fn proxy_candidate_for(&self, candidate: &DownloadLinkCandidate, link: &DownloadLink) -> ProxyHistoryCandidate {
         let plugin_host = candidate
             .get_cached_account_host()
             .unwrap_or(link.get_host())
@@ -1830,11 +1695,7 @@ impl DownloadWatchDog {
                 if on_detach {
                     let remaining = value.get_remaining_time();
                     if remaining > 0 {
-                        let reason = WaitingSkipReason::new(
-                            WaitingCause::IpBlocked,
-                            remaining,
-                            value.get_message(),
-                        );
+                        let reason = WaitingSkipReason::new(WaitingCause::IpBlocked, remaining, value.get_message());
                         let proxy_candidate = self.proxy_candidate_for(candidate, link);
                         let _ = session
                             .get_proxy_info_history()
@@ -1849,11 +1710,8 @@ impl DownloadWatchDog {
                 if on_detach {
                     let remaining = value.get_remaining_time();
                     if remaining > 0 {
-                        let reason = WaitingSkipReason::new(
-                            WaitingCause::HostTempUnavailable,
-                            remaining,
-                            value.get_message(),
-                        );
+                        let reason =
+                            WaitingSkipReason::new(WaitingCause::HostTempUnavailable, remaining, value.get_message());
                         let proxy_candidate = self.proxy_candidate_for(candidate, link);
                         let _ = session
                             .get_proxy_info_history()
@@ -1869,12 +1727,8 @@ impl DownloadWatchDog {
                     let remaining = value.get_remaining_time();
                     if remaining > 0 {
                         link.set_conditional_skip_reason(Some(
-                            WaitingSkipReason::new(
-                                WaitingCause::FileTempUnavailable,
-                                remaining,
-                                value.get_message(),
-                            )
-                            .into(),
+                            WaitingSkipReason::new(WaitingCause::FileTempUnavailable, remaining, value.get_message())
+                                .into(),
                         ));
                     }
                 }
@@ -1984,10 +1838,7 @@ impl DownloadWatchDog {
                 if !on_detach {
                     session.remove_history(Some(link_id));
                     if let Some(message) = value.get_message() {
-                        link.set_property(
-                            PROPERTY_CUSTOM_MESSAGE,
-                            PropertyValue::Str(message.to_string()),
-                        );
+                        link.set_property(PROPERTY_CUSTOM_MESSAGE, PropertyValue::Str(message.to_string()));
                     }
                     link.set_skip_reason(Some(SkipReason::NoAccount));
                 }
@@ -2004,10 +1855,7 @@ impl DownloadWatchDog {
                 if !on_detach {
                     session.remove_history(Some(link_id));
                     if let Some(message) = value.get_message() {
-                        link.set_property(
-                            PROPERTY_CUSTOM_MESSAGE,
-                            PropertyValue::Str(message.to_string()),
-                        );
+                        link.set_property(PROPERTY_CUSTOM_MESSAGE, PropertyValue::Str(message.to_string()));
                     }
                     link.set_final_link_state(Some(FinalLinkState::FailedFatal));
                 }
@@ -2020,10 +1868,7 @@ impl DownloadWatchDog {
                 return Err(format!("This should never happen!? {other:?}"));
             }
         }
-        Err(format!(
-            "This should never happen!? {}",
-            value.get_result().as_str()
-        ))
+        Err(format!("This should never happen!? {}", value.get_result().as_str()))
     }
 
     /// 对应 `finalizeConditionalSkipReasons`：清理已到达/失效的条件跳过并返回已完成链接。
@@ -2108,10 +1953,7 @@ impl DownloadWatchDog {
     }
 
     /// 对应 `validateDiskFree(DiskSpaceReservation)`：以 reservation 的 owner 作为 requestor。
-    pub fn validate_disk_free(
-        &self,
-        reservation: &DiskSpaceReservation,
-    ) -> DiskSpaceReservationResult {
+    pub fn validate_disk_free(&self, reservation: &DiskSpaceReservation) -> DiskSpaceReservationResult {
         let manager_arc = DownloadSession::get_disk_space_manager();
         let mut manager = manager_arc.lock().unwrap();
         manager.check_and_reserve(reservation, reservation.get_owner())
@@ -2157,15 +1999,11 @@ impl DownloadWatchDog {
             Some(controller.get_session_controller().disk_requestor.clone()),
         );
         match self.validate_disk_free(&reservation) {
-            DiskSpaceReservationResult::Failed => {
-                Err(LocalFileCheckError::Skip(SkipReason::DiskFull))
-            }
+            DiskSpaceReservationResult::Failed => Err(LocalFileCheckError::Skip(SkipReason::DiskFull)),
             DiskSpaceReservationResult::InvalidDestination => {
                 Err(LocalFileCheckError::Skip(SkipReason::InvalidDestination))
             }
-            DiskSpaceReservationResult::Ok | DiskSpaceReservationResult::Unsupported => {
-                Ok(part_path)
-            }
+            DiskSpaceReservationResult::Ok | DiskSpaceReservationResult::Unsupported => Ok(part_path),
         }
     }
 
@@ -2227,21 +2065,14 @@ impl DownloadWatchDog {
         false
     }
 
-    fn delete_files_for_link(
-        &self,
-        link_id: i64,
-        link: Option<&DownloadLink>,
-        delete_to: DeleteOption,
-    ) {
+    fn delete_files_for_link(&self, link_id: i64, link: Option<&DownloadLink>, delete_to: DeleteOption) {
         if delete_to == DeleteOption::Null {
             return;
         }
         let Some(link) = link else {
             return;
         };
-        let directory = self
-            .get_link_download_directory(link_id)
-            .unwrap_or_default();
+        let directory = self.get_link_download_directory(link_id).unwrap_or_default();
         if let Some(output) = link.get_file_output(&directory, false, false) {
             let output = PathBuf::from(output);
             let part = PathBuf::from(format!("{}.part", output.to_string_lossy()));
@@ -2264,14 +2095,7 @@ impl DownloadWatchDog {
     }
 
     /// 对应 `move(DownloadLink, oldDir, oldName, newDir, newName)`。
-    pub fn move_link_file(
-        &self,
-        link_id: i64,
-        old_dir: &str,
-        old_name: &str,
-        new_dir: &str,
-        new_name: &str,
-    ) -> bool {
+    pub fn move_link_file(&self, link_id: i64, old_dir: &str, old_name: &str, new_dir: &str, new_name: &str) -> bool {
         let _ = link_id;
         let old = Path::new(old_dir).join(old_name);
         let new = Path::new(new_dir).join(new_name);
@@ -2330,14 +2154,10 @@ impl DownloadSpeedRuntime {
 
 fn candidate_throwable(throwable: &DownloadThrowable) -> CandidateThrowable {
     match throwable {
-        DownloadThrowable::Plugin(exception) => {
-            CandidateThrowable::plugin_exception(exception.clone(), Vec::new())
+        DownloadThrowable::Plugin(exception) => CandidateThrowable::plugin_exception(exception.clone(), Vec::new()),
+        DownloadThrowable::SkipReason(reason) => {
+            CandidateThrowable::other("jd.plugins.SkipReasonException", Some(reason.as_str()), Vec::new())
         }
-        DownloadThrowable::SkipReason(reason) => CandidateThrowable::other(
-            "jd.plugins.SkipReasonException",
-            Some(reason.as_str()),
-            Vec::new(),
-        ),
         DownloadThrowable::ConditionalSkip(reason) => CandidateThrowable::other(
             "jd.controlling.downloadcontroller.ConditionalSkipReasonException",
             Some(&format!("{:?}", reason.get_cause())),
@@ -2364,29 +2184,20 @@ fn candidate_throwable(throwable: &DownloadThrowable) -> CandidateThrowable {
         DownloadThrowable::ProxyAuthException => {
             CandidateThrowable::other("jd.http.ProxyAuthException", None, Vec::new())
         }
-        DownloadThrowable::BlockedBy(message) => CandidateThrowable::other(
-            "jd.http.Browser.BlockedByException",
-            Some(message),
-            Vec::new(),
-        ),
+        DownloadThrowable::BlockedBy(message) => {
+            CandidateThrowable::other("jd.http.Browser.BlockedByException", Some(message), Vec::new())
+        }
         DownloadThrowable::IOException(message) => {
             CandidateThrowable::other("java.io.IOException", Some(message), Vec::new())
         }
-        DownloadThrowable::Interrupted => {
-            CandidateThrowable::other("java.lang.InterruptedException", None, Vec::new())
+        DownloadThrowable::Interrupted => CandidateThrowable::other("java.lang.InterruptedException", None, Vec::new()),
+        DownloadThrowable::Other { class_name, message } => {
+            CandidateThrowable::other(class_name, message.as_deref(), Vec::new())
         }
-        DownloadThrowable::Other {
-            class_name,
-            message,
-        } => CandidateThrowable::other(class_name, message.as_deref(), Vec::new()),
     }
 }
 
-fn is_stop_mark_link_reached(
-    link: &DownloadLink,
-    session: &DownloadSession,
-    _package_removed: bool,
-) -> bool {
+fn is_stop_mark_link_reached(link: &DownloadLink, session: &DownloadSession, _package_removed: bool) -> bool {
     let link_id = link.get_unique_id().get_id();
     let state = StopMarkLinkState {
         link_id,
@@ -2529,10 +2340,7 @@ pub fn has_same_size(
 }
 
 /// 对应 `hasSameHash`。
-pub fn has_same_hash(
-    link_candidate: &DownloadLink,
-    mirror_candidate: &DownloadLink,
-) -> Option<bool> {
+pub fn has_same_hash(link_candidate: &DownloadLink, mirror_candidate: &DownloadLink) -> Option<bool> {
     let hash_a: HashInfo = link_candidate.get_hash_info()?;
     let hash_b = mirror_candidate.get_hash_info()?;
     if hash_a.hash_type() == hash_b.hash_type() {
@@ -2595,10 +2403,7 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("jd-watchdog-{tag}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -2611,10 +2416,7 @@ mod tests {
         dog.enqueue_job(WatchDogJob::StartDownloads);
         dog.enqueue_job(WatchDogJob::Pause(true));
         dog.enqueue_job(WatchDogJob::ResetAfterDetach(2));
-        assert!(matches!(
-            dog.peek_next_job(),
-            Some(WatchDogJob::StartDownloads)
-        ));
+        assert!(matches!(dog.peek_next_job(), Some(WatchDogJob::StartDownloads)));
         assert_eq!(dog.pending_job_count(), 4);
         let jobs: Vec<WatchDogJob> = dog.jobs.lock().unwrap().iter().cloned().collect();
         assert!(matches!(jobs[1], WatchDogJob::Pause(true)));
@@ -2636,10 +2438,7 @@ mod tests {
         dog.process_jobs();
         dog.start_downloads();
         let outcomes = dog.process_jobs();
-        assert!(matches!(
-            outcomes[0],
-            WatchDogJobOutcome::StartDownloads { .. }
-        ));
+        assert!(matches!(outcomes[0], WatchDogJobOutcome::StartDownloads { .. }));
         assert_eq!(dog.get_state(), WatchDogState::Running);
 
         dog.pause_download_watchdog(true);
@@ -2650,10 +2449,7 @@ mod tests {
         assert_eq!(paused.download_speed_limit, 10 * 1024);
         let paused_session = dog.get_session();
         assert_eq!(paused_session.get_speed_limit_before_pause(), 4096);
-        assert_eq!(
-            paused_session.is_speed_was_limited_before_pause_enabled(),
-            Some(true)
-        );
+        assert_eq!(paused_session.is_speed_was_limited_before_pause_enabled(), Some(true));
 
         dog.pause_download_watchdog(false);
         dog.process_jobs();
@@ -2686,9 +2482,7 @@ mod tests {
             .iter()
             .any(|o| matches!(o, WatchDogJobOutcome::ForceDownload(1))));
         assert_eq!(dog.get_state(), WatchDogState::Running);
-        let controller = dog
-            .get_controller_for_link(id)
-            .expect("forced download attached");
+        let controller = dog.get_controller_for_link(id).expect("forced download attached");
         assert!(controller.get_download_link_candidate().is_forced());
         let stored = dog.get_link(id).unwrap();
         assert!(!stored.is_skipped());
@@ -2719,10 +2513,7 @@ mod tests {
         dog.process_jobs();
         // 强制队列容量 = maxSimultaneousDownloads (1) + maxForced(0) = 1。
         assert_eq!(dog.get_active_downloads(), 1);
-        assert!(
-            dog.get_controller_for_link(first).is_some()
-                || dog.get_controller_for_link(second).is_some()
-        );
+        assert!(dog.get_controller_for_link(first).is_some() || dog.get_controller_for_link(second).is_some());
 
         // 释放第一个后，强制队列能继续激活第二个。
         let first_active_id = dog.get_controllers()[0].get_link_id();
@@ -2818,10 +2609,7 @@ mod tests {
             LinkStatus::new(link_status::ERROR_DOWNLOAD_FAILED),
         ));
         assert_eq!(result.get_result(), HistoryResultKind::Skipped);
-        assert_eq!(
-            result.get_skip_reason(),
-            Some(SkipReason::InvalidDestination)
-        );
+        assert_eq!(result.get_skip_reason(), Some(SkipReason::InvalidDestination));
 
         let result = dog.handle_return_state(&make(
             Some(DownloadThrowable::Plugin(PluginException::with_message(
@@ -2855,19 +2643,13 @@ mod tests {
         ));
         assert_eq!(result.get_result(), HistoryResultKind::Stopped);
 
-        let result =
-            dog.handle_return_state(&make(None, false, LinkStatus::new(link_status::FINISHED)));
+        let result = dog.handle_return_state(&make(None, false, LinkStatus::new(link_status::FINISHED)));
         assert_eq!(result.get_result(), HistoryResultKind::Finished);
 
-        let result =
-            dog.handle_return_state(&make(None, true, LinkStatus::new(link_status::FINISHED)));
+        let result = dog.handle_return_state(&make(None, true, LinkStatus::new(link_status::FINISHED)));
         assert_eq!(result.get_result(), HistoryResultKind::Finished);
 
-        let result = dog.handle_return_state(&make(
-            None,
-            false,
-            LinkStatus::new(link_status::ERROR_RETRY),
-        ));
+        let result = dog.handle_return_state(&make(None, false, LinkStatus::new(link_status::ERROR_RETRY)));
         assert_eq!(result.get_result(), HistoryResultKind::PluginDefect);
 
         // setFinalLinkStatus 的 conditional skip / skipped / fatal 直接落盘。
@@ -2880,13 +2662,9 @@ mod tests {
             false,
             LinkStatus::new(link_status::ERROR_FATAL),
         ));
-        dog.set_final_link_status(&candidate, &result, None)
-            .unwrap();
+        dog.set_final_link_status(&candidate, &result, None).unwrap();
         let stored = dog.get_link(id).unwrap();
-        assert_eq!(
-            stored.get_final_link_state(),
-            Some(FinalLinkState::FailedFatal)
-        );
+        assert_eq!(stored.get_final_link_state(), Some(FinalLinkState::FailedFatal));
         assert_eq!(
             stored.get_property(PROPERTY_CUSTOM_MESSAGE),
             Some(&PropertyValue::Str("boom".to_string()))
@@ -2899,16 +2677,9 @@ mod tests {
         let l = link("h.bin", "https://example.com/h.bin");
         let id = dog.add_link(l);
         let candidate = DownloadLinkCandidate::new(Some(id), false);
-        let finished = DownloadLinkCandidateResult::new(
-            HistoryResultKind::Finished,
-            None,
-            Some("example.com"),
-            false,
-        );
-        let state =
-            SingleDownloadController::new(candidate.clone(), dog.get_session(), id, None, None);
-        dog.set_final_link_status(&candidate, &finished, Some(&state))
-            .unwrap();
+        let finished = DownloadLinkCandidateResult::new(HistoryResultKind::Finished, None, Some("example.com"), false);
+        let state = SingleDownloadController::new(candidate.clone(), dog.get_session(), id, None, None);
+        dog.set_final_link_status(&candidate, &finished, Some(&state)).unwrap();
         assert_eq!(
             dog.get_link(id).unwrap().get_final_link_state(),
             Some(FinalLinkState::Finished)
@@ -2919,15 +2690,8 @@ mod tests {
         assert!(err.is_err());
 
         // 未知结果（on detach）直接返回 Ok，非 detach 报错。
-        let retry = DownloadLinkCandidateResult::new(
-            HistoryResultKind::Retry,
-            None,
-            Some("example.com"),
-            false,
-        );
-        assert!(dog
-            .set_final_link_status(&candidate, &retry, Some(&state))
-            .is_ok());
+        let retry = DownloadLinkCandidateResult::new(HistoryResultKind::Retry, None, Some("example.com"), false);
+        assert!(dog.set_final_link_status(&candidate, &retry, Some(&state)).is_ok());
         assert!(dog.set_final_link_status(&candidate, &retry, None).is_err());
     }
 
@@ -3025,22 +2789,10 @@ mod tests {
         let mut ha = link("hash.bin", "https://example.com/a");
         let mut hb = link("different-name.bin", "https://example.com/b");
         ha.set_hash_info(Some(
-            HashInfo::new(
-                "0123456789abcdef0123456789abcdef",
-                HashType::Md5,
-                false,
-                false,
-            )
-            .unwrap(),
+            HashInfo::new("0123456789abcdef0123456789abcdef", HashType::Md5, false, false).unwrap(),
         ));
         hb.set_hash_info(Some(
-            HashInfo::new(
-                "0123456789abcdef0123456789abcdef",
-                HashType::Md5,
-                false,
-                false,
-            )
-            .unwrap(),
+            HashInfo::new("0123456789abcdef0123456789abcdef", HashType::Md5, false, false).unwrap(),
         ));
         assert_eq!(has_same_hash(&ha, &hb), Some(true));
         assert!(is_mirror_candidate(
@@ -3054,28 +2806,13 @@ mod tests {
         ));
         let hb_id = hb.get_unique_id().get_id();
         let all = vec![hb.clone()];
-        let mirrors = find_download_link_mirrors(
-            &ha,
-            &all,
-            MirrorDetectionDecision::Auto,
-            0,
-            false,
-            false,
-            true,
-        );
+        let mirrors = find_download_link_mirrors(&ha, &all, MirrorDetectionDecision::Auto, 0, false, false, true);
         assert_eq!(mirrors, vec![hb_id]);
         // 同 URL/同名/同大小但禁用且不允许禁用项时不作为镜像。
         let mut disabled = hb.clone();
         disabled.set_enabled(false);
-        let mirrors = find_download_link_mirrors(
-            &ha,
-            &[disabled],
-            MirrorDetectionDecision::Auto,
-            0,
-            false,
-            false,
-            false,
-        );
+        let mirrors =
+            find_download_link_mirrors(&ha, &[disabled], MirrorDetectionDecision::Auto, 0, false, false, false);
         assert!(mirrors.is_empty());
     }
 
@@ -3088,10 +2825,7 @@ mod tests {
         low.set_priority_enum(Some(Priority::Lowest));
         let high_id = dog.add_link(high);
         let low_id = dog.add_link(low);
-        assert_eq!(
-            dog.sort_activation_requests(&[low_id, high_id]),
-            vec![high_id, low_id]
-        );
+        assert_eq!(dog.sort_activation_requests(&[low_id, high_id]), vec![high_id, low_id]);
 
         let stored = dog.get_link(high_id).unwrap();
         assert!(!dog.can_remove(&stored, false));

@@ -2,9 +2,7 @@
 //! `src/shared/schemas/legacy-checkpoint.ts`（MIT License，Copyright (c) 2018-present Dr_rOot）。
 
 use crate::engines::motrix::feature_report::FEATURE_SQLITE3_PERSISTENCE;
-use crate::engines::motrix::legacy_http::{
-    LegacyCheckpointActivation, LegacyCheckpointReceipt, LegacyHttpCheckpoint,
-};
+use crate::engines::motrix::legacy_http::{LegacyCheckpointActivation, LegacyCheckpointReceipt, LegacyHttpCheckpoint};
 use crate::engines::motrix::legacy_path::legacy_wire_path;
 use crate::engines::motrix::rpc_client::{Aria2RpcClient, RpcBoxFuture};
 use base64::Engine as _;
@@ -20,15 +18,12 @@ pub const MAX_LEGACY_CHECKPOINT_RANGES: usize = 100_000;
 const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024 - 4096;
 
 static DIGEST_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}$").unwrap());
-static TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{16,128}$").unwrap());
+static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{16,128}$").unwrap());
 static GID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{16}$").unwrap());
 static ZERO_GID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^0+$").unwrap());
 static INFO_HASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{40}$").unwrap());
-static IDENTITY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(0|[1-9][0-9]{0,19})$").unwrap());
-static UNSIGNED_DECIMAL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(0|[1-9][0-9]{0,18})$").unwrap());
+static IDENTITY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(0|[1-9][0-9]{0,19})$").unwrap());
+static UNSIGNED_DECIMAL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(0|[1-9][0-9]{0,18})$").unwrap());
 
 fn protocol_error(message: &str) -> String {
     message.to_string()
@@ -40,9 +35,7 @@ fn invalid_selection(message: &str) -> String {
 
 fn valid_path(value: &str) -> bool {
     let chars: Vec<char> = value.chars().collect();
-    !chars.is_empty()
-        && chars.len() <= 4096
-        && chars.iter().all(|c| (*c as u32) > 31 && (*c as u32) != 127)
+    !chars.is_empty() && chars.len() <= 4096 && chars.iter().all(|c| (*c as u32) > 31 && (*c as u32) != 127)
 }
 
 fn valid_gid(value: &str) -> bool {
@@ -179,8 +172,7 @@ fn validate_import_input(input: &LegacyCheckpointImportInput) -> Result<(), Stri
         offset += file.length;
     }
     if offset != input.expected.total_bytes
-        || (input.expected.kind == "http"
-            && (input.files.len() != 1 || input.files[0].path != input.target_path))
+        || (input.expected.kind == "http" && (input.files.len() != 1 || input.files[0].path != input.target_path))
     {
         return Err(invalid());
     }
@@ -224,14 +216,7 @@ fn parse_wire_receipt(
 ) -> Result<LegacyCheckpointReceipt, String> {
     let object = expect_object(
         value,
-        &[
-            "version",
-            "status",
-            "token",
-            "gid",
-            "targetPath",
-            "controlDigest",
-        ],
+        &["version", "status", "token", "gid", "targetPath", "controlDigest"],
     )?;
     if object.get("version").and_then(Value::as_str) != Some("1") {
         return Err(protocol_error("Invalid legacy checkpoint contract"));
@@ -263,11 +248,7 @@ fn parse_wire_receipt(
         .and_then(Value::as_str)
         .ok_or_else(|| protocol_error("Invalid legacy checkpoint contract"))?
         .to_string();
-    if !TOKEN_RE.is_match(&token)
-        || !valid_gid(&gid)
-        || !valid_path(&target_path)
-        || !valid_digest(&control_digest)
-    {
+    if !TOKEN_RE.is_match(&token) || !valid_gid(&gid) || !valid_path(&target_path) || !valid_digest(&control_digest) {
         return Err(protocol_error("Invalid legacy checkpoint contract"));
     }
     let wire_target = legacy_wire_path(&expected.target_path, platform_name())
@@ -281,9 +262,7 @@ fn parse_wire_receipt(
         // 原始路径（legacyCheckpointReceiptSchema 输入为 expected.targetPath）。
     }
     if token != expected.token {
-        return Err(protocol_error(
-            "Legacy checkpoint receipt identity mismatch",
-        ));
+        return Err(protocol_error("Legacy checkpoint receipt identity mismatch"));
     }
     Ok(LegacyCheckpointReceipt {
         status: status.to_string(),
@@ -315,10 +294,7 @@ impl Aria2LegacyCheckpoint {
     /// SQLite 模式并支持平台安全能力。
     pub async fn supported(&self) -> Result<bool, String> {
         let report = self.rpc.get_version().await.map_err(|e| e.message)?;
-        Ok(report
-            .enabled_features
-            .iter()
-            .any(|f| f == FEATURE_SQLITE3_PERSISTENCE)
+        Ok(report.enabled_features.iter().any(|f| f == FEATURE_SQLITE3_PERSISTENCE)
             && report
                 .enabled_features
                 .iter()
@@ -417,9 +393,7 @@ impl Aria2LegacyCheckpoint {
         let mut end: u64 = 0;
         let mut completed: u64 = 0;
         for range in &ranges {
-            if range.offset < end
-                || range.length > metadata.total_bytes.saturating_sub(range.offset)
-            {
+            if range.offset < end || range.length > metadata.total_bytes.saturating_sub(range.offset) {
                 return Err(protocol_error("Invalid legacy checkpoint contract"));
             }
             end = range.offset + range.length;
@@ -440,10 +414,7 @@ impl Aria2LegacyCheckpoint {
         })
     }
 
-    pub async fn import(
-        &self,
-        input: &LegacyCheckpointImportInput,
-    ) -> Result<LegacyCheckpointReceipt, String> {
+    pub async fn import(&self, input: &LegacyCheckpointImportInput) -> Result<LegacyCheckpointReceipt, String> {
         validate_import_input(input)?;
         let (control_file, source_digest) = control_snapshot(&input.control_file)?;
         if source_digest != input.source_digest {
@@ -484,9 +455,7 @@ impl Aria2LegacyCheckpoint {
         });
         let serialized = serde_json::to_string(&wire).map_err(|e| e.to_string())?;
         if serialized.len() > MAX_REQUEST_BYTES {
-            return Err(invalid_selection(
-                "Legacy checkpoint request exceeds the app limit",
-            ));
+            return Err(invalid_selection("Legacy checkpoint request exceeds the app limit"));
         }
         self.require_support().await?;
         let result = self
@@ -499,12 +468,8 @@ impl Aria2LegacyCheckpoint {
             target_path: input.target_path.clone(),
         };
         let receipt = parse_wire_receipt(&result, &reconcile_input)?;
-        if receipt.engine_task_id != input.engine_task_id
-            || receipt.source_digest != input.source_digest
-        {
-            return Err(protocol_error(
-                "Legacy checkpoint receipt does not match the request",
-            ));
+        if receipt.engine_task_id != input.engine_task_id || receipt.source_digest != input.source_digest {
+            return Err(protocol_error("Legacy checkpoint receipt does not match the request"));
         }
         Ok(receipt)
     }
@@ -533,14 +498,9 @@ impl Aria2LegacyCheckpoint {
                 && object.get("status").and_then(Value::as_str) == Some("absent")
             {
                 let token = object.get("token").and_then(Value::as_str).unwrap_or("");
-                let target_path = object
-                    .get("targetPath")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let target_path = object.get("targetPath").and_then(Value::as_str).unwrap_or("");
                 if token != input.token || target_path != wire_target {
-                    return Err(protocol_error(
-                        "Legacy checkpoint reconciliation identity mismatch",
-                    ));
+                    return Err(protocol_error("Legacy checkpoint reconciliation identity mismatch"));
                 }
                 return Ok(LegacyCheckpointReconciliation::Absent(input.clone()));
             }
@@ -570,9 +530,9 @@ impl LegacyHttpCheckpoint for Aria2LegacyCheckpoint {
                 target_path: activation.target_path.clone(),
             };
             match self.reconcile(&input).await? {
-                LegacyCheckpointReconciliation::Absent(_) => Err(protocol_error(
-                    "Legacy checkpoint reconciliation identity mismatch",
-                )),
+                LegacyCheckpointReconciliation::Absent(_) => {
+                    Err(protocol_error("Legacy checkpoint reconciliation identity mismatch"))
+                }
                 LegacyCheckpointReconciliation::Receipt(receipt) => Ok(receipt),
             }
         })

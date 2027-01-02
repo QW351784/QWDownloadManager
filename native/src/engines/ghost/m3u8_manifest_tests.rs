@@ -42,7 +42,8 @@ fn parse_hls_vod_with_endlist_sums_duration() {
 
 #[test]
 fn parse_hls_playlist_type_vod_without_endlist_is_vod() {
-    let body = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:6.0,\nseg1.ts\n";
+    let body =
+        "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:6.0,\nseg1.ts\n";
     let manifest = parse(body);
     assert!(!manifest.is_live);
     assert_eq!(manifest.duration, 12);
@@ -50,7 +51,8 @@ fn parse_hls_playlist_type_vod_without_endlist_is_vod() {
 
 #[test]
 fn parse_hls_live_playlist_clears_duration() {
-    let body = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXTINF:4.0,\nseg1.ts\n";
+    let body =
+        "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXTINF:4.0,\nseg1.ts\n";
     let manifest = parse(body);
     assert!(manifest.is_live);
     assert_eq!(manifest.duration, 0);
@@ -58,38 +60,23 @@ fn parse_hls_live_playlist_clears_duration() {
 
 #[test]
 fn parse_hls_x_master_sample_extracts_tracks_and_variant_uri() {
-    let manifest = parse_uri(
-        X_MASTER_SAMPLE,
-        "https://video.twimg.com/ext_tw_video/master.m3u8",
-    );
+    let manifest = parse_uri(X_MASTER_SAMPLE, "https://video.twimg.com/ext_tw_video/master.m3u8");
     assert!(!manifest.is_live);
     assert_eq!(manifest.duration, 0);
     assert_eq!(
         manifest.variant_uri,
         "https://video.twimg.com/amplify_video/2118627547957325824/pl/avc1/320x568/2yaeXHWM6ZK6w9fX.m3u8"
     );
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         selectors,
-        vec![
-            r#"res="^720x1280$""#,
-            r#"res="^480x852$""#,
-            r#"res="^320x568$""#,
-        ]
+        vec![r#"res="^720x1280$""#, r#"res="^480x852$""#, r#"res="^320x568$""#,]
     );
     let bandwidths: Vec<i64> = manifest.videos.iter().map(|v| v.bandwidth).collect();
     assert_eq!(bandwidths, vec![1987031, 929046, 474273]);
     assert_eq!(manifest.videos[0].label, "720×1280 · H.264 · 2.0 Mbps");
     assert_eq!(manifest.audios.len(), 3);
-    let audio_selectors: HashSet<&str> = manifest
-        .audios
-        .iter()
-        .map(|a| a.selector.as_str())
-        .collect();
+    let audio_selectors: HashSet<&str> = manifest.audios.iter().map(|a| a.selector.as_str()).collect();
     let audio_labels: HashSet<&str> = manifest.audios.iter().map(|a| a.label.as_str()).collect();
     assert_eq!(audio_selectors.len(), 3);
     assert_eq!(audio_labels.len(), 3);
@@ -105,8 +92,7 @@ fn parse_hls_x_master_sample_extracts_tracks_and_variant_uri() {
 
 #[test]
 fn parse_hls_master_keeps_relative_variant_uri_when_uri_empty() {
-    let body =
-        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\n720p/index.m3u8\n";
+    let body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\n720p/index.m3u8\n";
     let manifest = parse(body);
     assert_eq!(manifest.variant_uri, "720p/index.m3u8");
 }
@@ -130,11 +116,7 @@ fn parse_hls_tolerates_vendor_attributes_empty_quotes_and_missing_bandwidth() {
 fn parse_hls_disambiguates_same_resolution_by_codec_range_and_bitrate() {
     let body = "#EXTM3U\n#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=15000000,BANDWIDTH=18000000,RESOLUTION=3840x2160,FRAME-RATE=59.940,CODECS=\"dvh1.05.06,ec-3\",VIDEO-RANGE=PQ,AUDIO=\"aud\"\n4k_dv.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160,FRAME-RATE=60.000,CODECS=\"hvc1.2.4.L150,mp4a.40.2\",VIDEO-RANGE=PQ,AUDIO=\"aud\"\n4k_hdr.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=10000000,RESOLUTION=3840x2160,FRAME-RATE=60.000,CODECS=\"hvc1.2.4.L150,mp4a.40.2\",VIDEO-RANGE=HLG,AUDIO=\"aud\"\n4k_hlg.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=8500000,RESOLUTION=1920x1080,CODECS=\"avc1.64002a\"\n1080_hi.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080,CODECS=\"avc1.64002a\"\n1080_lo.m3u8\n";
     let manifest = parse(body);
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         selectors,
         vec![
@@ -164,10 +146,7 @@ fn parse_hls_infers_hdr_from_av1_vp9_and_dv_codecs() {
     let manifest = parse(body);
     assert_eq!(manifest.videos[0].label, "3840×2160 · HDR · AV1 · 9.0 Mbps");
     assert_eq!(manifest.videos[1].label, "2560×1440 · HDR · VP9 · 7.0 Mbps");
-    assert_eq!(
-        manifest.videos[2].label,
-        "1920×1080 · Dolby Vision · 6.0 Mbps"
-    );
+    assert_eq!(manifest.videos[2].label, "1920×1080 · Dolby Vision · 6.0 Mbps");
 }
 
 #[test]
@@ -177,20 +156,10 @@ fn parse_hls_audio_sorting_selectors_and_subtitle_filtering() {
     let labels: Vec<&str> = manifest.audios.iter().map(|a| a.label.as_str()).collect();
     assert_eq!(
         labels,
-        vec![
-            "English: Atmos · Atmos",
-            "English: Stereo · 2.0",
-            "Japanese · 5.1",
-        ]
+        vec!["English: Atmos · Atmos", "English: Stereo · 2.0", "Japanese · 5.1",]
     );
-    assert_eq!(
-        manifest.audios[0].selector,
-        r#"lang="^en$":name="^English\:\ Atmos$""#
-    );
-    assert_eq!(
-        manifest.audios[1].selector,
-        r#"lang="^en$":name="^English\:\ Stereo$""#
-    );
+    assert_eq!(manifest.audios[0].selector, r#"lang="^en$":name="^English\:\ Atmos$""#);
+    assert_eq!(manifest.audios[1].selector, r#"lang="^en$":name="^English\:\ Stereo$""#);
     assert_eq!(manifest.audios[2].selector, r#"lang="^ja$""#);
     assert_eq!(
         manifest.subtitles,
@@ -243,8 +212,7 @@ fn parse_hls_aes128_only_media_reports_no_drm() {
 
 #[test]
 fn update_manifest_marks_live_and_zeroes_duration() {
-    let master =
-        parse("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720.m3u8\n");
+    let master = parse("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720.m3u8\n");
     let live_media = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n";
     let updated = update_manifest(&master, live_media).unwrap();
     assert!(updated.is_live);
@@ -300,11 +268,7 @@ fn parse_dash_inheritance_lowercase_namespaced_and_no_frame_or_range_in_selector
     let manifest = parse(body);
     assert!(!manifest.is_live);
     assert_eq!(manifest.duration, 3724);
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(selectors, vec![r#"id="^vid_4k$""#, r#"id="^vid\:1080$""#]);
     assert!(manifest
         .videos
@@ -314,24 +278,11 @@ fn parse_dash_inheritance_lowercase_namespaced_and_no_frame_or_range_in_selector
         manifest.videos[0].label,
         "3840×2160 · 59.94fps · HDR · HEVC · 16.0 Mbps"
     );
-    assert_eq!(
-        manifest.videos[1].label,
-        "1920×1080 · 30fps · HDR · HEVC · 8.5 Mbps"
-    );
-    let audio_selectors: Vec<&str> = manifest
-        .audios
-        .iter()
-        .map(|a| a.selector.as_str())
-        .collect();
+    assert_eq!(manifest.videos[1].label, "1920×1080 · 30fps · HDR · HEVC · 8.5 Mbps");
+    let audio_selectors: Vec<&str> = manifest.audios.iter().map(|a| a.selector.as_str()).collect();
     assert_eq!(audio_selectors, vec![r#"id="^a_en$""#, r#"id="^a_comm$""#]);
-    assert_eq!(
-        manifest.audios[0].label,
-        "English · E-AC-3 · 5.1 · 384 kbps"
-    );
-    assert_eq!(
-        manifest.audios[1].label,
-        "Commentary (en) · Opus · 2.0 · 128 kbps"
-    );
+    assert_eq!(manifest.audios[0].label, "English · E-AC-3 · 5.1 · 384 kbps");
+    assert_eq!(manifest.audios[1].label, "Commentary (en) · Opus · 2.0 · 128 kbps");
     assert_eq!(
         manifest.subtitles,
         vec![
@@ -427,26 +378,13 @@ fn parse_dash_multi_period_separates_distinct_ids_with_period_selector() {
       </Period>
     </MPD>"#;
     let manifest = parse(body);
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         selectors,
-        vec![
-            r#"id="^v_main$":period="^main$""#,
-            r#"id="^v_ad$":period="^ad\:1$""#,
-        ]
+        vec![r#"id="^v_main$":period="^main$""#, r#"id="^v_ad$":period="^ad\:1$""#,]
     );
-    assert_eq!(
-        manifest.videos[0].label,
-        "1920×1080 · H.264 · 6.0 Mbps · Period main"
-    );
-    assert_eq!(
-        manifest.videos[1].label,
-        "1280×720 · H.264 · 1.5 Mbps · Period ad:1"
-    );
+    assert_eq!(manifest.videos[0].label, "1920×1080 · H.264 · 6.0 Mbps · Period main");
+    assert_eq!(manifest.videos[1].label, "1280×720 · H.264 · 1.5 Mbps · Period ad:1");
 }
 
 #[test]
@@ -478,11 +416,7 @@ fn parse_smooth_streaming_vod_tracks_and_protection() {
             kids: vec![],
         }
     );
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         selectors,
         vec![
@@ -498,15 +432,8 @@ fn parse_smooth_streaming_vod_tracks_and_protection() {
         audio_labels,
         vec!["en · E-AC-3 · 5.1 · 384 kbps", "en · AAC · 2.0 · 192 kbps",]
     );
-    let audio_selectors: Vec<&str> = manifest
-        .audios
-        .iter()
-        .map(|a| a.selector.as_str())
-        .collect();
-    assert_eq!(
-        audio_selectors,
-        vec![r#"channel="^6$""#, r#"channel="^2$""#]
-    );
+    let audio_selectors: Vec<&str> = manifest.audios.iter().map(|a| a.selector.as_str()).collect();
+    assert_eq!(audio_selectors, vec![r#"channel="^6$""#, r#"channel="^2$""#]);
     assert_eq!(
         manifest.subtitles,
         vec![SubtitleTrack {
@@ -534,11 +461,7 @@ fn parse_smooth_streaming_live_zeroes_duration() {
 fn parse_hls_non_thousand_bandwidth_uses_inclusive_bw_range() {
     let body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1987031,RESOLUTION=1280x720,CODECS=\"avc1.64001f\"\nhi.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=929046,RESOLUTION=1280x720,CODECS=\"avc1.64001f\"\nlo.m3u8\n";
     let manifest = parse(body);
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         selectors,
         vec![
@@ -552,11 +475,7 @@ fn parse_hls_non_thousand_bandwidth_uses_inclusive_bw_range() {
 fn parse_hls_audio_first_codecs_uses_first_token_for_selector_and_video_for_label() {
     let body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160,CODECS=\"ec-3,dvh1.05.06\",AUDIO=\"aud\"\n4k_dv.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x2160,CODECS=\"mp4a.40.2,hvc1.2.4.L150\",AUDIO=\"aud\"\n4k_hevc.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,CODECS=\"mp4a.40.2,avc1.640028\",AUDIO=\"aud\"\n1080_h264.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=\"mp4a.40.2,hvc1.1.6.L120\",AUDIO=\"aud\"\n1080_hevc.m3u8\n";
     let manifest = parse(body);
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         selectors,
         vec![
@@ -618,10 +537,7 @@ fn parse_smooth_audio_selectors_align_with_mss_extractor() {
         .iter()
         .all(|a| !a.selector.contains("lang=") && !a.selector.contains("name=")));
     let selectors: Vec<&str> = bcp47.audios.iter().map(|a| a.selector.as_str()).collect();
-    assert_eq!(
-        selectors,
-        vec!["bwMin=256:bwMax=257", "bwMin=128:bwMax=129"]
-    );
+    assert_eq!(selectors, vec!["bwMin=256:bwMax=257", "bwMin=128:bwMax=129"]);
 }
 
 #[test]
@@ -667,11 +583,7 @@ fn parse_smooth_video_without_max_dimensions_omits_res_selector() {
     </SmoothStreamingMedia>"#;
     let manifest = parse(body);
     assert!(manifest.videos.iter().all(|v| !v.selector.contains("res=")));
-    let selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         selectors,
         vec![
@@ -705,20 +617,12 @@ fn parse_dash_multi_period_keeps_reused_rep_ids_with_different_streams() {
       </Period>
     </MPD>"#;
     let manifest = parse(body);
-    let video_selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let video_selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         video_selectors,
         vec![r#"id="^1$":period="^main$""#, r#"id="^1$":period="^ad$""#,]
     );
-    let audio_selectors: Vec<&str> = manifest
-        .audios
-        .iter()
-        .map(|a| a.selector.as_str())
-        .collect();
+    let audio_selectors: Vec<&str> = manifest.audios.iter().map(|a| a.selector.as_str()).collect();
     assert_eq!(
         audio_selectors,
         vec![r#"id="^a1$":period="^main$""#, r#"id="^a1$":period="^ad$""#,]
@@ -750,11 +654,7 @@ fn parse_dash_multi_period_without_period_id_keeps_selectors_unique() {
       </Period>
     </MPD>"#;
     let manifest = parse(body);
-    let video_selectors: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let video_selectors: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(
         video_selectors,
         vec![
@@ -764,11 +664,7 @@ fn parse_dash_multi_period_without_period_id_keeps_selectors_unique() {
             r#"id="^1$":res="^1280x720$""#,
         ]
     );
-    let audio_selectors: Vec<&str> = manifest
-        .audios
-        .iter()
-        .map(|a| a.selector.as_str())
-        .collect();
+    let audio_selectors: Vec<&str> = manifest.audios.iter().map(|a| a.selector.as_str()).collect();
     assert_eq!(
         audio_selectors,
         vec![r#"id="^a1$":channel="^6$""#, r#"id="^a1$":channel="^2$""#]
@@ -797,21 +693,10 @@ fn parse_dash_ignores_non_av_tracks_and_respects_explicit_mime_over_rep_id() {
       </Period>
     </MPD>"#;
     let manifest = parse(body);
-    let videos: Vec<&str> = manifest
-        .videos
-        .iter()
-        .map(|v| v.selector.as_str())
-        .collect();
+    let videos: Vec<&str> = manifest.videos.iter().map(|v| v.selector.as_str()).collect();
     assert_eq!(videos, vec![r#"id="^video_720$""#]);
-    let audios: Vec<&str> = manifest
-        .audios
-        .iter()
-        .map(|a| a.selector.as_str())
-        .collect();
-    assert_eq!(
-        audios,
-        vec![r#"id="^video_audio_track$""#, r#"id="^audio_fallback$""#]
-    );
+    let audios: Vec<&str> = manifest.audios.iter().map(|a| a.selector.as_str()).collect();
+    assert_eq!(audios, vec![r#"id="^video_audio_track$""#, r#"id="^audio_fallback$""#]);
 }
 
 #[test]
@@ -862,19 +747,9 @@ fn parse_dash_label_only_audio_and_subtitle_avoid_name_selector() {
       </Period>
     </MPD>"#;
     let manifest = parse(body);
-    assert!(manifest
-        .audios
-        .iter()
-        .all(|a| !a.selector.contains("name=")));
-    let audio_selectors: Vec<&str> = manifest
-        .audios
-        .iter()
-        .map(|a| a.selector.as_str())
-        .collect();
-    assert_eq!(
-        audio_selectors,
-        vec!["bwMin=192:bwMax=193", r#"role="^commentary$""#]
-    );
+    assert!(manifest.audios.iter().all(|a| !a.selector.contains("name=")));
+    let audio_selectors: Vec<&str> = manifest.audios.iter().map(|a| a.selector.as_str()).collect();
+    assert_eq!(audio_selectors, vec!["bwMin=192:bwMax=193", r#"role="^commentary$""#]);
     assert_eq!(
         manifest.subtitles,
         vec![

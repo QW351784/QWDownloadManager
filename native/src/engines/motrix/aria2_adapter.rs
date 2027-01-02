@@ -5,40 +5,31 @@
 //! 任务控制、历史查询、Checkpoint 与旧版绑定校验，并转发下载事件。
 
 use crate::engines::motrix::aria2_proxy_routing::{
-    extract_aria2_proxy_credentials, normalize_aria2_task_proxy_url,
-    strip_aria2_proxy_credentials,
+    extract_aria2_proxy_credentials, normalize_aria2_task_proxy_url, strip_aria2_proxy_credentials,
 };
-use crate::engines::motrix::error_utils::{
-    is_connection_limit_range_error, is_not_found_error,
-};
+use crate::engines::motrix::error_utils::{is_connection_limit_range_error, is_not_found_error};
 use crate::engines::motrix::feature_report::{
-    build_feature_report, has_durable_remove_semantics, has_http_retry_proxy_refresh,
-    is_motrix_fork, EngineFeatureReport, STANDARD_ARIA2_CONNECTION_LIMIT,
+    build_feature_report, has_durable_remove_semantics, has_http_retry_proxy_refresh, is_motrix_fork,
+    EngineFeatureReport, STANDARD_ARIA2_CONNECTION_LIMIT,
 };
-use crate::engines::motrix::json_rpc_protocol::{
-    JsonRpcError, JsonRpcProtocol, JsonRpcProtocolOptions, SettledResult,
-};
-use crate::engines::motrix::web_socket_transport::WebSocketTransport;
+use crate::engines::motrix::json_rpc_protocol::{JsonRpcError, JsonRpcProtocol, JsonRpcProtocolOptions, SettledResult};
 use crate::engines::motrix::legacy_checkpoint::{
-    Aria2LegacyCheckpoint, LegacyCheckpointImportInput, LegacyCheckpointInspection,
-    LegacyCheckpointReconcileInput, LegacyCheckpointReconciliation,
+    Aria2LegacyCheckpoint, LegacyCheckpointImportInput, LegacyCheckpointInspection, LegacyCheckpointReconcileInput,
+    LegacyCheckpointReconciliation,
 };
 use crate::engines::motrix::legacy_http::{
-    pin_legacy_http_options, verify_legacy_http_binding, LegacyCheckpointActivation,
-    LegacyHttpBindingProof, LegacyHttpCreateParams, LegacyHttpOptions,
+    pin_legacy_http_options, verify_legacy_http_binding, LegacyCheckpointActivation, LegacyHttpBindingProof,
+    LegacyHttpCreateParams, LegacyHttpOptions,
 };
 use crate::engines::motrix::legacy_path::legacy_wire_path;
-use crate::engines::motrix::rpc_client::{
-    Aria2Event, Aria2RpcClient, ChangePositionHow, EventHandler,
-};
-use crate::engines::motrix::task_cookies::{
-    prepare_aria2_task_cookies_typed, DownloadCookie, PreparedDownloadCookies,
-};
+use crate::engines::motrix::rpc_client::{Aria2Event, Aria2RpcClient, ChangePositionHow, EventHandler};
+use crate::engines::motrix::task_cookies::{prepare_aria2_task_cookies_typed, DownloadCookie, PreparedDownloadCookies};
 use crate::engines::motrix::translate::{
     translate_global_stat, translate_peer, translate_raw_file, translate_raw_to_task,
 };
 use crate::engines::motrix::tuning::recommend;
 use crate::engines::motrix::types::*;
+use crate::engines::motrix::web_socket_transport::WebSocketTransport;
 use base64::Engine as _;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -58,10 +49,8 @@ static GID_HEX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-fA-F]{
 static HTTP_URI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^https?://").unwrap());
 static MAGNET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^magnet:").unwrap());
 static DIGEST_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-f0-9]{64}$").unwrap());
-static TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{16,128}$").unwrap());
-static HEADER_NAME_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$").unwrap());
+static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{16,128}$").unwrap());
+static HEADER_NAME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$").unwrap());
 static WINDOWS_DRIVE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z]:[\\/]").unwrap());
 
 /// 上游 2.7.3 将 HTTP 代理选项单独列出：刷新全局代理前必须逐项核对任务
@@ -374,14 +363,8 @@ impl Aria2Adapter {
     }
 
     /// 对应上游 `aria2.changeGlobalOption`：TrackerManager 推送全局 `bt-tracker` 用。
-    pub async fn change_global_option(
-        &self,
-        options: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
-        let map: Map<String, Value> = options
-            .iter()
-            .map(|(k, v)| (k.clone(), json!(v)))
-            .collect();
+    pub async fn change_global_option(&self, options: &BTreeMap<String, String>) -> Result<(), String> {
+        let map: Map<String, Value> = options.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
         self.rpc
             .change_global_option(map)
             .await
@@ -396,27 +379,15 @@ impl Aria2Adapter {
 
     /// 对应上游 `aria2.forceShutdown` RPC：立即退出，不等待做种/分片收尾。
     pub async fn force_shutdown(&self) -> Result<(), String> {
-        self.rpc
-            .force_shutdown()
-            .await
-            .map(|_| ())
-            .map_err(rpc_error_message)
+        self.rpc.force_shutdown().await.map(|_| ()).map_err(rpc_error_message)
     }
 
     /// 对应上游 `aria2.saveSession` RPC：退出前落盘当前会话。
     pub async fn save_session(&self) -> Result<(), String> {
-        self.rpc
-            .save_session()
-            .await
-            .map(|_| ())
-            .map_err(rpc_error_message)
+        self.rpc.save_session().await.map(|_| ()).map_err(rpc_error_message)
     }
 
-    pub async fn set_task_bt_tracker(
-        &self,
-        engine_task_id: &str,
-        trackers: &[String],
-    ) -> Result<(), String> {
+    pub async fn set_task_bt_tracker(&self, engine_task_id: &str, trackers: &[String]) -> Result<(), String> {
         let mut options = Map::new();
         options.insert("bt-tracker".into(), json!(trackers.join(",")));
         self.rpc
@@ -458,18 +429,13 @@ impl Aria2Adapter {
         }
     }
 
-    pub async fn inspect_direct_resource_metadata_profile(
-        &self,
-    ) -> Option<String> {
+    pub async fn inspect_direct_resource_metadata_profile(&self) -> Option<String> {
         let options = self.rpc.get_global_option().await.ok()?;
         let map: BTreeMap<String, String> = options
             .into_iter()
             .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
             .collect();
-        direct_resource_metadata_profile_from_global_options(&map, |path| {
-            std::path::Path::new(path).exists()
-        })
-        .await
+        direct_resource_metadata_profile_from_global_options(&map, |path| std::path::Path::new(path).exists()).await
     }
 
     pub fn set_direct_resource_metadata_profile(&self, profile: Option<String>) {
@@ -502,12 +468,7 @@ impl Aria2Adapter {
     }
 
     fn fan_out(&self, handlers: &HandlerList, gid: &str) {
-        let snapshot: Vec<TaskEventHandler> = handlers
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, h)| h.clone())
-            .collect();
+        let snapshot: Vec<TaskEventHandler> = handlers.lock().unwrap().iter().map(|(_, h)| h.clone()).collect();
         for handler in snapshot {
             handler(gid);
         }
@@ -549,10 +510,7 @@ impl Aria2Adapter {
         self.feature_report.read().unwrap().clone()
     }
 
-    pub fn prepare_download_cookies(
-        &self,
-        cookies: &[DownloadCookie],
-    ) -> Result<PreparedDownloadCookies, String> {
+    pub fn prepare_download_cookies(&self, cookies: &[DownloadCookie]) -> Result<PreparedDownloadCookies, String> {
         prepare_aria2_task_cookies_typed(cookies, now_ms()).map_err(|e| e.message)
     }
 
@@ -569,11 +527,7 @@ impl Aria2Adapter {
         *self.feature_report.write().unwrap() = report;
     }
 
-    fn cap_connection_options(
-        &self,
-        options: &Map<String, Value>,
-        limit: usize,
-    ) -> Map<String, Value> {
+    fn cap_connection_options(&self, options: &Map<String, Value>, limit: usize) -> Map<String, Value> {
         let mut compatible = options.clone();
         for key in ["split", "max-connection-per-server"] {
             let Some(value) = compatible.get(key).and_then(|v| v.as_str()) else {
@@ -632,26 +586,18 @@ impl Aria2Adapter {
         match submit(first_options.clone()).await {
             Ok(gid) => Ok(gid),
             Err(error) => {
-                let fallback_options = self.cap_connection_options(
-                    &first_options,
-                    STANDARD_ARIA2_CONNECTION_LIMIT,
-                );
+                let fallback_options = self.cap_connection_options(&first_options, STANDARD_ARIA2_CONNECTION_LIMIT);
                 let changed = fallback_options != first_options;
                 if !changed || !is_connection_limit_range_error(&error) {
                     return Err(error);
                 }
-                *self.connection_option_limit.write().unwrap() =
-                    Some(STANDARD_ARIA2_CONNECTION_LIMIT);
+                *self.connection_option_limit.write().unwrap() = Some(STANDARD_ARIA2_CONNECTION_LIMIT);
                 submit(fallback_options).await
             }
         }
     }
 
-    fn seeding_options(
-        &self,
-        seed_time: Option<i64>,
-        seed_ratio: Option<f64>,
-    ) -> Map<String, Value> {
+    fn seeding_options(&self, seed_time: Option<i64>, seed_ratio: Option<f64>) -> Map<String, Value> {
         let (default_time, default_ratio) = *self.seeding_defaults.read().unwrap();
         let time = seed_time.or(default_time);
         let ratio = seed_ratio.or(default_ratio);
@@ -680,9 +626,7 @@ impl Aria2Adapter {
             }
             params.cookies = Some(prepared.cookies);
         }
-        if params.legacy_checkpoint_activation.is_some()
-            && !self.supports_legacy_http_activation().await?
-        {
+        if params.legacy_checkpoint_activation.is_some() && !self.supports_legacy_http_activation().await? {
             return Err("legacyImport.errors.httpRequestUnsupported".into());
         }
         let mut uris = Vec::new();
@@ -698,9 +642,7 @@ impl Aria2Adapter {
         params.uris = uris;
         if let Some(extra_gid) = params.extra_engine_options.get("gid") {
             if !extra_gid.is_string() {
-                return Err(
-                    "aria2 addUri gid must contain exactly 16 hexadecimal characters".into(),
-                );
+                return Err("aria2 addUri gid must contain exactly 16 hexadecimal characters".into());
             }
         }
         let requested_gid = params.gid.clone().or_else(|| {
@@ -712,15 +654,12 @@ impl Aria2Adapter {
         });
         if let Some(gid) = requested_gid.as_deref() {
             if !GID_HEX_RE.is_match(gid) {
-                return Err(
-                    "aria2 addUri gid must contain exactly 16 hexadecimal characters".into(),
-                );
+                return Err("aria2 addUri gid must contain exactly 16 hexadecimal characters".into());
             }
         }
         if let Some(profile) = params.direct_resource_metadata_profile.as_deref() {
             let has_cookies = params.cookies.as_ref().map(|c| !c.is_empty()).unwrap_or(false);
-            if has_cookies || self.get_direct_resource_metadata_profile().as_deref() != Some(profile)
-            {
+            if has_cookies || self.get_direct_resource_metadata_profile().as_deref() != Some(profile) {
                 return Err("aria2 HTTP request profile changed before download dispatch".into());
             }
         }
@@ -747,22 +686,13 @@ impl Aria2Adapter {
         }
 
         let metadata_profile = params.direct_resource_metadata_profile.as_deref();
-        let mut request_headers: Vec<(String, String)> = params
-            .headers
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        if metadata_profile == Some(DIRECT_RESOURCE_METADATA_PROFILE)
-            && !has_request_header(&request_headers, "cookie")
+        let mut request_headers: Vec<(String, String)> =
+            params.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if metadata_profile == Some(DIRECT_RESOURCE_METADATA_PROFILE) && !has_request_header(&request_headers, "cookie")
         {
             request_headers.push(("Cookie".into(), String::new()));
         }
-        if params
-            .uris
-            .iter()
-            .all(|uri| HTTP_URI_RE.is_match(uri))
-            && !has_request_header(&request_headers, "accept")
-        {
+        if params.uris.iter().all(|uri| HTTP_URI_RE.is_match(uri)) && !has_request_header(&request_headers, "accept") {
             request_headers.push(("Accept".into(), "*/*".into()));
         }
         if !request_headers.is_empty() {
@@ -781,10 +711,7 @@ impl Aria2Adapter {
         }
         if let Some(connections) = params.connections {
             options.insert("split".into(), json!(connections.to_string()));
-            options.insert(
-                "max-connection-per-server".into(),
-                json!(connections.to_string()),
-            );
+            options.insert("max-connection-per-server".into(), json!(connections.to_string()));
         }
         if metadata_profile == Some(DIRECT_RESOURCE_METADATA_PROFILE) {
             for (key, value) in [
@@ -806,8 +733,7 @@ impl Aria2Adapter {
             assert_safe_extra_engine_option(key, value)?;
             options.insert(key.clone(), value.clone());
         }
-        if let Some(task_proxy) = params.proxy.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        {
+        if let Some(task_proxy) = params.proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let normalized = normalize_aria2_task_proxy_url(task_proxy)
                 .ok_or_else(|| "Task proxy must use aria2-compatible HTTP or HTTPS syntax".to_string())?;
             let credentials = extract_aria2_proxy_credentials(task_proxy)
@@ -827,17 +753,12 @@ impl Aria2Adapter {
             .unwrap_or(true);
         if let Some(file_allocation) = params.file_allocation.as_deref() {
             options.insert("file-allocation".into(), json!(file_allocation));
-        } else if automatic_tuning
-            && (params.total_size_bytes.is_some() || params.protocol.is_some())
-        {
+        } else if automatic_tuning && (params.total_size_bytes.is_some() || params.protocol.is_some()) {
             let probe = probe_quick(&params.save_dir);
             let context = TuningContext {
                 download_path: params.save_dir.clone(),
                 total_size_bytes: params.total_size_bytes,
-                protocol: params
-                    .protocol
-                    .clone()
-                    .unwrap_or_else(|| "http".to_string()),
+                protocol: params.protocol.clone().unwrap_or_else(|| "http".to_string()),
                 is_multi_file: params.is_multi_file.unwrap_or(false),
             };
             let rec = recommend(&probe, Some(&context));
@@ -899,13 +820,8 @@ impl Aria2Adapter {
 
         if params.uris.iter().any(|uri| MAGNET_RE.is_match(uri)) {
             options.insert("max-file-not-found".into(), json!("0"));
-            self.apply_bt_tracker_policy(
-                &mut options,
-                requested_gid.as_deref(),
-                None,
-                None,
-            )
-            .await;
+            self.apply_bt_tracker_policy(&mut options, requested_gid.as_deref(), None, None)
+                .await;
         }
         if params.retain_request_context {
             if !self.supports_direct_task_retry().await? {
@@ -914,11 +830,7 @@ impl Aria2Adapter {
             options.insert("http-resume-context".into(), json!("true"));
         }
         let actual_gid = self
-            .add_uri_with_connection_fallback(
-                params.uris.clone(),
-                options,
-                params.cookies.as_deref(),
-            )
+            .add_uri_with_connection_fallback(params.uris.clone(), options, params.cookies.as_deref())
             .await?;
         if let Some(requested) = requested_gid.as_deref() {
             if actual_gid.to_lowercase() != requested.to_lowercase() {
@@ -962,10 +874,7 @@ impl Aria2Adapter {
         }
     }
 
-    pub async fn get_engine_task_options(
-        &self,
-        engine_task_id: &str,
-    ) -> Result<Option<Map<String, Value>>, String> {
+    pub async fn get_engine_task_options(&self, engine_task_id: &str) -> Result<Option<Map<String, Value>>, String> {
         match self.rpc.get_option(engine_task_id).await {
             Ok(options) => Ok(Some(options)),
             Err(err) if is_not_found_error(&err.message) => Ok(None),
@@ -974,37 +883,21 @@ impl Aria2Adapter {
     }
 
     pub async fn pause_all(&self) -> Result<(), String> {
-        self.rpc
-            .pause_all()
-            .await
-            .map(|_| ())
-            .map_err(rpc_error_message)
+        self.rpc.pause_all().await.map(|_| ()).map_err(rpc_error_message)
     }
 
     pub async fn resume_all(&self) -> Result<(), String> {
-        self.rpc
-            .unpause_all()
-            .await
-            .map(|_| ())
-            .map_err(rpc_error_message)
+        self.rpc.unpause_all().await.map(|_| ()).map_err(rpc_error_message)
     }
 
-    pub async fn change_position(
-        &self,
-        engine_task_id: &str,
-        pos: i64,
-        how: ChangePositionHow,
-    ) -> Result<i64, String> {
+    pub async fn change_position(&self, engine_task_id: &str, pos: i64, how: ChangePositionHow) -> Result<i64, String> {
         self.rpc
             .change_position(engine_task_id, pos, how)
             .await
             .map_err(rpc_error_message)
     }
 
-    pub async fn get_task_status(
-        &self,
-        engine_task_id: &str,
-    ) -> Result<Option<DownloadTask>, String> {
+    pub async fn get_task_status(&self, engine_task_id: &str) -> Result<Option<DownloadTask>, String> {
         match self.rpc.tell_status(engine_task_id, None).await {
             Ok(raw) => Ok(Some(translate_raw_to_task(&Aria2TaskStatus::raw(raw)))),
             Err(err) if is_not_found_error(&err.message) => Ok(None),
@@ -1014,10 +907,7 @@ impl Aria2Adapter {
 
     /// 保留 aria2 原始 `tellStatus` 行（含 `followedBy` / `following` / `belongsTo`），
     /// 供磁力元数据 → 真实 BT GID 接力逻辑使用。等价上游 `rpcClient.tellStatus`。
-    pub async fn get_raw_task_status(
-        &self,
-        engine_task_id: &str,
-    ) -> Result<Option<Aria2RawStatus>, String> {
+    pub async fn get_raw_task_status(&self, engine_task_id: &str) -> Result<Option<Aria2RawStatus>, String> {
         match self.rpc.tell_status(engine_task_id, None).await {
             Ok(raw) => Ok(Some(raw)),
             Err(err) if is_not_found_error(&err.message) => Ok(None),
@@ -1033,10 +923,7 @@ impl Aria2Adapter {
         metadata_dir: &str,
         gid: Option<&str>,
     ) -> Result<String, String> {
-        let options = crate::engines::motrix::magnet_tracker::metadata_submit_options(
-            metadata_dir,
-            gid,
-        );
+        let options = crate::engines::motrix::magnet_tracker::metadata_submit_options(metadata_dir, gid);
         let actual_gid = self
             .rpc
             .add_uri(vec![magnet_uri.to_string()], Some(options), None)
@@ -1060,15 +947,8 @@ impl Aria2Adapter {
             .map_err(rpc_error_message)
     }
 
-    pub async fn change_option(
-        &self,
-        engine_task_id: &str,
-        options: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
-        let map: Map<String, Value> = options
-            .iter()
-            .map(|(k, v)| (k.clone(), json!(v)))
-            .collect();
+    pub async fn change_option(&self, engine_task_id: &str, options: &BTreeMap<String, String>) -> Result<(), String> {
+        let map: Map<String, Value> = options.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
         self.rpc
             .change_option(engine_task_id, map)
             .await
@@ -1083,20 +963,13 @@ impl Aria2Adapter {
         }
     }
 
-    pub async fn get_task_pieces(
-        &self,
-        engine_task_id: &str,
-    ) -> Option<TaskPiecesResult> {
+    pub async fn get_task_pieces(&self, engine_task_id: &str) -> Option<TaskPiecesResult> {
         let keys = vec![
             "pieceLength".to_string(),
             "numPieces".to_string(),
             "bitfield".to_string(),
         ];
-        let raw = self
-            .rpc
-            .tell_status(engine_task_id, Some(&keys))
-            .await
-            .ok()?;
+        let raw = self.rpc.tell_status(engine_task_id, Some(&keys)).await.ok()?;
         // tell_status 反序列化会忽略 bitfield，另走原始 RPC 调用以保留字段。
         let value = self
             .rpc
@@ -1113,11 +986,7 @@ impl Aria2Adapter {
             .and_then(|v| v.as_str())
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
-        let bitfield = value
-            .get("bitfield")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let bitfield = value.get("bitfield").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let _ = raw;
         Some(TaskPiecesResult {
             piece_length,
@@ -1129,15 +998,10 @@ impl Aria2Adapter {
     pub async fn get_task_bt_tracker(&self, engine_task_id: &str) -> Result<Vec<String>, String> {
         let opts = match self.rpc.get_option(engine_task_id).await {
             Ok(opts) => opts,
-            Err(err) if err.message.to_lowercase().contains("is not found") => {
-                return Ok(Vec::new())
-            }
+            Err(err) if err.message.to_lowercase().contains("is not found") => return Ok(Vec::new()),
             Err(err) => return Err(rpc_error_message(err)),
         };
-        let raw = opts
-            .get("bt-tracker")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let raw = opts.get("bt-tracker").and_then(|v| v.as_str()).unwrap_or("");
         if raw.is_empty() {
             return Ok(Vec::new());
         }
@@ -1158,29 +1022,16 @@ impl Aria2Adapter {
 
     pub async fn supports_legacy_bt_activation(&self) -> Result<bool, String> {
         let report = self.rpc.get_version().await.map_err(rpc_error_message)?;
-        Ok(report
-            .enabled_features
-            .iter()
-            .any(|f| f == "LegacyTorrentMetadataV1")
+        Ok(report.enabled_features.iter().any(|f| f == "LegacyTorrentMetadataV1")
             && self.supports_legacy_checkpoint_import().await?)
     }
 
     pub async fn verify_legacy_bt_binding(&self, input: &LegacyBtBindingProof) -> bool {
-        let Some(task) = self
-            .get_task_status(&input.engine_task_id)
-            .await
-            .ok()
-            .flatten()
-        else {
+        let Some(task) = self.get_task_status(&input.engine_task_id).await.ok().flatten() else {
             return false;
         };
         if task.engine_task_id != input.engine_task_id
-            || task
-                .info_hash
-                .as_deref()
-                .map(str::to_lowercase)
-                .as_deref()
-                != Some(input.info_hash.as_str())
+            || task.info_hash.as_deref().map(str::to_lowercase).as_deref() != Some(input.info_hash.as_str())
         {
             return false;
         }
@@ -1196,8 +1047,7 @@ impl Aria2Adapter {
         let platform = platform_name();
         let files_ok = files.len() == input.files.len()
             && files.iter().enumerate().all(|(index, file)| {
-                let expected_path =
-                    legacy_wire_path(&input.files[index].path, platform).unwrap_or_default();
+                let expected_path = legacy_wire_path(&input.files[index].path, platform).unwrap_or_default();
                 file.index == index
                     && file.path == expected_path
                     && file.size == input.files[index].length
@@ -1231,11 +1081,7 @@ impl Aria2Adapter {
     }
 
     pub async fn verify_legacy_http_binding(&self, input: &LegacyHttpBindingProof) -> bool {
-        if !self
-            .supports_legacy_http_activation()
-            .await
-            .unwrap_or(false)
-        {
+        if !self.supports_legacy_http_activation().await.unwrap_or(false) {
             return false;
         }
         verify_legacy_http_binding(&self.rpc, input).await
@@ -1277,9 +1123,7 @@ impl Aria2Adapter {
         };
         if let Some(extra_gid) = params.extra_engine_options.get("gid") {
             if !extra_gid.is_string() {
-                return Err(
-                    "aria2 addTorrent gid must contain exactly 16 hexadecimal characters".into(),
-                );
+                return Err("aria2 addTorrent gid must contain exactly 16 hexadecimal characters".into());
             }
         }
         let requested_gid = params.gid.clone().or_else(|| {
@@ -1291,9 +1135,7 @@ impl Aria2Adapter {
         });
         if let Some(gid) = requested_gid.as_deref() {
             if !GID_HEX_RE.is_match(gid) {
-                return Err(
-                    "aria2 addTorrent gid must contain exactly 16 hexadecimal characters".into(),
-                );
+                return Err("aria2 addTorrent gid must contain exactly 16 hexadecimal characters".into());
             }
         }
         let mut opts = Map::new();
@@ -1324,20 +1166,17 @@ impl Aria2Adapter {
                     return Err("Invalid torrent output file mapping".into());
                 }
                 let normalized = mapping.relative_path.replace('\\', "/");
-                if normalized.split('/').any(|component| {
-                    component.is_empty() || component == "." || component == ".."
-                }) {
+                if normalized
+                    .split('/')
+                    .any(|component| component.is_empty() || component == "." || component == "..")
+                {
                     return Err("Invalid torrent output file mapping".into());
                 }
                 let output_path = match params.output_root.as_deref() {
                     Some(root) => Path::new(root).join(&mapping.relative_path),
                     None => Path::new(&mapping.relative_path).to_path_buf(),
                 };
-                mappings.push(format!(
-                    "{}={}",
-                    mapping.file_index + 1,
-                    output_path.to_string_lossy()
-                ));
+                mappings.push(format!("{}={}", mapping.file_index + 1, output_path.to_string_lossy()));
             }
             opts.insert("index-out".into(), json!(mappings));
         }
@@ -1383,20 +1222,13 @@ impl Aria2Adapter {
             {
                 return Err("Invalid legacy torrent activation".into());
             }
-            if params
-                .extra_engine_options
-                .keys()
-                .any(|key| key != "bt-tracker")
-            {
+            if params.extra_engine_options.keys().any(|key| key != "bt-tracker") {
                 return Err("Unexpected legacy torrent options".into());
             }
             for (key, value) in [
                 ("dir", params.save_dir.as_str()),
                 ("pause", "true"),
-                (
-                    "select-file",
-                    &format_file_selection(&params.selected_files, 1),
-                ),
+                ("select-file", &format_file_selection(&params.selected_files, 1)),
                 ("allow-overwrite", "false"),
                 ("auto-file-renaming", "false"),
                 ("remove-control-file", "false"),
@@ -1441,8 +1273,8 @@ impl Aria2Adapter {
                 let _ = std::fs::create_dir_all(&params.save_dir);
             }
         }
-        let b64 = base64::engine::general_purpose::STANDARD
-            .encode(legacy_metadata.as_deref().unwrap_or(&params.metadata));
+        let b64 =
+            base64::engine::general_purpose::STANDARD.encode(legacy_metadata.as_deref().unwrap_or(&params.metadata));
         let actual_gid = if let Some(context) = params.legacy_checkpoint_activation.as_ref() {
             let reference = params
                 .durable_metadata
@@ -1477,15 +1309,10 @@ impl Aria2Adapter {
                 "metadata": b64,
                 "options": opts,
             });
-            if serde_json::to_vec(&input).map(|v| v.len()).unwrap_or(usize::MAX)
-                > 2 * 1024 * 1024 - 4096
-            {
+            if serde_json::to_vec(&input).map(|v| v.len()).unwrap_or(usize::MAX) > 2 * 1024 * 1024 - 4096 {
                 return Err("legacyImport.errors.tooLarge".into());
             }
-            self.rpc
-                .add_legacy_torrent_v1(input)
-                .await
-                .map_err(rpc_error_message)?
+            self.rpc.add_legacy_torrent_v1(input).await.map_err(rpc_error_message)?
         } else {
             if params.durable_metadata.is_some() {
                 return Err("Durable torrent reference requires legacy activation".into());
@@ -1549,11 +1376,7 @@ impl Aria2Adapter {
     /// 上游 2.7.3 `getHttpRetryProxyMode`：判断续传时应刷新到当前全局代理
     /// （`current`）、保持任务保存的旧路由（`saved`），或因为版本不足、
     /// 请求头含代理凭据、选项不可读/被并发修改而拒绝（`blocked`/`unsupported`）。
-    pub async fn get_http_retry_proxy_mode(
-        &self,
-        gid: &str,
-        has_request_headers: bool,
-    ) -> HttpRetryProxyMode {
+    pub async fn get_http_retry_proxy_mode(&self, gid: &str, has_request_headers: bool) -> HttpRetryProxyMode {
         let refresh = {
             let report = self.feature_report.read().unwrap();
             has_http_retry_proxy_refresh(&report.version)
@@ -1586,14 +1409,11 @@ impl Aria2Adapter {
             Some(_) => invalid_header_line = true,
         }
         if has_request_headers
-            && (invalid_header_line
-                || lines.is_empty()
-                || lines.iter().any(|line| line.trim().is_empty()))
+            && (invalid_header_line || lines.is_empty() || lines.iter().any(|line| line.trim().is_empty()))
         {
             return HttpRetryProxyMode::Blocked;
         }
-        let proxy_authorization_re =
-            Regex::new(r"(?im)^\s*proxy-authorization\s*:").unwrap();
+        let proxy_authorization_re = Regex::new(r"(?im)^\s*proxy-authorization\s*:").unwrap();
         if refresh && !lines.iter().any(|line| proxy_authorization_re.is_match(line)) {
             return HttpRetryProxyMode::Current;
         }
@@ -1674,10 +1494,7 @@ impl Aria2Adapter {
             .map_err(|e| e.to_string())
     }
 
-    pub async fn inspect_legacy_checkpoint(
-        &self,
-        bytes: &[u8],
-    ) -> Result<LegacyCheckpointInspection, String> {
+    pub async fn inspect_legacy_checkpoint(&self, bytes: &[u8]) -> Result<LegacyCheckpointInspection, String> {
         Aria2LegacyCheckpoint::new(self.rpc.clone())
             .inspect(bytes)
             .await
@@ -1712,8 +1529,8 @@ impl Aria2Adapter {
                     if is_not_found_error(&err.message) && self.trusts_not_found() {
                         return Ok(());
                     }
-                    let pending_stop = err.message
-                        == format!("Could not remove download result of GID#{engine_task_id}");
+                    let pending_stop =
+                        err.message == format!("Could not remove download result of GID#{engine_task_id}");
                     if !pending_stop || attempt >= 6 {
                         return Err(rpc_error_message(err));
                     }
@@ -1725,10 +1542,7 @@ impl Aria2Adapter {
         Ok(())
     }
 
-    pub async fn remove_download_results(
-        &self,
-        engine_task_ids: Vec<String>,
-    ) -> Vec<Result<(), String>> {
+    pub async fn remove_download_results(&self, engine_task_ids: Vec<String>) -> Vec<Result<(), String>> {
         let mut settled = Vec::new();
         let trust_not_found = self.trusts_not_found();
         for chunk in engine_task_ids.chunks(REMOVE_RESULT_CHUNK_SIZE) {
@@ -1743,9 +1557,7 @@ impl Aria2Adapter {
                 Ok(entries) => entries,
                 Err(err) => {
                     let reason = rpc_error_message(err);
-                    for _ in 0..(engine_task_ids.len()
-                        - settled.len())
-                    {
+                    for _ in 0..(engine_task_ids.len() - settled.len()) {
                         settled.push(Err(reason.clone()));
                     }
                     return settled;
@@ -1838,10 +1650,7 @@ impl Aria2Adapter {
             .collect())
     }
 
-    pub async fn get_history_count(
-        &self,
-        filter: Option<Aria2HistoryFilter>,
-    ) -> Result<i64, String> {
+    pub async fn get_history_count(&self, filter: Option<Aria2HistoryFilter>) -> Result<i64, String> {
         let result = self
             .rpc
             .get_download_result_count(filter)
@@ -1955,10 +1764,7 @@ where
         return None;
     }
     if !is_aria2_true(options.get("no-netrc").map(String::as_str)) {
-        let netrc_path = options
-            .get("netrc-path")
-            .map(|value| value.trim())
-            .unwrap_or("");
+        let netrc_path = options.get("netrc-path").map(|value| value.trim()).unwrap_or("");
         if netrc_path.is_empty() || access_file(netrc_path) {
             return None;
         }
@@ -2046,15 +1852,11 @@ fn is_valid_http_header_value(value: &str) -> bool {
 }
 
 fn has_c0_or_del(value: &str) -> bool {
-    value
-        .chars()
-        .any(|c| (c as u32) <= 0x1f || (c as u32) == 0x7f)
+    value.chars().any(|c| (c as u32) <= 0x1f || (c as u32) == 0x7f)
 }
 
 fn has_request_header(headers: &[(String, String)], expected_name: &str) -> bool {
-    headers
-        .iter()
-        .any(|(name, _)| name.to_lowercase() == expected_name)
+    headers.iter().any(|(name, _)| name.to_lowercase() == expected_name)
 }
 
 fn is_aria2_true(value: Option<&str>) -> bool {
@@ -2064,12 +1866,7 @@ fn is_aria2_true(value: Option<&str>) -> bool {
 fn value_as_text_list(value: &Value) -> Option<Vec<String>> {
     match value {
         Value::String(s) => Some(s.split(',').map(|part| part.trim().to_string()).collect()),
-        Value::Array(items) => Some(
-            items
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect(),
-        ),
+        Value::Array(items) => Some(items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()),
         _ => None,
     }
 }
@@ -2097,10 +1894,7 @@ fn format_file_selection(indices: &[i64], base: i64) -> String {
 
 fn valid_wire_path_value(value: &str) -> bool {
     let path = Path::new(value);
-    path.is_absolute()
-        && path.to_string_lossy() == value
-        && value.len() <= 4096
-        && !has_c0_or_del(value)
+    path.is_absolute() && path.to_string_lossy() == value && value.len() <= 4096 && !has_c0_or_del(value)
 }
 
 fn resume_policy_name(policy: ResumePolicy) -> &'static str {
@@ -2117,10 +1911,7 @@ fn options_to_legacy(options: &Map<String, Value>) -> LegacyHttpOptions {
         if key == "header" {
             legacy.header = match value {
                 Value::String(s) => vec![s.clone()],
-                Value::Array(items) => items
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect(),
+                Value::Array(items) => items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                 _ => Vec::new(),
             };
         } else if let Some(value) = value.as_str() {
@@ -2176,10 +1967,7 @@ fn rpc_error_message(error: JsonRpcError) -> String {
 }
 
 /// 为 QW 宿主建立到本地 aria2 的 WebSocket RPC 适配器。
-pub async fn connect_motrix_adapter(
-    port: u16,
-    secret: &str,
-) -> Result<Arc<Aria2Adapter>, String> {
+pub async fn connect_motrix_adapter(port: u16, secret: &str) -> Result<Arc<Aria2Adapter>, String> {
     let transport = Arc::new(WebSocketTransport::new());
     let protocol = Arc::new(
         JsonRpcProtocol::new(
@@ -2220,10 +2008,7 @@ mod tests {
     use super::*;
 
     fn options(values: &[(&str, &str)]) -> BTreeMap<String, String> {
-        values
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+        values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
     #[test]
@@ -2235,28 +2020,28 @@ mod tests {
             ("no-want-digest-header", "false"),
             ("no-netrc", "true"),
         ]);
-        let profile = tokio_test_block_on(direct_resource_metadata_profile_from_global_options(
-            &clean,
-            |_| false,
-        ));
+        let profile = tokio_test_block_on(direct_resource_metadata_profile_from_global_options(&clean, |_| false));
         assert_eq!(profile.as_deref(), Some(DIRECT_RESOURCE_METADATA_PROFILE));
         let mut dirty = clean.clone();
         dirty.insert("conditional-get".into(), "true".into());
-        assert!(tokio_test_block_on(
-            direct_resource_metadata_profile_from_global_options(&dirty, |_| false)
-        )
-        .is_none());
+        assert!(tokio_test_block_on(direct_resource_metadata_profile_from_global_options(&dirty, |_| false)).is_none());
         let mut missing_netrc = clean.clone();
         missing_netrc.remove("no-netrc");
         missing_netrc.insert("netrc-path".into(), "/tmp/.netrc".into());
-        assert!(tokio_test_block_on(
-            direct_resource_metadata_profile_from_global_options(&missing_netrc, |_| false)
-        )
-        .is_some());
-        assert!(tokio_test_block_on(
-            direct_resource_metadata_profile_from_global_options(&missing_netrc, |_| true)
-        )
-        .is_none());
+        assert!(
+            tokio_test_block_on(direct_resource_metadata_profile_from_global_options(
+                &missing_netrc,
+                |_| false
+            ))
+            .is_some()
+        );
+        assert!(
+            tokio_test_block_on(direct_resource_metadata_profile_from_global_options(
+                &missing_netrc,
+                |_| true
+            ))
+            .is_none()
+        );
     }
 
     #[test]
@@ -2357,25 +2142,23 @@ mod tests {
                 &mut hasher,
                 format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
             );
-            let accept = base64::engine::general_purpose::STANDARD
-                .encode(sha1::Digest::finalize(hasher));
+            let accept = base64::engine::general_purpose::STANDARD.encode(sha1::Digest::finalize(hasher));
             let response = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
             );
             let _ = stream.write_all(response.as_bytes());
             while !stop2.load(Ordering::Relaxed) {
                 let Some(payload) = read_frame(&mut stream) else { break };
-                let Ok(value) = serde_json::from_slice::<Value>(&payload) else { continue };
+                let Ok(value) = serde_json::from_slice::<Value>(&payload) else {
+                    continue;
+                };
                 let method = value.get("method").and_then(Value::as_str).unwrap_or("");
                 let result = match method {
                     "aria2.getVersion" => json!({
                         "version": "1.37.0-motrix.3",
                         "enabledFeatures": ["BitTorrent", "SQLite3-Persistence"]
                     }),
-                    "system.listMethods" => json!([
-                        "aria2.getHttpRetryStatusV1",
-                        "aria2.retryHttpDownloadV1"
-                    ]),
+                    "system.listMethods" => json!(["aria2.getHttpRetryStatusV1", "aria2.retryHttpDownloadV1"]),
                     "aria2.addUri" => json!("0123456789abcdef"),
                     "aria2.tellStatus" => json!({
                         "gid": "0123456789abcdef",
@@ -2396,7 +2179,8 @@ mod tests {
                     }),
                     _ => json!("ok"),
                 };
-                let reply = json!({"jsonrpc": "2.0", "id": value.get("id").cloned().unwrap_or(Value::Null), "result": result});
+                let reply =
+                    json!({"jsonrpc": "2.0", "id": value.get("id").cloned().unwrap_or(Value::Null), "result": result});
                 write_text(&mut stream, &reply.to_string());
             }
         });
@@ -2406,11 +2190,7 @@ mod tests {
     #[test]
     fn connect_helper_create_download_and_status_roundtrip() {
         let (port, stop, handle) = start_mock_aria2_rpc();
-        let save_dir = std::env::temp_dir().join(format!(
-            "qw-motrix-adapter-e2e-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
+        let save_dir = std::env::temp_dir().join(format!("qw-motrix-adapter-e2e-{}-{}", std::process::id(), now_ms()));
         std::fs::create_dir_all(&save_dir).unwrap();
         let mut params = CreateDownloadParams::default();
         params.retain_request_context = true;

@@ -9,14 +9,13 @@ use std::time::Duration;
 
 use super::connection::PrepareIoAction;
 use super::connection::{
-    upgrade_http_to_https, PrepareRequestPlan, RequestMethod, SESSION_AUTHORIZATION,
-    SESSION_TRUST_HEAD,
+    upgrade_http_to_https, PrepareRequestPlan, RequestMethod, SESSION_AUTHORIZATION, SESSION_TRUST_HEAD,
 };
 use super::connection_verifier::ConnectionVerificationInfo;
 use super::contract::{link_status, AvailableStatus, DownloadLink, PluginException, PropertyValue};
 use super::direct_http::{
-    DirectHttp, BYPASS_CLOUDFLARE_BGJ, FIXNAME, IOEXCEPTIONS, PROPERTY_AVOID_HEAD_REQUEST,
-    PROPERTY_OPTION_SET, PROPERTY_REQUEST_TYPE, TRY_ALL,
+    DirectHttp, BYPASS_CLOUDFLARE_BGJ, FIXNAME, IOEXCEPTIONS, PROPERTY_AVOID_HEAD_REQUEST, PROPERTY_OPTION_SET,
+    PROPERTY_REQUEST_TYPE, TRY_ALL,
 };
 use super::headers::{parse_content_range, ResponseHeaders};
 use super::plugin::{get_extension_from_connection, parse_disposition_header_auto};
@@ -211,15 +210,10 @@ impl ProbeTransport for ReqwestProbeTransport {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let body_needed = plan.method != RequestMethod::Head
-            && content_type.starts_with("text/html")
+        let body_needed = plan.method != RequestMethod::Head && content_type.starts_with("text/html")
             || plan.method != RequestMethod::Head && content_type.starts_with("application/json")
             || plan.method != RequestMethod::Head && content_type.starts_with("application/pls");
-        let body = if body_needed {
-            response.text().ok()
-        } else {
-            None
-        };
+        let body = if body_needed { response.text().ok() } else { None };
         Ok(ProbeHttpResponse {
             status,
             final_url,
@@ -241,11 +235,7 @@ struct PendingHeadValidation {
 }
 
 fn force_get_next(options: &mut HashSet<String>, link: &mut DownloadLink) {
-    if link
-        .get_string_property(PROPERTY_REQUEST_TYPE, None)
-        .as_deref()
-        == Some("HEAD")
-    {
+    if link.get_string_property(PROPERTY_REQUEST_TYPE, None).as_deref() == Some("HEAD") {
         link.remove_property(PROPERTY_REQUEST_TYPE);
     }
     options.insert(PROPERTY_AVOID_HEAD_REQUEST.to_string());
@@ -266,10 +256,9 @@ fn find_video_mp4_source(page: &str) -> Option<String> {
 }
 
 fn parse_html_refresh(page: &str, base_url: &str) -> Option<String> {
-    let regex = regex::Regex::new(
-        r#"(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']([^"']*)["']"#,
-    )
-    .ok()?;
+    let regex =
+        regex::Regex::new(r#"(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']([^"']*)["']"#)
+            .ok()?;
     let content = regex
         .captures(page)
         .and_then(|captures| captures.get(1))
@@ -286,10 +275,7 @@ fn parse_html_refresh(page: &str, base_url: &str) -> Option<String> {
         })?;
     let lower = content.to_ascii_lowercase();
     let index = lower.find("url=")?;
-    let raw = content[index + 4..]
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\'');
+    let raw = content[index + 4..].trim().trim_matches('"').trim_matches('\'');
     if raw.is_empty() {
         return None;
     }
@@ -340,11 +326,7 @@ impl DirectHttp {
             // 探针在 LinkChecker 上下文运行，不属于 SingleDownloadController。
             let decision = DirectHttp::retry_after_decision(retry_after.as_deref(), false);
             let host = self.resolve_host(link, None, true);
-            DirectHttp::set_request_interval_limit_global(
-                &host,
-                true,
-                decision.request_interval_ms,
-            );
+            DirectHttp::set_request_interval_limit_global(&host, true, decision.request_interval_ms);
             if slept_retry || !decision.sleep_allowed {
                 return Err(DirectHttp::rate_limit_exceeded_exception());
             }
@@ -365,13 +347,10 @@ impl DirectHttp {
         loop {
             round += 1;
             if round > 10 {
-                return Err(PluginException::new(
-                    link_status::ERROR_TEMPORARILY_UNAVAILABLE,
-                ));
+                return Err(PluginException::new(link_status::ERROR_TEMPORARILY_UNAVAILABLE));
             }
             let plan = self.plan_prepare_connection(link, options)?;
-            let (method, plan, result) =
-                self.execute_plan_with_rate_limit(link, options, transport, plan)?;
+            let (method, plan, result) = self.execute_plan_with_rate_limit(link, options, transport, plan)?;
             match result {
                 Ok(response) => {
                     let cookie_url = response.url_or(&plan.url).to_string();
@@ -382,12 +361,12 @@ impl DirectHttp {
                             .iter()
                             .find(|(key, _)| key.eq_ignore_ascii_case("Authorization"))
                             .map(|(_, value)| value.clone());
-                        let session_auth = self
-                            .get_session_value(link, SESSION_AUTHORIZATION)
-                            .and_then(|value| match value {
-                                PropertyValue::Str(value) => Some(value),
-                                _ => None,
-                            });
+                        let session_auth =
+                            self.get_session_value(link, SESSION_AUTHORIZATION)
+                                .and_then(|value| match value {
+                                    PropertyValue::Str(value) => Some(value),
+                                    _ => None,
+                                });
                         let sent_session_auth = session_auth
                             .as_deref()
                             .is_some_and(|auth| authorization.as_deref() == Some(auth));
@@ -416,10 +395,7 @@ impl DirectHttp {
                             // 已发送会话凭据仍被拒绝，清除会话避免后续请求携带失效凭据。
                             self.put_session_value(link, Some(SESSION_AUTHORIZATION), None);
                             // Digest nonce 过期（stale=true）允许用新 nonce 重算一次。
-                            if digest_challenge
-                                .as_ref()
-                                .is_some_and(|challenge| challenge.stale)
-                            {
+                            if digest_challenge.as_ref().is_some_and(|challenge| challenge.stale) {
                                 allow_auth_retry = true;
                             }
                         }
@@ -455,8 +431,7 @@ impl DirectHttp {
                                     }
                                 }
                                 if authorization.is_none() && basic_challenge {
-                                    let auth =
-                                        DirectHttp::basic_authorization(&username, &password);
+                                    let auth = DirectHttp::basic_authorization(&username, &password);
                                     self.put_session_value(
                                         link,
                                         Some(SESSION_AUTHORIZATION),
@@ -550,11 +525,7 @@ impl DirectHttp {
         let mut options = Self::get_option_set(link);
         // 对应上游 requestFileInformation 开头的 `applyRateLimits(downloadLink, br)`。
         for rule in self.apply_rate_limits(link) {
-            DirectHttp::set_request_interval_limit_global(
-                &rule.host,
-                rule.include_subdomain,
-                rule.interval_ms,
-            );
+            DirectHttp::set_request_interval_limit_global(&rule.host, rule.include_subdomain, rule.interval_ms);
         }
         let pre_set_final_name = link.get_final_file_name().map(ToString::to_string);
         let pre_set_fixname = link.get_string_property(FIXNAME, None);
@@ -563,14 +534,11 @@ impl DirectHttp {
         let mut retry: i32 = 0;
         let mut pending_head: Option<PendingHeadValidation> = None;
         loop {
-            if link.get_boolean_property("OFFLINE", false)
-                || link.get_boolean_property("offline", false)
-                || retry == 5
+            if link.get_boolean_property("OFFLINE", false) || link.get_boolean_property("offline", false) || retry == 5
             {
                 return Err(PluginException::new(link_status::ERROR_FILE_NOT_FOUND));
             }
-            let (method, plan, response) =
-                self.execute_prepare_round(link, &mut options, transport, io_exceptions)?;
+            let (method, plan, response) = self.execute_prepare_round(link, &mut options, transport, io_exceptions)?;
             // 对应上游 requestFileInformation 中 `server.matches("(?i).*Apache/2.2.22.*")`：
             // 该版本对开放结尾 Range 有兼容问题，后续统一避免开放式 Range 请求。
             if response
@@ -587,18 +555,13 @@ impl DirectHttp {
                 headers: &response.headers,
             };
             let mut verified_plugins = std::collections::HashSet::new();
-            let verify_downloadable =
-                self.verify_downloadable_content(&mut verified_plugins, &verification_info);
+            let verify_downloadable = self.verify_downloadable_content(&mut verified_plugins, &verification_info);
 
             let content_type = response.content_type();
             let content_type_lower = content_type.as_deref().unwrap_or("").to_ascii_lowercase();
-            let disposition = parse_disposition_header_auto(
-                response.header_first("content-disposition").as_deref(),
-            );
+            let disposition = parse_disposition_header_auto(response.header_first("content-disposition").as_deref());
             let disposition_present = disposition.is_some();
-            let disposition_filename = disposition
-                .as_ref()
-                .and_then(|header| header.filename.clone());
+            let disposition_filename = disposition.as_ref().and_then(|header| header.filename.clone());
             let url_path = url_path_of(&response_url);
 
             // 对应 upstream `requestFileInformation` 中 `handleRateLimit` 之后的提前重试：
@@ -607,16 +570,15 @@ impl DirectHttp {
             // - 有 POSSIBLE_URLPARAM：拼到当前下载 URL 并清除属性；
             // - 否则 HEAD：setPreferHeadRequest(optionSet, false) 改走 GET；
             // 然后重新 prepareConnection + handleRateLimit。与上游一致，这里不增加 retry 计数。
-            let connection_length =
-                parse_content_range(response.header_first("content-range").as_deref())
-                    .map(|range| {
-                        if range[2] >= 0 {
-                            range[2]
-                        } else {
-                            response.content_length()
-                        }
-                    })
-                    .unwrap_or_else(|| response.content_length());
+            let connection_length = parse_content_range(response.header_first("content-range").as_deref())
+                .map(|range| {
+                    if range[2] >= 0 {
+                        range[2]
+                    } else {
+                        response.content_length()
+                    }
+                })
+                .unwrap_or_else(|| response.content_length());
             let connection_filename = disposition_filename
                 .clone()
                 .or_else(|| super::plugin::extract_file_name_from_url(Some(&response_url)));
@@ -689,9 +651,7 @@ impl DirectHttp {
 
             // 对应 `urlConnection.getHeaderField("cf-bgj") != null && !hasProperty(BYPASS_CLOUDFLARE_BGJ)`：
             // 标记 BGJ 绕过；HEAD 时顺带降级为 GET，然后重新探测。
-            if response.header_first("cf-bgj").is_some()
-                && link.get_property(BYPASS_CLOUDFLARE_BGJ).is_none()
-            {
+            if response.header_first("cf-bgj").is_some() && link.get_property(BYPASS_CLOUDFLARE_BGJ).is_none() {
                 if method == RequestMethod::Head {
                     force_get_next(&mut options, link);
                 }
@@ -707,18 +667,14 @@ impl DirectHttp {
                     || key.to_ascii_lowercase().starts_with("x-mod-h264-streaming")
                 {
                     Some(key.clone())
-                } else if key.eq_ignore_ascii_case("x-swarmify")
-                    || key.to_ascii_lowercase().starts_with("x-swarmify")
-                {
+                } else if key.eq_ignore_ascii_case("x-swarmify") || key.to_ascii_lowercase().starts_with("x-swarmify") {
                     Some(key.clone())
                 } else {
                     None
                 }
             });
             if status == Some(206) {
-                if let Some(range) =
-                    parse_content_range(response.header_first("content-range").as_deref())
-                {
+                if let Some(range) = parse_content_range(response.header_first("content-range").as_deref()) {
                     if range[2] >= 0 && range[1] < range[2] - 1 {
                         stream_mod = Some("limitedRangeLength".to_string());
                     }
@@ -737,8 +693,8 @@ impl DirectHttp {
 
             // text/html / application/json 且无 Content-Disposition：解析跳转/嵌入链接。
             // 绑定了 DIRECTHTTP LinkCrawlerRule 的链接与 `tryall` 一样跳过 HTML 拦截。
-            let html_like = content_type_lower.starts_with("text/html")
-                || content_type_lower.starts_with("application/json");
+            let html_like =
+                content_type_lower.starts_with("text/html") || content_type_lower.starts_with("application/json");
             if html_like
                 && !disposition_present
                 && !link.get_boolean_property(TRY_ALL, false)
@@ -770,11 +726,7 @@ impl DirectHttp {
                 let embedded_links = Self::find_urls(page_content);
                 let original_url = self.get_download_url(link)?;
                 let possible_params = Self::get_possible_url_params(link);
-                match Self::select_embedded_link(
-                    &original_url,
-                    &embedded_links,
-                    possible_params.as_deref(),
-                ) {
+                match Self::select_embedded_link(&original_url, &embedded_links, possible_params.as_deref()) {
                     EmbeddedLinkResult::Found(embedded_link) => {
                         self.set_download_url(&embedded_link, Some(link))?;
                         retry += 1;
@@ -802,9 +754,7 @@ impl DirectHttp {
                     .find(|(key, _)| key.eq_ignore_ascii_case("range"))
                     .map(|(_, value)| value.clone()),
                 has_x_mod_h264_streaming: response.header_first("x-mod-h264-streaming").is_some(),
-                response_range: parse_content_range(
-                    response.header_first("content-range").as_deref(),
-                ),
+                response_range: parse_content_range(response.header_first("content-range").as_deref()),
                 content_length: response.content_length(),
                 is_ok: matches!(status, Some(200 | 206)),
                 content_sha1: response.header_first("content-sha1"),
@@ -850,9 +800,7 @@ impl DirectHttp {
                     self.get_session_value(link, SESSION_TRUST_HEAD),
                     Some(PropertyValue::Bool(true))
                 );
-                let has_stored_request_type = link
-                    .get_string_property(PROPERTY_REQUEST_TYPE, None)
-                    .is_some();
+                let has_stored_request_type = link.get_string_property(PROPERTY_REQUEST_TYPE, None).is_some();
                 if !trust_session && !has_stored_request_type {
                     let pending = PendingHeadValidation {
                         head_final_name: link.get_final_file_name().map(ToString::to_string),
@@ -885,9 +833,7 @@ impl DirectHttp {
                 if pending.head_file_size != link.get_verified_file_size() {
                     trust = false;
                 }
-                if pre_set_final_name.is_none()
-                    && pending.head_final_name.as_deref() != link.get_final_file_name()
-                {
+                if pre_set_final_name.is_none() && pending.head_final_name.as_deref() != link.get_final_file_name() {
                     trust = false;
                 }
                 if pending.prefer_head_before {
@@ -896,10 +842,7 @@ impl DirectHttp {
                     options.insert(PROPERTY_AVOID_HEAD_REQUEST.to_string());
                 }
                 if trust {
-                    link.set_property(
-                        PROPERTY_REQUEST_TYPE,
-                        PropertyValue::Str("HEAD".to_string()),
-                    );
+                    link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("HEAD".to_string()));
                     link.set_verified_file_size(pending.head_file_size);
                     if pre_set_final_name.is_none() {
                         if let Some(name) = pending.head_final_name {
@@ -914,24 +857,13 @@ impl DirectHttp {
                             None => link.remove_property(FIXNAME),
                         }
                     }
-                    self.put_session_value(
-                        link,
-                        Some(SESSION_TRUST_HEAD),
-                        Some(PropertyValue::Bool(true)),
-                    );
+                    self.put_session_value(link, Some(SESSION_TRUST_HEAD), Some(PropertyValue::Bool(true)));
                 } else {
                     link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
-                    self.put_session_value(
-                        link,
-                        Some(SESSION_TRUST_HEAD),
-                        Some(PropertyValue::Bool(false)),
-                    );
+                    self.put_session_value(link, Some(SESSION_TRUST_HEAD), Some(PropertyValue::Bool(false)));
                 }
             } else {
-                link.set_property(
-                    PROPERTY_REQUEST_TYPE,
-                    PropertyValue::Str(method.as_str().to_string()),
-                );
+                link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str(method.as_str().to_string()));
             }
             link.set_string_set_property(PROPERTY_OPTION_SET, options);
             return Ok(AvailableStatus::True);
@@ -947,8 +879,8 @@ mod tests {
         PROPERTY_AUTO_REFERER, PROPERTY_DISABLE_PREFIX, PROPERTY_ENABLE_PREFIX,
     };
     use crate::engines::jdownloader::link_crawler_rule::{
-        get_link_crawler_rule, register_link_crawler_rule, remove_link_crawler_rule,
-        LinkCrawlerRule, RuleKind, PROPERTY_LCR_ID,
+        get_link_crawler_rule, register_link_crawler_rule, remove_link_crawler_rule, LinkCrawlerRule, RuleKind,
+        PROPERTY_LCR_ID,
     };
     use std::cell::RefCell;
 
@@ -977,10 +909,7 @@ mod tests {
     }
 
     impl ProbeTransport for MockTransport {
-        fn execute(
-            &self,
-            plan: &PrepareRequestPlan,
-        ) -> Result<ProbeHttpResponse, ProbeTransportError> {
+        fn execute(&self, plan: &PrepareRequestPlan) -> Result<ProbeHttpResponse, ProbeTransportError> {
             self.requests.borrow_mut().push(plan.clone());
             self.responses
                 .borrow_mut()
@@ -993,12 +922,7 @@ mod tests {
         }
     }
 
-    fn response(
-        status: u16,
-        url: &str,
-        headers: &[(&str, &str)],
-        body: Option<&str>,
-    ) -> ProbeHttpResponse {
+    fn response(status: u16, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> ProbeHttpResponse {
         ProbeHttpResponse {
             status: Some(status),
             final_url: url.to_string(),
@@ -1019,10 +943,7 @@ mod tests {
             "get-probe.example.com",
         );
         link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
-        link.set_property(
-            "Referer",
-            PropertyValue::Str("https://ref.example/".to_string()),
-        );
+        link.set_property("Referer", PropertyValue::Str("https://ref.example/".to_string()));
         let transport = MockTransport::new(vec![Ok(response(
             200,
             "https://get-probe.example.com/download?id=1",
@@ -1039,37 +960,25 @@ mod tests {
             ],
             None,
         ))]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         assert_eq!(link.get_final_file_name(), Some("中文.mp4"));
-        assert_eq!(
-            link.get_string_property(FIXNAME, None).as_deref(),
-            Some("中文.mp4")
-        );
+        assert_eq!(link.get_string_property(FIXNAME, None).as_deref(), Some("中文.mp4"));
         assert_eq!(link.get_download_size(), 5);
         assert_eq!(link.get_verified_file_size(), 5);
-        assert_eq!(
-            link.get_hash_info().unwrap().hash(),
-            "5d41402abc4b2a76b9719d911017c592"
-        );
+        assert_eq!(link.get_hash_info().unwrap().hash(), "5d41402abc4b2a76b9719d911017c592");
         // `HASHINFO` 只序列化 TYPE|trust|forced|hash，上游 `ConnectionHashInfo`
         // 子类在写入属性再读回后同样退化为普通 HashInfo。
         assert!(!link.get_hash_info().unwrap().is_connection_hash());
         assert_eq!(
-            link.get_string_property(PROPERTY_REQUEST_TYPE, None)
-                .as_deref(),
+            link.get_string_property(PROPERTY_REQUEST_TYPE, None).as_deref(),
             Some("GET")
         );
         assert_eq!(
             link.get_string_property("lastRefURL", None).as_deref(),
             Some("https://ref.example/")
         );
-        assert_eq!(
-            link.get_string_property("allowOrigin", None).as_deref(),
-            Some("*")
-        );
+        assert_eq!(link.get_string_property("allowOrigin", None).as_deref(), Some("*"));
         assert!(link.get_boolean_property(super::super::direct_http::NORESUME, false));
         let requests = transport.requests();
         assert_eq!(requests.len(), 1);
@@ -1099,16 +1008,11 @@ mod tests {
             ],
             None,
         ))]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         // Plugin.parseDispositionHeader 自动按最匹配编码（cp1251）修百分号文件名。
         assert_eq!(link.get_final_file_name(), Some("cafй.txt"));
-        assert_eq!(
-            link.get_string_property(FIXNAME, None).as_deref(),
-            Some("cafй.txt")
-        );
+        assert_eq!(link.get_string_property(FIXNAME, None).as_deref(), Some("cafй.txt"));
     }
 
     #[test]
@@ -1138,9 +1042,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
@@ -1149,8 +1051,7 @@ mod tests {
         assert_eq!(link.get_final_file_name(), Some("clip.mp4"));
         assert_eq!(link.get_verified_file_size(), 5);
         assert_eq!(
-            link.get_string_property(PROPERTY_REQUEST_TYPE, None)
-                .as_deref(),
+            link.get_string_property(PROPERTY_REQUEST_TYPE, None).as_deref(),
             Some("HEAD")
         );
         assert!(matches!(
@@ -1190,14 +1091,11 @@ mod tests {
                 None,
             )),
         ]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(link.get_verified_file_size(), 6);
         assert_eq!(link.get_download_size(), 6);
         assert_eq!(
-            link.get_string_property(PROPERTY_REQUEST_TYPE, None)
-                .as_deref(),
+            link.get_string_property(PROPERTY_REQUEST_TYPE, None).as_deref(),
             Some("GET")
         );
         assert!(matches!(
@@ -1234,9 +1132,7 @@ mod tests {
                 None,
             )),
         ]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].url, "https://html-embed.example.com/page");
@@ -1251,8 +1147,7 @@ mod tests {
             "html-refresh.example.com",
         );
         link2.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
-        let refresh_page =
-            r#"<meta http-equiv="refresh" content="0; url=https://cdn.example/real.zip">"#;
+        let refresh_page = r#"<meta http-equiv="refresh" content="0; url=https://cdn.example/real.zip">"#;
         let transport2 = MockTransport::new(vec![
             Ok(response(
                 200,
@@ -1267,9 +1162,7 @@ mod tests {
                 None,
             )),
         ]);
-        plugin2
-            .probe_request_file_information(&mut link2, &transport2)
-            .unwrap();
+        plugin2.probe_request_file_information(&mut link2, &transport2).unwrap();
         let requests2 = transport2.requests();
         assert_eq!(requests2.len(), 2);
         assert_eq!(requests2[1].url, "https://cdn.example/real.zip");
@@ -1280,26 +1173,15 @@ mod tests {
     #[test]
     fn probe_retries_403_with_auto_referer_chain() {
         let mut plugin = DirectHttp::default();
-        let mut link =
-            DownloadLink::new("a.bin", "https://referer.example.com/a.bin", "example.com");
+        let mut link = DownloadLink::new("a.bin", "https://referer.example.com/a.bin", "example.com");
         link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
         link.set_property(
             PROPERTY_AUTO_REFERER,
             PropertyValue::Str("https://ref.example/".to_string()),
         );
         let transport = MockTransport::new(vec![
-            Ok(response(
-                403,
-                "https://referer.example.com/a.bin",
-                &[],
-                None,
-            )),
-            Ok(response(
-                403,
-                "https://referer.example.com/a.bin",
-                &[],
-                None,
-            )),
+            Ok(response(403, "https://referer.example.com/a.bin", &[], None)),
+            Ok(response(403, "https://referer.example.com/a.bin", &[], None)),
             Ok(response(
                 200,
                 "https://referer.example.com/a.bin",
@@ -1307,9 +1189,7 @@ mod tests {
                 None,
             )),
         ]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         let requests = transport.requests();
         assert_eq!(requests.len(), 3);
         let options = DirectHttp::get_option_set(&mut link);
@@ -1321,11 +1201,7 @@ mod tests {
     #[test]
     fn probe_head_io_error_falls_back_to_get_then_https() {
         let mut plugin = DirectHttp::default();
-        let mut link = DownloadLink::new(
-            "a.bin",
-            "http://io-upgrade.example.com/a.bin",
-            "io-upgrade.example.com",
-        );
+        let mut link = DownloadLink::new("a.bin", "http://io-upgrade.example.com/a.bin", "io-upgrade.example.com");
         let transport = MockTransport::new(vec![
             Err(ProbeTransportError::other("head failed")),
             Err(ProbeTransportError::other("get failed")),
@@ -1342,9 +1218,7 @@ mod tests {
                 None,
             )),
         ]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         let requests = transport.requests();
         assert_eq!(requests.len(), 4);
         assert_eq!(requests[0].url, "http://io-upgrade.example.com/a.bin");
@@ -1353,10 +1227,7 @@ mod tests {
         assert_eq!(requests[2].url, "https://io-upgrade.example.com/a.bin");
         assert_eq!(requests[2].method, RequestMethod::Head);
         assert_eq!(requests[3].method, RequestMethod::Get);
-        assert_eq!(
-            link.get_download_url(),
-            "https://io-upgrade.example.com/a.bin"
-        );
+        assert_eq!(link.get_download_url(), "https://io-upgrade.example.com/a.bin");
         plugin.put_session_value(&link, None, None);
     }
 
@@ -1383,9 +1254,7 @@ mod tests {
                 None,
             )),
         ]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].url, "https://cdn.example/stream.mp3");
@@ -1394,11 +1263,7 @@ mod tests {
         plugin.reset_direct_http();
 
         let mut plugin2 = DirectHttp::default();
-        let mut link2 = DownloadLink::new(
-            "a.bin",
-            "https://probe-503.example.com/a.bin",
-            "probe-503.example.com",
-        );
+        let mut link2 = DownloadLink::new("a.bin", "https://probe-503.example.com/a.bin", "probe-503.example.com");
         link2.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
         let transport2 = MockTransport::new(vec![Ok(response(
             503,
@@ -1409,20 +1274,13 @@ mod tests {
         let error = plugin2
             .probe_request_file_information(&mut link2, &transport2)
             .unwrap_err();
-        assert_eq!(
-            error.link_status.status,
-            link_status::ERROR_TEMPORARILY_UNAVAILABLE
-        );
+        assert_eq!(error.link_status.status, link_status::ERROR_TEMPORARILY_UNAVAILABLE);
     }
 
     #[test]
     fn probe_stream_mod_request_uses_temporary_range_header_without_persisting() {
         let mut plugin = DirectHttp::default();
-        let mut link = DownloadLink::new(
-            "a.bin",
-            "https://stream-probe.example.com/a.bin",
-            "example.com",
-        );
+        let mut link = DownloadLink::new("a.bin", "https://stream-probe.example.com/a.bin", "example.com");
         link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
         link.set_property("streamMod", PropertyValue::Bool(true));
         let transport = MockTransport::new(vec![Ok(response(
@@ -1431,15 +1289,10 @@ mod tests {
             &[("Content-Length", "5")],
             None,
         ))]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         let requests = transport.requests();
         assert_eq!(
-            requests[0]
-                .headers
-                .get(OPEN_RANGE_HEADER_NAME)
-                .map(String::as_str),
+            requests[0].headers.get(OPEN_RANGE_HEADER_NAME).map(String::as_str),
             Some("bytes=0-")
         );
         assert!(requests[0].temporary_range_header);
@@ -1471,9 +1324,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         assert_eq!(link.get_verified_file_size(), 5);
         let requests = transport.requests();
@@ -1533,9 +1384,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
@@ -1578,9 +1427,7 @@ mod tests {
             .probe_request_file_information(&mut fail_link, &failing_transport)
             .unwrap_err();
         assert!(error.link_status.has_status(link_status::ERROR_FATAL));
-        assert!(failing
-            .get_session_value(&fail_link, SESSION_AUTHORIZATION)
-            .is_none());
+        assert!(failing.get_session_value(&fail_link, SESSION_AUTHORIZATION).is_none());
         failing.put_session_value(&fail_link, None, None);
     }
 
@@ -1611,9 +1458,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         assert!(matches!(
             link.get_property(BYPASS_CLOUDFLARE_BGJ),
@@ -1657,9 +1502,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         assert_eq!(
             link.get_string_property("streamMod", None).as_deref(),
@@ -1713,9 +1556,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         assert_eq!(
             link.get_string_property("streamMod", None).as_deref(),
@@ -1756,9 +1597,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
@@ -1786,9 +1625,7 @@ mod tests {
             ],
             None,
         ))]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert!(link
             .get_string_set_property(PROPERTY_OPTION_SET)
             .is_some_and(|options| options.contains("avoidOpenRange")));
@@ -1813,9 +1650,7 @@ mod tests {
             &[("Content-Length", "25"), ("Content-Type", "text/html")],
             Some("<a href=\"https://other.example.com/file.bin\">x</a>"),
         ))]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 1);
@@ -1834,9 +1669,7 @@ mod tests {
     fn probe_set_cookie_updates_registered_rule_for_next_request() {
         let url = "https://rule-cookie-probe.example.com/file.bin";
         let mut rule = LinkCrawlerRule::new(720_002, RuleKind::DirectHttp);
-        rule.set_pattern(Some(
-            r"https://rule-cookie-probe\.example\.com/.*".to_string(),
-        ));
+        rule.set_pattern(Some(r"https://rule-cookie-probe\.example\.com/.*".to_string()));
         rule.set_cookies(Some(vec![vec!["sid".to_string(), "old".to_string()]]));
         rule.set_update_cookies(true);
         register_link_crawler_rule(rule);
@@ -1863,13 +1696,9 @@ mod tests {
                 None,
             )),
         ]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(
-            get_link_crawler_rule(720_002)
-                .unwrap()
-                .apply_cookies(url, false),
+            get_link_crawler_rule(720_002).unwrap().apply_cookies(url, false),
             vec![
                 ("sid".to_string(), "fresh".to_string()),
                 ("extra".to_string(), "1".to_string()),
@@ -1879,9 +1708,7 @@ mod tests {
         let mut second = DownloadLink::new("file.bin", url, "rule-cookie-probe.example.com");
         second.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
         second.set_property(PROPERTY_LCR_ID, PropertyValue::Int(720_002));
-        plugin
-            .probe_request_file_information(&mut second, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut second, &transport).unwrap();
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(
@@ -1915,9 +1742,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         assert_eq!(transport.sleeps(), vec![Duration::from_secs(2)]);
         assert_eq!(transport.requests().len(), 2);
@@ -1994,19 +1819,14 @@ mod tests {
         let host = "rate-limit-probe.example.com";
         let mut link = DownloadLink::new("fallback", format!("https://{host}/a.bin"), host);
         link.set_property(PROPERTY_REQUEST_TYPE, PropertyValue::Str("GET".to_string()));
-        link.set_property(
-            super::super::direct_http::PROPERTY_RATE_LIMIT,
-            PropertyValue::Int(700),
-        );
+        link.set_property(super::super::direct_http::PROPERTY_RATE_LIMIT, PropertyValue::Int(700));
         let transport = MockTransport::new(vec![Ok(response(
             200,
             &format!("https://{host}/a.bin"),
             &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
             None,
         ))]);
-        plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(DirectHttp::request_interval_limit_global(host), 700);
         DirectHttp::remove_request_interval_limit_global(host, true);
     }
@@ -2041,9 +1861,7 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
@@ -2108,16 +1926,11 @@ mod tests {
             Ok(response(
                 200,
                 &url,
-                &[
-                    ("Content-Length", "5"),
-                    ("Content-Type", "video/mp4"),
-                ],
+                &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 3);
@@ -2158,16 +1971,11 @@ mod tests {
             Ok(response(
                 200,
                 &url,
-                &[
-                    ("Content-Length", "5"),
-                    ("Content-Type", "video/mp4"),
-                ],
+                &[("Content-Length", "5"), ("Content-Type", "video/mp4")],
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
@@ -2196,16 +2004,13 @@ mod tests {
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier
-        for ProbeVerifier
-    {
+    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier for ProbeVerifier {
         fn verify_downloadable_content(
             &mut self,
             plugins: &mut std::collections::HashSet<String>,
             connection: &ConnectionVerificationInfo<'_>,
         ) -> Option<bool> {
-            self.calls
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             assert!(plugins.contains("DirectHTTP"));
             assert_eq!(connection.content_type(), Some("text/html"));
             Some(false)
@@ -2216,9 +2021,7 @@ mod tests {
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifierResolver
-        for ProbeVerifierResolver
-    {
+    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifierResolver for ProbeVerifierResolver {
         fn assign_host(&self, host: &str) -> Option<String> {
             (host == "verify.example.com").then(|| "ProbeVerifier".to_string())
         }
@@ -2226,9 +2029,7 @@ mod tests {
         fn new_verifier(
             &self,
             _plugin_id: &str,
-        ) -> Option<
-            Box<dyn crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier>,
-        > {
+        ) -> Option<Box<dyn crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier>> {
             Some(Box::new(ProbeVerifier {
                 calls: self.calls.clone(),
             }))
@@ -2237,9 +2038,7 @@ mod tests {
 
     struct ContentTypeVerifier;
 
-    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier
-        for ContentTypeVerifier
-    {
+    impl crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier for ContentTypeVerifier {
         fn verify_downloadable_content(
             &mut self,
             _plugins: &mut std::collections::HashSet<String>,
@@ -2261,9 +2060,7 @@ mod tests {
         fn new_verifier(
             &self,
             _plugin_id: &str,
-        ) -> Option<
-            Box<dyn crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier>,
-        > {
+        ) -> Option<Box<dyn crate::engines::jdownloader::connection_verifier::DownloadConnectionVerifier>> {
             Some(Box::new(ContentTypeVerifier))
         }
     }
@@ -2288,16 +2085,11 @@ mod tests {
             Ok(response(
                 200,
                 url,
-                &[
-                    ("Content-Length", "5"),
-                    ("Content-Type", "application/octet-stream"),
-                ],
+                &[("Content-Length", "5"), ("Content-Type", "application/octet-stream")],
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
@@ -2336,17 +2128,12 @@ mod tests {
                 None,
             )),
         ]);
-        let status = plugin
-            .probe_request_file_information(&mut link, &transport)
-            .unwrap();
+        let status = plugin.probe_request_file_information(&mut link, &transport).unwrap();
         assert_eq!(status, AvailableStatus::True);
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].url, "https://retry-param.example.com/download");
-        assert_eq!(
-            requests[1].url,
-            "https://retry-param.example.com/download?token=ok"
-        );
+        assert_eq!(requests[1].url, "https://retry-param.example.com/download?token=ok");
         assert_eq!(
             link.get_download_url(),
             "https://retry-param.example.com/download?token=ok"
@@ -2358,9 +2145,7 @@ mod tests {
     fn probe_consults_download_connection_verifier_and_rejects_false() {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut plugin = DirectHttp::default();
-        plugin.set_connection_verifier_resolver(Some(Box::new(ProbeVerifierResolver {
-            calls: calls.clone(),
-        })));
+        plugin.set_connection_verifier_resolver(Some(Box::new(ProbeVerifierResolver { calls: calls.clone() })));
         let mut link = DownloadLink::new(
             "fallback",
             "https://www.verify.example.com/file.bin",

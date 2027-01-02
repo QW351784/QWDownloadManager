@@ -12,9 +12,7 @@
 use std::fmt;
 
 use super::mp4_init_probe::parse_sidx_box;
-use super::mp4_keyframe_locator::{
-    first_sample, fragments, plan, video_track, walk, Keyframe, Walk,
-};
+use super::mp4_keyframe_locator::{first_sample, fragments, plan, video_track, walk, Keyframe, Walk};
 
 /// 上游 `Mp4PreviewReader.Frame`。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,20 +137,13 @@ impl<'a> Mp4PreviewReader<'a> {
 
     /// 加载最多 `count` 个关键帧。每次读取前询问 `stop`；一旦返回 true，
     /// 已读到的帧照常返回（一帧都没有时返回 `"timed out"` 不可用错误）。
-    pub fn load_with_stop(
-        &mut self,
-        count: usize,
-        stop: &dyn Fn() -> bool,
-    ) -> PreviewResult<Preview> {
-        let (moov_at, moov) =
-            self.find_box("moov", 0, self.head_bytes, Self::MAX_MOOV_BYTES, stop)?;
-        let track =
-            video_track(&moov).ok_or_else(|| unavailable("no video track WebCodecs can decode"))?;
+    pub fn load_with_stop(&mut self, count: usize, stop: &dyn Fn() -> bool) -> PreviewResult<Preview> {
+        let (moov_at, moov) = self.find_box("moov", 0, self.head_bytes, Self::MAX_MOOV_BYTES, stop)?;
+        let track = video_track(&moov).ok_or_else(|| unavailable("no video track WebCodecs can decode"))?;
         let mut frames: Vec<Frame> = Vec::with_capacity(count);
         let duration_us: i64;
         if !track.fragmented {
-            let plan =
-                plan(&moov, &track, count).ok_or_else(|| unavailable("unusable sample tables"))?;
+            let plan = plan(&moov, &track, count).ok_or_else(|| unavailable("unusable sample tables"))?;
             duration_us = plan.duration_us;
             for keyframe in &plan.keyframes {
                 if stop() {
@@ -170,8 +161,7 @@ impl<'a> Mp4PreviewReader<'a> {
                 Self::MAX_SIDX_BYTES,
                 stop,
             )?;
-            let sidx = parse_sidx_box(&sidx_box, sidx_at as u64)
-                .ok_or_else(|| unavailable("unusable sidx"))?;
+            let sidx = parse_sidx_box(&sidx_box, sidx_at as u64).ok_or_else(|| unavailable("unusable sidx"))?;
             duration_us = (sidx.duration_seconds() * 1_000_000.0) as i64;
             for fragment in fragments(&sidx, count) {
                 if stop() {
@@ -182,13 +172,7 @@ impl<'a> Mp4PreviewReader<'a> {
                     .size
                     .min(Self::MAX_FRAGMENT_READ_BYTES)
                     .max(Self::FRAGMENT_HEAD_BYTES as i64) as usize;
-                let keyframe = match self.find_box(
-                    "moof",
-                    fragment.offset,
-                    length,
-                    Self::MAX_MOOF_BYTES,
-                    stop,
-                ) {
+                let keyframe = match self.find_box("moof", fragment.offset, length, Self::MAX_MOOF_BYTES, stop) {
                     Ok((moof_at, moof)) => first_sample(&moof, moof_at, &track, fragment.time_us),
                     // 此分片与 sidx 所述不符；其余分片仍可能正常。
                     Err(PreviewError::Unavailable(_)) => {
@@ -282,10 +266,7 @@ impl<'a> Mp4PreviewReader<'a> {
             match walk(&bytes, at, target) {
                 Walk::Found { offset, size } => {
                     if size > max_size {
-                        return Err(unavailable(format!(
-                            "{} too large ({} bytes)",
-                            target, size
-                        )));
+                        return Err(unavailable(format!("{} too large ({} bytes)", target, size)));
                     }
                     let size = size as usize;
                     let box_bytes = self.bytes_at(offset, size)?;
@@ -303,11 +284,7 @@ impl<'a> Mp4PreviewReader<'a> {
                 Walk::Unsupported { reason } => return Err(unavailable(reason)),
             }
         }
-        Err(unavailable(format!(
-            "no {} within {} reads",
-            target,
-            Self::MAX_HOPS
-        )))
+        Err(unavailable(format!("no {} within {} reads", target, Self::MAX_HOPS)))
     }
 }
 

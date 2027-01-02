@@ -13,8 +13,8 @@ use serde_json::Value;
 use url::Url;
 
 use super::bili::{
-    build_favorite_pages, build_pages, fetch_redirect_url, match_favorite_video, match_short_url,
-    parse_bili_url, to_https, to_i64, BiliPage, BiliUrl,
+    build_favorite_pages, build_pages, fetch_redirect_url, match_favorite_video, match_short_url, parse_bili_url,
+    to_https, to_i64, BiliPage, BiliUrl,
 };
 use super::bili_account::BilibiliAccount;
 use super::bili_config::current_bili_config;
@@ -26,8 +26,7 @@ use super::task::TaskError;
 
 pub const FAVORITE_LIST_API: &str = "https://api.bilibili.com/x/v3/fav/resource/list";
 pub const PAGELIST_API: &str = "https://api.bilibili.com/x/player/pagelist";
-pub const SEASONS_ARCHIVES_API: &str =
-    "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list";
+pub const SEASONS_ARCHIVES_API: &str = "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list";
 pub const VIEW_API: &str = "https://api.bilibili.com/x/web-interface/view";
 
 fn build_api_client(cookie: &str) -> Result<reqwest::blocking::Client, TaskError> {
@@ -77,16 +76,14 @@ pub fn fetch_api(client: &reqwest::blocking::Client, api_url: &str) -> Result<Va
         .map_err(|error| TaskError::new("Bilibili 接口请求失败").with_param("detail", error))?;
     let status = response.status();
     if status.as_u16() == 412 {
-        return Err(TaskError::new(
-            "Bilibili 拦截了请求（412 风控），请稍后再试",
-        ));
+        return Err(TaskError::new("Bilibili 拦截了请求（412 风控），请稍后再试"));
     }
     if !status.is_success() {
         return Err(TaskError::new("Bilibili 接口请求失败").with_param("status", status.as_u16()));
     }
-    let payload: Value = response.json().map_err(|error| {
-        TaskError::new("解析 Bilibili 接口响应失败").with_param("detail", error)
-    })?;
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("解析 Bilibili 接口响应失败").with_param("detail", error))?;
     let code = payload.get("code").and_then(Value::as_i64);
     if let Some(code) = code {
         if code != 0 {
@@ -112,9 +109,7 @@ pub fn fetch_favorite(
     loop {
         let data = fetch_api(
             client,
-            &format!(
-                "{FAVORITE_LIST_API}?media_id={favorite_id}&ps=36&pn={page_number}&platform=web"
-            ),
+            &format!("{FAVORITE_LIST_API}?media_id={favorite_id}&ps=36&pn={page_number}&platform=web"),
         )?;
         if truthy(data.get("info")) {
             info = data.get("info").cloned().unwrap_or(Value::Null);
@@ -155,10 +150,7 @@ pub fn fetch_favorite(
 }
 
 /// 对应上游 `pack.py::fetchView`：合集链接先查 seasons_archives_list 取首个 bvid，再查 view。
-pub fn fetch_view(
-    client: &reqwest::blocking::Client,
-    bili_url: &BiliUrl,
-) -> Result<Value, TaskError> {
+pub fn fetch_view(client: &reqwest::blocking::Client, bili_url: &BiliUrl) -> Result<Value, TaskError> {
     let mut video_id = bili_url.video_id.clone();
     if video_id.is_empty() && bili_url.season_id != 0 {
         let list_url = format!(
@@ -169,16 +161,13 @@ pub fn fetch_view(
             .get(&list_url)
             .header("referer", "https://www.bilibili.com")
             .send()
-            .map_err(|error| {
-                TaskError::new("获取 Bilibili 合集信息失败").with_param("detail", error)
-            })?;
+            .map_err(|error| TaskError::new("获取 Bilibili 合集信息失败").with_param("detail", error))?;
         if !response.status().is_success() {
-            return Err(TaskError::new("获取 Bilibili 合集信息失败")
-                .with_param("status", response.status().as_u16()));
+            return Err(TaskError::new("获取 Bilibili 合集信息失败").with_param("status", response.status().as_u16()));
         }
-        let payload: Value = response.json().map_err(|error| {
-            TaskError::new("解析 Bilibili 合集信息失败").with_param("detail", error)
-        })?;
+        let payload: Value = response
+            .json()
+            .map_err(|error| TaskError::new("解析 Bilibili 合集信息失败").with_param("detail", error))?;
         let archives = payload
             .get("data")
             .and_then(|data| data.get("archives"))
@@ -198,16 +187,16 @@ pub fn fetch_view(
     } else {
         format!("{VIEW_API}?bvid={video_id}")
     };
-    let response = client.get(&view_url).send().map_err(|error| {
-        TaskError::new("获取 Bilibili 视频信息失败").with_param("detail", error)
-    })?;
+    let response = client
+        .get(&view_url)
+        .send()
+        .map_err(|error| TaskError::new("获取 Bilibili 视频信息失败").with_param("detail", error))?;
     if !response.status().is_success() {
-        return Err(TaskError::new("获取 Bilibili 视频信息失败")
-            .with_param("status", response.status().as_u16()));
+        return Err(TaskError::new("获取 Bilibili 视频信息失败").with_param("status", response.status().as_u16()));
     }
-    let payload: Value = response.json().map_err(|error| {
-        TaskError::new("解析 Bilibili 视频信息失败").with_param("detail", error)
-    })?;
+    let payload: Value = response
+        .json()
+        .map_err(|error| TaskError::new("解析 Bilibili 视频信息失败").with_param("detail", error))?;
     let code = payload.get("code").and_then(Value::as_i64);
     if let Some(code) = code {
         if code != 0 {
@@ -283,10 +272,7 @@ pub fn parse_bili_task(
         page.headers = download_headers.clone();
         page.subworker_count = subworker_count;
     }
-    let template_pos = parsed_pages
-        .iter()
-        .position(|page| page.selected)
-        .unwrap_or(0);
+    let template_pos = parsed_pages.iter().position(|page| page.selected).unwrap_or(0);
     let template_headers = parsed_pages[template_pos].headers.clone();
     let sign = |params: std::collections::BTreeMap<String, String>| account.sign_params(&params);
     let (accept_quality, accept_description, requested_quality) = fetch_playurl(
@@ -302,8 +288,7 @@ pub fn parse_bili_task(
         .cloned()
         .unwrap_or_default();
     for page in parsed_pages.iter_mut() {
-        page.headers
-            .insert("cookie".to_string(), template_cookie.clone());
+        page.headers.insert("cookie".to_string(), template_cookie.clone());
     }
     let template = &parsed_pages[template_pos];
     let video_stream = template
@@ -370,14 +355,9 @@ mod tests {
         let handle = thread::spawn(move || {
             if let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(5)) {
                 let _ = request.respond(
-                    tiny_http::Response::from_string(r#"{"code":0,"data":{"ok":true}}"#)
-                        .with_header(
-                            tiny_http::Header::from_bytes(
-                                &b"Content-Type"[..],
-                                &b"application/json"[..],
-                            )
-                            .unwrap(),
-                        ),
+                    tiny_http::Response::from_string(r#"{"code":0,"data":{"ok":true}}"#).with_header(
+                        tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap(),
+                    ),
                 );
             }
         });
@@ -394,10 +374,7 @@ mod tests {
             }
         });
         let error = fetch_api(&client, &addr).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Bilibili 拦截了请求（412 风控），请稍后再试"
-        );
+        assert_eq!(error.to_string(), "Bilibili 拦截了请求（412 风控），请稍后再试");
         handle.join().unwrap();
 
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -405,15 +382,8 @@ mod tests {
         let handle = thread::spawn(move || {
             if let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(5)) {
                 let _ = request.respond(
-                    tiny_http::Response::from_string(
-                        r#"{"code":-400,"message":"请求错误","data":null}"#,
-                    )
-                    .with_header(
-                        tiny_http::Header::from_bytes(
-                            &b"Content-Type"[..],
-                            &b"application/json"[..],
-                        )
-                        .unwrap(),
+                    tiny_http::Response::from_string(r#"{"code":-400,"message":"请求错误","data":null}"#).with_header(
+                        tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap(),
                     ),
                 );
             }
@@ -431,10 +401,7 @@ mod tests {
             normalize_referer("https://www.bilibili.com/video/BV1?p=2"),
             "https://www.bilibili.com/video/BV1?p=2"
         );
-        assert_eq!(
-            normalize_referer("https://b23.tv/abc"),
-            "https://www.bilibili.com/abc"
-        );
+        assert_eq!(normalize_referer("https://b23.tv/abc"), "https://www.bilibili.com/abc");
         assert_eq!(
             normalize_referer("http://user:pass@space.bilibili.com:8080/123/lists/4?type=season"),
             "http://www.bilibili.com/123/lists/4?type=season"

@@ -7,10 +7,7 @@ fn api(path: &str) -> String {
     let url = format!("http://127.0.0.1:18765{path}");
     match reqwest::blocking::Client::new().get(&url).send() {
         Ok(r) => r.text().unwrap_or_else(|_| "{}".into()),
-        Err(e) => format!(
-            "{{\"ok\":false,\"error\":\"{}\"}}",
-            e.to_string().replace('"', "'")
-        ),
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", e.to_string().replace('"', "'")),
     }
 }
 
@@ -71,14 +68,8 @@ fn main() {
                             quote(engine)
                         ))
                     }
-                    "qw_pause" => api(&format!(
-                        "/api/pause?id={}",
-                        args["id"].as_i64().unwrap_or(0)
-                    )),
-                    "qw_resume" => api(&format!(
-                        "/api/resume?id={}",
-                        args["id"].as_i64().unwrap_or(0)
-                    )),
+                    "qw_pause" => api(&format!("/api/pause?id={}", args["id"].as_i64().unwrap_or(0))),
+                    "qw_resume" => api(&format!("/api/resume?id={}", args["id"].as_i64().unwrap_or(0))),
                     _ => "{\"ok\":false}".into(),
                 };
                 serde_json::json!({"content":[{"type":"text","text":text}]})

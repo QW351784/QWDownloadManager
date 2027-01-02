@@ -58,9 +58,7 @@ impl SkipReason {
             "NO_ACCOUNT" => Some(Self::NoAccount),
             "INVALID_DESTINATION" => Some(Self::InvalidDestination),
             "INVALID_DESTINATION_PERMISSION_ISSUE" => Some(Self::InvalidDestinationPermissionIssue),
-            "INVALID_DESTINATION_TOO_LONG_FILENAME" => {
-                Some(Self::InvalidDestinationTooLongFilename)
-            }
+            "INVALID_DESTINATION_TOO_LONG_FILENAME" => Some(Self::InvalidDestinationTooLongFilename),
             "INVALID_DESTINATION_TOO_LONG_PATH" => Some(Self::InvalidDestinationTooLongPath),
             "FILE_EXISTS" => Some(Self::FileExists),
             "UPDATE_RESTART_REQUIRED" => Some(Self::UpdateRestartRequired),
@@ -104,12 +102,8 @@ impl SkipReason {
             Self::DiskFull => "Skipped - Disk is full",
             Self::NoAccount => "Skipped - Account is missing",
             Self::InvalidDestination => "Invalid download directory",
-            Self::InvalidDestinationPermissionIssue => {
-                "Invalid download directory: Permission issue"
-            }
-            Self::InvalidDestinationTooLongFilename => {
-                "Invalid download directory: Filename too long"
-            }
+            Self::InvalidDestinationPermissionIssue => "Invalid download directory: Permission issue",
+            Self::InvalidDestinationTooLongFilename => "Invalid download directory: Filename too long",
             Self::InvalidDestinationTooLongPath => "Invalid download directory: Path too long",
             Self::FileExists => "Skipped - File already exists",
             Self::UpdateRestartRequired => "Skipped - Restart Required",
@@ -149,27 +143,18 @@ mod tests {
             SkipReason::InvalidDestinationTooLongPath.as_str(),
             "INVALID_DESTINATION_TOO_LONG_PATH"
         );
-        assert_eq!(
-            SkipReason::from_name("FFMPEG_MISSING"),
-            Some(SkipReason::FfmpegMissing)
-        );
+        assert_eq!(SkipReason::from_name("FFMPEG_MISSING"), Some(SkipReason::FfmpegMissing));
         assert_eq!(SkipReason::from_name("UNKNOWN"), None);
         assert_eq!(SkipReason::Manual.get_icon_key(), "skipped");
         assert_eq!(SkipReason::ConnectionUnavailable.get_icon_key(), "error");
         assert_eq!(SkipReason::Captcha.get_icon_key(), "ocr");
         assert_eq!(SkipReason::DiskFull.get_icon_key(), "save");
         assert_eq!(SkipReason::NoAccount.get_icon_key(), "premium");
-        assert_eq!(
-            SkipReason::InvalidDestinationTooLongPath.get_icon_key(),
-            "saveto"
-        );
+        assert_eq!(SkipReason::InvalidDestinationTooLongPath.get_icon_key(), "saveto");
         assert_eq!(SkipReason::FileExists.get_icon_key(), "copy");
         assert_eq!(SkipReason::UpdateRestartRequired.get_icon_key(), "restart");
         assert_eq!(SkipReason::FfmpegMissing.get_icon_key(), "logo/ffmpeg");
-        assert_eq!(
-            SkipReason::PhantomJsMissing.get_icon_key(),
-            "logo/phantomjs-logo"
-        );
+        assert_eq!(SkipReason::PhantomJsMissing.get_icon_key(), "logo/phantomjs-logo");
         assert_eq!(SkipReason::PluginDefect.get_icon_key(), "false");
         assert_eq!(
             SkipReason::PluginDefect.get_explanation_for_link(None),

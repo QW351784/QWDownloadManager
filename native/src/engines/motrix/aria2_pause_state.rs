@@ -41,34 +41,16 @@ impl Aria2PauseState {
     }
 
     pub fn get_pending_pause_at(&self, gid: &str, now_ms: u64) -> Option<&PendingPause> {
-        self.pending
-            .get(gid)
-            .filter(|pause| now_ms < pause.expires_at)
+        self.pending.get(gid).filter(|pause| now_ms < pause.expires_at)
     }
 
     /// 对应上游 `reconcile(method, params, result, sequence)`，内部取单调时钟。
-    pub fn reconcile(
-        &mut self,
-        method: &str,
-        params: &[Value],
-        result: Value,
-        sequence: u64,
-    ) -> Value {
+    pub fn reconcile(&mut self, method: &str, params: &[Value], result: Value, sequence: u64) -> Value {
         self.reconcile_at(method, params, result, sequence, monotonic_ms())
     }
 
-    pub fn reconcile_at(
-        &mut self,
-        method: &str,
-        params: &[Value],
-        result: Value,
-        sequence: u64,
-        now_ms: u64,
-    ) -> Value {
-        let gid = params
-            .first()
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
+    pub fn reconcile_at(&mut self, method: &str, params: &[Value], result: Value, sequence: u64, now_ms: u64) -> Value {
+        let gid = params.first().and_then(|value| value.as_str()).map(str::to_string);
         match method {
             "aria2.pause" | "aria2.forcePause" => {
                 if let (Some(gid), Some(result_gid)) = (gid, result.as_str()) {
@@ -84,10 +66,7 @@ impl Aria2PauseState {
                 }
                 result
             }
-            "aria2.unpause"
-            | "aria2.remove"
-            | "aria2.forceRemove"
-            | "aria2.removeDownloadResult" => {
+            "aria2.unpause" | "aria2.remove" | "aria2.forceRemove" | "aria2.removeDownloadResult" => {
                 if let Some(gid) = gid {
                     self.pending.remove(&gid);
                 }
@@ -113,13 +92,7 @@ impl Aria2PauseState {
         }
     }
 
-    fn reconcile_status(
-        &mut self,
-        result: Value,
-        sequence: u64,
-        requested_gid: Option<&str>,
-        now_ms: u64,
-    ) -> Value {
+    fn reconcile_status(&mut self, result: Value, sequence: u64, requested_gid: Option<&str>, now_ms: u64) -> Value {
         let Value::Object(mut task) = result else {
             return result;
         };
@@ -128,10 +101,7 @@ impl Aria2PauseState {
             .and_then(|value| value.as_str())
             .or(requested_gid)
             .map(str::to_string);
-        let status = task
-            .get("status")
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
+        let status = task.get("status").and_then(|value| value.as_str()).map(str::to_string);
         let (Some(gid), Some(status)) = (gid, status) else {
             return Value::Object(task);
         };
@@ -217,10 +187,7 @@ mod tests {
             2500,
         );
         assert_eq!(paused["status"], "paused");
-        assert_eq!(
-            state.get_pending_pause_at("g1", 2600).unwrap().confirmed_by,
-            Some(3)
-        );
+        assert_eq!(state.get_pending_pause_at("g1", 2600).unwrap().confirmed_by, Some(3));
 
         // 更早的在途请求仍被修正
         let older = state.reconcile_at(

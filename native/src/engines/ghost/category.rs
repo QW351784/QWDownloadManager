@@ -94,10 +94,7 @@ impl Category {
             .filter(|value| !value.is_empty())
             .unwrap_or("DOCUMENT")
             .to_string();
-        let extensions = object
-            .get("extensions")
-            .map(normalize_extensions)
-            .unwrap_or_default();
+        let extensions = object.get("extensions").map(normalize_extensions).unwrap_or_default();
         let folder = object
             .get("folder")
             .and_then(Value::as_str)
@@ -142,8 +139,8 @@ pub fn default_category_presets() -> Vec<Value> {
             "VIDEO",
             "{default}/Video",
             &[
-                "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "rmvb", "rm", "mpg",
-                "mpeg", "mpe", "mpa", "3gp", "ts", "m2ts", "ogv", "asf", "qt",
+                "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "rmvb", "rm", "mpg", "mpeg", "mpe", "mpa",
+                "3gp", "ts", "m2ts", "ogv", "asf", "qt",
             ],
         ),
         preset(
@@ -161,8 +158,7 @@ pub fn default_category_presets() -> Vec<Value> {
             "PHOTO",
             "{default}/Images",
             &[
-                "jpg", "jpeg", "png", "gif", "bmp", "webp", "avif", "svg", "tif", "tiff", "ico",
-                "heic", "heif",
+                "jpg", "jpeg", "png", "gif", "bmp", "webp", "avif", "svg", "tif", "tiff", "ico", "heic", "heif",
             ],
         ),
         preset(
@@ -170,9 +166,7 @@ pub fn default_category_presets() -> Vec<Value> {
             "字幕",
             "CHAT",
             "{default}/Subtitles",
-            &[
-                "srt", "ass", "ssa", "sub", "sup", "idx", "vtt", "lrc", "smi", "psb",
-            ],
+            &["srt", "ass", "ssa", "sub", "sup", "idx", "vtt", "lrc", "smi", "psb"],
         ),
         preset(
             "cat_document",
@@ -180,8 +174,8 @@ pub fn default_category_presets() -> Vec<Value> {
             "DOCUMENT",
             "{default}/Documents",
             &[
-                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "epub", "mobi", "azw3",
-                "rtf", "odt", "ods", "odp", "md", "csv", "nfo", "chm",
+                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "epub", "mobi", "azw3", "rtf", "odt", "ods",
+                "odp", "md", "csv", "nfo", "chm",
             ],
         ),
         preset(
@@ -190,9 +184,8 @@ pub fn default_category_presets() -> Vec<Value> {
             "ZIP_FOLDER",
             "{default}/Archives",
             &[
-                "zip", "rar", "7z", "tar", "gz", "gzip", "bz2", "xz", "tgz", "tbz2", "zst", "ace",
-                "arj", "cab", "lzh", "sea", "sit", "sitx", "z", "001", "tar.gz", "tar.bz2",
-                "tar.xz", "tar.zst",
+                "zip", "rar", "7z", "tar", "gz", "gzip", "bz2", "xz", "tgz", "tbz2", "zst", "ace", "arj", "cab", "lzh",
+                "sea", "sit", "sitx", "z", "001", "tar.gz", "tar.bz2", "tar.xz", "tar.zst",
             ],
         ),
         preset(
@@ -201,8 +194,8 @@ pub fn default_category_presets() -> Vec<Value> {
             "APPLICATION",
             "{default}/Programs",
             &[
-                "exe", "msi", "msu", "msp", "apk", "apks", "apkm", "dmg", "pkg", "deb", "rpm",
-                "appimage", "iso", "img", "esd", "wim", "bin", "jar", "bat", "sh", "com",
+                "exe", "msi", "msu", "msp", "apk", "apks", "apkm", "dmg", "pkg", "deb", "rpm", "appimage", "iso",
+                "img", "esd", "wim", "bin", "jar", "bat", "sh", "com",
             ],
         ),
         preset("cat_other", "其他", "HELP", "", &[]),
@@ -270,10 +263,7 @@ fn category_config_from_value(value: &Value) -> CategoryConfig {
         })
         .unwrap_or(false);
     let categories = if valid {
-        raw.unwrap()
-            .iter()
-            .filter_map(Category::from_value)
-            .collect::<Vec<_>>()
+        raw.unwrap().iter().filter_map(Category::from_value).collect::<Vec<_>>()
     } else {
         Vec::new()
     };
@@ -289,8 +279,7 @@ pub fn parse_category_config_json(text: &str) -> Result<CategoryConfig, serde_js
 }
 
 pub fn category_config_to_json(config: &CategoryConfig) -> String {
-    serde_json::to_string(&normalize_category_config(config.clone()))
-        .unwrap_or_else(|_| "{}".to_string())
+    serde_json::to_string(&normalize_category_config(config.clone())).unwrap_or_else(|_| "{}".to_string())
 }
 
 pub fn read_category_config_file(path: &Path) -> CategoryConfig {
@@ -344,10 +333,7 @@ pub fn current_category_config() -> CategoryConfig {
 
 pub fn update_category_config(config: CategoryConfig) -> Result<CategoryConfig, String> {
     let normalized = normalize_category_config(config);
-    let path = category_path_slot()
-        .lock()
-        .map(|slot| slot.clone())
-        .unwrap_or(None);
+    let path = category_path_slot().lock().map(|slot| slot.clone()).unwrap_or(None);
     if let Some(path) = path {
         write_category_config_file(&path, &normalized).map_err(|error| error.to_string())?;
     }
@@ -433,10 +419,7 @@ impl CategoryConfig {
         explicit_category: Option<&str>,
     ) -> (String, String) {
         if !self.is_category_enabled {
-            return (
-                explicit_category.unwrap_or("").to_string(),
-                folder.to_string(),
-            );
+            return (explicit_category.unwrap_or("").to_string(), folder.to_string());
         }
         let category_id = explicit_category
             .map(ToString::to_string)
@@ -471,8 +454,7 @@ impl CategoryConfig {
 
     pub fn remove_category(&mut self, category_id: &str) -> bool {
         let before = self.categories.len();
-        self.categories
-            .retain(|category| category.category_id != category_id);
+        self.categories.retain(|category| category.category_id != category_id);
         self.categories.len() != before
     }
 
@@ -522,11 +504,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            config
-                .category_by_id("cat_archive")
-                .unwrap()
-                .folder
-                .as_deref(),
+            config.category_by_id("cat_archive").unwrap().folder.as_deref(),
             Some("{default}/Archives")
         );
         assert!(config
@@ -587,8 +565,7 @@ mod tests {
         assert_eq!(category, "");
         assert_eq!(folder, default);
         // 用户选定的分类优先。
-        let (category, folder) =
-            config.output_folder_of("notes.xyz", default, default, Some("cat_video"));
+        let (category, folder) = config.output_folder_of("notes.xyz", default, default, Some("cat_video"));
         assert_eq!(category, "cat_video");
         assert_eq!(folder, "/tmp/downloads/Video");
     }

@@ -18,18 +18,10 @@ const HEADER_MASK: u32 = 0xFFFE_0C00;
 /// 大于任何合法最大帧（MPEG-2 Layer II, 160 kbps @ 8 kHz = 2881 字节）。
 const MAX_CARRY: usize = 4096;
 
-const BITRATE_V1_L1: [u32; 15] = [
-    0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448,
-];
-const BITRATE_V1_L2: [u32; 15] = [
-    0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
-];
-const BITRATE_V1_L3: [u32; 15] = [
-    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
-];
-const BITRATE_V2_L1: [u32; 15] = [
-    0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
-];
+const BITRATE_V1_L1: [u32; 15] = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448];
+const BITRATE_V1_L2: [u32; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
+const BITRATE_V1_L3: [u32; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+const BITRATE_V2_L1: [u32; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256];
 const BITRATE_V2_L23: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
 const SAMPLE_RATES_V1: [i32; 3] = [44100, 48000, 32000];
 
@@ -138,26 +130,16 @@ impl MpegAudioReader {
     }
 
     fn read_int(b: &[u8], i: usize) -> u32 {
-        ((b[i] as u32) << 24)
-            | ((b[i + 1] as u32) << 16)
-            | ((b[i + 2] as u32) << 8)
-            | b[i + 3] as u32
+        ((b[i] as u32) << 24) | ((b[i + 1] as u32) << 16) | ((b[i + 2] as u32) << 8) | b[i + 3] as u32
     }
 
     /// 若 `next` 处开始匹配的帧头，或 `next` 离 `end` 太近无法判断（`strict` 时不算），则为 true。
-    fn confirmed_by_next_header(
-        buf: &[u8],
-        next: usize,
-        end: usize,
-        header: u32,
-        strict: bool,
-    ) -> bool {
+    fn confirmed_by_next_header(buf: &[u8], next: usize, end: usize, header: u32, strict: bool) -> bool {
         if next + 4 > end {
             return !strict;
         }
         let next_header = Self::read_int(buf, next);
-        parse_mpeg_audio_header(next_header).is_some()
-            && (next_header & HEADER_MASK) == (header & HEADER_MASK)
+        parse_mpeg_audio_header(next_header).is_some() && (next_header & HEADER_MASK) == (header & HEADER_MASK)
     }
 
     pub fn consume(&mut self, data: &[u8], offset: usize, length: usize, pts: i64, _dts: i64) {
@@ -208,8 +190,7 @@ impl MpegAudioReader {
                 in_sync = false;
                 continue;
             }
-            if !in_sync && !Self::confirmed_by_next_header(buf, i + frame.size, end, header, false)
-            {
+            if !in_sync && !Self::confirmed_by_next_header(buf, i + frame.size, end, header, false) {
                 i += 1;
                 continue;
             }
@@ -235,11 +216,7 @@ impl MpegAudioReader {
             self.locked_header = header & HEADER_MASK;
             self.rate = frame.sample_rate;
             let timescale = self.track.timescale;
-            let anchor = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            let anchor = if i < pes_start { carry_anchor } else { pes_anchor };
             if anchor >= 0 {
                 self.clock.anchor(
                     anchor,
@@ -255,14 +232,9 @@ impl MpegAudioReader {
 
             let file_offset = self.sink.write_sample_data(buf, i, frame.size);
             let ts = self.clock.current();
-            self.track.samples.add(
-                file_offset,
-                frame.size as i32,
-                ts,
-                ts,
-                true,
-                self.description_index,
-            );
+            self.track
+                .samples
+                .add(file_offset, frame.size as i32, ts, ts, true, self.description_index);
             self.clock.advance(frame.samples, self.rate, timescale);
             i += frame.size;
             in_sync = true;
@@ -270,11 +242,7 @@ impl MpegAudioReader {
         let tail = end.saturating_sub(i);
         if (1..=MAX_CARRY).contains(&tail) {
             self.pending.write(buf, i, tail);
-            self.carried_pts = if i < pes_start {
-                carry_anchor
-            } else {
-                pes_anchor
-            };
+            self.carried_pts = if i < pes_start { carry_anchor } else { pes_anchor };
         }
         self.pending_in_sync = in_sync;
     }

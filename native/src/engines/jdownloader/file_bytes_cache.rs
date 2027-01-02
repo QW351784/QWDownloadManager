@@ -13,13 +13,7 @@ use super::contract::current_time_millis;
 /// 对应 `jd.plugins.download.raf.FileBytesCacheFlusher`。
 pub trait FileBytesCacheFlusher: Send + Sync {
     /// 对应 `flush(byte[] writeCache, int writeCachePosition, int length, long fileWritePosition)`。
-    fn flush(
-        &self,
-        write_cache: &[u8],
-        write_cache_position: usize,
-        length: usize,
-        file_write_position: i64,
-    );
+    fn flush(&self, write_cache: &[u8], write_cache_position: usize, length: usize, file_write_position: i64);
 
     /// 对应 `flushed()`。
     fn flushed(&self);
@@ -75,13 +69,7 @@ impl FileBytesCache {
         read_buffer: &[u8],
         length: usize,
     ) {
-        self.write_at(
-            flusher,
-            file_write_position,
-            read_buffer,
-            length,
-            current_time_millis(),
-        );
+        self.write_at(flusher, file_write_position, read_buffer, length, current_time_millis());
     }
 
     /// 测试/确定性调用版：`now_ms` 对应 `System.currentTimeMillis()`。
@@ -138,8 +126,7 @@ impl FileBytesCache {
                     )
                 };
                 let cache_position = inner.write_cache_position;
-                inner.write_cache[cache_position..cache_position + length]
-                    .copy_from_slice(&read_buffer[..length]);
+                inner.write_cache[cache_position..cache_position + length].copy_from_slice(&read_buffer[..length]);
                 inner.write_cache_position += length;
                 entry.size += length;
                 if entry_index == usize::MAX {
@@ -261,10 +248,7 @@ mod tests {
     }
 
     impl RecordingFlusher {
-        fn new(
-            id: &'static str,
-            events: &Arc<Mutex<Vec<String>>>,
-        ) -> Arc<dyn FileBytesCacheFlusher> {
+        fn new(id: &'static str, events: &Arc<Mutex<Vec<String>>>) -> Arc<dyn FileBytesCacheFlusher> {
             Arc::new(Self {
                 id,
                 events: Arc::clone(events),
@@ -273,13 +257,7 @@ mod tests {
     }
 
     impl FileBytesCacheFlusher for RecordingFlusher {
-        fn flush(
-            &self,
-            write_cache: &[u8],
-            write_cache_position: usize,
-            length: usize,
-            file_write_position: i64,
-        ) {
+        fn flush(&self, write_cache: &[u8], write_cache_position: usize, length: usize, file_write_position: i64) {
             let data = &write_cache[write_cache_position..write_cache_position + length];
             self.events.lock().unwrap().push(format!(
                 "{}:flush:{}:{}:{}:{}",
@@ -292,10 +270,7 @@ mod tests {
         }
 
         fn flushed(&self) {
-            self.events
-                .lock()
-                .unwrap()
-                .push(format!("{}:flushed", self.id));
+            self.events.lock().unwrap().push(format!("{}:flushed", self.id));
         }
     }
 
@@ -384,11 +359,7 @@ mod tests {
 
         cache.write_at(&a, 0, b"abc", 3, 100);
         cache.flush_if_contains(&b);
-        assert!(!events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|event| event.starts_with("b:")));
+        assert!(!events.lock().unwrap().iter().any(|event| event.starts_with("b:")));
         assert!(events.lock().unwrap().is_empty());
 
         cache.flush_if_contains(&a);
